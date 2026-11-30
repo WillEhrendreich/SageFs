@@ -1,1221 +1,1256 @@
-namespace SageFs
-
-open System
-open System.IO
-open System.Security.Cryptography
-open System.Threading
-open SageFs.WorkerProtocol
-open SageFs.WarmUp
-open SageFs.Features.Diagnostics
-open SageFs.Features.LiveTesting
-
-// The effect handler: the impure edge of the Elm loop. It interprets each `SageFsEffect` against the
-// dependencies it is given (`EffectDeps`), and dispatches what comes back as messages.
-
-/// "This session now HOLDS this text at this path" — the one announcement every
-/// source-binding path makes, so the landing gate's record of what its reused
-/// verification session holds is written by ALL of them.
-///
-/// The gate reconciles that session by what it holds, so a path that binds real
-/// source text into it has to write to the record — not only the gate's own
-/// `evalIntegrationFiles`. The as-you-type pipeline is such a path: it submits
-/// real buffer text through the same `WorkerMessage.EvalLiveTestFile` primitive,
-/// and it targets whichever session owns the live-testing cycle. That can be the
-/// integration verification session: the daemon's file watcher fires
-/// `FileContentChanged` for any path under a watched directory (the integration
-/// worktree is one), and the MCP buffer endpoint names a session outright.
-///
-/// It lives here, in the file compiled BEFORE `DaemonMode`, because the record
-/// itself cannot move out of `run` without becoming a global: a hook declared here
-/// is installed from `run`, and not the other way round. Process-local, installed
-/// once, and a host that never installs one announces nothing and pays nothing.
-module SourceBound =
-
-  /// Someone a source-bound note can be handed to: the session, the path, the blob.
-  type Writer = string -> string -> string -> unit
-
-  /// The one writer, installed by whoever owns the record it feeds.
-  let private hook : Writer option ref = ref None
-
-  /// Install the writer. The previous one is returned so a caller can restore it,
-  /// and so a second install cannot silently displace a live one.
-  let setHook (writer: Writer option) : Writer option =
-    let previous = !hook
-    hook.Value <- writer
-    previous
-
-  /// Announce that `sessionId` was bound the text of `fullPath`, whose git blob id
-  /// is `blob`. Announces nothing until a writer is installed.
-  let announce (sessionId: string) (fullPath: string) (blob: string) : unit =
-    match !hook with
-    | Some writer -> writer sessionId fullPath blob
-    | None -> ()
-
-  /// The git blob id of TEXT, computed the way `git hash-object` computes it: SHA-1
-  /// over `"blob <byte-count>\0"` followed by the bytes themselves.
-  ///
-  /// `CohortGit.hashObject` reads a FILE, which is the wrong tool here — the text
-  /// being BOUND into a session is an editor buffer, usually not yet saved, so
-  /// hashing the disk would record a fact the session never took. Hashing the text
-  /// is what makes the record say what the session holds.
-  ///
-  /// Bytes, not chars: git hashes bytes, and the two differ for anything non-ASCII.
-  let gitBlobIdOfText (text: string) : string =
-    let bytes = Text.Encoding.UTF8.GetBytes(text)
-    use sha = SHA1.Create()
-    // git hashes "blob <byte-length>" then a NUL, then the bytes. The separator MUST be
-    // the NUL character 0uy — `\0` inside a printf format string is a literal backslash
-    // and zero, which is a header no git has ever emitted and therefore yields a blob id
-    // that matches nothing. Compared against `git hash-object` on this exact text:
-    //   git:  1b099ca4263240dd6249e074dcecccae1517d19d
-    let header = Text.Encoding.ASCII.GetBytes(sprintf "blob %d%c" bytes.Length (char 0))
-    sha.ComputeHash(Array.append header bytes)
-    |> Convert.ToHexString
-    |> fun hex -> hex.ToLowerInvariant()
-
-/// What a confirming build asks of the daemon besides the session's own rebuild.
-type ConfirmationPorts =
-  { /// Where this session's confirmation of this file runs: `Venue.decide` over the facts the daemon reads (what the
-    /// worker holds, how the session starts, how much memory is left).
-    ChooseVenue: SessionId -> string -> Async<Venue>
-    /// A throwaway worker for this session's confirmation of this generation, built and Ready, or why not. Answers
-    /// every ask, including one whose generation ends first.
-    WantThrowaway: SessionId -> int64 -> Async<Result<ThrowawayWorker, string>>
-    /// This generation's confirmation is over: its throwaway worker is retired. Idempotent.
-    EndThrowaway: SessionId -> int64 -> unit }
-
-module ConfirmationPorts =
-  /// A daemon with no throwaway host: every confirmation swaps the session's worker, as before the host existed.
-  let swapOnly : ConfirmationPorts =
-    { ChooseVenue = fun _ _ -> async { return Venue.SwapInPlace SwapReason.NoThrowawayHost }
-      WantThrowaway = fun _ _ -> async { return Error "this daemon has no throwaway worker host" }
-      EndThrowaway = fun _ _ -> () }
-
-/// Dependencies the effect handler needs — injected, not hard-coded.
-/// This is the seam between pure Elm and impure infrastructure.
-type EffectDeps = {
-  /// Resolve which session to target
-  ResolveSession: SessionId option -> Result<SessionOperations.SessionResolution, SageFsError>
-  /// Get the proxy for a session
-  GetProxy: SessionId -> SessionProxy option
-  /// Get a streaming test execution proxy for a session.
-  /// The proxy streams test results and IL coverage hits. A coverage reading names the test it
-  /// was taken for: the worker takes it right after that test ran.
-  GetStreamingTestProxy: SessionId -> (Features.LiveTesting.TestCase array -> int -> (Features.LiveTesting.TestRunResult -> unit) -> (Features.LiveTesting.TestId -> bool array -> unit) -> System.Threading.CancellationToken -> Async<HttpWorkerClient.StreamOutcome>) option
-  /// Create a new session
-  CreateSession: SessionProjectTarget list -> string -> WorkflowTypes.SessionWorkflow -> Async<Result<SessionInfo, SageFsError>>
-  /// Ensure the working directory has warmup auto-open disabled.
-  ConfigureWarmupAutoOpen: string -> Async<Result<OutputLine, string>>
-  /// Stop a session
-  StopSession: SessionId -> Async<Result<unit, SageFsError>>
-  /// Restart a session: what to cover, and whether to rebuild. See
-  /// `SageFs.RestartPlan` — this was a bare bool carrying both decisions.
-  RestartSession: SessionId -> RestartPlan -> Async<Result<string, SageFsError>>
-  /// List all sessions
-  ListSessions: unit -> Async<SessionInfo list>
-  /// Answers when the session is Ready, or with the reason it can no longer
-  /// become Ready. Parked in the session manager, so it costs nothing while it waits.
-  AwaitReady: SessionId -> Async<Result<unit, SageFsError>>
-  /// How long a rebuild waits for AwaitReady before it fails the rebuild.
-  ReadyDeadline: System.TimeSpan
-  /// Fetch warmup context for a session (optional — None disables warmup dispatch)
-  GetWarmupContext: (SessionId -> Async<SessionContext option>) option
-  /// Test cycle cancellation for stale work
-  TestCycleCancellation: Features.LiveTesting.TestCycleCancellation
-  /// Register an OS file watcher for the given session's project directory
-  RegisterFileWatcher: string -> string -> unit
-  /// Dispose the OS file watcher for the given session's project directory
-  DisposeFileWatcher: string -> string -> unit
-  /// Ask the session's worker for its test discovery and its instrumentation maps AGAIN — the one
-  /// post the editor/dashboard reset effects make once an in-worker reset resolves Ok, because the
-  /// fresh FSI host was warmed from a fresh copy whose probe numbering differs from the maps and
-  /// the discovery the daemon still holds. The daemon wires this to
-  /// `SessionRefetch.postRefetchLiveTestingStateAfterReset`; the gate lives in the mailbox.
-  RefetchLiveTestingState: SessionId -> Async<unit>
-  /// What a confirming build asks of the daemon besides the session's own rebuild: where it runs, and the throwaway
-  /// worker it runs in when the session holds something a swap would lose.
-  Confirmation: ConfirmationPorts
-}
-
-/// Routes SageFsEffect to real infrastructure via injected deps.
-/// Converts WorkerResponses back into SageFsMsg for the Elm loop.
-
-/// Who reports a live-test run's completion once its stream has ended.
-[<RequireQualifiedAccess>]
-type RunHandoff =
-  /// The run ended on its own — cleanly, with gaps, stalled, or failed — and
-  /// reports its own completion.
-  | ReportsCompletion
-  /// The run was cancelled: the run that replaced it owns the session's run
-  /// phase and reports completion, so this one must not end that phase early.
-  | LeavesCompletionToSuccessor
-
-module SageFsEffectHandler =
-
-  let newReplyId () =
-    Guid.NewGuid().ToString("N").[..7]
-
-  /// Resolve a value that may not be ready yet, retrying with short backoff
-  /// (50/100/200/400ms; ~750ms total over 4 retries). A worker's HTTP base-URL
-  /// is registered a beat AFTER its session goes Ready, so a just-opened
-  /// session's proxy can be None for the first few hundred ms. This is the same
-  /// race `RunAffectedTests` already handles inline; `RequestInitialDiscovery`
-  /// did not, so it silently dropped such sessions — no discovery, no baseline
-  /// run, and the live-testing panel never reached "N✓" (the lt-* demos and the
-  /// --integration-lt journey both hung on exactly this).
-  let resolveWithBackoff (resolve: unit -> 'a option) : Async<'a option> =
-    async {
-      let mutable value = resolve ()
-      let mutable retries = 0
-      let mutable delay = 50
-      while value.IsNone && retries < 4 do
-        retries <- retries + 1
-        do! Async.Sleep delay
-        delay <- delay * 2
-        value <- resolve ()
-      return value
-    }
-
-  let evalResponseToMsg
-    (sessionId: SessionId)
-    (response: WorkerResponse) : SageFsMsg =
-    match response with
-    | WorkerResponse.EvalResult (_, Ok output, diags, _) ->
-      let diagnostics =
-        diags |> List.map (fun d -> {
-          Message = d.Message
-          Subcategory = "typecheck"
-          Range = {
-            StartLine = d.StartLine
-            StartColumn = d.StartColumn
-            EndLine = d.EndLine
-            EndColumn = d.EndColumn
-          }
-          Severity = d.Severity
-          ErrorNumber = d.ErrorNumber
-        })
-      SageFsMsg.Event (
-        TuiEvent.EvalCompleted (SessionId.value sessionId, output, diagnostics))
-    | WorkerResponse.EvalResult (_, Error err, _, _) ->
-      SageFsMsg.Event (
-        TuiEvent.EvalFailed (SessionId.value sessionId, SageFsError.describe err))
-    | WorkerResponse.EvalCancelled _ ->
-      SageFsMsg.Event (TuiEvent.EvalCancelled (SessionId.value sessionId))
-    | other ->
-      SageFsMsg.Event (
-        TuiEvent.EvalFailed (
-          SessionId.value sessionId, sprintf "Unexpected response: %A" other))
-
-  let completionResponseToMsg
-    (response: WorkerResponse) : SageFsMsg =
-    match response with
-    | WorkerResponse.CompletionResult (_, answer) ->
-      let completionItems =
-        answer
-        |> Features.AutoCompletion.CompletionAnswer.itemsOrEmpty
-        |> List.map (fun entry ->
-          { Label = entry.DisplayText; Kind = Features.AutoCompletion.CompletionKind.label entry.Kind; Detail = None })
-      SageFsMsg.Event (TuiEvent.CompletionReady completionItems)
-    | _ ->
-      SageFsMsg.Event (TuiEvent.CompletionReady [])
-
-  let withSession
-    (deps: EffectDeps)
-    (dispatch: SageFsMsg -> unit)
-    (sessionId: SessionId option)
-    (action: SessionId -> SessionProxy -> Async<unit>) =
-    async {
-      match deps.ResolveSession sessionId with
-      | Ok resolution ->
-        let id = SessionOperations.sessionId resolution
-        match deps.GetProxy id with
-        | Some proxy -> do! action id proxy
-        | None ->
-          dispatch (SageFsMsg.Event (
-            TuiEvent.EvalFailed (
-              SessionId.value id, sprintf "No proxy for session %s" (SessionId.value id))))
-      | Error err ->
-        dispatch (SageFsMsg.Event (
-          TuiEvent.EvalFailed ("", SageFsError.describe err)))
-    }
-
-  // ── Asking a worker that may be on its way ───────────────────────────────────────────────────────────
-  // A type-check or an eval of an edited buffer goes through a `LiveCheckRelay`, which asks a worker only when the
-  // session manager says one is Ready, waits for one (event driven, on AwaitReady) when none is, and believes an
-  // answer only from the worker it asked. The relays belong to the `EffectDeps` they were made for.
-
-  let private callRelays =
-    System.Runtime.CompilerServices.ConditionalWeakTable<EffectDeps, LiveCheckRelay.Registry<LiveCheckRelay.CallKey, LiveCheckRelay.WorkerCall, WorkerResponse>>()
-
-  /// The relay for one session's calls of one kind about one file.
-  let private relayFor (deps: EffectDeps) (sid: SessionId) (kind: LiveCheckRelay.CallKind) (file: string) =
-    let key : LiveCheckRelay.CallKey = { Session = SessionId.value sid; Kind = kind; File = file }
-    let readView () =
-      async {
-        let! sessions = deps.ListSessions ()
-        let session = sessions |> List.tryFind (fun s -> s.Id = sid)
-        return LiveCheckRelay.viewOf session (Option.isSome (deps.GetProxy sid))
-      }
-    let ask (call: LiveCheckRelay.WorkerCall) (_workerPid: int) =
-      async {
-        match deps.GetProxy sid with
-        | None -> return WorkerReply.Silent "the session has no worker transport"
-        | Some proxy ->
-          // The call runs inside the async so even a synchronous transport throw is caught here.
-          let! outcome = async { return! proxy call.Message } |> Async.Catch
-          match outcome with
-          | Choice1Of2 response -> return WorkerReply.Replied response
-          | Choice2Of2 ex -> return WorkerReply.Silent ex.Message
-      }
-    // The bound is the one a rebuild gives the same wait (`ReadyDeadline`): a replacement that is not Ready by then is
-    // a failed rebuild, and a check that waited longer would be waiting for a worker the rebuild has given up on.
-    let awaitReady =
-      async {
-        match! RebuildReadyWait.await (deps.AwaitReady sid) deps.ReadyDeadline CancellationToken.None with
-        | RebuildReadyWait.Outcome.DeadlineReached -> return LiveCheckRelay.WaitEnded.DeadlineReached
-        | RebuildReadyWait.Outcome.Ready
-        | RebuildReadyWait.Outcome.Failed _
-        | RebuildReadyWait.Outcome.Cancelled -> return LiveCheckRelay.WaitEnded.SessionAnswered
-      }
-    let say (text: string) =
-      Utils.Log.info "[live] %s of %s in session %s: %s" (LiveCheckRelay.CallKind.describe kind) file (SessionId.value sid) text
-    let ports : LiveCheckRelay.Ports<LiveCheckRelay.WorkerCall, WorkerResponse> =
-      { ReadView = readView
-        Ask = ask
-        AwaitReady = awaitReady
-        Deliver = (fun call outcome -> call.Deliver outcome)
-        Superseded = (fun call -> call.Superseded ())
-        Say = say }
-    let registry = callRelays.GetValue(deps, fun _ -> LiveCheckRelay.Registry())
-    registry.For(key, fun () -> LiveCheckRelay.Relay(LiveCheckRelay.CallKind.supersedes kind, ports))
-
-  /// Resolve which session an effect is for, then act on its id. The call itself goes through a relay, which finds the
-  /// proxy when there is a worker to ask.
-  let private withResolvedSession
-    (deps: EffectDeps)
-    (dispatch: SageFsMsg -> unit)
-    (sessionId: SessionId option)
-    (action: SessionId -> Async<unit>) =
-    async {
-      match deps.ResolveSession sessionId with
-      | Ok resolution -> do! action (SessionOperations.sessionId resolution)
-      | Error err -> dispatch (SageFsMsg.Event (TuiEvent.EvalFailed ("", SageFsError.describe err)))
-    }
-
-  let sessionInfoToSnapshot (info: SessionInfo) : SessionSnapshot =
-    { Id = info.Id
-      Name = info.Name
-      Projects = info.Projects
-      Status =
-        match info.Status with
-        | SessionLifecycleStatus.Ready _ -> SessionDisplayStatus.Running
-        | SessionLifecycleStatus.Starting _ -> SessionDisplayStatus.Starting
-        | SessionLifecycleStatus.Evaluating _ -> SessionDisplayStatus.Running
-        | SessionLifecycleStatus.Building _ -> SessionDisplayStatus.Running
-        | SessionLifecycleStatus.Faulted reason -> SessionDisplayStatus.Faulted (FaultReason.describe reason)
-        | SessionLifecycleStatus.HostCrashed(_, crash) -> SessionDisplayStatus.Faulted (HostCrash.describe crash)
-        | SessionLifecycleStatus.Restarting _ -> SessionDisplayStatus.Restarting
-        | SessionLifecycleStatus.Stopped -> SessionDisplayStatus.Stopped
-      LastActivity = info.LastActivity
-      EvalCount = 0
-      UpSince = info.CreatedAt
-      WorkingDirectory = info.WorkingDirectory }
-
-  // ── Confirming an evaluated run against a real build ────────────────────────────────────────────────
-  // The quiet window and the builds in flight are per session and private to this handler: nothing else
-  // reads them. Both are cancelled by replacing or abandoning them, never left to run into a newer state.
-
-  let private quietWindows = System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource>()
-  let private confirmationBuilds = System.Collections.Concurrent.ConcurrentDictionary<struct (string * int64), CancellationTokenSource>()
-  /// Where each confirmation's throwaway worker answers, by session and generation, from the moment it is Ready until its
-  /// confirmation ends. The run against the build reads it; the worker itself belongs to `ConfirmWorkerOwner`.
-  let private confirmationThrowaways = System.Collections.Concurrent.ConcurrentDictionary<struct (string * int64), string>()
-
-  let private confirmationEvent (dispatch: SageFsMsg -> unit) (sessionId: string) (event: Features.LiveTesting.ConfirmationEvent) =
-    // The events that carry a verdict about the build are logged: a confirmation that never says anything
-    // is the failure mode, and the log is where an operator looks for why.
-    match event with
-    | Features.LiveTesting.ConfirmationEvent.BuildFinished (generation, outcome) ->
-      Utils.Log.info "[confirm] session %s build %d answered: %A" sessionId generation outcome
-    | Features.LiveTesting.ConfirmationEvent.DeadlineReached generation ->
-      Utils.Log.warn "[confirm] session %s build %d reached its deadline" sessionId generation
-    // The other two a build or a timer raises (the quiet window ending, the disk text not being the evaluated
-    // text) decide whether a build starts at all, so a confirmation that never came leaves its reason here.
-    | other -> Utils.Log.info "[confirm] session %s: %s" sessionId (Features.LiveTesting.ConfirmationEvent.describe other)
-    dispatch (SageFsMsg.Event (TuiEvent.BuildConfirmation (sessionId, event)))
-
-  /// (Re)start the session's quiet window: when it runs out without being restarted, the editing has gone quiet.
-  let private startQuietWindow (dispatch: SageFsMsg -> unit) (sessionId: string) =
-    let fresh = new CancellationTokenSource()
-    quietWindows.AddOrUpdate(
-      sessionId,
-      fresh,
-      fun _ older ->
-        older.Cancel()
-        older.Dispose()
-        fresh)
-    |> ignore
-    Async.Start(
-      async {
-        do! Async.Sleep Timeouts.liveTestConfirmationQuiet
-        confirmationEvent dispatch sessionId Features.LiveTesting.ConfirmationEvent.QuietElapsed
-      },
-      fresh.Token)
-
-  /// Stop a build in flight, if it still is: its answer is no longer wanted. The confirmation's throwaway worker, if it
-  /// has one, goes with it: every way a confirmation ends comes through here.
-  let private abandonConfirmationBuild (deps: EffectDeps) (sessionId: string) (generation: int64) =
-    confirmationThrowaways.TryRemove(struct (sessionId, generation)) |> ignore
-    match SessionId.validate sessionId with
-    | Ok sid -> deps.Confirmation.EndThrowaway sid generation
-    | Error _ -> ()
-    match confirmationBuilds.TryRemove(struct (sessionId, generation)) with
-    | true, source ->
-      Utils.Log.info "[confirm] session %s build %d is no longer watched (its answer, or a newer text, ended the wait)" sessionId generation
-      source.Cancel()
-      source.Dispose()
-    | false, _ -> ()
-
-  /// Build the project for real, through the same rebuild the session already has, and say how it went. The
-  /// text must be on disk: a build cannot confirm what only the editor has, so when the file differs from the
-  /// evaluated content the confirmation stops (the rows stay evaluated) and says nothing it cannot back.
-  let private startConfirmationBuild
-    (deps: EffectDeps)
-    (dispatch: SageFsMsg -> unit)
-    (sessionId: string)
-    (generation: int64)
-    (confirmation: Features.LiveTesting.Confirmation) =
-    let source = new CancellationTokenSource()
-    Utils.Log.info "[confirm] session %s build %d starting" sessionId generation
-    confirmationBuilds.[struct (sessionId, generation)] <- source
-    let token = source.Token
-    let send = confirmationEvent dispatch sessionId
-    // The whole confirmation (the build, then the run against it) has one deadline. An answer that came in
-    // time makes this a no-op: the machine ignores a deadline for a generation that is no longer in flight.
-    Async.Start(
-      async {
-        do! Async.Sleep Timeouts.liveTestConfirmationDeadline
-        send (Features.LiveTesting.ConfirmationEvent.DeadlineReached generation)
-        abandonConfirmationBuild deps sessionId generation
-      },
-      token)
-    Async.Start(
-      async {
-        try
-          let onDisk =
-            match confirmation.File with
-            | "" -> ValueNone
-            | file ->
-              try ValueSome (Features.LiveTesting.AnalysisIdentity.ofContent (System.IO.File.ReadAllText file))
-              with _ -> ValueNone
-          match onDisk with
-          | ValueSome disk when disk <> confirmation.Content ->
-            send (Features.LiveTesting.ConfirmationEvent.ContentEdited disk)
-          | _ ->
-            match SessionId.validate sessionId with
-            | Error message -> send (Features.LiveTesting.ConfirmationEvent.BuildFinished (generation, Features.LiveTesting.BuildAnswer.DidNotBuild message))
-            | Ok sid ->
-              match! deps.Confirmation.ChooseVenue sid confirmation.File with
-              | Venue.Refused refusal ->
-                send (Features.LiveTesting.ConfirmationEvent.BuildFinished (generation, Features.LiveTesting.BuildAnswer.NotAttempted (ConfirmRefusal.describe refusal)))
-              | Venue.ThrowawayWorker keeps ->
-                // The session's own worker is not touched: the build and the tests are in a worker of their own.
-                Utils.Log.info "[confirm] session %s build %d runs in a throwaway worker; the session keeps %A" sessionId generation keeps
-                match! deps.Confirmation.WantThrowaway sid generation with
-                | Ok worker ->
-                  confirmationThrowaways.[struct (sessionId, generation)] <- worker.BaseUrl
-                  send (Features.LiveTesting.ConfirmationEvent.BuildFinished (generation, Features.LiveTesting.BuildAnswer.BuiltInThrowaway))
-                  // Abandoned while the worker came up: its worker was retired with the abandon, so there is nothing to keep.
-                  match token.IsCancellationRequested with
-                  | true -> confirmationThrowaways.TryRemove(struct (sessionId, generation)) |> ignore
-                  | false -> ()
-                | Error reason ->
-                  send (Features.LiveTesting.ConfirmationEvent.BuildFinished (generation, Features.LiveTesting.BuildAnswer.DidNotBuild reason))
-              | Venue.SwapInPlace _ ->
-                // Nothing the session holds is lost by a swap, so the build replaces the worker and the tests run in it.
-                match! deps.RestartSession sid (SageFs.RestartPlan.Rebuild SageFs.GranularRestart.RestartSubject.Worker) with
-                | Error err ->
-                  send (Features.LiveTesting.ConfirmationEvent.BuildFinished (generation, Features.LiveTesting.BuildAnswer.DidNotBuild (SageFsError.describe err)))
-                | Ok _ ->
-                  match! RebuildReadyWait.await (deps.AwaitReady sid) deps.ReadyDeadline token with
-                  | RebuildReadyWait.Outcome.Ready ->
-                    match deps.GetStreamingTestProxy sid with
-                    | Some _ -> send (Features.LiveTesting.ConfirmationEvent.BuildFinished (generation, Features.LiveTesting.BuildAnswer.Built))
-                    | None ->
-                      send (
-                        Features.LiveTesting.ConfirmationEvent.BuildFinished (
-                          generation, Features.LiveTesting.BuildAnswer.DidNotBuild "the build finished but the session has no test proxy to run the tests against"))
-                  | RebuildReadyWait.Outcome.Failed err ->
-                    send (Features.LiveTesting.ConfirmationEvent.BuildFinished (generation, Features.LiveTesting.BuildAnswer.DidNotBuild (SageFsError.describe err)))
-                  | RebuildReadyWait.Outcome.DeadlineReached ->
-                    send (Features.LiveTesting.ConfirmationEvent.DeadlineReached generation)
-                  | RebuildReadyWait.Outcome.Cancelled -> ()
-        with
-        | :? OperationCanceledException -> ()
-        | ex -> send (Features.LiveTesting.ConfirmationEvent.BuildFinished (generation, Features.LiveTesting.BuildAnswer.DidNotBuild ex.Message))
-      },
-      token)
-
-  /// The main effect handler — plug into ElmProgram.ExecuteEffect
-  let rec execute
-    (deps: EffectDeps)
-    (dispatch: SageFsMsg -> unit)
-    (effect: SageFsEffect) : Async<unit> =
-    match effect with
-    | SageFsEffect.Editor editorEffect ->
-      match editorEffect with
-      | EditorEffect.RequestEval code ->
-        withSession deps dispatch None (fun sid proxy ->
-          async {
-            let replyId = newReplyId ()
-            let! response =
-              proxy (WorkerMessage.EvalCode (code, replyId))
-            dispatch (evalResponseToMsg sid response)
-          })
-
-      | EditorEffect.RequestCompletion (text, cursor) ->
-        withSession deps dispatch None (fun _ proxy ->
-          async {
-            let replyId = newReplyId ()
-            let! response =
-              proxy (
-                WorkerMessage.GetCompletions (text, cursor, Features.AutoCompletion.CompletionLimit.UpTo Features.AutoCompletion.EditorCandidates, replyId))
-            dispatch (completionResponseToMsg response)
-          })
-
-      | EditorEffect.RequestHistory _ ->
-        async { () }
-
-      | EditorEffect.RequestSessionList ->
-        async {
-          let! sessions = deps.ListSessions ()
-          let snaps = sessions |> List.map sessionInfoToSnapshot
-          dispatch (SageFsMsg.Event (TuiEvent.SessionsRefreshed snaps))
-          // Fetch warmup context for the active Ready session
-          match deps.GetWarmupContext with
-          | Some getCtx ->
-            let readySession =
-              sessions |> List.tryFind (fun s -> match s.Status with SessionLifecycleStatus.Ready _ -> true | _ -> false)
-            match readySession with
-            | Some info ->
-              let! ctx = getCtx info.Id
-              match ctx with
-              | Some sessionCtx ->
-                dispatch (SageFsMsg.Event (TuiEvent.WarmupContextUpdated sessionCtx))
-              | None -> ()
-            | None -> ()
-          | None -> ()
-        }
-
-      | EditorEffect.RequestSessionSwitch sessionId ->
-        async {
-          dispatch (SageFsMsg.Event (
-            TuiEvent.SessionSwitched (None, sessionId)))
-        }
-
-      | EditorEffect.RequestSessionCreate projects ->
-        async {
-          let workingDir =
-            match projects with
-            | [dir] when System.IO.Directory.Exists(dir) -> dir
-            | _ -> "."
-          let targetResult =
-            match projects with
-            | [dir] when System.IO.Directory.Exists(dir) -> Ok [ SessionProjectTarget.Bare ]
-            | other -> SessionProjectTarget.tryCreateMany other
-          match targetResult with
-          | Error reason ->
-            dispatch (SageFsMsg.Event (
-              TuiEvent.EvalFailed ("", sprintf "Create failed: %s" reason)))
-          | Ok targets ->
-            let! result = deps.CreateSession targets workingDir WorkflowTypes.SessionWorkflow.Interactive
-            match result with
-            | Ok info ->
-              dispatch (SageFsMsg.Event (
-                TuiEvent.SessionCreated (sessionInfoToSnapshot info)))
-              dispatch (SageFsMsg.Event (
-                TuiEvent.SessionSwitched (None, SessionId.value info.Id)))
-            | Error err ->
-              dispatch (SageFsMsg.Event (
-                TuiEvent.EvalFailed (
-                  "", sprintf "Create failed: %s" (SageFsError.describe err))))
-        }
-
-      | EditorEffect.RequestConfigureWarmupAutoOpen workingDir ->
-        async {
-          let! result = deps.ConfigureWarmupAutoOpen workingDir
-          match result with
-          | Ok line ->
-            dispatch (SageFsMsg.Event (TuiEvent.OutputEmitted line))
-          | Error err ->
-            dispatch (SageFsMsg.Event (TuiEvent.EvalFailed ("", err)))
-        }
-
-      | EditorEffect.RequestSessionStop sessionIdStr ->
-        async {
-          match SessionId.validate sessionIdStr with
-          | Error _ -> ()
-          | Ok sessionId ->
-            let! result = deps.StopSession sessionId
-            match result with
-            | Ok () ->
-              dispatch (SageFsMsg.Event (
-                TuiEvent.SessionStopped sessionIdStr))
-            | Error err ->
-              dispatch (SageFsMsg.Event (
-                TuiEvent.EvalFailed (
-                  sessionIdStr,
-                  sprintf "Stop failed: %s" (SageFsError.describe err))))
-        }
-
-      | EditorEffect.RequestReset ->
-        withSession deps dispatch None (fun sid proxy ->
-          async {
-            let replyId = newReplyId ()
-            let! resp = proxy (WorkerMessage.ResetSession replyId)
-            match resp with
-            | WorkerResponse.ResetResult (_, Ok ()) ->
-              // Resolved Ok, so the one post every in-worker reset owes: the fresh FSI host was
-              // warmed from a fresh copy, and the daemon re-fetches this session's discovery and maps.
-              do! deps.RefetchLiveTestingState sid
-            | _ -> ()
-            dispatch (SageFsMsg.Event (
-              TuiEvent.SessionStatusChanged (SessionId.value sid, SessionDisplayStatus.Starting)))
-          })
-
-      | EditorEffect.RequestHardReset ->
-        withSession deps dispatch None (fun sid proxy ->
-          async {
-            let replyId = newReplyId ()
-            let! resp = proxy (WorkerMessage.HardResetSession (false, replyId))
-            match resp with
-            | WorkerResponse.HardResetResult (_, Ok _) ->
-              // Resolved Ok, so the one post every in-worker reset owes: the fresh FSI host
-              // re-instrumented a fresh copy, and the daemon re-fetches discovery and maps.
-              do! deps.RefetchLiveTestingState sid
-            | _ -> ()
-            dispatch (SageFsMsg.Event (
-              TuiEvent.SessionStatusChanged (SessionId.value sid, SessionDisplayStatus.Restarting)))
-          })
-
-      | EditorEffect.RequestSmartReset ->
-        withSession deps dispatch None (fun sid proxy ->
-          async {
-            let soft () = task {
-              let replyId = newReplyId ()
-              let! resp = proxy (WorkerMessage.ResetSession replyId) |> Async.StartAsTask
-              match resp with
-              | WorkerResponse.ResetResult (_, Ok ()) -> return Ok ()
-              | WorkerResponse.ResetResult (_, Error e) -> return Error (SageFsError.describe e)
-              | _ -> return Error "unexpected response"
-            }
-            let hard () = task {
-              let replyId = newReplyId ()
-              let! resp = proxy (WorkerMessage.HardResetSession (false, replyId)) |> Async.StartAsTask
-              match resp with
-              | WorkerResponse.HardResetResult (_, Ok msg) -> return Ok msg
-              | WorkerResponse.HardResetResult (_, Error e) -> return Error (SageFsError.describe e)
-              | _ -> return Error "unexpected response"
-            }
-            let! outcome = SmartReset.execute soft hard |> Async.AwaitTask
-            match outcome with
-            | SmartReset.Outcome.SoftResetSucceeded
-            | SmartReset.Outcome.EscalatedToHardReset _ ->
-              // Whichever reset resolved Ok, the one post every in-worker reset owes: the fresh
-              // FSI host runs a fresh copy, and the daemon re-fetches discovery and maps.
-              do! deps.RefetchLiveTestingState sid
-            | SmartReset.Outcome.AllResetsFailed _ -> ()
-            let status =
-              match outcome with
-              | SmartReset.Outcome.SoftResetSucceeded ->
-                SessionDisplayStatus.Starting
-              | SmartReset.Outcome.EscalatedToHardReset _ ->
-                SessionDisplayStatus.Restarting
-              | SmartReset.Outcome.AllResetsFailed _ ->
-                SessionDisplayStatus.Faulted "all resets failed"
-            dispatch (SageFsMsg.Event (
-              TuiEvent.SessionStatusChanged (SessionId.value sid, status)))
-          })
-
-    | SageFsEffect.TestCycle testCycleEffect ->
-      async {
-        match testCycleEffect with
-        | Features.LiveTesting.TestCycleEffect.RequestInitialDiscovery ->
-          let! sessions = deps.ListSessions ()
-          // Resolve each session's proxy with backoff: a session opened moments
-          // before live testing is enabled has no registered worker URL yet, and
-          // a one-shot lookup here used to drop it — killing discovery and the
-          // baseline run (see resolveWithBackoff). Retry so discovery still fires.
-          let! discoveryTargets =
-            sessions
-            |> List.map (fun session ->
-              async {
-                match! resolveWithBackoff (fun () -> deps.GetProxy session.Id) with
-                | Some proxy -> return Some (session.Id, proxy)
-                | None ->
-                  Utils.Log.warn "[SageFsApp] Initial test discovery: no worker proxy for %s after retries" (SessionId.value session.Id)
-                  return None
-              })
-            |> Async.Sequential
-          let discoveryTargets = discoveryTargets |> Array.choose id
-          for sid, proxy in discoveryTargets do
-            let replyId = newReplyId ()
-            let! report =
-              async {
-                try
-                  let! resp = proxy (WorkerMessage.GetTestDiscovery replyId)
-                  return TestDiscoveryReport.ofResponse resp
-                with ex ->
-                  return TestDiscoveryReport.DiscoveryFailed ex.Message
-              }
-            match report with
-            | TestDiscoveryReport.Discovered (tests, providers) ->
-              match List.isEmpty providers with
-              | true -> ()
-              | false -> dispatch (SageFsMsg.Event (TuiEvent.ProvidersDetected providers))
-              dispatch (SageFsMsg.Event (TuiEvent.TestsDiscovered (SessionId.value sid, tests)))
-            | TestDiscoveryReport.DiscoveryFailed reason ->
-              Utils.Log.warn "[SageFsApp] Initial test discovery failed for %s: %s" (SessionId.value sid) reason
-              dispatch (SageFsMsg.Event (TuiEvent.TestDiscoveryFailed (SessionId.value sid, reason)))
-        | Features.LiveTesting.TestCycleEffect.ParseTreeSitter (content, filePath) ->
-          let span = Instrumentation.startSpan Instrumentation.testCycleSource "test_cycle.treesitter.parse" ["file", box filePath]
-          let (locations, elapsed) =
-            Features.LiveTesting.LiveTestingInstrumentation.traced
-              "SageFs.LiveTesting.TreeSitterParse"
-              ["file", box filePath]
-              (fun () ->
-                let sw = System.Diagnostics.Stopwatch.StartNew()
-                let locs = Features.LiveTesting.TestTreeSitter.discover filePath content
-                sw.Stop()
-                (locs, sw.Elapsed))
-          Instrumentation.treeSitterParseMs.Record(elapsed.TotalMilliseconds)
-          Features.LiveTesting.LiveTestingInstrumentation.treeSitterHistogram.Record(elapsed.TotalMilliseconds)
-          Instrumentation.succeedSpan span
-          let cases = Features.LiveTesting.ExpectoCases.discover filePath content
-          dispatch (SageFsMsg.Event (TuiEvent.TestLocationsDetected ("", locations, cases)))
-          let timing : Features.LiveTesting.TestCycleTiming = {
-            Depth = Features.LiveTesting.TestCycleDepth.TreeSitterOnly elapsed
-            TotalTests = 0; AffectedTests = 0
-            Trigger = Features.LiveTesting.RunTrigger.Keystroke
-            Timestamp = System.DateTimeOffset.UtcNow
-          }
-          dispatch (SageFsMsg.Event (TuiEvent.TestCycleTimingRecorded timing))
-        | Features.LiveTesting.TestCycleEffect.RequestFcsTypeCheck req ->
-          let span = Instrumentation.startSpan Instrumentation.testCycleSource "test_cycle.fcs.typecheck" ["file", box req.FilePath]
-          let fcsStopwatch = System.Diagnostics.Stopwatch.StartNew()
-          let targetSid =
-            req.SessionId
-            |> Option.bind (fun s ->
-              match SessionId.validate s with Ok sid -> Some sid | Error _ -> None)
-          do! withResolvedSession deps dispatch targetSid (fun sid ->
-            async {
-              let code =
-                match req.Content with
-                | Some buffered -> buffered
-                | None ->
-                    try System.IO.File.ReadAllText(req.FilePath)
-                    with ex ->
-                      Utils.Log.warn "[SageFsApp] File read failed: %s" ex.Message
-                      ""
-              match code <> "" with
-              | true ->
-                let effectiveAnalysisIdentity =
-                  req.AnalysisIdentity
-                  |> Option.defaultWith (fun () ->
-                    Features.LiveTesting.AnalysisIdentity.ofContent code)
-                let replyId = newReplyId ()
-                // The effect ends when the request does: answered, unanswered or replaced by a newer text.
-                let ended = System.Threading.Tasks.TaskCompletionSource(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously)
-                // How the check ended. A check that no worker answered is a cancelled check, never a failed one: a
-                // worker that was not there says nothing about the user's code, and only the worker that was asked
-                // and is still Ready can vouch for an answer (see LiveCheckPump).
-                let deliver (outcome: PumpOutcome<WorkerResponse>) =
-                  fcsStopwatch.Stop()
-                  let result =
-                    match outcome with
-                    | PumpOutcome.Unanswered why ->
-                      Utils.Log.warn "[SageFsApp] Type-check of %s was not answered: %s" req.FilePath (UnansweredWhy.describe why)
-                      Features.LiveTesting.FcsTypeCheckResult.Cancelled req.FilePath
-                    | PumpOutcome.Answered (WorkerResponse.TypeCheckWithSymbolsResult(_rid, diags, symRefs)) ->
-                      Instrumentation.fcsTypecheckMs.Record(fcsStopwatch.Elapsed.TotalMilliseconds)
-                      Features.LiveTesting.LiveTestingInstrumentation.fcsHistogram.Record(fcsStopwatch.Elapsed.TotalMilliseconds)
-                      let hasErrors =
-                        diags |> List.exists (fun d -> d.Severity = DiagnosticSeverity.Blocking)
-                      match hasErrors with
-                      | true ->
-                        let errors =
-                          diags
-                          |> List.filter (fun d -> d.Severity = Features.Diagnostics.DiagnosticSeverity.Blocking)
-                          |> List.map (fun d -> d.Message)
-                        Features.LiveTesting.FcsTypeCheckResult.Failed(req.FilePath, errors)
-                      | false ->
-                        let refs = symRefs |> List.map WorkerProtocol.WorkerSymbolRef.toDomain
-                        Features.LiveTesting.FcsTypeCheckResult.Success(req.FilePath, refs)
-                    | PumpOutcome.Answered _ ->
-                      Features.LiveTesting.FcsTypeCheckResult.Cancelled req.FilePath
-                  // A check that blocks runs, or that never answered, is the whole reason a save can go unjudged, so
-                  // each says so here with the compiler's own first words.
-                  match result with
-                  | Features.LiveTesting.FcsTypeCheckResult.Failed (file, errors) ->
-                    Utils.Log.info "[live] type-check of %s found %d blocking error(s): %s" file errors.Length (errors |> List.truncate 2 |> String.concat " | ")
-                  | Features.LiveTesting.FcsTypeCheckResult.Cancelled file ->
-                    Utils.Log.info "[live] type-check of %s did not answer, so nothing was decided for this edit" file
-                  | Features.LiveTesting.FcsTypeCheckResult.Success _ -> ()
-                  dispatch (SageFsMsg.FcsTypeCheckCompleted (req.SessionId, Some effectiveAnalysisIdentity, result))
-                  let timing : Features.LiveTesting.TestCycleTiming = {
-                    Depth = Features.LiveTesting.TestCycleDepth.ThroughFcs(req.TreeSitterElapsed, fcsStopwatch.Elapsed)
-                    TotalTests = 0; AffectedTests = 0
-                    Trigger = Features.LiveTesting.RunTrigger.Keystroke
-                    Timestamp = System.DateTimeOffset.UtcNow
-                  }
-                  dispatch (SageFsMsg.Event (TuiEvent.TestCycleTimingRecorded timing))
-                  Instrumentation.succeedSpan span
-                let delivered (outcome: PumpOutcome<WorkerResponse>) =
-                  try deliver outcome
-                  finally ended.TrySetResult() |> ignore
-                let relay = relayFor deps sid LiveCheckRelay.CallKind.Check req.FilePath
-                // A check of text that was typed over is never reported, so its span ends here.
-                let superseded () =
-                  Utils.Log.info "[live] type-check of %s was replaced by a newer text before it was answered" req.FilePath
-                  Instrumentation.succeedSpan span
-                  ended.TrySetResult() |> ignore
-                do! relay.Submit
-                      { Message = WorkerMessage.TypeCheckWithSymbols(code, req.FilePath, replyId)
-                        Deliver = delivered
-                        Superseded = superseded }
-                do! ended.Task |> Async.AwaitTask
-              | false -> ()
-            })
-        | Features.LiveTesting.TestCycleEffect.EvalBufferThenRunAffected req ->
-          // Brief 4 keystone: identity-preserving eval of the edited buffer,
-          // then run exactly the tests already selected as affected — never
-          // the compiled DLL, never the whole suite (see
-          // live-testing-asyoutype-plan.md §2, Invariants 1/2/6).
-          let targetSid =
-            req.Run.SessionId
-            |> Option.bind (fun s -> match SessionId.validate s with Ok sid -> Some sid | Error _ -> None)
-          do! withResolvedSession deps dispatch targetSid (fun sid ->
-            async {
-              let replyId = newReplyId ()
-              // The effect ends when the request does.
-              let ended = System.Threading.Tasks.TaskCompletionSource(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously)
-              // How the eval ended. Every eval is owed its run, so a worker that was replaced under the call is asked
-              // again (see LiveCheckPump) and only a worker that never came ends one unanswered.
-              let deliver (outcome: PumpOutcome<WorkerResponse>) =
-                match outcome with
-                | PumpOutcome.Unanswered why ->
-                  // No worker answered: surface it, but LiveTesting state
-                  // (discovery + results) is untouched — fail-closed.
-                  Utils.Log.warn "[SageFsApp] EvalLiveTestFile was not answered for %s: %s" req.FilePath (UnansweredWhy.describe why)
-                  dispatch (SageFsMsg.Event (
-                    TuiEvent.EvalFailed (
-                      SessionId.value sid,
-                      sprintf "Live-test eval could not reach the worker: %s" (UnansweredWhy.describe why))))
-                | PumpOutcome.Answered (WorkerResponse.EvalLiveTestFileResult (_, Error err)) ->
-                  // Buffer doesn't compile / eval failed. Fail-closed (Invariant
-                  // 4): do NOT dispatch a discovery merge or a run — the prior
-                  // dynamic discovery + last-good results stay exactly as they
-                  // were. Only the error is surfaced. (Brief 5 owns a dedicated
-                  // stale/rollback DU; this is the honest interim signal.)
-                  Utils.Log.warn "[SageFsApp] EvalLiveTestFile failed for %s: %s" req.FilePath (SageFsError.describe err)
-                  dispatch (SageFsMsg.Event (
-                    TuiEvent.EvalFailed (SessionId.value sid, SageFsError.describe err)))
-                | PumpOutcome.Answered (WorkerResponse.EvalLiveTestFileResult (_, Ok (tests, providers))) ->
-                  // This file is now BOUND in this session, so the record of what the session
-                  // holds has to name exactly that text. The blob is of `req.Content` — the text
-                  // that was just submitted — not of the file on disk, which an unsaved buffer
-                  // does not match. Announced on the SUCCESS arm only: a failed eval leaves the
-                  // session holding what it held, and recording text it never took is how a
-                  // record starts lying.
-                  SourceBound.announce (SessionId.value sid) req.FilePath (SourceBound.gitBlobIdOfText req.Content)
-                  match List.isEmpty providers with
-                  | true -> ()
-                  | false -> dispatch (SageFsMsg.Event (TuiEvent.ProvidersDetected providers))
-                  // Merge the live (compiled ∪ dynamic) discovery WITHOUT
-                  // auto-running every discovered test (see
-                  // TuiEvent.LiveDiscoveryMerged), then run exactly the
-                  // coverage/graph-selected tests `req.Run` already carries —
-                  // re-resolved against the fresh merge so a re-run reflects
-                  // the just-eval'd metadata rather than the pre-eval snapshot.
-                  dispatch (SageFsMsg.Event (TuiEvent.LiveDiscoveryMerged (SessionId.value sid, tests)))
-                  let runIds = req.Run.Tests |> Array.map (fun tc -> tc.Id) |> Set.ofArray
-                  let freshTests = tests |> Array.filter (fun tc -> Set.contains tc.Id runIds)
-                  let toRun = match Array.isEmpty freshTests with true -> req.Run.Tests | false -> freshTests
-                  match Array.isEmpty toRun with
-                  | true -> ()
-                  | false ->
-                    // The run that follows ran against EVALUATED code: its results are marked so, and a real
-                    // build confirms them once the editing has gone quiet.
-                    dispatch (SageFsMsg.Event (
-                      TuiEvent.EvaluatedRunBegan (
-                        SessionId.value sid,
-                        Features.LiveTesting.AnalysisIdentity.ofContent req.Content,
-                        toRun |> Array.map (fun tc -> tc.Id))))
-                    dispatch (SageFsMsg.Event (
-                      TuiEvent.RunTestsRequested (Some (SessionId.value sid), toRun, None)))
-                | PumpOutcome.Answered _ -> ()
-              Utils.Log.info "[live] evaluating %s for %d test(s), asked by %A" req.FilePath req.Run.Tests.Length req.Run.Trigger
-              let relay = relayFor deps sid LiveCheckRelay.CallKind.Eval req.FilePath
-              let delivered (outcome: PumpOutcome<WorkerResponse>) =
-                try deliver outcome
-                finally ended.TrySetResult() |> ignore
-              do! relay.Submit
-                    { Message = WorkerMessage.EvalLiveTestFile(req.FilePath, req.Content, replyId)
-                      Deliver = delivered
-                      Superseded = (fun () -> ended.TrySetResult() |> ignore) }
-              do! ended.Task |> Async.AwaitTask
-            })
-        | Features.LiveTesting.TestCycleEffect.CancelRebuild (targetSession, generation) ->
-          match deps.TestCycleCancellation.Rebuild.cancel(targetSession, generation) with
-          | true ->
-              Utils.Log.info "[rebuild] CancelRebuild cancelled generation %d for %A" generation targetSession
-          | false ->
-              Utils.Log.info "[rebuild] CancelRebuild ignored for stale generation %d for %A" generation targetSession
-        | Features.LiveTesting.TestCycleEffect.RequestRebuild (generation, req) ->
-          let targetSession = req.SessionId
-          let ct = deps.TestCycleCancellation.Rebuild.start(targetSession, generation)
-          Async.Start((async {
-            let rebuildStopwatch = System.Diagnostics.Stopwatch.StartNew()
-            try
-              try
-                ct.ThrowIfCancellationRequested()
-                let targetSid =
-                  targetSession
-                  |> Option.bind (fun s ->
-                    match SessionId.validate s with Ok sid -> Some sid | Error _ -> None)
-                match deps.ResolveSession targetSid with
-                | Error err ->
-                  match ct.IsCancellationRequested with
-                  | true ->
-                    rebuildStopwatch.Stop()
-                    Utils.Log.info "[rebuild] RequestRebuild cancelled before resolve completed for %A" targetSession
-                  | false ->
-                    rebuildStopwatch.Stop()
-                    dispatch (SageFsMsg.RebuildCompleted (targetSession, generation, Error (SageFsError.describe err)))
-                | Ok resolution ->
-                  ct.ThrowIfCancellationRequested()
-                  let sid = SessionOperations.sessionId resolution
-                  let sidStr = SessionId.value sid
-                  let restartStopwatch = System.Diagnostics.Stopwatch.StartNew()
-                  match! deps.RestartSession sid (SageFs.RestartPlan.Rebuild SageFs.GranularRestart.RestartSubject.Worker) with
-                  | Error err ->
-                    match ct.IsCancellationRequested with
-                    | true ->
-                      restartStopwatch.Stop()
-                      rebuildStopwatch.Stop()
-                      Utils.Log.info "[rebuild] RequestRebuild cancelled after restart attempt for %s" sidStr
-                    | false ->
-                      restartStopwatch.Stop()
-                      rebuildStopwatch.Stop()
-                      Instrumentation.liveTestingRebuildRestartMs.Record(restartStopwatch.Elapsed.TotalMilliseconds)
-                      Instrumentation.liveTestingRebuildPipelineMs.Record(rebuildStopwatch.Elapsed.TotalMilliseconds)
-                      let msg = SageFsError.describe err
-                      Utils.Log.warn "[rebuild] RestartSession(rebuild=true) failed for %s: %s" sidStr msg
-                      dispatch (SageFsMsg.RebuildCompleted (targetSession, generation, Error msg))
-                  | Ok msg ->
-                    ct.ThrowIfCancellationRequested()
-                    restartStopwatch.Stop()
-                    Instrumentation.liveTestingRebuildRestartMs.Record(restartStopwatch.Elapsed.TotalMilliseconds)
-                    Utils.Log.info
-                      "[rebuild] RestartSession(rebuild=true) started for %s in %.1fms: %s"
-                      sidStr
-                      restartStopwatch.Elapsed.TotalMilliseconds
-                      msg
-                    let waitTimeoutMs = int deps.ReadyDeadline.TotalMilliseconds
-                    let waitStopwatch = System.Diagnostics.Stopwatch.StartNew()
-                    // One await on the session manager, bounded by the deadline and
-                    // abandoned on cancel. A session is Ready only after its worker URL
-                    // is installed, so Ready is also when the proxy exists (RebuildReadyWait).
-                    let! outcome = RebuildReadyWait.await (deps.AwaitReady sid) deps.ReadyDeadline ct
-                    ct.ThrowIfCancellationRequested()
-                    waitStopwatch.Stop()
-                    rebuildStopwatch.Stop()
-                    Instrumentation.liveTestingRebuildPipelineMs.Record(rebuildStopwatch.Elapsed.TotalMilliseconds)
-                    let failRebuild (err: string) =
-                      Utils.Log.warn "[rebuild] %s" err
-                      dispatch (SageFsMsg.RebuildCompleted (targetSession, generation, Error err))
-                    match outcome with
-                    | RebuildReadyWait.Outcome.Ready ->
-                      let readyMs = waitStopwatch.Elapsed.TotalMilliseconds
-                      Instrumentation.liveTestingRebuildReadyWaitMs.Record(readyMs)
-                      Utils.Log.info "[rebuild] Session %s reached Ready %.1fms after rebuild restart" sidStr readyMs
-                      match deps.GetStreamingTestProxy sid with
-                      | Some _ ->
-                        Instrumentation.liveTestingRebuildProxyWaitMs.Record(readyMs)
-                        Utils.Log.info "[rebuild] Session %s streaming proxy available %.1fms after rebuild restart" sidStr readyMs
-                        Utils.Log.info
-                          "[rebuild] Session %s ready with streaming proxy after rebuild (restart=%.1fms ready=%.1fms proxy=%.1fms total=%.1fms)"
-                          sidStr
-                          restartStopwatch.Elapsed.TotalMilliseconds
-                          readyMs
-                          readyMs
-                          rebuildStopwatch.Elapsed.TotalMilliseconds
-                        dispatch (SageFsMsg.RebuildCompleted (targetSession, generation, Ok ()))
-                      | None ->
-                        failRebuild
-                          (sprintf
-                            "Rebuild succeeded and session %s is Ready, but no streaming proxy is registered for it (restart=%.1fms, ready=%.1fms, proxy=missing, total=%.1fms)."
-                            sidStr
-                            restartStopwatch.Elapsed.TotalMilliseconds
-                            readyMs
-                            rebuildStopwatch.Elapsed.TotalMilliseconds)
-                    | RebuildReadyWait.Outcome.Failed err ->
-                      failRebuild
-                        (sprintf
-                          "Rebuild succeeded but session %s did not become ready for test execution: %s (restart=%.1fms, total=%.1fms)."
-                          sidStr
-                          (SageFsError.describe err)
-                          restartStopwatch.Elapsed.TotalMilliseconds
-                          rebuildStopwatch.Elapsed.TotalMilliseconds)
-                    | RebuildReadyWait.Outcome.DeadlineReached ->
-                      // One look, for the message only. It decides nothing.
-                      let! sessions = deps.ListSessions()
-                      ct.ThrowIfCancellationRequested()
-                      let statusText =
-                        sessions
-                        |> List.tryFind (fun si -> si.Id = sid)
-                        |> Option.map (fun si -> string si.Status)
-                        |> Option.defaultValue "missing"
-                      let proxyText =
-                        match deps.GetStreamingTestProxy sid with
-                        | Some _ -> "registered"
-                        | None -> "not-observed"
-                      failRebuild
-                        (sprintf
-                          "Rebuild succeeded but session %s never became ready for test execution within %dms (status=%s, restart=%.1fms, ready=not-observed, proxy=%s, total=%.1fms)."
-                          sidStr
-                          waitTimeoutMs
-                          statusText
-                          restartStopwatch.Elapsed.TotalMilliseconds
-                          proxyText
-                          rebuildStopwatch.Elapsed.TotalMilliseconds)
-                    | RebuildReadyWait.Outcome.Cancelled ->
-                      // Only a cancelled token produces this, and it threw above.
-                      Utils.Log.info "[rebuild] RequestRebuild cancelled for %A" targetSession
-              with
-              | :? OperationCanceledException ->
-                rebuildStopwatch.Stop()
-                Utils.Log.info "[rebuild] RequestRebuild cancelled for %A" targetSession
-              | ex ->
-                rebuildStopwatch.Stop()
-                Instrumentation.liveTestingRebuildPipelineMs.Record(rebuildStopwatch.Elapsed.TotalMilliseconds)
-                Utils.Log.error "[rebuild] Exception: %s" ex.Message
-                dispatch (SageFsMsg.RebuildCompleted (targetSession, generation, Error ex.Message))
-            finally
-              deps.TestCycleCancellation.Rebuild.complete(targetSession, generation)
-            }), ct)
-        | Features.LiveTesting.TestCycleEffect.RegisterFileWatcher (_sessionId, directory) ->
-          deps.RegisterFileWatcher _sessionId directory
-        | Features.LiveTesting.TestCycleEffect.DisposeFileWatcher (_sessionId, directory) ->
-          deps.DisposeFileWatcher _sessionId directory
-        | Features.LiveTesting.TestCycleEffect.RunAffectedTests req
-        | Features.LiveTesting.TestCycleEffect.RunRequestedTests (req, _) ->
-          let tests = req.Tests
-          let trigger = req.Trigger
-          let tsElapsed = req.TreeSitterElapsed
-          let fcsElapsed = req.FcsElapsed
-          let targetSession = req.SessionId
-          let instrumentationMaps = req.InstrumentationMaps
-          match Array.isEmpty tests with
-          | true -> ()
-          | false ->
-            let testIds = tests |> Array.map (fun tc -> tc.Id)
-            // A requested run starts WITH the generation allocated when it was
-            // requested; anything else bumps a new one as it starts.
-            let startMessage =
-              match testCycleEffect, targetSession with
-              | Features.LiveTesting.TestCycleEffect.RunRequestedTests (_, generation), Some sid ->
-                TuiEvent.TestRunStartedAt (testIds, sid, generation)
-              | _ -> TuiEvent.TestRunStarted (testIds, targetSession)
-            dispatch (SageFsMsg.Event startMessage)
-            let ct = deps.TestCycleCancellation.TestRun.next()
-            let hasInstrMaps = not (Array.isEmpty instrumentationMaps)
-            let testCycleSpan = Instrumentation.startSpan Instrumentation.testCycleSource "test_cycle.test.execution" ["test.count", box tests.Length; "trigger", box (sprintf "%A" trigger); "coverage.has_maps", box hasInstrMaps; "coverage.probe_count", box (instrumentationMaps |> Array.sumBy (fun m -> m.TotalProbes))]
-            Async.Start(async {
-              Instrumentation.testExecutionActiveCount.Add(1L)
-              use activity =
-                Features.LiveTesting.LiveTestingInstrumentation.activitySource.StartActivity(
-                  "SageFs.LiveTesting.TestExecution")
-              let sw = System.Diagnostics.Stopwatch.StartNew()
-              let receivedIds = System.Collections.Generic.HashSet<Features.LiveTesting.TestId>()
-              let mutable handoff = RunHandoff.ReportsCompletion
-              try
-                let targetSid = targetSession |> Option.bind (fun s -> match SessionId.validate s with Ok sid -> Some sid | Error _ -> None)
-                match deps.ResolveSession targetSid with
-                | Ok resolution ->
-                  let sid = SessionOperations.sessionId resolution
-                  // Bounded by a DEADLINE, not an attempt count: four fixed
-                  // attempts (750ms) stranded every run under load. See
-                  // WorkerProxyWait.fs.
-                  let mutable proxy = deps.GetStreamingTestProxy sid
-                  let mutable delays = WorkerProxyWait.delaysByDefault
-                  while proxy.IsNone && not (List.isEmpty delays) do
-                    let delay = List.head delays
-                    delays <- List.tail delays
-                    do! Async.Sleep delay
-                    proxy <- deps.GetStreamingTestProxy sid
-                  match proxy with
-                  | Some streamProxy ->
-                    use resultFlusher =
-                      new BatchFlusher<Features.LiveTesting.TestRunResult>(25, 200, fun batch ->
-                        Instrumentation.testResultBatchSize.Record(int64 batch.Length)
-                        dispatch (SageFsMsg.Event (TuiEvent.TestResultsBatch (targetSession, batch)))
-                      )
-                    let onResult (result: Features.LiveTesting.TestRunResult) =
-                      receivedIds.Add(result.TestId) |> ignore
-                      resultFlusher.Add(result)
-                    // Each reading belongs to the one test the worker took it for, and is recorded against that
-                    // test alone. The line-coverage view gets the union of the run once, when the run ends: one
-                    // reading per test would replace it with the last test's alone.
-                    let mergedMap = Features.LiveTesting.InstrumentationMap.merge instrumentationMaps
-                    let unionOfRun = Array.zeroCreate<bool> mergedMap.TotalProbes
-                    let onCoverage (reportedFor: Features.LiveTesting.TestId) (hits: bool array) =
-                      match mergedMap.TotalProbes > 0 && hits.Length = mergedMap.TotalProbes with
-                      | true ->
-                        for probe in 0 .. hits.Length - 1 do
-                          match hits.[probe] with
-                          | true -> unionOfRun.[probe] <- true
-                          | false -> ()
-                        let bitmap = Features.LiveTesting.CoverageBitmap.ofBoolArray hits
-                        dispatch (SageFsMsg.Event (TuiEvent.CoverageBitmapCollected (targetSession, [| reportedFor |], bitmap)))
-                      | false -> ()
-                    let parallelism = max 4 (Environment.ProcessorCount / 2)
-                    let! outcome = streamProxy tests parallelism onResult onCoverage ct // ct explicit, not ambient — see HttpWorkerClient.fs's safeAwait
-                    // A run that recorded nothing (its tests ran against evaluated code, which the host's coverage
-                    // read skips) leaves the last line-coverage view alone instead of blanking it.
-                    match Array.contains true unionOfRun with
-                    | true ->
-                      dispatch (SageFsMsg.Event (TuiEvent.CoverageUpdated (Features.LiveTesting.InstrumentationMap.toCoverageState unionOfRun mergedMap)))
-                      match activity <> null with
-                      | true ->
-                        activity.SetTag("coverage.total_probes", unionOfRun.Length) |> ignore
-                        activity.SetTag("coverage.hit_probes", unionOfRun |> Array.filter id |> Array.length) |> ignore
-                        activity.SetTag("coverage.tests_in_batch", testIds.Length) |> ignore
-                      | false -> ()
-                    | false -> ()
-                    // Whichever way the stream ended — a clean end with gaps, a
-                    // stall, a cancellation — every requested test that never
-                    // reported gets a truthful NoResult saying why, so none is
-                    // left spinning and none gets a fabricated failure. Tests that
-                    // did report are excluded: their outcome is never replaced.
-                    // BatchFlusher's Dispose (via 'use') flushes the reported ones.
-                    let reason = HttpWorkerClient.noResultReason outcome
-                    let missing =
-                      Features.LiveTesting.TestRunResult.neverReported
-                        reason System.DateTimeOffset.UtcNow tests (receivedIds |> Set.ofSeq)
-                    match missing.Length with
-                    | 0 -> ()
-                    | _ ->
-                      dispatch (SageFsMsg.Event (TuiEvent.TestResultsBatch (targetSession, missing)))
-                      Utils.Log.warn
-                        "[LiveTesting] %d of %d tests never reported: %s"
-                        missing.Length tests.Length (Features.LiveTesting.NoResultReason.describe reason)
-                    match outcome with
-                    | HttpWorkerClient.StreamOutcome.Cancelled ->
-                      handoff <- RunHandoff.LeavesCompletionToSuccessor
-                    | HttpWorkerClient.StreamOutcome.Completed
-                    | HttpWorkerClient.StreamOutcome.TimedOut _ -> ()
-                  | None ->
-                    let notRunResults =
-                      tests |> Array.map (fun tc ->
-                        { TestId = tc.Id
-                          TestName = tc.FullName
-                          Result = Features.LiveTesting.TestResult.NotRun
-                          Timestamp = System.DateTimeOffset.UtcNow
-                          Output = None }
-                        : Features.LiveTesting.TestRunResult)
-                    dispatch (SageFsMsg.Event (TuiEvent.TestResultsBatch (targetSession, notRunResults)))
-                | Error _ ->
-                  let notRunResults =
-                    tests |> Array.map (fun tc ->
-                      { TestId = tc.Id
-                        TestName = tc.FullName
-                        Result = Features.LiveTesting.TestResult.NotRun
-                        Timestamp = System.DateTimeOffset.UtcNow
-                        Output = None }
-                      : Features.LiveTesting.TestRunResult)
-                  dispatch (SageFsMsg.Event (TuiEvent.TestResultsBatch (targetSession, notRunResults)))
-                match handoff with
-                | RunHandoff.LeavesCompletionToSuccessor ->
-                  // Superseded: the replacing run owns this session's run phase,
-                  // so reporting completion here would end its phase early.
-                  sw.Stop()
-                  Instrumentation.succeedSpan testCycleSpan
-                  Instrumentation.testExecutionActiveCount.Add(-1L)
-                | RunHandoff.ReportsCompletion ->
-                  sw.Stop()
-                  Instrumentation.testExecutionMs.Record(sw.Elapsed.TotalMilliseconds)
-                  let endToEndMs = tsElapsed.TotalMilliseconds + fcsElapsed.TotalMilliseconds + sw.Elapsed.TotalMilliseconds
-                  Instrumentation.testCycleEndToEnd.Record(endToEndMs)
-                  Features.LiveTesting.LiveTestingInstrumentation.executionHistogram.Record(sw.Elapsed.TotalMilliseconds)
-                  match activity <> null with
-                  | true ->
-                    activity.SetTag("test_count", tests.Length) |> ignore
-                    activity.SetTag("trigger", sprintf "%A" trigger) |> ignore
-                    activity.SetTag("duration_ms", sw.Elapsed.TotalMilliseconds) |> ignore
-                  | false -> ()
-                  dispatch (SageFsMsg.Event (TuiEvent.TestRunCompleted targetSession))
-                  let timing : Features.LiveTesting.TestCycleTiming = {
-                    Depth = Features.LiveTesting.TestCycleDepth.ThroughExecution(
-                              tsElapsed, fcsElapsed, sw.Elapsed)
-                    TotalTests = tests.Length
-                    AffectedTests = tests.Length
-                    Trigger = trigger
-                    Timestamp = System.DateTimeOffset.UtcNow
-                  }
-                  dispatch (SageFsMsg.Event (TuiEvent.TestCycleTimingRecorded timing))
-                  Instrumentation.succeedSpan testCycleSpan
-                  Instrumentation.testExecutionActiveCount.Add(-1L)
-              with ex ->
-                sw.Stop()
-                Instrumentation.failSpan testCycleSpan ex.Message
-                // Transport failure: mark ONLY the tests that never reported, and
-                // as never-reported — the connection failed, not the tests.
-                // Tests that already streamed a result keep it (no double report).
-                let errResults =
-                  Features.LiveTesting.TestRunResult.neverReported
-                    (Features.LiveTesting.NoResultReason.TransportFailed ex.Message)
-                    System.DateTimeOffset.UtcNow
-                    tests
-                    (receivedIds |> Set.ofSeq)
-                match errResults.Length with
-                | 0 ->
-                  Utils.Log.warn
-                    "[LiveTesting] Transport failure after all tests reported: %s" ex.Message
-                | _ ->
-                  dispatch (SageFsMsg.Event (TuiEvent.TestResultsBatch (targetSession, errResults)))
-                  Utils.Log.warn
-                    "[LiveTesting] Transport failure — %d of %d tests never reported: %s"
-                    errResults.Length tests.Length ex.Message
-                dispatch (SageFsMsg.Event (TuiEvent.TestRunCompleted targetSession))
-                Instrumentation.testExecutionActiveCount.Add(-1L)
-            }, ct)
-      }
-
-    | SageFsEffect.SwitchWorkflow _targetWorkflow ->
-      // Phase 4 will implement the actual switch logic (create new session, migrate)
-      // For now, this is a placeholder that satisfies exhaustive pattern matching
-      async { () }
-
-    | SageFsEffect.Confirm (sessionId, confirmation) ->
-      async {
-        match confirmation with
-        | Features.LiveTesting.ConfirmationEffect.StartQuietWindow -> startQuietWindow dispatch sessionId
-        | Features.LiveTesting.ConfirmationEffect.StartBuild (generation, evaluated) ->
-          startConfirmationBuild deps dispatch sessionId generation evaluated
-        | Features.LiveTesting.ConfirmationEffect.AbandonBuild generation -> abandonConfirmationBuild deps sessionId generation
-        // The run against the build is an ordinary run effect the reducer emits beside this one (`RunInThrowaway` when the
-        // build's worker is a throwaway).
-        | Features.LiveTesting.ConfirmationEffect.RunAgainstBuild _
-        | Features.LiveTesting.ConfirmationEffect.Mark _ -> ()
-      }
-
-    | SageFsEffect.RunInThrowaway (sessionId, generation, request) ->
-      // The run is the ordinary one, asked of the throwaway worker built for this generation instead of the session's.
-      // A generation that was abandoned has no worker any more: its tests then end as not run, and the machine has
-      // already moved on, so nothing is said about them.
-      let proxy =
-        match confirmationThrowaways.TryGetValue(struct (sessionId, generation)) with
-        | true, baseUrl -> Some (HttpWorkerClient.streamingTestProxyWithCoverage Timeouts.workerHttpRead baseUrl)
-        | false, _ -> None
-      execute { deps with GetStreamingTestProxy = fun _ -> proxy } dispatch (SageFsEffect.TestCycle (Features.LiveTesting.TestCycleEffect.RunAffectedTests request))
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs/SageFsEffectHandler.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs/SageFsEffectHandler.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Security</span>.<span class="hljs-title">Cryptography</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WarmUp</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Diagnostics</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>
+<a id="L11"></a><span class="ln">  11</span>  
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">// The effect handler: the impure edge of the Elm loop. It interprets each `SageFsEffect` against the</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">// dependencies it is given (`EffectDeps`), and dispatches what comes back as messages.</span>
+<a id="L14"></a><span class="ln">  14</span>  
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// &quot;This session now HOLDS this text at this path&quot; — the one announcement every</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">/// source-binding path makes, so the landing gate&#39;s record of what its reused</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">/// verification session holds is written by ALL of them.</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">///</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">/// The gate reconciles that session by what it holds, so a path that binds real</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-comment">/// source text into it has to write to the record — not only the gate&#39;s own</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">/// `evalIntegrationFiles`. The as-you-type pipeline is such a path: it submits</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">/// real buffer text through the same `WorkerMessage.EvalLiveTestFile` primitive,</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-comment">/// and it targets whichever session owns the live-testing cycle. That can be the</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-comment">/// integration verification session: the daemon&#39;s file watcher fires</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-comment">/// `FileContentChanged` for any path under a watched directory (the integration</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-comment">/// worktree is one), and the MCP buffer endpoint names a session outright.</span>
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">///</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-comment">/// It lives here, in the file compiled BEFORE `DaemonMode`, because the record</span>
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-comment">/// itself cannot move out of `run` without becoming a global: a hook declared here</span>
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-comment">/// is installed from `run`, and not the other way round. Process-local, installed</span>
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-comment">/// once, and a host that never installs one announces nothing and pays nothing.</span>
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SourceBound</span> <span class="hljs-symbol">=</span>
+<a id="L33"></a><span class="ln">  33</span>  
+<a id="L34"></a><span class="ln">  34</span>    <span class="hljs-comment">/// Someone a source-bound note can be handed to: the session, the path, the blob.</span>
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Writer</span> <span class="hljs-symbol">=</span> string <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> unit
+<a id="L36"></a><span class="ln">  36</span>  
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-comment">/// The one writer, installed by whoever owns the record it feeds.</span>
+<a id="L38"></a><span class="ln">  38</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> hook <span class="hljs-symbol">:</span> <span class="hljs-title">Writer</span> option ref <span class="hljs-symbol">=</span> ref <span class="hljs-title">None</span>
+<a id="L39"></a><span class="ln">  39</span>  
+<a id="L40"></a><span class="ln">  40</span>    <span class="hljs-comment">/// Install the writer. The previous one is returned so a caller can restore it,</span>
+<a id="L41"></a><span class="ln">  41</span>    <span class="hljs-comment">/// and so a second install cannot silently displace a live one.</span>
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-keyword">let</span> setHook (writer<span class="hljs-symbol">:</span> <span class="hljs-title">Writer</span> option) <span class="hljs-symbol">:</span> <span class="hljs-title">Writer</span> option <span class="hljs-symbol">=</span>
+<a id="L43"></a><span class="ln">  43</span>      <span class="hljs-keyword">let</span> previous <span class="hljs-symbol">=</span> <span class="hljs-symbol">!</span>hook
+<a id="L44"></a><span class="ln">  44</span>      hook.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> writer
+<a id="L45"></a><span class="ln">  45</span>      previous
+<a id="L46"></a><span class="ln">  46</span>  
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-comment">/// Announce that `sessionId` was bound the text of `fullPath`, whose git blob id</span>
+<a id="L48"></a><span class="ln">  48</span>    <span class="hljs-comment">/// is `blob`. Announces nothing until a writer is installed.</span>
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-keyword">let</span> announce (sessionId<span class="hljs-symbol">:</span> string) (fullPath<span class="hljs-symbol">:</span> string) (blob<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L50"></a><span class="ln">  50</span>      <span class="hljs-keyword">match</span> <span class="hljs-symbol">!</span>hook <span class="hljs-keyword">with</span>
+<a id="L51"></a><span class="ln">  51</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> writer <span class="hljs-symbol">-&gt;</span> writer sessionId fullPath blob
+<a id="L52"></a><span class="ln">  52</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L53"></a><span class="ln">  53</span>  
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-comment">/// The git blob id of TEXT, computed the way `git hash-object` computes it: SHA-1</span>
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-comment">/// over `&quot;blob &lt;byte-count&gt;\0&quot;` followed by the bytes themselves.</span>
+<a id="L56"></a><span class="ln">  56</span>    <span class="hljs-comment">///</span>
+<a id="L57"></a><span class="ln">  57</span>    <span class="hljs-comment">/// `CohortGit.hashObject` reads a FILE, which is the wrong tool here — the text</span>
+<a id="L58"></a><span class="ln">  58</span>    <span class="hljs-comment">/// being BOUND into a session is an editor buffer, usually not yet saved, so</span>
+<a id="L59"></a><span class="ln">  59</span>    <span class="hljs-comment">/// hashing the disk would record a fact the session never took. Hashing the text</span>
+<a id="L60"></a><span class="ln">  60</span>    <span class="hljs-comment">/// is what makes the record say what the session holds.</span>
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-comment">///</span>
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-comment">/// Bytes, not chars: git hashes bytes, and the two differ for anything non-ASCII.</span>
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-keyword">let</span> gitBlobIdOfText (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L64"></a><span class="ln">  64</span>      <span class="hljs-keyword">let</span> bytes <span class="hljs-symbol">=</span> <span class="hljs-title">Text</span>.<span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>.<span class="hljs-title">GetBytes</span>(text)
+<a id="L65"></a><span class="ln">  65</span>      <span class="hljs-keyword">use</span> sha <span class="hljs-symbol">=</span> <span class="hljs-title">SHA1</span>.<span class="hljs-title">Create</span>()
+<a id="L66"></a><span class="ln">  66</span>      <span class="hljs-comment">// git hashes &quot;blob &lt;byte-length&gt;&quot; then a NUL, then the bytes. The separator MUST be</span>
+<a id="L67"></a><span class="ln">  67</span>      <span class="hljs-comment">// the NUL character 0uy — `\0` inside a printf format string is a literal backslash</span>
+<a id="L68"></a><span class="ln">  68</span>      <span class="hljs-comment">// and zero, which is a header no git has ever emitted and therefore yields a blob id</span>
+<a id="L69"></a><span class="ln">  69</span>      <span class="hljs-comment">// that matches nothing. Compared against `git hash-object` on this exact text:</span>
+<a id="L70"></a><span class="ln">  70</span>      <span class="hljs-comment">//   git:  1b099ca4263240dd6249e074dcecccae1517d19d</span>
+<a id="L71"></a><span class="ln">  71</span>      <span class="hljs-keyword">let</span> header <span class="hljs-symbol">=</span> <span class="hljs-title">Text</span>.<span class="hljs-title">Encoding</span>.<span class="hljs-title">ASCII</span>.<span class="hljs-title">GetBytes</span>(sprintf <span class="hljs-string">&quot;blob %d%c&quot;</span> bytes.<span class="hljs-title">Length</span> (char <span class="hljs-number">0</span>))
+<a id="L72"></a><span class="ln">  72</span>      sha.<span class="hljs-title">ComputeHash</span>(<span class="hljs-title">Array</span>.append header bytes)
+<a id="L73"></a><span class="ln">  73</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Convert</span>.<span class="hljs-title">ToHexString</span>
+<a id="L74"></a><span class="ln">  74</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">fun</span> hex <span class="hljs-symbol">-&gt;</span> hex.<span class="hljs-title">ToLowerInvariant</span>()
+<a id="L75"></a><span class="ln">  75</span>  
+<a id="L76"></a><span class="ln">  76</span>  <span class="hljs-comment">/// What a confirming build asks of the daemon besides the session&#39;s own rebuild.</span>
+<a id="L77"></a><span class="ln">  77</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ConfirmationPorts</span> <span class="hljs-symbol">=</span>
+<a id="L78"></a><span class="ln">  78</span>    { <span class="hljs-comment">/// Where this session&#39;s confirmation of this file runs: `Venue.decide` over the facts the daemon reads (what the</span>
+<a id="L79"></a><span class="ln">  79</span>      <span class="hljs-comment">/// worker holds, how the session starts, how much memory is left).</span>
+<a id="L80"></a><span class="ln">  80</span>      <span class="hljs-title">ChooseVenue</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Venue</span><span class="hljs-symbol">&gt;</span>
+<a id="L81"></a><span class="ln">  81</span>      <span class="hljs-comment">/// A throwaway worker for this session&#39;s confirmation of this generation, built and Ready, or why not. Answers</span>
+<a id="L82"></a><span class="ln">  82</span>      <span class="hljs-comment">/// every ask, including one whose generation ends first.</span>
+<a id="L83"></a><span class="ln">  83</span>      <span class="hljs-title">WantThrowaway</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> int64 <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ThrowawayWorker</span>, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L84"></a><span class="ln">  84</span>      <span class="hljs-comment">/// This generation&#39;s confirmation is over: its throwaway worker is retired. Idempotent.</span>
+<a id="L85"></a><span class="ln">  85</span>      <span class="hljs-title">EndThrowaway</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> int64 <span class="hljs-symbol">-&gt;</span> unit }
+<a id="L86"></a><span class="ln">  86</span>  
+<a id="L87"></a><span class="ln">  87</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">ConfirmationPorts</span> <span class="hljs-symbol">=</span>
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-comment">/// A daemon with no throwaway host: every confirmation swaps the session&#39;s worker, as before the host existed.</span>
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-keyword">let</span> swapOnly <span class="hljs-symbol">:</span> <span class="hljs-title">ConfirmationPorts</span> <span class="hljs-symbol">=</span>
+<a id="L90"></a><span class="ln">  90</span>      { <span class="hljs-title">ChooseVenue</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> async { <span class="hljs-keyword">return</span> <span class="hljs-title">Venue</span>.<span class="hljs-title">SwapInPlace</span> <span class="hljs-title">SwapReason</span>.<span class="hljs-title">NoThrowawayHost</span> }
+<a id="L91"></a><span class="ln">  91</span>        <span class="hljs-title">WantThrowaway</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> async { <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> <span class="hljs-string">&quot;this daemon has no throwaway worker host&quot;</span> }
+<a id="L92"></a><span class="ln">  92</span>        <span class="hljs-title">EndThrowaway</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> () }
+<a id="L93"></a><span class="ln">  93</span>  
+<a id="L94"></a><span class="ln">  94</span>  <span class="hljs-comment">/// Dependencies the effect handler needs — injected, not hard-coded.</span>
+<a id="L95"></a><span class="ln">  95</span>  <span class="hljs-comment">/// This is the seam between pure Elm and impure infrastructure.</span>
+<a id="L96"></a><span class="ln">  96</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">EffectDeps</span> <span class="hljs-symbol">=</span> {
+<a id="L97"></a><span class="ln">  97</span>    <span class="hljs-comment">/// Resolve which session to target</span>
+<a id="L98"></a><span class="ln">  98</span>    <span class="hljs-title">ResolveSession</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> option <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionOperations</span>.<span class="hljs-title">SessionResolution</span>, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span>
+<a id="L99"></a><span class="ln">  99</span>    <span class="hljs-comment">/// Get the proxy for a session</span>
+<a id="L100"></a><span class="ln"> 100</span>    <span class="hljs-title">GetProxy</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionProxy</span> option
+<a id="L101"></a><span class="ln"> 101</span>    <span class="hljs-comment">/// Get a streaming test execution proxy for a session.</span>
+<a id="L102"></a><span class="ln"> 102</span>    <span class="hljs-comment">/// The proxy streams test results and IL coverage hits. A coverage reading names the test it</span>
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-comment">/// was taken for: the worker takes it right after that test ran.</span>
+<a id="L104"></a><span class="ln"> 104</span>    <span class="hljs-title">GetStreamingTestProxy</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> array <span class="hljs-symbol">-&gt;</span> int <span class="hljs-symbol">-&gt;</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestRunResult</span> <span class="hljs-symbol">-&gt;</span> unit) <span class="hljs-symbol">-&gt;</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestId</span> <span class="hljs-symbol">-&gt;</span> bool array <span class="hljs-symbol">-&gt;</span> unit) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">CancellationToken</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HttpWorkerClient</span>.<span class="hljs-title">StreamOutcome</span><span class="hljs-symbol">&gt;</span>) option
+<a id="L105"></a><span class="ln"> 105</span>    <span class="hljs-comment">/// Create a new session</span>
+<a id="L106"></a><span class="ln"> 106</span>    <span class="hljs-title">CreateSession</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionProjectTarget</span> list <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionInfo</span>, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L107"></a><span class="ln"> 107</span>    <span class="hljs-comment">/// Ensure the working directory has warmup auto-open disabled.</span>
+<a id="L108"></a><span class="ln"> 108</span>    <span class="hljs-title">ConfigureWarmupAutoOpen</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">OutputLine</span>, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L109"></a><span class="ln"> 109</span>    <span class="hljs-comment">/// Stop a session</span>
+<a id="L110"></a><span class="ln"> 110</span>    <span class="hljs-title">StopSession</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L111"></a><span class="ln"> 111</span>    <span class="hljs-comment">/// Restart a session: what to cover, and whether to rebuild. See</span>
+<a id="L112"></a><span class="ln"> 112</span>    <span class="hljs-comment">/// `SageFs.RestartPlan` — this was a bare bool carrying both decisions.</span>
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-title">RestartSession</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RestartPlan</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L114"></a><span class="ln"> 114</span>    <span class="hljs-comment">/// List all sessions</span>
+<a id="L115"></a><span class="ln"> 115</span>    <span class="hljs-title">ListSessions</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionInfo</span> list<span class="hljs-symbol">&gt;</span>
+<a id="L116"></a><span class="ln"> 116</span>    <span class="hljs-comment">/// Answers when the session is Ready, or with the reason it can no longer</span>
+<a id="L117"></a><span class="ln"> 117</span>    <span class="hljs-comment">/// become Ready. Parked in the session manager, so it costs nothing while it waits.</span>
+<a id="L118"></a><span class="ln"> 118</span>    <span class="hljs-title">AwaitReady</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L119"></a><span class="ln"> 119</span>    <span class="hljs-comment">/// How long a rebuild waits for AwaitReady before it fails the rebuild.</span>
+<a id="L120"></a><span class="ln"> 120</span>    <span class="hljs-title">ReadyDeadline</span><span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">TimeSpan</span>
+<a id="L121"></a><span class="ln"> 121</span>    <span class="hljs-comment">/// Fetch warmup context for a session (optional — None disables warmup dispatch)</span>
+<a id="L122"></a><span class="ln"> 122</span>    <span class="hljs-title">GetWarmupContext</span><span class="hljs-symbol">:</span> (<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionContext</span> option<span class="hljs-symbol">&gt;</span>) option
+<a id="L123"></a><span class="ln"> 123</span>    <span class="hljs-comment">/// Test cycle cancellation for stale work</span>
+<a id="L124"></a><span class="ln"> 124</span>    <span class="hljs-title">TestCycleCancellation</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleCancellation</span>
+<a id="L125"></a><span class="ln"> 125</span>    <span class="hljs-comment">/// Register an OS file watcher for the given session&#39;s project directory</span>
+<a id="L126"></a><span class="ln"> 126</span>    <span class="hljs-title">RegisterFileWatcher</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> unit
+<a id="L127"></a><span class="ln"> 127</span>    <span class="hljs-comment">/// Dispose the OS file watcher for the given session&#39;s project directory</span>
+<a id="L128"></a><span class="ln"> 128</span>    <span class="hljs-title">DisposeFileWatcher</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> unit
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-comment">/// Ask the session&#39;s worker for its test discovery and its instrumentation maps AGAIN — the one</span>
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-comment">/// post the editor/dashboard reset effects make once an in-worker reset resolves Ok, because the</span>
+<a id="L131"></a><span class="ln"> 131</span>    <span class="hljs-comment">/// fresh FSI host was warmed from a fresh copy whose probe numbering differs from the maps and</span>
+<a id="L132"></a><span class="ln"> 132</span>    <span class="hljs-comment">/// the discovery the daemon still holds. The daemon wires this to</span>
+<a id="L133"></a><span class="ln"> 133</span>    <span class="hljs-comment">/// `SessionRefetch.postRefetchLiveTestingStateAfterReset`; the gate lives in the mailbox.</span>
+<a id="L134"></a><span class="ln"> 134</span>    <span class="hljs-title">RefetchLiveTestingState</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>
+<a id="L135"></a><span class="ln"> 135</span>    <span class="hljs-comment">/// What a confirming build asks of the daemon besides the session&#39;s own rebuild: where it runs, and the throwaway</span>
+<a id="L136"></a><span class="ln"> 136</span>    <span class="hljs-comment">/// worker it runs in when the session holds something a swap would lose.</span>
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-title">Confirmation</span><span class="hljs-symbol">:</span> <span class="hljs-title">ConfirmationPorts</span>
+<a id="L138"></a><span class="ln"> 138</span>  }
+<a id="L139"></a><span class="ln"> 139</span>  
+<a id="L140"></a><span class="ln"> 140</span>  <span class="hljs-comment">/// Routes SageFsEffect to real infrastructure via injected deps.</span>
+<a id="L141"></a><span class="ln"> 141</span>  <span class="hljs-comment">/// Converts WorkerResponses back into SageFsMsg for the Elm loop.</span>
+<a id="L142"></a><span class="ln"> 142</span>  
+<a id="L143"></a><span class="ln"> 143</span>  <span class="hljs-comment">/// Who reports a live-test run&#39;s completion once its stream has ended.</span>
+<a id="L144"></a><span class="ln"> 144</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L145"></a><span class="ln"> 145</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">RunHandoff</span> <span class="hljs-symbol">=</span>
+<a id="L146"></a><span class="ln"> 146</span>    <span class="hljs-comment">/// The run ended on its own — cleanly, with gaps, stalled, or failed — and</span>
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-comment">/// reports its own completion.</span>
+<a id="L148"></a><span class="ln"> 148</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ReportsCompletion</span>
+<a id="L149"></a><span class="ln"> 149</span>    <span class="hljs-comment">/// The run was cancelled: the run that replaced it owns the session&#39;s run</span>
+<a id="L150"></a><span class="ln"> 150</span>    <span class="hljs-comment">/// phase and reports completion, so this one must not end that phase early.</span>
+<a id="L151"></a><span class="ln"> 151</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeavesCompletionToSuccessor</span>
+<a id="L152"></a><span class="ln"> 152</span>  
+<a id="L153"></a><span class="ln"> 153</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFsEffectHandler</span> <span class="hljs-symbol">=</span>
+<a id="L154"></a><span class="ln"> 154</span>  
+<a id="L155"></a><span class="ln"> 155</span>    <span class="hljs-keyword">let</span> newReplyId () <span class="hljs-symbol">=</span>
+<a id="L156"></a><span class="ln"> 156</span>      <span class="hljs-title">Guid</span>.<span class="hljs-title">NewGuid</span>().<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;N&quot;</span>).[..<span class="hljs-number">7</span>]
+<a id="L157"></a><span class="ln"> 157</span>  
+<a id="L158"></a><span class="ln"> 158</span>    <span class="hljs-comment">/// Resolve a value that may not be ready yet, retrying with short backoff</span>
+<a id="L159"></a><span class="ln"> 159</span>    <span class="hljs-comment">/// (50/100/200/400ms; ~750ms total over 4 retries). A worker&#39;s HTTP base-URL</span>
+<a id="L160"></a><span class="ln"> 160</span>    <span class="hljs-comment">/// is registered a beat AFTER its session goes Ready, so a just-opened</span>
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-comment">/// session&#39;s proxy can be None for the first few hundred ms. This is the same</span>
+<a id="L162"></a><span class="ln"> 162</span>    <span class="hljs-comment">/// race `RunAffectedTests` already handles inline; `RequestInitialDiscovery`</span>
+<a id="L163"></a><span class="ln"> 163</span>    <span class="hljs-comment">/// did not, so it silently dropped such sessions — no discovery, no baseline</span>
+<a id="L164"></a><span class="ln"> 164</span>    <span class="hljs-comment">/// run, and the live-testing panel never reached &quot;N✓&quot; (the lt-* demos and the</span>
+<a id="L165"></a><span class="ln"> 165</span>    <span class="hljs-comment">/// --integration-lt journey both hung on exactly this).</span>
+<a id="L166"></a><span class="ln"> 166</span>    <span class="hljs-keyword">let</span> resolveWithBackoff (resolve<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> &#39;a option) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span>&#39;a option<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L167"></a><span class="ln"> 167</span>      async {
+<a id="L168"></a><span class="ln"> 168</span>        <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> value <span class="hljs-symbol">=</span> resolve ()
+<a id="L169"></a><span class="ln"> 169</span>        <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> retries <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L170"></a><span class="ln"> 170</span>        <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> delay <span class="hljs-symbol">=</span> <span class="hljs-number">50</span>
+<a id="L171"></a><span class="ln"> 171</span>        <span class="hljs-keyword">while</span> value.<span class="hljs-title">IsNone</span> <span class="hljs-symbol">&amp;&amp;</span> retries <span class="hljs-symbol">&lt;</span> <span class="hljs-number">4</span> <span class="hljs-keyword">do</span>
+<a id="L172"></a><span class="ln"> 172</span>          retries <span class="hljs-symbol">&lt;-</span> retries <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L173"></a><span class="ln"> 173</span>          <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Sleep</span> delay
+<a id="L174"></a><span class="ln"> 174</span>          delay <span class="hljs-symbol">&lt;-</span> delay <span class="hljs-symbol">*</span> <span class="hljs-number">2</span>
+<a id="L175"></a><span class="ln"> 175</span>          value <span class="hljs-symbol">&lt;-</span> resolve ()
+<a id="L176"></a><span class="ln"> 176</span>        <span class="hljs-keyword">return</span> value
+<a id="L177"></a><span class="ln"> 177</span>      }
+<a id="L178"></a><span class="ln"> 178</span>  
+<a id="L179"></a><span class="ln"> 179</span>    <span class="hljs-keyword">let</span> evalResponseToMsg
+<a id="L180"></a><span class="ln"> 180</span>      (sessionId<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>)
+<a id="L181"></a><span class="ln"> 181</span>      (response<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerResponse</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">SageFsMsg</span> <span class="hljs-symbol">=</span>
+<a id="L182"></a><span class="ln"> 182</span>      <span class="hljs-keyword">match</span> response <span class="hljs-keyword">with</span>
+<a id="L183"></a><span class="ln"> 183</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">EvalResult</span> (_, <span class="hljs-title">Ok</span> output, diags, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L184"></a><span class="ln"> 184</span>        <span class="hljs-keyword">let</span> diagnostics <span class="hljs-symbol">=</span>
+<a id="L185"></a><span class="ln"> 185</span>          diags <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> {
+<a id="L186"></a><span class="ln"> 186</span>            <span class="hljs-title">Message</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Message</span>
+<a id="L187"></a><span class="ln"> 187</span>            <span class="hljs-title">Subcategory</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;typecheck&quot;</span>
+<a id="L188"></a><span class="ln"> 188</span>            <span class="hljs-title">Range</span> <span class="hljs-symbol">=</span> {
+<a id="L189"></a><span class="ln"> 189</span>              <span class="hljs-title">StartLine</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">StartLine</span>
+<a id="L190"></a><span class="ln"> 190</span>              <span class="hljs-title">StartColumn</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">StartColumn</span>
+<a id="L191"></a><span class="ln"> 191</span>              <span class="hljs-title">EndLine</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">EndLine</span>
+<a id="L192"></a><span class="ln"> 192</span>              <span class="hljs-title">EndColumn</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">EndColumn</span>
+<a id="L193"></a><span class="ln"> 193</span>            }
+<a id="L194"></a><span class="ln"> 194</span>            <span class="hljs-title">Severity</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Severity</span>
+<a id="L195"></a><span class="ln"> 195</span>            <span class="hljs-title">ErrorNumber</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">ErrorNumber</span>
+<a id="L196"></a><span class="ln"> 196</span>          })
+<a id="L197"></a><span class="ln"> 197</span>        <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L198"></a><span class="ln"> 198</span>          <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalCompleted</span> (<span class="hljs-title">SessionId</span>.value sessionId, output, diagnostics))
+<a id="L199"></a><span class="ln"> 199</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">EvalResult</span> (_, <span class="hljs-title">Error</span> err, _, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L200"></a><span class="ln"> 200</span>        <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L201"></a><span class="ln"> 201</span>          <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalFailed</span> (<span class="hljs-title">SessionId</span>.value sessionId, <span class="hljs-title">SageFsError</span>.describe err))
+<a id="L202"></a><span class="ln"> 202</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">EvalCancelled</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L203"></a><span class="ln"> 203</span>        <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalCancelled</span> (<span class="hljs-title">SessionId</span>.value sessionId))
+<a id="L204"></a><span class="ln"> 204</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span>
+<a id="L205"></a><span class="ln"> 205</span>        <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L206"></a><span class="ln"> 206</span>          <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalFailed</span> (
+<a id="L207"></a><span class="ln"> 207</span>            <span class="hljs-title">SessionId</span>.value sessionId, sprintf <span class="hljs-string">&quot;Unexpected response: %A&quot;</span> other))
+<a id="L208"></a><span class="ln"> 208</span>  
+<a id="L209"></a><span class="ln"> 209</span>    <span class="hljs-keyword">let</span> completionResponseToMsg
+<a id="L210"></a><span class="ln"> 210</span>      (response<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerResponse</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">SageFsMsg</span> <span class="hljs-symbol">=</span>
+<a id="L211"></a><span class="ln"> 211</span>      <span class="hljs-keyword">match</span> response <span class="hljs-keyword">with</span>
+<a id="L212"></a><span class="ln"> 212</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">CompletionResult</span> (_, answer) <span class="hljs-symbol">-&gt;</span>
+<a id="L213"></a><span class="ln"> 213</span>        <span class="hljs-keyword">let</span> completionItems <span class="hljs-symbol">=</span>
+<a id="L214"></a><span class="ln"> 214</span>          answer
+<a id="L215"></a><span class="ln"> 215</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">AutoCompletion</span>.<span class="hljs-title">CompletionAnswer</span>.itemsOrEmpty
+<a id="L216"></a><span class="ln"> 216</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> entry <span class="hljs-symbol">-&gt;</span>
+<a id="L217"></a><span class="ln"> 217</span>            { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> entry.<span class="hljs-title">DisplayText</span>; <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">AutoCompletion</span>.<span class="hljs-title">CompletionKind</span>.label entry.<span class="hljs-title">Kind</span>; <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> })
+<a id="L218"></a><span class="ln"> 218</span>        <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">CompletionReady</span> completionItems)
+<a id="L219"></a><span class="ln"> 219</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L220"></a><span class="ln"> 220</span>        <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">CompletionReady</span> [])
+<a id="L221"></a><span class="ln"> 221</span>  
+<a id="L222"></a><span class="ln"> 222</span>    <span class="hljs-keyword">let</span> withSession
+<a id="L223"></a><span class="ln"> 223</span>      (deps<span class="hljs-symbol">:</span> <span class="hljs-title">EffectDeps</span>)
+<a id="L224"></a><span class="ln"> 224</span>      (dispatch<span class="hljs-symbol">:</span> <span class="hljs-title">SageFsMsg</span> <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L225"></a><span class="ln"> 225</span>      (sessionId<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> option)
+<a id="L226"></a><span class="ln"> 226</span>      (action<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionProxy</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L227"></a><span class="ln"> 227</span>      async {
+<a id="L228"></a><span class="ln"> 228</span>        <span class="hljs-keyword">match</span> deps.<span class="hljs-title">ResolveSession</span> sessionId <span class="hljs-keyword">with</span>
+<a id="L229"></a><span class="ln"> 229</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> resolution <span class="hljs-symbol">-&gt;</span>
+<a id="L230"></a><span class="ln"> 230</span>          <span class="hljs-keyword">let</span> id <span class="hljs-symbol">=</span> <span class="hljs-title">SessionOperations</span>.sessionId resolution
+<a id="L231"></a><span class="ln"> 231</span>          <span class="hljs-keyword">match</span> deps.<span class="hljs-title">GetProxy</span> id <span class="hljs-keyword">with</span>
+<a id="L232"></a><span class="ln"> 232</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> proxy <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> action id proxy
+<a id="L233"></a><span class="ln"> 233</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L234"></a><span class="ln"> 234</span>            dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L235"></a><span class="ln"> 235</span>              <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalFailed</span> (
+<a id="L236"></a><span class="ln"> 236</span>                <span class="hljs-title">SessionId</span>.value id, sprintf <span class="hljs-string">&quot;No proxy for session %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id))))
+<a id="L237"></a><span class="ln"> 237</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L238"></a><span class="ln"> 238</span>          dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L239"></a><span class="ln"> 239</span>            <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalFailed</span> (<span class="hljs-string">&quot;&quot;</span>, <span class="hljs-title">SageFsError</span>.describe err)))
+<a id="L240"></a><span class="ln"> 240</span>      }
+<a id="L241"></a><span class="ln"> 241</span>  
+<a id="L242"></a><span class="ln"> 242</span>    <span class="hljs-comment">// ── Asking a worker that may be on its way ───────────────────────────────────────────────────────────</span>
+<a id="L243"></a><span class="ln"> 243</span>    <span class="hljs-comment">// A type-check or an eval of an edited buffer goes through a `LiveCheckRelay`, which asks a worker only when the</span>
+<a id="L244"></a><span class="ln"> 244</span>    <span class="hljs-comment">// session manager says one is Ready, waits for one (event driven, on AwaitReady) when none is, and believes an</span>
+<a id="L245"></a><span class="ln"> 245</span>    <span class="hljs-comment">// answer only from the worker it asked. The relays belong to the `EffectDeps` they were made for.</span>
+<a id="L246"></a><span class="ln"> 246</span>  
+<a id="L247"></a><span class="ln"> 247</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> callRelays <span class="hljs-symbol">=</span>
+<a id="L248"></a><span class="ln"> 248</span>      <span class="hljs-title">System</span>.<span class="hljs-title">Runtime</span>.<span class="hljs-title">CompilerServices</span>.<span class="hljs-title">ConditionalWeakTable</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">EffectDeps</span>, <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">Registry</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">CallKey</span>, <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">WorkerCall</span>, <span class="hljs-title">WorkerResponse</span><span class="hljs-symbol">&gt;&gt;</span>()
+<a id="L249"></a><span class="ln"> 249</span>  
+<a id="L250"></a><span class="ln"> 250</span>    <span class="hljs-comment">/// The relay for one session&#39;s calls of one kind about one file.</span>
+<a id="L251"></a><span class="ln"> 251</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> relayFor (deps<span class="hljs-symbol">:</span> <span class="hljs-title">EffectDeps</span>) (sid<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>) (kind<span class="hljs-symbol">:</span> <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">CallKind</span>) (file<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L252"></a><span class="ln"> 252</span>      <span class="hljs-keyword">let</span> key <span class="hljs-symbol">:</span> <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">CallKey</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Session</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionId</span>.value sid; <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> kind; <span class="hljs-title">File</span> <span class="hljs-symbol">=</span> file }
+<a id="L253"></a><span class="ln"> 253</span>      <span class="hljs-keyword">let</span> readView () <span class="hljs-symbol">=</span>
+<a id="L254"></a><span class="ln"> 254</span>        async {
+<a id="L255"></a><span class="ln"> 255</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> sessions <span class="hljs-symbol">=</span> deps.<span class="hljs-title">ListSessions</span> ()
+<a id="L256"></a><span class="ln"> 256</span>          <span class="hljs-keyword">let</span> session <span class="hljs-symbol">=</span> sessions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> sid)
+<a id="L257"></a><span class="ln"> 257</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">LiveCheckRelay</span>.viewOf session (<span class="hljs-title">Option</span>.isSome (deps.<span class="hljs-title">GetProxy</span> sid))
+<a id="L258"></a><span class="ln"> 258</span>        }
+<a id="L259"></a><span class="ln"> 259</span>      <span class="hljs-keyword">let</span> ask (call<span class="hljs-symbol">:</span> <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">WorkerCall</span>) (_workerPid<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">=</span>
+<a id="L260"></a><span class="ln"> 260</span>        async {
+<a id="L261"></a><span class="ln"> 261</span>          <span class="hljs-keyword">match</span> deps.<span class="hljs-title">GetProxy</span> sid <span class="hljs-keyword">with</span>
+<a id="L262"></a><span class="ln"> 262</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerReply</span>.<span class="hljs-title">Silent</span> <span class="hljs-string">&quot;the session has no worker transport&quot;</span>
+<a id="L263"></a><span class="ln"> 263</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> proxy <span class="hljs-symbol">-&gt;</span>
+<a id="L264"></a><span class="ln"> 264</span>            <span class="hljs-comment">// The call runs inside the async so even a synchronous transport throw is caught here.</span>
+<a id="L265"></a><span class="ln"> 265</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> outcome <span class="hljs-symbol">=</span> async { <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> proxy call.<span class="hljs-title">Message</span> } <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Catch</span>
+<a id="L266"></a><span class="ln"> 266</span>            <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L267"></a><span class="ln"> 267</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Choice1Of2</span> response <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerReply</span>.<span class="hljs-title">Replied</span> response
+<a id="L268"></a><span class="ln"> 268</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Choice2Of2</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerReply</span>.<span class="hljs-title">Silent</span> ex.<span class="hljs-title">Message</span>
+<a id="L269"></a><span class="ln"> 269</span>        }
+<a id="L270"></a><span class="ln"> 270</span>      <span class="hljs-comment">// The bound is the one a rebuild gives the same wait (`ReadyDeadline`): a replacement that is not Ready by then is</span>
+<a id="L271"></a><span class="ln"> 271</span>      <span class="hljs-comment">// a failed rebuild, and a check that waited longer would be waiting for a worker the rebuild has given up on.</span>
+<a id="L272"></a><span class="ln"> 272</span>      <span class="hljs-keyword">let</span> awaitReady <span class="hljs-symbol">=</span>
+<a id="L273"></a><span class="ln"> 273</span>        async {
+<a id="L274"></a><span class="ln"> 274</span>          <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> <span class="hljs-title">RebuildReadyWait</span>.await (deps.<span class="hljs-title">AwaitReady</span> sid) deps.<span class="hljs-title">ReadyDeadline</span> <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> <span class="hljs-keyword">with</span>
+<a id="L275"></a><span class="ln"> 275</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">DeadlineReached</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">WaitEnded</span>.<span class="hljs-title">DeadlineReached</span>
+<a id="L276"></a><span class="ln"> 276</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Ready</span>
+<a id="L277"></a><span class="ln"> 277</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Failed</span> _
+<a id="L278"></a><span class="ln"> 278</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Cancelled</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">WaitEnded</span>.<span class="hljs-title">SessionAnswered</span>
+<a id="L279"></a><span class="ln"> 279</span>        }
+<a id="L280"></a><span class="ln"> 280</span>      <span class="hljs-keyword">let</span> say (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L281"></a><span class="ln"> 281</span>        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[live] %s of %s in session %s: %s&quot;</span> (<span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">CallKind</span>.describe kind) file (<span class="hljs-title">SessionId</span>.value sid) text
+<a id="L282"></a><span class="ln"> 282</span>      <span class="hljs-keyword">let</span> ports <span class="hljs-symbol">:</span> <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">Ports</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">WorkerCall</span>, <span class="hljs-title">WorkerResponse</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L283"></a><span class="ln"> 283</span>        { <span class="hljs-title">ReadView</span> <span class="hljs-symbol">=</span> readView
+<a id="L284"></a><span class="ln"> 284</span>          <span class="hljs-title">Ask</span> <span class="hljs-symbol">=</span> ask
+<a id="L285"></a><span class="ln"> 285</span>          <span class="hljs-title">AwaitReady</span> <span class="hljs-symbol">=</span> awaitReady
+<a id="L286"></a><span class="ln"> 286</span>          <span class="hljs-title">Deliver</span> <span class="hljs-symbol">=</span> (<span class="hljs-keyword">fun</span> call outcome <span class="hljs-symbol">-&gt;</span> call.<span class="hljs-title">Deliver</span> outcome)
+<a id="L287"></a><span class="ln"> 287</span>          <span class="hljs-title">Superseded</span> <span class="hljs-symbol">=</span> (<span class="hljs-keyword">fun</span> call <span class="hljs-symbol">-&gt;</span> call.<span class="hljs-title">Superseded</span> ())
+<a id="L288"></a><span class="ln"> 288</span>          <span class="hljs-title">Say</span> <span class="hljs-symbol">=</span> say }
+<a id="L289"></a><span class="ln"> 289</span>      <span class="hljs-keyword">let</span> registry <span class="hljs-symbol">=</span> callRelays.<span class="hljs-title">GetValue</span>(deps, <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">Registry</span>())
+<a id="L290"></a><span class="ln"> 290</span>      registry.<span class="hljs-title">For</span>(key, <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">Relay</span>(<span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">CallKind</span>.supersedes kind, ports))
+<a id="L291"></a><span class="ln"> 291</span>  
+<a id="L292"></a><span class="ln"> 292</span>    <span class="hljs-comment">/// Resolve which session an effect is for, then act on its id. The call itself goes through a relay, which finds the</span>
+<a id="L293"></a><span class="ln"> 293</span>    <span class="hljs-comment">/// proxy when there is a worker to ask.</span>
+<a id="L294"></a><span class="ln"> 294</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> withResolvedSession
+<a id="L295"></a><span class="ln"> 295</span>      (deps<span class="hljs-symbol">:</span> <span class="hljs-title">EffectDeps</span>)
+<a id="L296"></a><span class="ln"> 296</span>      (dispatch<span class="hljs-symbol">:</span> <span class="hljs-title">SageFsMsg</span> <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L297"></a><span class="ln"> 297</span>      (sessionId<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> option)
+<a id="L298"></a><span class="ln"> 298</span>      (action<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L299"></a><span class="ln"> 299</span>      async {
+<a id="L300"></a><span class="ln"> 300</span>        <span class="hljs-keyword">match</span> deps.<span class="hljs-title">ResolveSession</span> sessionId <span class="hljs-keyword">with</span>
+<a id="L301"></a><span class="ln"> 301</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> resolution <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> action (<span class="hljs-title">SessionOperations</span>.sessionId resolution)
+<a id="L302"></a><span class="ln"> 302</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalFailed</span> (<span class="hljs-string">&quot;&quot;</span>, <span class="hljs-title">SageFsError</span>.describe err)))
+<a id="L303"></a><span class="ln"> 303</span>      }
+<a id="L304"></a><span class="ln"> 304</span>  
+<a id="L305"></a><span class="ln"> 305</span>    <span class="hljs-keyword">let</span> sessionInfoToSnapshot (info<span class="hljs-symbol">:</span> <span class="hljs-title">SessionInfo</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">SessionSnapshot</span> <span class="hljs-symbol">=</span>
+<a id="L306"></a><span class="ln"> 306</span>      { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">Id</span>
+<a id="L307"></a><span class="ln"> 307</span>        <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">Name</span>
+<a id="L308"></a><span class="ln"> 308</span>        <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">Projects</span>
+<a id="L309"></a><span class="ln"> 309</span>        <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span>
+<a id="L310"></a><span class="ln"> 310</span>          <span class="hljs-keyword">match</span> info.<span class="hljs-title">Status</span> <span class="hljs-keyword">with</span>
+<a id="L311"></a><span class="ln"> 311</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Running</span>
+<a id="L312"></a><span class="ln"> 312</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Starting</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Starting</span>
+<a id="L313"></a><span class="ln"> 313</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Evaluating</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Running</span>
+<a id="L314"></a><span class="ln"> 314</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Building</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Running</span>
+<a id="L315"></a><span class="ln"> 315</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Faulted</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Faulted</span> (<span class="hljs-title">FaultReason</span>.describe reason)
+<a id="L316"></a><span class="ln"> 316</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">HostCrashed</span>(_, crash) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Faulted</span> (<span class="hljs-title">HostCrash</span>.describe crash)
+<a id="L317"></a><span class="ln"> 317</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Restarting</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Restarting</span>
+<a id="L318"></a><span class="ln"> 318</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Stopped</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Stopped</span>
+<a id="L319"></a><span class="ln"> 319</span>        <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">LastActivity</span>
+<a id="L320"></a><span class="ln"> 320</span>        <span class="hljs-title">EvalCount</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L321"></a><span class="ln"> 321</span>        <span class="hljs-title">UpSince</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">CreatedAt</span>
+<a id="L322"></a><span class="ln"> 322</span>        <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">WorkingDirectory</span> }
+<a id="L323"></a><span class="ln"> 323</span>  
+<a id="L324"></a><span class="ln"> 324</span>    <span class="hljs-comment">// ── Confirming an evaluated run against a real build ────────────────────────────────────────────────</span>
+<a id="L325"></a><span class="ln"> 325</span>    <span class="hljs-comment">// The quiet window and the builds in flight are per session and private to this handler: nothing else</span>
+<a id="L326"></a><span class="ln"> 326</span>    <span class="hljs-comment">// reads them. Both are cancelled by replacing or abandoning them, never left to run into a newer state.</span>
+<a id="L327"></a><span class="ln"> 327</span>  
+<a id="L328"></a><span class="ln"> 328</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> quietWindows <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">CancellationTokenSource</span><span class="hljs-symbol">&gt;</span>()
+<a id="L329"></a><span class="ln"> 329</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> confirmationBuilds <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span><span class="hljs-keyword">struct</span> (string <span class="hljs-symbol">*</span> int64), <span class="hljs-title">CancellationTokenSource</span><span class="hljs-symbol">&gt;</span>()
+<a id="L330"></a><span class="ln"> 330</span>    <span class="hljs-comment">/// Where each confirmation&#39;s throwaway worker answers, by session and generation, from the moment it is Ready until its</span>
+<a id="L331"></a><span class="ln"> 331</span>    <span class="hljs-comment">/// confirmation ends. The run against the build reads it; the worker itself belongs to `ConfirmWorkerOwner`.</span>
+<a id="L332"></a><span class="ln"> 332</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> confirmationThrowaways <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span><span class="hljs-keyword">struct</span> (string <span class="hljs-symbol">*</span> int64), string<span class="hljs-symbol">&gt;</span>()
+<a id="L333"></a><span class="ln"> 333</span>  
+<a id="L334"></a><span class="ln"> 334</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> confirmationEvent (dispatch<span class="hljs-symbol">:</span> <span class="hljs-title">SageFsMsg</span> <span class="hljs-symbol">-&gt;</span> unit) (sessionId<span class="hljs-symbol">:</span> string) (event<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>) <span class="hljs-symbol">=</span>
+<a id="L335"></a><span class="ln"> 335</span>      <span class="hljs-comment">// The events that carry a verdict about the build are logged: a confirmation that never says anything</span>
+<a id="L336"></a><span class="ln"> 336</span>      <span class="hljs-comment">// is the failure mode, and the log is where an operator looks for why.</span>
+<a id="L337"></a><span class="ln"> 337</span>      <span class="hljs-keyword">match</span> event <span class="hljs-keyword">with</span>
+<a id="L338"></a><span class="ln"> 338</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, outcome) <span class="hljs-symbol">-&gt;</span>
+<a id="L339"></a><span class="ln"> 339</span>        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[confirm] session %s build %d answered: %A&quot;</span> sessionId generation outcome
+<a id="L340"></a><span class="ln"> 340</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">DeadlineReached</span> generation <span class="hljs-symbol">-&gt;</span>
+<a id="L341"></a><span class="ln"> 341</span>        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[confirm] session %s build %d reached its deadline&quot;</span> sessionId generation
+<a id="L342"></a><span class="ln"> 342</span>      <span class="hljs-comment">// The other two a build or a timer raises (the quiet window ending, the disk text not being the evaluated</span>
+<a id="L343"></a><span class="ln"> 343</span>      <span class="hljs-comment">// text) decide whether a build starts at all, so a confirmation that never came leaves its reason here.</span>
+<a id="L344"></a><span class="ln"> 344</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[confirm] session %s: %s&quot;</span> sessionId (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.describe other)
+<a id="L345"></a><span class="ln"> 345</span>      dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">BuildConfirmation</span> (sessionId, event)))
+<a id="L346"></a><span class="ln"> 346</span>  
+<a id="L347"></a><span class="ln"> 347</span>    <span class="hljs-comment">/// (Re)start the session&#39;s quiet window: when it runs out without being restarted, the editing has gone quiet.</span>
+<a id="L348"></a><span class="ln"> 348</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> startQuietWindow (dispatch<span class="hljs-symbol">:</span> <span class="hljs-title">SageFsMsg</span> <span class="hljs-symbol">-&gt;</span> unit) (sessionId<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L349"></a><span class="ln"> 349</span>      <span class="hljs-keyword">let</span> fresh <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">CancellationTokenSource</span>()
+<a id="L350"></a><span class="ln"> 350</span>      quietWindows.<span class="hljs-title">AddOrUpdate</span>(
+<a id="L351"></a><span class="ln"> 351</span>        sessionId,
+<a id="L352"></a><span class="ln"> 352</span>        fresh,
+<a id="L353"></a><span class="ln"> 353</span>        <span class="hljs-keyword">fun</span> _ older <span class="hljs-symbol">-&gt;</span>
+<a id="L354"></a><span class="ln"> 354</span>          older.<span class="hljs-title">Cancel</span>()
+<a id="L355"></a><span class="ln"> 355</span>          older.<span class="hljs-title">Dispose</span>()
+<a id="L356"></a><span class="ln"> 356</span>          fresh)
+<a id="L357"></a><span class="ln"> 357</span>      <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L358"></a><span class="ln"> 358</span>      <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span>(
+<a id="L359"></a><span class="ln"> 359</span>        async {
+<a id="L360"></a><span class="ln"> 360</span>          <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Sleep</span> <span class="hljs-title">Timeouts</span>.liveTestConfirmationQuiet
+<a id="L361"></a><span class="ln"> 361</span>          confirmationEvent dispatch sessionId <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">QuietElapsed</span>
+<a id="L362"></a><span class="ln"> 362</span>        },
+<a id="L363"></a><span class="ln"> 363</span>        fresh.<span class="hljs-title">Token</span>)
+<a id="L364"></a><span class="ln"> 364</span>  
+<a id="L365"></a><span class="ln"> 365</span>    <span class="hljs-comment">/// Stop a build in flight, if it still is: its answer is no longer wanted. The confirmation&#39;s throwaway worker, if it</span>
+<a id="L366"></a><span class="ln"> 366</span>    <span class="hljs-comment">/// has one, goes with it: every way a confirmation ends comes through here.</span>
+<a id="L367"></a><span class="ln"> 367</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> abandonConfirmationBuild (deps<span class="hljs-symbol">:</span> <span class="hljs-title">EffectDeps</span>) (sessionId<span class="hljs-symbol">:</span> string) (generation<span class="hljs-symbol">:</span> int64) <span class="hljs-symbol">=</span>
+<a id="L368"></a><span class="ln"> 368</span>      confirmationThrowaways.<span class="hljs-title">TryRemove</span>(<span class="hljs-keyword">struct</span> (sessionId, generation)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L369"></a><span class="ln"> 369</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">SessionId</span>.validate sessionId <span class="hljs-keyword">with</span>
+<a id="L370"></a><span class="ln"> 370</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> sid <span class="hljs-symbol">-&gt;</span> deps.<span class="hljs-title">Confirmation</span>.<span class="hljs-title">EndThrowaway</span> sid generation
+<a id="L371"></a><span class="ln"> 371</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L372"></a><span class="ln"> 372</span>      <span class="hljs-keyword">match</span> confirmationBuilds.<span class="hljs-title">TryRemove</span>(<span class="hljs-keyword">struct</span> (sessionId, generation)) <span class="hljs-keyword">with</span>
+<a id="L373"></a><span class="ln"> 373</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, source <span class="hljs-symbol">-&gt;</span>
+<a id="L374"></a><span class="ln"> 374</span>        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[confirm] session %s build %d is no longer watched (its answer, or a newer text, ended the wait)&quot;</span> sessionId generation
+<a id="L375"></a><span class="ln"> 375</span>        source.<span class="hljs-title">Cancel</span>()
+<a id="L376"></a><span class="ln"> 376</span>        source.<span class="hljs-title">Dispose</span>()
+<a id="L377"></a><span class="ln"> 377</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L378"></a><span class="ln"> 378</span>  
+<a id="L379"></a><span class="ln"> 379</span>    <span class="hljs-comment">/// Build the project for real, through the same rebuild the session already has, and say how it went. The</span>
+<a id="L380"></a><span class="ln"> 380</span>    <span class="hljs-comment">/// text must be on disk: a build cannot confirm what only the editor has, so when the file differs from the</span>
+<a id="L381"></a><span class="ln"> 381</span>    <span class="hljs-comment">/// evaluated content the confirmation stops (the rows stay evaluated) and says nothing it cannot back.</span>
+<a id="L382"></a><span class="ln"> 382</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> startConfirmationBuild
+<a id="L383"></a><span class="ln"> 383</span>      (deps<span class="hljs-symbol">:</span> <span class="hljs-title">EffectDeps</span>)
+<a id="L384"></a><span class="ln"> 384</span>      (dispatch<span class="hljs-symbol">:</span> <span class="hljs-title">SageFsMsg</span> <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L385"></a><span class="ln"> 385</span>      (sessionId<span class="hljs-symbol">:</span> string)
+<a id="L386"></a><span class="ln"> 386</span>      (generation<span class="hljs-symbol">:</span> int64)
+<a id="L387"></a><span class="ln"> 387</span>      (confirmation<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">Confirmation</span>) <span class="hljs-symbol">=</span>
+<a id="L388"></a><span class="ln"> 388</span>      <span class="hljs-keyword">let</span> source <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">CancellationTokenSource</span>()
+<a id="L389"></a><span class="ln"> 389</span>      <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[confirm] session %s build %d starting&quot;</span> sessionId generation
+<a id="L390"></a><span class="ln"> 390</span>      confirmationBuilds.[<span class="hljs-keyword">struct</span> (sessionId, generation)] <span class="hljs-symbol">&lt;-</span> source
+<a id="L391"></a><span class="ln"> 391</span>      <span class="hljs-keyword">let</span> token <span class="hljs-symbol">=</span> source.<span class="hljs-title">Token</span>
+<a id="L392"></a><span class="ln"> 392</span>      <span class="hljs-keyword">let</span> send <span class="hljs-symbol">=</span> confirmationEvent dispatch sessionId
+<a id="L393"></a><span class="ln"> 393</span>      <span class="hljs-comment">// The whole confirmation (the build, then the run against it) has one deadline. An answer that came in</span>
+<a id="L394"></a><span class="ln"> 394</span>      <span class="hljs-comment">// time makes this a no-op: the machine ignores a deadline for a generation that is no longer in flight.</span>
+<a id="L395"></a><span class="ln"> 395</span>      <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span>(
+<a id="L396"></a><span class="ln"> 396</span>        async {
+<a id="L397"></a><span class="ln"> 397</span>          <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Sleep</span> <span class="hljs-title">Timeouts</span>.liveTestConfirmationDeadline
+<a id="L398"></a><span class="ln"> 398</span>          send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">DeadlineReached</span> generation)
+<a id="L399"></a><span class="ln"> 399</span>          abandonConfirmationBuild deps sessionId generation
+<a id="L400"></a><span class="ln"> 400</span>        },
+<a id="L401"></a><span class="ln"> 401</span>        token)
+<a id="L402"></a><span class="ln"> 402</span>      <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span>(
+<a id="L403"></a><span class="ln"> 403</span>        async {
+<a id="L404"></a><span class="ln"> 404</span>          <span class="hljs-keyword">try</span>
+<a id="L405"></a><span class="ln"> 405</span>            <span class="hljs-keyword">let</span> onDisk <span class="hljs-symbol">=</span>
+<a id="L406"></a><span class="ln"> 406</span>              <span class="hljs-keyword">match</span> confirmation.<span class="hljs-title">File</span> <span class="hljs-keyword">with</span>
+<a id="L407"></a><span class="ln"> 407</span>              <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ValueNone</span>
+<a id="L408"></a><span class="ln"> 408</span>              <span class="hljs-symbol">|</span> file <span class="hljs-symbol">-&gt;</span>
+<a id="L409"></a><span class="ln"> 409</span>                <span class="hljs-keyword">try</span> <span class="hljs-title">ValueSome</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">AnalysisIdentity</span>.ofContent (<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span> file))
+<a id="L410"></a><span class="ln"> 410</span>                <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ValueNone</span>
+<a id="L411"></a><span class="ln"> 411</span>            <span class="hljs-keyword">match</span> onDisk <span class="hljs-keyword">with</span>
+<a id="L412"></a><span class="ln"> 412</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">ValueSome</span> disk <span class="hljs-keyword">when</span> disk <span class="hljs-symbol">&lt;&gt;</span> confirmation.<span class="hljs-title">Content</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L413"></a><span class="ln"> 413</span>              send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">ContentEdited</span> disk)
+<a id="L414"></a><span class="ln"> 414</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L415"></a><span class="ln"> 415</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">SessionId</span>.validate sessionId <span class="hljs-keyword">with</span>
+<a id="L416"></a><span class="ln"> 416</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> message <span class="hljs-symbol">-&gt;</span> send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">DidNotBuild</span> message))
+<a id="L417"></a><span class="ln"> 417</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L418"></a><span class="ln"> 418</span>                <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> deps.<span class="hljs-title">Confirmation</span>.<span class="hljs-title">ChooseVenue</span> sid confirmation.<span class="hljs-title">File</span> <span class="hljs-keyword">with</span>
+<a id="L419"></a><span class="ln"> 419</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Venue</span>.<span class="hljs-title">Refused</span> refusal <span class="hljs-symbol">-&gt;</span>
+<a id="L420"></a><span class="ln"> 420</span>                  send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">NotAttempted</span> (<span class="hljs-title">ConfirmRefusal</span>.describe refusal)))
+<a id="L421"></a><span class="ln"> 421</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Venue</span>.<span class="hljs-title">ThrowawayWorker</span> keeps <span class="hljs-symbol">-&gt;</span>
+<a id="L422"></a><span class="ln"> 422</span>                  <span class="hljs-comment">// The session&#39;s own worker is not touched: the build and the tests are in a worker of their own.</span>
+<a id="L423"></a><span class="ln"> 423</span>                  <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[confirm] session %s build %d runs in a throwaway worker; the session keeps %A&quot;</span> sessionId generation keeps
+<a id="L424"></a><span class="ln"> 424</span>                  <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> deps.<span class="hljs-title">Confirmation</span>.<span class="hljs-title">WantThrowaway</span> sid generation <span class="hljs-keyword">with</span>
+<a id="L425"></a><span class="ln"> 425</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> worker <span class="hljs-symbol">-&gt;</span>
+<a id="L426"></a><span class="ln"> 426</span>                    confirmationThrowaways.[<span class="hljs-keyword">struct</span> (sessionId, generation)] <span class="hljs-symbol">&lt;-</span> worker.<span class="hljs-title">BaseUrl</span>
+<a id="L427"></a><span class="ln"> 427</span>                    send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">BuiltInThrowaway</span>))
+<a id="L428"></a><span class="ln"> 428</span>                    <span class="hljs-comment">// Abandoned while the worker came up: its worker was retired with the abandon, so there is nothing to keep.</span>
+<a id="L429"></a><span class="ln"> 429</span>                    <span class="hljs-keyword">match</span> token.<span class="hljs-title">IsCancellationRequested</span> <span class="hljs-keyword">with</span>
+<a id="L430"></a><span class="ln"> 430</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> confirmationThrowaways.<span class="hljs-title">TryRemove</span>(<span class="hljs-keyword">struct</span> (sessionId, generation)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L431"></a><span class="ln"> 431</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L432"></a><span class="ln"> 432</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L433"></a><span class="ln"> 433</span>                    send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">DidNotBuild</span> reason))
+<a id="L434"></a><span class="ln"> 434</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Venue</span>.<span class="hljs-title">SwapInPlace</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L435"></a><span class="ln"> 435</span>                  <span class="hljs-comment">// Nothing the session holds is lost by a swap, so the build replaces the worker and the tests run in it.</span>
+<a id="L436"></a><span class="ln"> 436</span>                  <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> deps.<span class="hljs-title">RestartSession</span> sid (<span class="hljs-title">SageFs</span>.<span class="hljs-title">RestartPlan</span>.<span class="hljs-title">Rebuild</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">GranularRestart</span>.<span class="hljs-title">RestartSubject</span>.<span class="hljs-title">Worker</span>) <span class="hljs-keyword">with</span>
+<a id="L437"></a><span class="ln"> 437</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetRefused</span> <span class="hljs-title">RestartRefusal</span>.<span class="hljs-title">AlreadyInProgress</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L438"></a><span class="ln"> 438</span>                    <span class="hljs-comment">// A refusal is not an outcome. Another rebuild is already building the same</span>
+<a id="L439"></a><span class="ln"> 439</span>                    <span class="hljs-comment">// on-disk text; wait for it and confirm against what it made. Reporting</span>
+<a id="L440"></a><span class="ln"> 440</span>                    <span class="hljs-comment">// DidNotBuild here writes a false failure onto an otherwise good verdict.</span>
+<a id="L441"></a><span class="ln"> 441</span>                    <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[rebuild] confirmation swap for %s coalesced with the rebuild already in flight&quot;</span> sessionId
+<a id="L442"></a><span class="ln"> 442</span>                    <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> <span class="hljs-title">RebuildReadyWait</span>.await (deps.<span class="hljs-title">AwaitReady</span> sid) deps.<span class="hljs-title">ReadyDeadline</span> token <span class="hljs-keyword">with</span>
+<a id="L443"></a><span class="ln"> 443</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Ready</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L444"></a><span class="ln"> 444</span>                      send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">Built</span>))
+<a id="L445"></a><span class="ln"> 445</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Failed</span> e <span class="hljs-symbol">-&gt;</span>
+<a id="L446"></a><span class="ln"> 446</span>                      send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">DidNotBuild</span> (<span class="hljs-title">SageFsError</span>.describe e)))
+<a id="L447"></a><span class="ln"> 447</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">DeadlineReached</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L448"></a><span class="ln"> 448</span>                      send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">DidNotBuild</span> <span class="hljs-string">&quot;the rebuild already in flight did not reach Ready before the deadline&quot;</span>))
+<a id="L449"></a><span class="ln"> 449</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Cancelled</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L450"></a><span class="ln"> 450</span>                      send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">DidNotBuild</span> <span class="hljs-string">&quot;the confirmation was cancelled while waiting for the rebuild already in flight&quot;</span>))
+<a id="L451"></a><span class="ln"> 451</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L452"></a><span class="ln"> 452</span>                    send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">DidNotBuild</span> (<span class="hljs-title">SageFsError</span>.describe err)))
+<a id="L453"></a><span class="ln"> 453</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L454"></a><span class="ln"> 454</span>                    <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> <span class="hljs-title">RebuildReadyWait</span>.await (deps.<span class="hljs-title">AwaitReady</span> sid) deps.<span class="hljs-title">ReadyDeadline</span> token <span class="hljs-keyword">with</span>
+<a id="L455"></a><span class="ln"> 455</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Ready</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L456"></a><span class="ln"> 456</span>                      <span class="hljs-keyword">match</span> deps.<span class="hljs-title">GetStreamingTestProxy</span> sid <span class="hljs-keyword">with</span>
+<a id="L457"></a><span class="ln"> 457</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">Built</span>))
+<a id="L458"></a><span class="ln"> 458</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L459"></a><span class="ln"> 459</span>                        send (
+<a id="L460"></a><span class="ln"> 460</span>                          <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (
+<a id="L461"></a><span class="ln"> 461</span>                            generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">DidNotBuild</span> <span class="hljs-string">&quot;the build finished but the session has no test proxy to run the tests against&quot;</span>))
+<a id="L462"></a><span class="ln"> 462</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Failed</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L463"></a><span class="ln"> 463</span>                      send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">DidNotBuild</span> (<span class="hljs-title">SageFsError</span>.describe err)))
+<a id="L464"></a><span class="ln"> 464</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">DeadlineReached</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L465"></a><span class="ln"> 465</span>                      send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">DeadlineReached</span> generation)
+<a id="L466"></a><span class="ln"> 466</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Cancelled</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L467"></a><span class="ln"> 467</span>          <span class="hljs-keyword">with</span>
+<a id="L468"></a><span class="ln"> 468</span>          <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">OperationCanceledException</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L469"></a><span class="ln"> 469</span>          <span class="hljs-symbol">|</span> ex <span class="hljs-symbol">-&gt;</span> send (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEvent</span>.<span class="hljs-title">BuildFinished</span> (generation, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">BuildAnswer</span>.<span class="hljs-title">DidNotBuild</span> ex.<span class="hljs-title">Message</span>))
+<a id="L470"></a><span class="ln"> 470</span>        },
+<a id="L471"></a><span class="ln"> 471</span>        token)
+<a id="L472"></a><span class="ln"> 472</span>  
+<a id="L473"></a><span class="ln"> 473</span>    <span class="hljs-comment">/// The main effect handler — plug into ElmProgram.ExecuteEffect</span>
+<a id="L474"></a><span class="ln"> 474</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> execute
+<a id="L475"></a><span class="ln"> 475</span>      (deps<span class="hljs-symbol">:</span> <span class="hljs-title">EffectDeps</span>)
+<a id="L476"></a><span class="ln"> 476</span>      (dispatch<span class="hljs-symbol">:</span> <span class="hljs-title">SageFsMsg</span> <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L477"></a><span class="ln"> 477</span>      (effect<span class="hljs-symbol">:</span> <span class="hljs-title">SageFsEffect</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L478"></a><span class="ln"> 478</span>      <span class="hljs-keyword">match</span> effect <span class="hljs-keyword">with</span>
+<a id="L479"></a><span class="ln"> 479</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SageFsEffect</span>.<span class="hljs-title">Editor</span> editorEffect <span class="hljs-symbol">-&gt;</span>
+<a id="L480"></a><span class="ln"> 480</span>        <span class="hljs-keyword">match</span> editorEffect <span class="hljs-keyword">with</span>
+<a id="L481"></a><span class="ln"> 481</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EditorEffect</span>.<span class="hljs-title">RequestEval</span> code <span class="hljs-symbol">-&gt;</span>
+<a id="L482"></a><span class="ln"> 482</span>          withSession deps dispatch <span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> sid proxy <span class="hljs-symbol">-&gt;</span>
+<a id="L483"></a><span class="ln"> 483</span>            async {
+<a id="L484"></a><span class="ln"> 484</span>              <span class="hljs-keyword">let</span> replyId <span class="hljs-symbol">=</span> newReplyId ()
+<a id="L485"></a><span class="ln"> 485</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> response <span class="hljs-symbol">=</span>
+<a id="L486"></a><span class="ln"> 486</span>                proxy (<span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">EvalCode</span> (code, replyId))
+<a id="L487"></a><span class="ln"> 487</span>              dispatch (evalResponseToMsg sid response)
+<a id="L488"></a><span class="ln"> 488</span>            })
+<a id="L489"></a><span class="ln"> 489</span>  
+<a id="L490"></a><span class="ln"> 490</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EditorEffect</span>.<span class="hljs-title">RequestCompletion</span> (text, cursor) <span class="hljs-symbol">-&gt;</span>
+<a id="L491"></a><span class="ln"> 491</span>          withSession deps dispatch <span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> _ proxy <span class="hljs-symbol">-&gt;</span>
+<a id="L492"></a><span class="ln"> 492</span>            async {
+<a id="L493"></a><span class="ln"> 493</span>              <span class="hljs-keyword">let</span> replyId <span class="hljs-symbol">=</span> newReplyId ()
+<a id="L494"></a><span class="ln"> 494</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> response <span class="hljs-symbol">=</span>
+<a id="L495"></a><span class="ln"> 495</span>                proxy (
+<a id="L496"></a><span class="ln"> 496</span>                  <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetCompletions</span> (text, cursor, <span class="hljs-title">Features</span>.<span class="hljs-title">AutoCompletion</span>.<span class="hljs-title">CompletionLimit</span>.<span class="hljs-title">UpTo</span> <span class="hljs-title">Features</span>.<span class="hljs-title">AutoCompletion</span>.<span class="hljs-title">EditorCandidates</span>, replyId))
+<a id="L497"></a><span class="ln"> 497</span>              dispatch (completionResponseToMsg response)
+<a id="L498"></a><span class="ln"> 498</span>            })
+<a id="L499"></a><span class="ln"> 499</span>  
+<a id="L500"></a><span class="ln"> 500</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EditorEffect</span>.<span class="hljs-title">RequestHistory</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L501"></a><span class="ln"> 501</span>          async { () }
+<a id="L502"></a><span class="ln"> 502</span>  
+<a id="L503"></a><span class="ln"> 503</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EditorEffect</span>.<span class="hljs-title">RequestSessionList</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L504"></a><span class="ln"> 504</span>          async {
+<a id="L505"></a><span class="ln"> 505</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> sessions <span class="hljs-symbol">=</span> deps.<span class="hljs-title">ListSessions</span> ()
+<a id="L506"></a><span class="ln"> 506</span>            <span class="hljs-keyword">let</span> snaps <span class="hljs-symbol">=</span> sessions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map sessionInfoToSnapshot
+<a id="L507"></a><span class="ln"> 507</span>            dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionsRefreshed</span> snaps))
+<a id="L508"></a><span class="ln"> 508</span>            <span class="hljs-comment">// Fetch warmup context for the active Ready session</span>
+<a id="L509"></a><span class="ln"> 509</span>            <span class="hljs-keyword">match</span> deps.<span class="hljs-title">GetWarmupContext</span> <span class="hljs-keyword">with</span>
+<a id="L510"></a><span class="ln"> 510</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> getCtx <span class="hljs-symbol">-&gt;</span>
+<a id="L511"></a><span class="ln"> 511</span>              <span class="hljs-keyword">let</span> readySession <span class="hljs-symbol">=</span>
+<a id="L512"></a><span class="ln"> 512</span>                sessions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> s.<span class="hljs-title">Status</span> <span class="hljs-keyword">with</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)
+<a id="L513"></a><span class="ln"> 513</span>              <span class="hljs-keyword">match</span> readySession <span class="hljs-keyword">with</span>
+<a id="L514"></a><span class="ln"> 514</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> info <span class="hljs-symbol">-&gt;</span>
+<a id="L515"></a><span class="ln"> 515</span>                <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> ctx <span class="hljs-symbol">=</span> getCtx info.<span class="hljs-title">Id</span>
+<a id="L516"></a><span class="ln"> 516</span>                <span class="hljs-keyword">match</span> ctx <span class="hljs-keyword">with</span>
+<a id="L517"></a><span class="ln"> 517</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> sessionCtx <span class="hljs-symbol">-&gt;</span>
+<a id="L518"></a><span class="ln"> 518</span>                  dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">WarmupContextUpdated</span> sessionCtx))
+<a id="L519"></a><span class="ln"> 519</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L520"></a><span class="ln"> 520</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L521"></a><span class="ln"> 521</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L522"></a><span class="ln"> 522</span>          }
+<a id="L523"></a><span class="ln"> 523</span>  
+<a id="L524"></a><span class="ln"> 524</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EditorEffect</span>.<span class="hljs-title">RequestSessionSwitch</span> sessionId <span class="hljs-symbol">-&gt;</span>
+<a id="L525"></a><span class="ln"> 525</span>          async {
+<a id="L526"></a><span class="ln"> 526</span>            dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L527"></a><span class="ln"> 527</span>              <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionSwitched</span> (<span class="hljs-title">None</span>, sessionId)))
+<a id="L528"></a><span class="ln"> 528</span>          }
+<a id="L529"></a><span class="ln"> 529</span>  
+<a id="L530"></a><span class="ln"> 530</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EditorEffect</span>.<span class="hljs-title">RequestSessionCreate</span> projects <span class="hljs-symbol">-&gt;</span>
+<a id="L531"></a><span class="ln"> 531</span>          async {
+<a id="L532"></a><span class="ln"> 532</span>            <span class="hljs-keyword">let</span> workingDir <span class="hljs-symbol">=</span>
+<a id="L533"></a><span class="ln"> 533</span>              <span class="hljs-keyword">match</span> projects <span class="hljs-keyword">with</span>
+<a id="L534"></a><span class="ln"> 534</span>              <span class="hljs-symbol">|</span> [dir] <span class="hljs-keyword">when</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span>(dir) <span class="hljs-symbol">-&gt;</span> dir
+<a id="L535"></a><span class="ln"> 535</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;.&quot;</span>
+<a id="L536"></a><span class="ln"> 536</span>            <span class="hljs-keyword">let</span> targetResult <span class="hljs-symbol">=</span>
+<a id="L537"></a><span class="ln"> 537</span>              <span class="hljs-keyword">match</span> projects <span class="hljs-keyword">with</span>
+<a id="L538"></a><span class="ln"> 538</span>              <span class="hljs-symbol">|</span> [dir] <span class="hljs-keyword">when</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span>(dir) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> [ <span class="hljs-title">SessionProjectTarget</span>.<span class="hljs-title">Bare</span> ]
+<a id="L539"></a><span class="ln"> 539</span>              <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionProjectTarget</span>.tryCreateMany other
+<a id="L540"></a><span class="ln"> 540</span>            <span class="hljs-keyword">match</span> targetResult <span class="hljs-keyword">with</span>
+<a id="L541"></a><span class="ln"> 541</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L542"></a><span class="ln"> 542</span>              dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L543"></a><span class="ln"> 543</span>                <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalFailed</span> (<span class="hljs-string">&quot;&quot;</span>, sprintf <span class="hljs-string">&quot;Create failed: %s&quot;</span> reason)))
+<a id="L544"></a><span class="ln"> 544</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> targets <span class="hljs-symbol">-&gt;</span>
+<a id="L545"></a><span class="ln"> 545</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> deps.<span class="hljs-title">CreateSession</span> targets workingDir <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L546"></a><span class="ln"> 546</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L547"></a><span class="ln"> 547</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> info <span class="hljs-symbol">-&gt;</span>
+<a id="L548"></a><span class="ln"> 548</span>                dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L549"></a><span class="ln"> 549</span>                  <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionCreated</span> (sessionInfoToSnapshot info)))
+<a id="L550"></a><span class="ln"> 550</span>                dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L551"></a><span class="ln"> 551</span>                  <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionSwitched</span> (<span class="hljs-title">None</span>, <span class="hljs-title">SessionId</span>.value info.<span class="hljs-title">Id</span>)))
+<a id="L552"></a><span class="ln"> 552</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L553"></a><span class="ln"> 553</span>                dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L554"></a><span class="ln"> 554</span>                  <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalFailed</span> (
+<a id="L555"></a><span class="ln"> 555</span>                    <span class="hljs-string">&quot;&quot;</span>, sprintf <span class="hljs-string">&quot;Create failed: %s&quot;</span> (<span class="hljs-title">SageFsError</span>.describe err))))
+<a id="L556"></a><span class="ln"> 556</span>          }
+<a id="L557"></a><span class="ln"> 557</span>  
+<a id="L558"></a><span class="ln"> 558</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EditorEffect</span>.<span class="hljs-title">RequestConfigureWarmupAutoOpen</span> workingDir <span class="hljs-symbol">-&gt;</span>
+<a id="L559"></a><span class="ln"> 559</span>          async {
+<a id="L560"></a><span class="ln"> 560</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> deps.<span class="hljs-title">ConfigureWarmupAutoOpen</span> workingDir
+<a id="L561"></a><span class="ln"> 561</span>            <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L562"></a><span class="ln"> 562</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> line <span class="hljs-symbol">-&gt;</span>
+<a id="L563"></a><span class="ln"> 563</span>              dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">OutputEmitted</span> line))
+<a id="L564"></a><span class="ln"> 564</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L565"></a><span class="ln"> 565</span>              dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalFailed</span> (<span class="hljs-string">&quot;&quot;</span>, err)))
+<a id="L566"></a><span class="ln"> 566</span>          }
+<a id="L567"></a><span class="ln"> 567</span>  
+<a id="L568"></a><span class="ln"> 568</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EditorEffect</span>.<span class="hljs-title">RequestSessionStop</span> sessionIdStr <span class="hljs-symbol">-&gt;</span>
+<a id="L569"></a><span class="ln"> 569</span>          async {
+<a id="L570"></a><span class="ln"> 570</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">SessionId</span>.validate sessionIdStr <span class="hljs-keyword">with</span>
+<a id="L571"></a><span class="ln"> 571</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L572"></a><span class="ln"> 572</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> sessionId <span class="hljs-symbol">-&gt;</span>
+<a id="L573"></a><span class="ln"> 573</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> deps.<span class="hljs-title">StopSession</span> sessionId
+<a id="L574"></a><span class="ln"> 574</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L575"></a><span class="ln"> 575</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L576"></a><span class="ln"> 576</span>                dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L577"></a><span class="ln"> 577</span>                  <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionStopped</span> sessionIdStr))
+<a id="L578"></a><span class="ln"> 578</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L579"></a><span class="ln"> 579</span>                dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L580"></a><span class="ln"> 580</span>                  <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalFailed</span> (
+<a id="L581"></a><span class="ln"> 581</span>                    sessionIdStr,
+<a id="L582"></a><span class="ln"> 582</span>                    sprintf <span class="hljs-string">&quot;Stop failed: %s&quot;</span> (<span class="hljs-title">SageFsError</span>.describe err))))
+<a id="L583"></a><span class="ln"> 583</span>          }
+<a id="L584"></a><span class="ln"> 584</span>  
+<a id="L585"></a><span class="ln"> 585</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EditorEffect</span>.<span class="hljs-title">RequestReset</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L586"></a><span class="ln"> 586</span>          withSession deps dispatch <span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> sid proxy <span class="hljs-symbol">-&gt;</span>
+<a id="L587"></a><span class="ln"> 587</span>            async {
+<a id="L588"></a><span class="ln"> 588</span>              <span class="hljs-keyword">let</span> replyId <span class="hljs-symbol">=</span> newReplyId ()
+<a id="L589"></a><span class="ln"> 589</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resp <span class="hljs-symbol">=</span> proxy (<span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">ResetSession</span> replyId)
+<a id="L590"></a><span class="ln"> 590</span>              <span class="hljs-keyword">match</span> resp <span class="hljs-keyword">with</span>
+<a id="L591"></a><span class="ln"> 591</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">ResetResult</span> (_, <span class="hljs-title">Ok</span> ()) <span class="hljs-symbol">-&gt;</span>
+<a id="L592"></a><span class="ln"> 592</span>                <span class="hljs-comment">// Resolved Ok, so the one post every in-worker reset owes: the fresh FSI host was</span>
+<a id="L593"></a><span class="ln"> 593</span>                <span class="hljs-comment">// warmed from a fresh copy, and the daemon re-fetches this session&#39;s discovery and maps.</span>
+<a id="L594"></a><span class="ln"> 594</span>                <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> deps.<span class="hljs-title">RefetchLiveTestingState</span> sid
+<a id="L595"></a><span class="ln"> 595</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L596"></a><span class="ln"> 596</span>              dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L597"></a><span class="ln"> 597</span>                <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionStatusChanged</span> (<span class="hljs-title">SessionId</span>.value sid, <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Starting</span>)))
+<a id="L598"></a><span class="ln"> 598</span>            })
+<a id="L599"></a><span class="ln"> 599</span>  
+<a id="L600"></a><span class="ln"> 600</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EditorEffect</span>.<span class="hljs-title">RequestHardReset</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L601"></a><span class="ln"> 601</span>          withSession deps dispatch <span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> sid proxy <span class="hljs-symbol">-&gt;</span>
+<a id="L602"></a><span class="ln"> 602</span>            async {
+<a id="L603"></a><span class="ln"> 603</span>              <span class="hljs-keyword">let</span> replyId <span class="hljs-symbol">=</span> newReplyId ()
+<a id="L604"></a><span class="ln"> 604</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resp <span class="hljs-symbol">=</span> proxy (<span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">HardResetSession</span> (<span class="hljs-literal">false</span>, replyId))
+<a id="L605"></a><span class="ln"> 605</span>              <span class="hljs-keyword">match</span> resp <span class="hljs-keyword">with</span>
+<a id="L606"></a><span class="ln"> 606</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">HardResetResult</span> (_, <span class="hljs-title">Ok</span> _) <span class="hljs-symbol">-&gt;</span>
+<a id="L607"></a><span class="ln"> 607</span>                <span class="hljs-comment">// Resolved Ok, so the one post every in-worker reset owes: the fresh FSI host</span>
+<a id="L608"></a><span class="ln"> 608</span>                <span class="hljs-comment">// re-instrumented a fresh copy, and the daemon re-fetches discovery and maps.</span>
+<a id="L609"></a><span class="ln"> 609</span>                <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> deps.<span class="hljs-title">RefetchLiveTestingState</span> sid
+<a id="L610"></a><span class="ln"> 610</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L611"></a><span class="ln"> 611</span>              dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L612"></a><span class="ln"> 612</span>                <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionStatusChanged</span> (<span class="hljs-title">SessionId</span>.value sid, <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Restarting</span>)))
+<a id="L613"></a><span class="ln"> 613</span>            })
+<a id="L614"></a><span class="ln"> 614</span>  
+<a id="L615"></a><span class="ln"> 615</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EditorEffect</span>.<span class="hljs-title">RequestSmartReset</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L616"></a><span class="ln"> 616</span>          withSession deps dispatch <span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> sid proxy <span class="hljs-symbol">-&gt;</span>
+<a id="L617"></a><span class="ln"> 617</span>            async {
+<a id="L618"></a><span class="ln"> 618</span>              <span class="hljs-keyword">let</span> soft () <span class="hljs-symbol">=</span> task {
+<a id="L619"></a><span class="ln"> 619</span>                <span class="hljs-keyword">let</span> replyId <span class="hljs-symbol">=</span> newReplyId ()
+<a id="L620"></a><span class="ln"> 620</span>                <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resp <span class="hljs-symbol">=</span> proxy (<span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">ResetSession</span> replyId) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">StartAsTask</span>
+<a id="L621"></a><span class="ln"> 621</span>                <span class="hljs-keyword">match</span> resp <span class="hljs-keyword">with</span>
+<a id="L622"></a><span class="ln"> 622</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">ResetResult</span> (_, <span class="hljs-title">Ok</span> ()) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Ok</span> ()
+<a id="L623"></a><span class="ln"> 623</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">ResetResult</span> (_, <span class="hljs-title">Error</span> e) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.describe e)
+<a id="L624"></a><span class="ln"> 624</span>                <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> <span class="hljs-string">&quot;unexpected response&quot;</span>
+<a id="L625"></a><span class="ln"> 625</span>              }
+<a id="L626"></a><span class="ln"> 626</span>              <span class="hljs-keyword">let</span> hard () <span class="hljs-symbol">=</span> task {
+<a id="L627"></a><span class="ln"> 627</span>                <span class="hljs-keyword">let</span> replyId <span class="hljs-symbol">=</span> newReplyId ()
+<a id="L628"></a><span class="ln"> 628</span>                <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resp <span class="hljs-symbol">=</span> proxy (<span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">HardResetSession</span> (<span class="hljs-literal">false</span>, replyId)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">StartAsTask</span>
+<a id="L629"></a><span class="ln"> 629</span>                <span class="hljs-keyword">match</span> resp <span class="hljs-keyword">with</span>
+<a id="L630"></a><span class="ln"> 630</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">HardResetResult</span> (_, <span class="hljs-title">Ok</span> msg) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Ok</span> msg
+<a id="L631"></a><span class="ln"> 631</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">HardResetResult</span> (_, <span class="hljs-title">Error</span> e) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.describe e)
+<a id="L632"></a><span class="ln"> 632</span>                <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> <span class="hljs-string">&quot;unexpected response&quot;</span>
+<a id="L633"></a><span class="ln"> 633</span>              }
+<a id="L634"></a><span class="ln"> 634</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> outcome <span class="hljs-symbol">=</span> <span class="hljs-title">SmartReset</span>.execute soft hard <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L635"></a><span class="ln"> 635</span>              <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L636"></a><span class="ln"> 636</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SmartReset</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">SoftResetSucceeded</span>
+<a id="L637"></a><span class="ln"> 637</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SmartReset</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">EscalatedToHardReset</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L638"></a><span class="ln"> 638</span>                <span class="hljs-comment">// Whichever reset resolved Ok, the one post every in-worker reset owes: the fresh</span>
+<a id="L639"></a><span class="ln"> 639</span>                <span class="hljs-comment">// FSI host runs a fresh copy, and the daemon re-fetches discovery and maps.</span>
+<a id="L640"></a><span class="ln"> 640</span>                <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> deps.<span class="hljs-title">RefetchLiveTestingState</span> sid
+<a id="L641"></a><span class="ln"> 641</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SmartReset</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">AllResetsFailed</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L642"></a><span class="ln"> 642</span>              <span class="hljs-keyword">let</span> status <span class="hljs-symbol">=</span>
+<a id="L643"></a><span class="ln"> 643</span>                <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L644"></a><span class="ln"> 644</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">SmartReset</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">SoftResetSucceeded</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L645"></a><span class="ln"> 645</span>                  <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Starting</span>
+<a id="L646"></a><span class="ln"> 646</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">SmartReset</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">EscalatedToHardReset</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L647"></a><span class="ln"> 647</span>                  <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Restarting</span>
+<a id="L648"></a><span class="ln"> 648</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">SmartReset</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">AllResetsFailed</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L649"></a><span class="ln"> 649</span>                  <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Faulted</span> <span class="hljs-string">&quot;all resets failed&quot;</span>
+<a id="L650"></a><span class="ln"> 650</span>              dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L651"></a><span class="ln"> 651</span>                <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionStatusChanged</span> (<span class="hljs-title">SessionId</span>.value sid, status)))
+<a id="L652"></a><span class="ln"> 652</span>            })
+<a id="L653"></a><span class="ln"> 653</span>  
+<a id="L654"></a><span class="ln"> 654</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SageFsEffect</span>.<span class="hljs-title">TestCycle</span> testCycleEffect <span class="hljs-symbol">-&gt;</span>
+<a id="L655"></a><span class="ln"> 655</span>        async {
+<a id="L656"></a><span class="ln"> 656</span>          <span class="hljs-keyword">match</span> testCycleEffect <span class="hljs-keyword">with</span>
+<a id="L657"></a><span class="ln"> 657</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">RequestInitialDiscovery</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L658"></a><span class="ln"> 658</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> sessions <span class="hljs-symbol">=</span> deps.<span class="hljs-title">ListSessions</span> ()
+<a id="L659"></a><span class="ln"> 659</span>            <span class="hljs-comment">// Resolve each session&#39;s proxy with backoff: a session opened moments</span>
+<a id="L660"></a><span class="ln"> 660</span>            <span class="hljs-comment">// before live testing is enabled has no registered worker URL yet, and</span>
+<a id="L661"></a><span class="ln"> 661</span>            <span class="hljs-comment">// a one-shot lookup here used to drop it — killing discovery and the</span>
+<a id="L662"></a><span class="ln"> 662</span>            <span class="hljs-comment">// baseline run (see resolveWithBackoff). Retry so discovery still fires.</span>
+<a id="L663"></a><span class="ln"> 663</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> discoveryTargets <span class="hljs-symbol">=</span>
+<a id="L664"></a><span class="ln"> 664</span>              sessions
+<a id="L665"></a><span class="ln"> 665</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L666"></a><span class="ln"> 666</span>                async {
+<a id="L667"></a><span class="ln"> 667</span>                  <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> resolveWithBackoff (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> deps.<span class="hljs-title">GetProxy</span> session.<span class="hljs-title">Id</span>) <span class="hljs-keyword">with</span>
+<a id="L668"></a><span class="ln"> 668</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> proxy <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Some</span> (session.<span class="hljs-title">Id</span>, proxy)
+<a id="L669"></a><span class="ln"> 669</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L670"></a><span class="ln"> 670</span>                    <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SageFsApp] Initial test discovery: no worker proxy for %s after retries&quot;</span> (<span class="hljs-title">SessionId</span>.value session.<span class="hljs-title">Id</span>)
+<a id="L671"></a><span class="ln"> 671</span>                    <span class="hljs-keyword">return</span> <span class="hljs-title">None</span>
+<a id="L672"></a><span class="ln"> 672</span>                })
+<a id="L673"></a><span class="ln"> 673</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Sequential</span>
+<a id="L674"></a><span class="ln"> 674</span>            <span class="hljs-keyword">let</span> discoveryTargets <span class="hljs-symbol">=</span> discoveryTargets <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.choose id
+<a id="L675"></a><span class="ln"> 675</span>            <span class="hljs-keyword">for</span> sid, proxy <span class="hljs-keyword">in</span> discoveryTargets <span class="hljs-keyword">do</span>
+<a id="L676"></a><span class="ln"> 676</span>              <span class="hljs-keyword">let</span> replyId <span class="hljs-symbol">=</span> newReplyId ()
+<a id="L677"></a><span class="ln"> 677</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> report <span class="hljs-symbol">=</span>
+<a id="L678"></a><span class="ln"> 678</span>                async {
+<a id="L679"></a><span class="ln"> 679</span>                  <span class="hljs-keyword">try</span>
+<a id="L680"></a><span class="ln"> 680</span>                    <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resp <span class="hljs-symbol">=</span> proxy (<span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetTestDiscovery</span> replyId)
+<a id="L681"></a><span class="ln"> 681</span>                    <span class="hljs-keyword">return</span> <span class="hljs-title">TestDiscoveryReport</span>.ofResponse resp
+<a id="L682"></a><span class="ln"> 682</span>                  <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L683"></a><span class="ln"> 683</span>                    <span class="hljs-keyword">return</span> <span class="hljs-title">TestDiscoveryReport</span>.<span class="hljs-title">DiscoveryFailed</span> ex.<span class="hljs-title">Message</span>
+<a id="L684"></a><span class="ln"> 684</span>                }
+<a id="L685"></a><span class="ln"> 685</span>              <span class="hljs-keyword">match</span> report <span class="hljs-keyword">with</span>
+<a id="L686"></a><span class="ln"> 686</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">TestDiscoveryReport</span>.<span class="hljs-title">Discovered</span> (tests, providers) <span class="hljs-symbol">-&gt;</span>
+<a id="L687"></a><span class="ln"> 687</span>                <span class="hljs-keyword">match</span> <span class="hljs-title">List</span>.isEmpty providers <span class="hljs-keyword">with</span>
+<a id="L688"></a><span class="ln"> 688</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L689"></a><span class="ln"> 689</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">ProvidersDetected</span> providers))
+<a id="L690"></a><span class="ln"> 690</span>                dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestsDiscovered</span> (<span class="hljs-title">SessionId</span>.value sid, tests)))
+<a id="L691"></a><span class="ln"> 691</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">TestDiscoveryReport</span>.<span class="hljs-title">DiscoveryFailed</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L692"></a><span class="ln"> 692</span>                <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SageFsApp] Initial test discovery failed for %s: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value sid) reason
+<a id="L693"></a><span class="ln"> 693</span>                dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestDiscoveryFailed</span> (<span class="hljs-title">SessionId</span>.value sid, reason)))
+<a id="L694"></a><span class="ln"> 694</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">ParseTreeSitter</span> (content, filePath) <span class="hljs-symbol">-&gt;</span>
+<a id="L695"></a><span class="ln"> 695</span>            <span class="hljs-keyword">let</span> span <span class="hljs-symbol">=</span> <span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.testCycleSource <span class="hljs-string">&quot;test_cycle.treesitter.parse&quot;</span> [<span class="hljs-string">&quot;file&quot;</span>, box filePath]
+<a id="L696"></a><span class="ln"> 696</span>            <span class="hljs-keyword">let</span> (locations, elapsed) <span class="hljs-symbol">=</span>
+<a id="L697"></a><span class="ln"> 697</span>              <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LiveTestingInstrumentation</span>.traced
+<a id="L698"></a><span class="ln"> 698</span>                <span class="hljs-string">&quot;SageFs.LiveTesting.TreeSitterParse&quot;</span>
+<a id="L699"></a><span class="ln"> 699</span>                [<span class="hljs-string">&quot;file&quot;</span>, box filePath]
+<a id="L700"></a><span class="ln"> 700</span>                (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L701"></a><span class="ln"> 701</span>                  <span class="hljs-keyword">let</span> sw <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Stopwatch</span>.<span class="hljs-title">StartNew</span>()
+<a id="L702"></a><span class="ln"> 702</span>                  <span class="hljs-keyword">let</span> locs <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestTreeSitter</span>.discover filePath content
+<a id="L703"></a><span class="ln"> 703</span>                  sw.<span class="hljs-title">Stop</span>()
+<a id="L704"></a><span class="ln"> 704</span>                  (locs, sw.<span class="hljs-title">Elapsed</span>))
+<a id="L705"></a><span class="ln"> 705</span>            <span class="hljs-title">Instrumentation</span>.treeSitterParseMs.<span class="hljs-title">Record</span>(elapsed.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L706"></a><span class="ln"> 706</span>            <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LiveTestingInstrumentation</span>.treeSitterHistogram.<span class="hljs-title">Record</span>(elapsed.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L707"></a><span class="ln"> 707</span>            <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L708"></a><span class="ln"> 708</span>            <span class="hljs-keyword">let</span> cases <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ExpectoCases</span>.discover filePath content
+<a id="L709"></a><span class="ln"> 709</span>            dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestLocationsDetected</span> (<span class="hljs-string">&quot;&quot;</span>, locations, cases)))
+<a id="L710"></a><span class="ln"> 710</span>            <span class="hljs-keyword">let</span> timing <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleTiming</span> <span class="hljs-symbol">=</span> {
+<a id="L711"></a><span class="ln"> 711</span>              <span class="hljs-title">Depth</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleDepth</span>.<span class="hljs-title">TreeSitterOnly</span> elapsed
+<a id="L712"></a><span class="ln"> 712</span>              <span class="hljs-title">TotalTests</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">AffectedTests</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L713"></a><span class="ln"> 713</span>              <span class="hljs-title">Trigger</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">RunTrigger</span>.<span class="hljs-title">Keystroke</span>
+<a id="L714"></a><span class="ln"> 714</span>              <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>
+<a id="L715"></a><span class="ln"> 715</span>            }
+<a id="L716"></a><span class="ln"> 716</span>            dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestCycleTimingRecorded</span> timing))
+<a id="L717"></a><span class="ln"> 717</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">RequestFcsTypeCheck</span> req <span class="hljs-symbol">-&gt;</span>
+<a id="L718"></a><span class="ln"> 718</span>            <span class="hljs-keyword">let</span> span <span class="hljs-symbol">=</span> <span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.testCycleSource <span class="hljs-string">&quot;test_cycle.fcs.typecheck&quot;</span> [<span class="hljs-string">&quot;file&quot;</span>, box req.<span class="hljs-title">FilePath</span>]
+<a id="L719"></a><span class="ln"> 719</span>            <span class="hljs-keyword">let</span> fcsStopwatch <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Stopwatch</span>.<span class="hljs-title">StartNew</span>()
+<a id="L720"></a><span class="ln"> 720</span>            <span class="hljs-keyword">let</span> targetSid <span class="hljs-symbol">=</span>
+<a id="L721"></a><span class="ln"> 721</span>              req.<span class="hljs-title">SessionId</span>
+<a id="L722"></a><span class="ln"> 722</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span>
+<a id="L723"></a><span class="ln"> 723</span>                <span class="hljs-keyword">match</span> <span class="hljs-title">SessionId</span>.validate s <span class="hljs-keyword">with</span> <span class="hljs-title">Ok</span> sid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> sid <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L724"></a><span class="ln"> 724</span>            <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> withResolvedSession deps dispatch targetSid (<span class="hljs-keyword">fun</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L725"></a><span class="ln"> 725</span>              async {
+<a id="L726"></a><span class="ln"> 726</span>                <span class="hljs-keyword">let</span> code <span class="hljs-symbol">=</span>
+<a id="L727"></a><span class="ln"> 727</span>                  <span class="hljs-keyword">match</span> req.<span class="hljs-title">Content</span> <span class="hljs-keyword">with</span>
+<a id="L728"></a><span class="ln"> 728</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> buffered <span class="hljs-symbol">-&gt;</span> buffered
+<a id="L729"></a><span class="ln"> 729</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L730"></a><span class="ln"> 730</span>                      <span class="hljs-keyword">try</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span>(req.<span class="hljs-title">FilePath</span>)
+<a id="L731"></a><span class="ln"> 731</span>                      <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L732"></a><span class="ln"> 732</span>                        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SageFsApp] File read failed: %s&quot;</span> ex.<span class="hljs-title">Message</span>
+<a id="L733"></a><span class="ln"> 733</span>                        <span class="hljs-string">&quot;&quot;</span>
+<a id="L734"></a><span class="ln"> 734</span>                <span class="hljs-keyword">match</span> code <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L735"></a><span class="ln"> 735</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L736"></a><span class="ln"> 736</span>                  <span class="hljs-keyword">let</span> effectiveAnalysisIdentity <span class="hljs-symbol">=</span>
+<a id="L737"></a><span class="ln"> 737</span>                    req.<span class="hljs-title">AnalysisIdentity</span>
+<a id="L738"></a><span class="ln"> 738</span>                    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultWith (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L739"></a><span class="ln"> 739</span>                      <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">AnalysisIdentity</span>.ofContent code)
+<a id="L740"></a><span class="ln"> 740</span>                  <span class="hljs-keyword">let</span> replyId <span class="hljs-symbol">=</span> newReplyId ()
+<a id="L741"></a><span class="ln"> 741</span>                  <span class="hljs-comment">// The effect ends when the request does: answered, unanswered or replaced by a newer text.</span>
+<a id="L742"></a><span class="ln"> 742</span>                  <span class="hljs-keyword">let</span> ended <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">TaskCompletionSource</span>(<span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">TaskCreationOptions</span>.<span class="hljs-title">RunContinuationsAsynchronously</span>)
+<a id="L743"></a><span class="ln"> 743</span>                  <span class="hljs-comment">// How the check ended. A check that no worker answered is a cancelled check, never a failed one: a</span>
+<a id="L744"></a><span class="ln"> 744</span>                  <span class="hljs-comment">// worker that was not there says nothing about the user&#39;s code, and only the worker that was asked</span>
+<a id="L745"></a><span class="ln"> 745</span>                  <span class="hljs-comment">// and is still Ready can vouch for an answer (see LiveCheckPump).</span>
+<a id="L746"></a><span class="ln"> 746</span>                  <span class="hljs-keyword">let</span> deliver (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">PumpOutcome</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerResponse</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L747"></a><span class="ln"> 747</span>                    fcsStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L748"></a><span class="ln"> 748</span>                    <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span>
+<a id="L749"></a><span class="ln"> 749</span>                      <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L750"></a><span class="ln"> 750</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">PumpOutcome</span>.<span class="hljs-title">Unanswered</span> why <span class="hljs-symbol">-&gt;</span>
+<a id="L751"></a><span class="ln"> 751</span>                        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SageFsApp] Type-check of %s was not answered: %s&quot;</span> req.<span class="hljs-title">FilePath</span> (<span class="hljs-title">UnansweredWhy</span>.describe why)
+<a id="L752"></a><span class="ln"> 752</span>                        <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">FcsTypeCheckResult</span>.<span class="hljs-title">Cancelled</span> req.<span class="hljs-title">FilePath</span>
+<a id="L753"></a><span class="ln"> 753</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">PumpOutcome</span>.<span class="hljs-title">Answered</span> (<span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">TypeCheckWithSymbolsResult</span>(_rid, diags, symRefs)) <span class="hljs-symbol">-&gt;</span>
+<a id="L754"></a><span class="ln"> 754</span>                        <span class="hljs-title">Instrumentation</span>.fcsTypecheckMs.<span class="hljs-title">Record</span>(fcsStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L755"></a><span class="ln"> 755</span>                        <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LiveTestingInstrumentation</span>.fcsHistogram.<span class="hljs-title">Record</span>(fcsStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L756"></a><span class="ln"> 756</span>                        <span class="hljs-keyword">let</span> hasErrors <span class="hljs-symbol">=</span>
+<a id="L757"></a><span class="ln"> 757</span>                          diags <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> d.<span class="hljs-title">Severity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DiagnosticSeverity</span>.<span class="hljs-title">Blocking</span>)
+<a id="L758"></a><span class="ln"> 758</span>                        <span class="hljs-keyword">match</span> hasErrors <span class="hljs-keyword">with</span>
+<a id="L759"></a><span class="ln"> 759</span>                        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L760"></a><span class="ln"> 760</span>                          <span class="hljs-keyword">let</span> errors <span class="hljs-symbol">=</span>
+<a id="L761"></a><span class="ln"> 761</span>                            diags
+<a id="L762"></a><span class="ln"> 762</span>                            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> d.<span class="hljs-title">Severity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">DiagnosticSeverity</span>.<span class="hljs-title">Blocking</span>)
+<a id="L763"></a><span class="ln"> 763</span>                            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> d.<span class="hljs-title">Message</span>)
+<a id="L764"></a><span class="ln"> 764</span>                          <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">FcsTypeCheckResult</span>.<span class="hljs-title">Failed</span>(req.<span class="hljs-title">FilePath</span>, errors)
+<a id="L765"></a><span class="ln"> 765</span>                        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L766"></a><span class="ln"> 766</span>                          <span class="hljs-keyword">let</span> refs <span class="hljs-symbol">=</span> symRefs <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerSymbolRef</span>.toDomain
+<a id="L767"></a><span class="ln"> 767</span>                          <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">FcsTypeCheckResult</span>.<span class="hljs-title">Success</span>(req.<span class="hljs-title">FilePath</span>, refs)
+<a id="L768"></a><span class="ln"> 768</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">PumpOutcome</span>.<span class="hljs-title">Answered</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L769"></a><span class="ln"> 769</span>                        <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">FcsTypeCheckResult</span>.<span class="hljs-title">Cancelled</span> req.<span class="hljs-title">FilePath</span>
+<a id="L770"></a><span class="ln"> 770</span>                    <span class="hljs-comment">// A check that blocks runs, or that never answered, is the whole reason a save can go unjudged, so</span>
+<a id="L771"></a><span class="ln"> 771</span>                    <span class="hljs-comment">// each says so here with the compiler&#39;s own first words.</span>
+<a id="L772"></a><span class="ln"> 772</span>                    <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L773"></a><span class="ln"> 773</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">FcsTypeCheckResult</span>.<span class="hljs-title">Failed</span> (file, errors) <span class="hljs-symbol">-&gt;</span>
+<a id="L774"></a><span class="ln"> 774</span>                      <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[live] type-check of %s found %d blocking error(s): %s&quot;</span> file errors.<span class="hljs-title">Length</span> (errors <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.truncate <span class="hljs-number">2</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot; | &quot;</span>)
+<a id="L775"></a><span class="ln"> 775</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">FcsTypeCheckResult</span>.<span class="hljs-title">Cancelled</span> file <span class="hljs-symbol">-&gt;</span>
+<a id="L776"></a><span class="ln"> 776</span>                      <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[live] type-check of %s did not answer, so nothing was decided for this edit&quot;</span> file
+<a id="L777"></a><span class="ln"> 777</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">FcsTypeCheckResult</span>.<span class="hljs-title">Success</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L778"></a><span class="ln"> 778</span>                    dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">FcsTypeCheckCompleted</span> (req.<span class="hljs-title">SessionId</span>, <span class="hljs-title">Some</span> effectiveAnalysisIdentity, result))
+<a id="L779"></a><span class="ln"> 779</span>                    <span class="hljs-keyword">let</span> timing <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleTiming</span> <span class="hljs-symbol">=</span> {
+<a id="L780"></a><span class="ln"> 780</span>                      <span class="hljs-title">Depth</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleDepth</span>.<span class="hljs-title">ThroughFcs</span>(req.<span class="hljs-title">TreeSitterElapsed</span>, fcsStopwatch.<span class="hljs-title">Elapsed</span>)
+<a id="L781"></a><span class="ln"> 781</span>                      <span class="hljs-title">TotalTests</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">AffectedTests</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L782"></a><span class="ln"> 782</span>                      <span class="hljs-title">Trigger</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">RunTrigger</span>.<span class="hljs-title">Keystroke</span>
+<a id="L783"></a><span class="ln"> 783</span>                      <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>
+<a id="L784"></a><span class="ln"> 784</span>                    }
+<a id="L785"></a><span class="ln"> 785</span>                    dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestCycleTimingRecorded</span> timing))
+<a id="L786"></a><span class="ln"> 786</span>                    <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L787"></a><span class="ln"> 787</span>                  <span class="hljs-keyword">let</span> delivered (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">PumpOutcome</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerResponse</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L788"></a><span class="ln"> 788</span>                    <span class="hljs-keyword">try</span> deliver outcome
+<a id="L789"></a><span class="ln"> 789</span>                    <span class="hljs-keyword">finally</span> ended.<span class="hljs-title">TrySetResult</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L790"></a><span class="ln"> 790</span>                  <span class="hljs-keyword">let</span> relay <span class="hljs-symbol">=</span> relayFor deps sid <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">CallKind</span>.<span class="hljs-title">Check</span> req.<span class="hljs-title">FilePath</span>
+<a id="L791"></a><span class="ln"> 791</span>                  <span class="hljs-comment">// A check of text that was typed over is never reported, so its span ends here.</span>
+<a id="L792"></a><span class="ln"> 792</span>                  <span class="hljs-keyword">let</span> superseded () <span class="hljs-symbol">=</span>
+<a id="L793"></a><span class="ln"> 793</span>                    <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[live] type-check of %s was replaced by a newer text before it was answered&quot;</span> req.<span class="hljs-title">FilePath</span>
+<a id="L794"></a><span class="ln"> 794</span>                    <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L795"></a><span class="ln"> 795</span>                    ended.<span class="hljs-title">TrySetResult</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L796"></a><span class="ln"> 796</span>                  <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> relay.<span class="hljs-title">Submit</span>
+<a id="L797"></a><span class="ln"> 797</span>                        { <span class="hljs-title">Message</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">TypeCheckWithSymbols</span>(code, req.<span class="hljs-title">FilePath</span>, replyId)
+<a id="L798"></a><span class="ln"> 798</span>                          <span class="hljs-title">Deliver</span> <span class="hljs-symbol">=</span> delivered
+<a id="L799"></a><span class="ln"> 799</span>                          <span class="hljs-title">Superseded</span> <span class="hljs-symbol">=</span> superseded }
+<a id="L800"></a><span class="ln"> 800</span>                  <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> ended.<span class="hljs-title">Task</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L801"></a><span class="ln"> 801</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L802"></a><span class="ln"> 802</span>              })
+<a id="L803"></a><span class="ln"> 803</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">EvalBufferThenRunAffected</span> req <span class="hljs-symbol">-&gt;</span>
+<a id="L804"></a><span class="ln"> 804</span>            <span class="hljs-comment">// Brief 4 keystone: identity-preserving eval of the edited buffer,</span>
+<a id="L805"></a><span class="ln"> 805</span>            <span class="hljs-comment">// then run exactly the tests already selected as affected — never</span>
+<a id="L806"></a><span class="ln"> 806</span>            <span class="hljs-comment">// the compiled DLL, never the whole suite (see</span>
+<a id="L807"></a><span class="ln"> 807</span>            <span class="hljs-comment">// live-testing-asyoutype-plan.md &#167;2, Invariants 1/2/6).</span>
+<a id="L808"></a><span class="ln"> 808</span>            <span class="hljs-keyword">let</span> targetSid <span class="hljs-symbol">=</span>
+<a id="L809"></a><span class="ln"> 809</span>              req.<span class="hljs-title">Run</span>.<span class="hljs-title">SessionId</span>
+<a id="L810"></a><span class="ln"> 810</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> <span class="hljs-title">SessionId</span>.validate s <span class="hljs-keyword">with</span> <span class="hljs-title">Ok</span> sid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> sid <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L811"></a><span class="ln"> 811</span>            <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> withResolvedSession deps dispatch targetSid (<span class="hljs-keyword">fun</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L812"></a><span class="ln"> 812</span>              async {
+<a id="L813"></a><span class="ln"> 813</span>                <span class="hljs-keyword">let</span> replyId <span class="hljs-symbol">=</span> newReplyId ()
+<a id="L814"></a><span class="ln"> 814</span>                <span class="hljs-comment">// The effect ends when the request does.</span>
+<a id="L815"></a><span class="ln"> 815</span>                <span class="hljs-keyword">let</span> ended <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">TaskCompletionSource</span>(<span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">TaskCreationOptions</span>.<span class="hljs-title">RunContinuationsAsynchronously</span>)
+<a id="L816"></a><span class="ln"> 816</span>                <span class="hljs-comment">// How the eval ended. Every eval is owed its run, so a worker that was replaced under the call is asked</span>
+<a id="L817"></a><span class="ln"> 817</span>                <span class="hljs-comment">// again (see LiveCheckPump) and only a worker that never came ends one unanswered.</span>
+<a id="L818"></a><span class="ln"> 818</span>                <span class="hljs-keyword">let</span> deliver (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">PumpOutcome</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerResponse</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L819"></a><span class="ln"> 819</span>                  <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L820"></a><span class="ln"> 820</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">PumpOutcome</span>.<span class="hljs-title">Unanswered</span> why <span class="hljs-symbol">-&gt;</span>
+<a id="L821"></a><span class="ln"> 821</span>                    <span class="hljs-comment">// No worker answered: surface it, but LiveTesting state</span>
+<a id="L822"></a><span class="ln"> 822</span>                    <span class="hljs-comment">// (discovery + results) is untouched — fail-closed.</span>
+<a id="L823"></a><span class="ln"> 823</span>                    <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SageFsApp] EvalLiveTestFile was not answered for %s: %s&quot;</span> req.<span class="hljs-title">FilePath</span> (<span class="hljs-title">UnansweredWhy</span>.describe why)
+<a id="L824"></a><span class="ln"> 824</span>                    dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L825"></a><span class="ln"> 825</span>                      <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalFailed</span> (
+<a id="L826"></a><span class="ln"> 826</span>                        <span class="hljs-title">SessionId</span>.value sid,
+<a id="L827"></a><span class="ln"> 827</span>                        sprintf <span class="hljs-string">&quot;Live-test eval could not reach the worker: %s&quot;</span> (<span class="hljs-title">UnansweredWhy</span>.describe why))))
+<a id="L828"></a><span class="ln"> 828</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">PumpOutcome</span>.<span class="hljs-title">Answered</span> (<span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">EvalLiveTestFileResult</span> (_, <span class="hljs-title">Error</span> err)) <span class="hljs-symbol">-&gt;</span>
+<a id="L829"></a><span class="ln"> 829</span>                    <span class="hljs-comment">// Buffer doesn&#39;t compile / eval failed. Fail-closed (Invariant</span>
+<a id="L830"></a><span class="ln"> 830</span>                    <span class="hljs-comment">// 4): do NOT dispatch a discovery merge or a run — the prior</span>
+<a id="L831"></a><span class="ln"> 831</span>                    <span class="hljs-comment">// dynamic discovery + last-good results stay exactly as they</span>
+<a id="L832"></a><span class="ln"> 832</span>                    <span class="hljs-comment">// were. Only the error is surfaced. (Brief 5 owns a dedicated</span>
+<a id="L833"></a><span class="ln"> 833</span>                    <span class="hljs-comment">// stale/rollback DU; this is the honest interim signal.)</span>
+<a id="L834"></a><span class="ln"> 834</span>                    <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SageFsApp] EvalLiveTestFile failed for %s: %s&quot;</span> req.<span class="hljs-title">FilePath</span> (<span class="hljs-title">SageFsError</span>.describe err)
+<a id="L835"></a><span class="ln"> 835</span>                    dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L836"></a><span class="ln"> 836</span>                      <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalFailed</span> (<span class="hljs-title">SessionId</span>.value sid, <span class="hljs-title">SageFsError</span>.describe err)))
+<a id="L837"></a><span class="ln"> 837</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">PumpOutcome</span>.<span class="hljs-title">Answered</span> (<span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">EvalLiveTestFileResult</span> (_, <span class="hljs-title">Ok</span> (tests, providers))) <span class="hljs-symbol">-&gt;</span>
+<a id="L838"></a><span class="ln"> 838</span>                    <span class="hljs-comment">// This file is now BOUND in this session, so the record of what the session</span>
+<a id="L839"></a><span class="ln"> 839</span>                    <span class="hljs-comment">// holds has to name exactly that text. The blob is of `req.Content` — the text</span>
+<a id="L840"></a><span class="ln"> 840</span>                    <span class="hljs-comment">// that was just submitted — not of the file on disk, which an unsaved buffer</span>
+<a id="L841"></a><span class="ln"> 841</span>                    <span class="hljs-comment">// does not match. Announced on the SUCCESS arm only: a failed eval leaves the</span>
+<a id="L842"></a><span class="ln"> 842</span>                    <span class="hljs-comment">// session holding what it held, and recording text it never took is how a</span>
+<a id="L843"></a><span class="ln"> 843</span>                    <span class="hljs-comment">// record starts lying.</span>
+<a id="L844"></a><span class="ln"> 844</span>                    <span class="hljs-title">SourceBound</span>.announce (<span class="hljs-title">SessionId</span>.value sid) req.<span class="hljs-title">FilePath</span> (<span class="hljs-title">SourceBound</span>.gitBlobIdOfText req.<span class="hljs-title">Content</span>)
+<a id="L845"></a><span class="ln"> 845</span>                    <span class="hljs-keyword">match</span> <span class="hljs-title">List</span>.isEmpty providers <span class="hljs-keyword">with</span>
+<a id="L846"></a><span class="ln"> 846</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L847"></a><span class="ln"> 847</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">ProvidersDetected</span> providers))
+<a id="L848"></a><span class="ln"> 848</span>                    <span class="hljs-comment">// Merge the live (compiled ∪ dynamic) discovery WITHOUT</span>
+<a id="L849"></a><span class="ln"> 849</span>                    <span class="hljs-comment">// auto-running every discovered test (see</span>
+<a id="L850"></a><span class="ln"> 850</span>                    <span class="hljs-comment">// TuiEvent.LiveDiscoveryMerged), then run exactly the</span>
+<a id="L851"></a><span class="ln"> 851</span>                    <span class="hljs-comment">// coverage/graph-selected tests `req.Run` already carries —</span>
+<a id="L852"></a><span class="ln"> 852</span>                    <span class="hljs-comment">// re-resolved against the fresh merge so a re-run reflects</span>
+<a id="L853"></a><span class="ln"> 853</span>                    <span class="hljs-comment">// the just-eval&#39;d metadata rather than the pre-eval snapshot.</span>
+<a id="L854"></a><span class="ln"> 854</span>                    dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">LiveDiscoveryMerged</span> (<span class="hljs-title">SessionId</span>.value sid, tests)))
+<a id="L855"></a><span class="ln"> 855</span>                    <span class="hljs-keyword">let</span> runIds <span class="hljs-symbol">=</span> req.<span class="hljs-title">Run</span>.<span class="hljs-title">Tests</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> tc <span class="hljs-symbol">-&gt;</span> tc.<span class="hljs-title">Id</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.ofArray
+<a id="L856"></a><span class="ln"> 856</span>                    <span class="hljs-keyword">let</span> freshTests <span class="hljs-symbol">=</span> tests <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> tc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Set</span>.contains tc.<span class="hljs-title">Id</span> runIds)
+<a id="L857"></a><span class="ln"> 857</span>                    <span class="hljs-keyword">let</span> toRun <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">Array</span>.isEmpty freshTests <span class="hljs-keyword">with</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> req.<span class="hljs-title">Run</span>.<span class="hljs-title">Tests</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> freshTests
+<a id="L858"></a><span class="ln"> 858</span>                    <span class="hljs-keyword">match</span> <span class="hljs-title">Array</span>.isEmpty toRun <span class="hljs-keyword">with</span>
+<a id="L859"></a><span class="ln"> 859</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L860"></a><span class="ln"> 860</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L861"></a><span class="ln"> 861</span>                      <span class="hljs-comment">// The run that follows ran against EVALUATED code: its results are marked so, and a real</span>
+<a id="L862"></a><span class="ln"> 862</span>                      <span class="hljs-comment">// build confirms them once the editing has gone quiet.</span>
+<a id="L863"></a><span class="ln"> 863</span>                      dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L864"></a><span class="ln"> 864</span>                        <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvaluatedRunBegan</span> (
+<a id="L865"></a><span class="ln"> 865</span>                          <span class="hljs-title">SessionId</span>.value sid,
+<a id="L866"></a><span class="ln"> 866</span>                          <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">AnalysisIdentity</span>.ofContent req.<span class="hljs-title">Content</span>,
+<a id="L867"></a><span class="ln"> 867</span>                          toRun <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> tc <span class="hljs-symbol">-&gt;</span> tc.<span class="hljs-title">Id</span>))))
+<a id="L868"></a><span class="ln"> 868</span>                      dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (
+<a id="L869"></a><span class="ln"> 869</span>                        <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">RunTestsRequested</span> (<span class="hljs-title">Some</span> (<span class="hljs-title">SessionId</span>.value sid), toRun, <span class="hljs-title">None</span>)))
+<a id="L870"></a><span class="ln"> 870</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">PumpOutcome</span>.<span class="hljs-title">Answered</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L871"></a><span class="ln"> 871</span>                <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[live] evaluating %s for %d test(s), asked by %A&quot;</span> req.<span class="hljs-title">FilePath</span> req.<span class="hljs-title">Run</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">Length</span> req.<span class="hljs-title">Run</span>.<span class="hljs-title">Trigger</span>
+<a id="L872"></a><span class="ln"> 872</span>                <span class="hljs-keyword">let</span> relay <span class="hljs-symbol">=</span> relayFor deps sid <span class="hljs-title">LiveCheckRelay</span>.<span class="hljs-title">CallKind</span>.<span class="hljs-title">Eval</span> req.<span class="hljs-title">FilePath</span>
+<a id="L873"></a><span class="ln"> 873</span>                <span class="hljs-keyword">let</span> delivered (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">PumpOutcome</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerResponse</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L874"></a><span class="ln"> 874</span>                  <span class="hljs-keyword">try</span> deliver outcome
+<a id="L875"></a><span class="ln"> 875</span>                  <span class="hljs-keyword">finally</span> ended.<span class="hljs-title">TrySetResult</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L876"></a><span class="ln"> 876</span>                <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> relay.<span class="hljs-title">Submit</span>
+<a id="L877"></a><span class="ln"> 877</span>                      { <span class="hljs-title">Message</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">EvalLiveTestFile</span>(req.<span class="hljs-title">FilePath</span>, req.<span class="hljs-title">Content</span>, replyId)
+<a id="L878"></a><span class="ln"> 878</span>                        <span class="hljs-title">Deliver</span> <span class="hljs-symbol">=</span> delivered
+<a id="L879"></a><span class="ln"> 879</span>                        <span class="hljs-title">Superseded</span> <span class="hljs-symbol">=</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> ended.<span class="hljs-title">TrySetResult</span>() <span class="hljs-symbol">|&gt;</span> ignore) }
+<a id="L880"></a><span class="ln"> 880</span>                <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> ended.<span class="hljs-title">Task</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L881"></a><span class="ln"> 881</span>              })
+<a id="L882"></a><span class="ln"> 882</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">CancelRebuild</span> (targetSession, generation) <span class="hljs-symbol">-&gt;</span>
+<a id="L883"></a><span class="ln"> 883</span>            <span class="hljs-keyword">match</span> deps.<span class="hljs-title">TestCycleCancellation</span>.<span class="hljs-title">Rebuild</span>.cancel(targetSession, generation) <span class="hljs-keyword">with</span>
+<a id="L884"></a><span class="ln"> 884</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L885"></a><span class="ln"> 885</span>                <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[rebuild] CancelRebuild cancelled generation %d for %A&quot;</span> generation targetSession
+<a id="L886"></a><span class="ln"> 886</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L887"></a><span class="ln"> 887</span>                <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[rebuild] CancelRebuild ignored for stale generation %d for %A&quot;</span> generation targetSession
+<a id="L888"></a><span class="ln"> 888</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">RequestRebuild</span> (generation, req) <span class="hljs-symbol">-&gt;</span>
+<a id="L889"></a><span class="ln"> 889</span>            <span class="hljs-keyword">let</span> targetSession <span class="hljs-symbol">=</span> req.<span class="hljs-title">SessionId</span>
+<a id="L890"></a><span class="ln"> 890</span>            <span class="hljs-keyword">let</span> ct <span class="hljs-symbol">=</span> deps.<span class="hljs-title">TestCycleCancellation</span>.<span class="hljs-title">Rebuild</span>.start(targetSession, generation)
+<a id="L891"></a><span class="ln"> 891</span>            <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span>((async {
+<a id="L892"></a><span class="ln"> 892</span>              <span class="hljs-keyword">let</span> rebuildStopwatch <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Stopwatch</span>.<span class="hljs-title">StartNew</span>()
+<a id="L893"></a><span class="ln"> 893</span>              <span class="hljs-keyword">try</span>
+<a id="L894"></a><span class="ln"> 894</span>                <span class="hljs-keyword">try</span>
+<a id="L895"></a><span class="ln"> 895</span>                  ct.<span class="hljs-title">ThrowIfCancellationRequested</span>()
+<a id="L896"></a><span class="ln"> 896</span>                  <span class="hljs-keyword">let</span> targetSid <span class="hljs-symbol">=</span>
+<a id="L897"></a><span class="ln"> 897</span>                    targetSession
+<a id="L898"></a><span class="ln"> 898</span>                    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span>
+<a id="L899"></a><span class="ln"> 899</span>                      <span class="hljs-keyword">match</span> <span class="hljs-title">SessionId</span>.validate s <span class="hljs-keyword">with</span> <span class="hljs-title">Ok</span> sid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> sid <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L900"></a><span class="ln"> 900</span>                  <span class="hljs-keyword">match</span> deps.<span class="hljs-title">ResolveSession</span> targetSid <span class="hljs-keyword">with</span>
+<a id="L901"></a><span class="ln"> 901</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L902"></a><span class="ln"> 902</span>                    <span class="hljs-keyword">match</span> ct.<span class="hljs-title">IsCancellationRequested</span> <span class="hljs-keyword">with</span>
+<a id="L903"></a><span class="ln"> 903</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L904"></a><span class="ln"> 904</span>                      rebuildStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L905"></a><span class="ln"> 905</span>                      <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[rebuild] RequestRebuild cancelled before resolve completed for %A&quot;</span> targetSession
+<a id="L906"></a><span class="ln"> 906</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L907"></a><span class="ln"> 907</span>                      rebuildStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L908"></a><span class="ln"> 908</span>                      dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">RebuildCompleted</span> (targetSession, generation, <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.describe err)))
+<a id="L909"></a><span class="ln"> 909</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> resolution <span class="hljs-symbol">-&gt;</span>
+<a id="L910"></a><span class="ln"> 910</span>                    ct.<span class="hljs-title">ThrowIfCancellationRequested</span>()
+<a id="L911"></a><span class="ln"> 911</span>                    <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-title">SessionOperations</span>.sessionId resolution
+<a id="L912"></a><span class="ln"> 912</span>                    <span class="hljs-keyword">let</span> sidStr <span class="hljs-symbol">=</span> <span class="hljs-title">SessionId</span>.value sid
+<a id="L913"></a><span class="ln"> 913</span>                    <span class="hljs-keyword">let</span> restartStopwatch <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Stopwatch</span>.<span class="hljs-title">StartNew</span>()
+<a id="L914"></a><span class="ln"> 914</span>                    <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> deps.<span class="hljs-title">RestartSession</span> sid (<span class="hljs-title">SageFs</span>.<span class="hljs-title">RestartPlan</span>.<span class="hljs-title">Rebuild</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">GranularRestart</span>.<span class="hljs-title">RestartSubject</span>.<span class="hljs-title">Worker</span>) <span class="hljs-keyword">with</span>
+<a id="L915"></a><span class="ln"> 915</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetRefused</span> <span class="hljs-title">RestartRefusal</span>.<span class="hljs-title">AlreadyInProgress</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L916"></a><span class="ln"> 916</span>                      <span class="hljs-comment">// A refusal is not an outcome: another rebuild is already building the</span>
+<a id="L917"></a><span class="ln"> 917</span>                      <span class="hljs-comment">// same on-disk text and owns the RebuildCompleted for this generation.</span>
+<a id="L918"></a><span class="ln"> 918</span>                      <span class="hljs-comment">// Dispatching an Error here overwrites a running rebuild&#39;s good result</span>
+<a id="L919"></a><span class="ln"> 919</span>                      <span class="hljs-comment">// with a false failure. Coalesce and leave the outcome to that rebuild.</span>
+<a id="L920"></a><span class="ln"> 920</span>                      restartStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L921"></a><span class="ln"> 921</span>                      rebuildStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L922"></a><span class="ln"> 922</span>                      <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[rebuild] RequestRebuild for %s coalesced with the rebuild already in flight&quot;</span> sidStr
+<a id="L923"></a><span class="ln"> 923</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L924"></a><span class="ln"> 924</span>                      <span class="hljs-keyword">match</span> ct.<span class="hljs-title">IsCancellationRequested</span> <span class="hljs-keyword">with</span>
+<a id="L925"></a><span class="ln"> 925</span>                      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L926"></a><span class="ln"> 926</span>                        restartStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L927"></a><span class="ln"> 927</span>                        rebuildStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L928"></a><span class="ln"> 928</span>                        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[rebuild] RequestRebuild cancelled after restart attempt for %s&quot;</span> sidStr
+<a id="L929"></a><span class="ln"> 929</span>                      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L930"></a><span class="ln"> 930</span>                        restartStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L931"></a><span class="ln"> 931</span>                        rebuildStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L932"></a><span class="ln"> 932</span>                        <span class="hljs-title">Instrumentation</span>.liveTestingRebuildRestartMs.<span class="hljs-title">Record</span>(restartStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L933"></a><span class="ln"> 933</span>                        <span class="hljs-title">Instrumentation</span>.liveTestingRebuildPipelineMs.<span class="hljs-title">Record</span>(rebuildStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L934"></a><span class="ln"> 934</span>                        <span class="hljs-keyword">let</span> msg <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsError</span>.describe err
+<a id="L935"></a><span class="ln"> 935</span>                        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[rebuild] RestartSession(rebuild=true) failed for %s: %s&quot;</span> sidStr msg
+<a id="L936"></a><span class="ln"> 936</span>                        dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">RebuildCompleted</span> (targetSession, generation, <span class="hljs-title">Error</span> msg))
+<a id="L937"></a><span class="ln"> 937</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> msg <span class="hljs-symbol">-&gt;</span>
+<a id="L938"></a><span class="ln"> 938</span>                      ct.<span class="hljs-title">ThrowIfCancellationRequested</span>()
+<a id="L939"></a><span class="ln"> 939</span>                      restartStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L940"></a><span class="ln"> 940</span>                      <span class="hljs-title">Instrumentation</span>.liveTestingRebuildRestartMs.<span class="hljs-title">Record</span>(restartStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L941"></a><span class="ln"> 941</span>                      <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info
+<a id="L942"></a><span class="ln"> 942</span>                        <span class="hljs-string">&quot;[rebuild] RestartSession(rebuild=true) started for %s in %.1fms: %s&quot;</span>
+<a id="L943"></a><span class="ln"> 943</span>                        sidStr
+<a id="L944"></a><span class="ln"> 944</span>                        restartStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L945"></a><span class="ln"> 945</span>                        msg
+<a id="L946"></a><span class="ln"> 946</span>                      <span class="hljs-keyword">let</span> waitTimeoutMs <span class="hljs-symbol">=</span> int deps.<span class="hljs-title">ReadyDeadline</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L947"></a><span class="ln"> 947</span>                      <span class="hljs-keyword">let</span> waitStopwatch <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Stopwatch</span>.<span class="hljs-title">StartNew</span>()
+<a id="L948"></a><span class="ln"> 948</span>                      <span class="hljs-comment">// One await on the session manager, bounded by the deadline and</span>
+<a id="L949"></a><span class="ln"> 949</span>                      <span class="hljs-comment">// abandoned on cancel. A session is Ready only after its worker URL</span>
+<a id="L950"></a><span class="ln"> 950</span>                      <span class="hljs-comment">// is installed, so Ready is also when the proxy exists (RebuildReadyWait).</span>
+<a id="L951"></a><span class="ln"> 951</span>                      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> outcome <span class="hljs-symbol">=</span> <span class="hljs-title">RebuildReadyWait</span>.await (deps.<span class="hljs-title">AwaitReady</span> sid) deps.<span class="hljs-title">ReadyDeadline</span> ct
+<a id="L952"></a><span class="ln"> 952</span>                      ct.<span class="hljs-title">ThrowIfCancellationRequested</span>()
+<a id="L953"></a><span class="ln"> 953</span>                      waitStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L954"></a><span class="ln"> 954</span>                      rebuildStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L955"></a><span class="ln"> 955</span>                      <span class="hljs-title">Instrumentation</span>.liveTestingRebuildPipelineMs.<span class="hljs-title">Record</span>(rebuildStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L956"></a><span class="ln"> 956</span>                      <span class="hljs-keyword">let</span> failRebuild (err<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L957"></a><span class="ln"> 957</span>                        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[rebuild] %s&quot;</span> err
+<a id="L958"></a><span class="ln"> 958</span>                        dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">RebuildCompleted</span> (targetSession, generation, <span class="hljs-title">Error</span> err))
+<a id="L959"></a><span class="ln"> 959</span>                      <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L960"></a><span class="ln"> 960</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Ready</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L961"></a><span class="ln"> 961</span>                        <span class="hljs-keyword">let</span> readyMs <span class="hljs-symbol">=</span> waitStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L962"></a><span class="ln"> 962</span>                        <span class="hljs-title">Instrumentation</span>.liveTestingRebuildReadyWaitMs.<span class="hljs-title">Record</span>(readyMs)
+<a id="L963"></a><span class="ln"> 963</span>                        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[rebuild] Session %s reached Ready %.1fms after rebuild restart&quot;</span> sidStr readyMs
+<a id="L964"></a><span class="ln"> 964</span>                        <span class="hljs-keyword">match</span> deps.<span class="hljs-title">GetStreamingTestProxy</span> sid <span class="hljs-keyword">with</span>
+<a id="L965"></a><span class="ln"> 965</span>                        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L966"></a><span class="ln"> 966</span>                          <span class="hljs-title">Instrumentation</span>.liveTestingRebuildProxyWaitMs.<span class="hljs-title">Record</span>(readyMs)
+<a id="L967"></a><span class="ln"> 967</span>                          <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[rebuild] Session %s streaming proxy available %.1fms after rebuild restart&quot;</span> sidStr readyMs
+<a id="L968"></a><span class="ln"> 968</span>                          <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info
+<a id="L969"></a><span class="ln"> 969</span>                            <span class="hljs-string">&quot;[rebuild] Session %s ready with streaming proxy after rebuild (restart=%.1fms ready=%.1fms proxy=%.1fms total=%.1fms)&quot;</span>
+<a id="L970"></a><span class="ln"> 970</span>                            sidStr
+<a id="L971"></a><span class="ln"> 971</span>                            restartStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L972"></a><span class="ln"> 972</span>                            readyMs
+<a id="L973"></a><span class="ln"> 973</span>                            readyMs
+<a id="L974"></a><span class="ln"> 974</span>                            rebuildStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L975"></a><span class="ln"> 975</span>                          dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">RebuildCompleted</span> (targetSession, generation, <span class="hljs-title">Ok</span> ()))
+<a id="L976"></a><span class="ln"> 976</span>                        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L977"></a><span class="ln"> 977</span>                          failRebuild
+<a id="L978"></a><span class="ln"> 978</span>                            (sprintf
+<a id="L979"></a><span class="ln"> 979</span>                              <span class="hljs-string">&quot;Rebuild succeeded and session %s is Ready, but no streaming proxy is registered for it (restart=%.1fms, ready=%.1fms, proxy=missing, total=%.1fms).&quot;</span>
+<a id="L980"></a><span class="ln"> 980</span>                              sidStr
+<a id="L981"></a><span class="ln"> 981</span>                              restartStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L982"></a><span class="ln"> 982</span>                              readyMs
+<a id="L983"></a><span class="ln"> 983</span>                              rebuildStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L984"></a><span class="ln"> 984</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Failed</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L985"></a><span class="ln"> 985</span>                        failRebuild
+<a id="L986"></a><span class="ln"> 986</span>                          (sprintf
+<a id="L987"></a><span class="ln"> 987</span>                            <span class="hljs-string">&quot;Rebuild succeeded but session %s did not become ready for test execution: %s (restart=%.1fms, total=%.1fms).&quot;</span>
+<a id="L988"></a><span class="ln"> 988</span>                            sidStr
+<a id="L989"></a><span class="ln"> 989</span>                            (<span class="hljs-title">SageFsError</span>.describe err)
+<a id="L990"></a><span class="ln"> 990</span>                            restartStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L991"></a><span class="ln"> 991</span>                            rebuildStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L992"></a><span class="ln"> 992</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">DeadlineReached</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L993"></a><span class="ln"> 993</span>                        <span class="hljs-comment">// One look, for the message only. It decides nothing.</span>
+<a id="L994"></a><span class="ln"> 994</span>                        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> sessions <span class="hljs-symbol">=</span> deps.<span class="hljs-title">ListSessions</span>()
+<a id="L995"></a><span class="ln"> 995</span>                        ct.<span class="hljs-title">ThrowIfCancellationRequested</span>()
+<a id="L996"></a><span class="ln"> 996</span>                        <span class="hljs-keyword">let</span> statusText <span class="hljs-symbol">=</span>
+<a id="L997"></a><span class="ln"> 997</span>                          sessions
+<a id="L998"></a><span class="ln"> 998</span>                          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> si <span class="hljs-symbol">-&gt;</span> si.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> sid)
+<a id="L999"></a><span class="ln"> 999</span>                          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> si <span class="hljs-symbol">-&gt;</span> string si.<span class="hljs-title">Status</span>)
+<a id="L1000"></a><span class="ln">1000</span>                          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;missing&quot;</span>
+<a id="L1001"></a><span class="ln">1001</span>                        <span class="hljs-keyword">let</span> proxyText <span class="hljs-symbol">=</span>
+<a id="L1002"></a><span class="ln">1002</span>                          <span class="hljs-keyword">match</span> deps.<span class="hljs-title">GetStreamingTestProxy</span> sid <span class="hljs-keyword">with</span>
+<a id="L1003"></a><span class="ln">1003</span>                          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;registered&quot;</span>
+<a id="L1004"></a><span class="ln">1004</span>                          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;not-observed&quot;</span>
+<a id="L1005"></a><span class="ln">1005</span>                        failRebuild
+<a id="L1006"></a><span class="ln">1006</span>                          (sprintf
+<a id="L1007"></a><span class="ln">1007</span>                            <span class="hljs-string">&quot;Rebuild succeeded but session %s never became ready for test execution within %dms (status=%s, restart=%.1fms, ready=not-observed, proxy=%s, total=%.1fms).&quot;</span>
+<a id="L1008"></a><span class="ln">1008</span>                            sidStr
+<a id="L1009"></a><span class="ln">1009</span>                            waitTimeoutMs
+<a id="L1010"></a><span class="ln">1010</span>                            statusText
+<a id="L1011"></a><span class="ln">1011</span>                            restartStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L1012"></a><span class="ln">1012</span>                            proxyText
+<a id="L1013"></a><span class="ln">1013</span>                            rebuildStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L1014"></a><span class="ln">1014</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildReadyWait</span>.<span class="hljs-title">Outcome</span>.<span class="hljs-title">Cancelled</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1015"></a><span class="ln">1015</span>                        <span class="hljs-comment">// Only a cancelled token produces this, and it threw above.</span>
+<a id="L1016"></a><span class="ln">1016</span>                        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[rebuild] RequestRebuild cancelled for %A&quot;</span> targetSession
+<a id="L1017"></a><span class="ln">1017</span>                <span class="hljs-keyword">with</span>
+<a id="L1018"></a><span class="ln">1018</span>                <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">OperationCanceledException</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1019"></a><span class="ln">1019</span>                  rebuildStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L1020"></a><span class="ln">1020</span>                  <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[rebuild] RequestRebuild cancelled for %A&quot;</span> targetSession
+<a id="L1021"></a><span class="ln">1021</span>                <span class="hljs-symbol">|</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L1022"></a><span class="ln">1022</span>                  rebuildStopwatch.<span class="hljs-title">Stop</span>()
+<a id="L1023"></a><span class="ln">1023</span>                  <span class="hljs-title">Instrumentation</span>.liveTestingRebuildPipelineMs.<span class="hljs-title">Record</span>(rebuildStopwatch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L1024"></a><span class="ln">1024</span>                  <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.error <span class="hljs-string">&quot;[rebuild] Exception: %s&quot;</span> ex.<span class="hljs-title">Message</span>
+<a id="L1025"></a><span class="ln">1025</span>                  dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">RebuildCompleted</span> (targetSession, generation, <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>))
+<a id="L1026"></a><span class="ln">1026</span>              <span class="hljs-keyword">finally</span>
+<a id="L1027"></a><span class="ln">1027</span>                deps.<span class="hljs-title">TestCycleCancellation</span>.<span class="hljs-title">Rebuild</span>.complete(targetSession, generation)
+<a id="L1028"></a><span class="ln">1028</span>              }), ct)
+<a id="L1029"></a><span class="ln">1029</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">RegisterFileWatcher</span> (_sessionId, directory) <span class="hljs-symbol">-&gt;</span>
+<a id="L1030"></a><span class="ln">1030</span>            deps.<span class="hljs-title">RegisterFileWatcher</span> _sessionId directory
+<a id="L1031"></a><span class="ln">1031</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">DisposeFileWatcher</span> (_sessionId, directory) <span class="hljs-symbol">-&gt;</span>
+<a id="L1032"></a><span class="ln">1032</span>            deps.<span class="hljs-title">DisposeFileWatcher</span> _sessionId directory
+<a id="L1033"></a><span class="ln">1033</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">RunAffectedTests</span> req
+<a id="L1034"></a><span class="ln">1034</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">RunRequestedTests</span> (req, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L1035"></a><span class="ln">1035</span>            <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span> req.<span class="hljs-title">Tests</span>
+<a id="L1036"></a><span class="ln">1036</span>            <span class="hljs-keyword">let</span> trigger <span class="hljs-symbol">=</span> req.<span class="hljs-title">Trigger</span>
+<a id="L1037"></a><span class="ln">1037</span>            <span class="hljs-keyword">let</span> tsElapsed <span class="hljs-symbol">=</span> req.<span class="hljs-title">TreeSitterElapsed</span>
+<a id="L1038"></a><span class="ln">1038</span>            <span class="hljs-keyword">let</span> fcsElapsed <span class="hljs-symbol">=</span> req.<span class="hljs-title">FcsElapsed</span>
+<a id="L1039"></a><span class="ln">1039</span>            <span class="hljs-keyword">let</span> targetSession <span class="hljs-symbol">=</span> req.<span class="hljs-title">SessionId</span>
+<a id="L1040"></a><span class="ln">1040</span>            <span class="hljs-keyword">let</span> instrumentationMaps <span class="hljs-symbol">=</span> req.<span class="hljs-title">InstrumentationMaps</span>
+<a id="L1041"></a><span class="ln">1041</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">Array</span>.isEmpty tests <span class="hljs-keyword">with</span>
+<a id="L1042"></a><span class="ln">1042</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1043"></a><span class="ln">1043</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1044"></a><span class="ln">1044</span>              <span class="hljs-keyword">let</span> testIds <span class="hljs-symbol">=</span> tests <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> tc <span class="hljs-symbol">-&gt;</span> tc.<span class="hljs-title">Id</span>)
+<a id="L1045"></a><span class="ln">1045</span>              <span class="hljs-comment">// A requested run starts WITH the generation allocated when it was</span>
+<a id="L1046"></a><span class="ln">1046</span>              <span class="hljs-comment">// requested; anything else bumps a new one as it starts.</span>
+<a id="L1047"></a><span class="ln">1047</span>              <span class="hljs-keyword">let</span> startMessage <span class="hljs-symbol">=</span>
+<a id="L1048"></a><span class="ln">1048</span>                <span class="hljs-keyword">match</span> testCycleEffect, targetSession <span class="hljs-keyword">with</span>
+<a id="L1049"></a><span class="ln">1049</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">RunRequestedTests</span> (_, generation), <span class="hljs-title">Some</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L1050"></a><span class="ln">1050</span>                  <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunStartedAt</span> (testIds, sid, generation)
+<a id="L1051"></a><span class="ln">1051</span>                <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunStarted</span> (testIds, targetSession)
+<a id="L1052"></a><span class="ln">1052</span>              dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> startMessage)
+<a id="L1053"></a><span class="ln">1053</span>              <span class="hljs-keyword">let</span> ct <span class="hljs-symbol">=</span> deps.<span class="hljs-title">TestCycleCancellation</span>.<span class="hljs-title">TestRun</span>.next()
+<a id="L1054"></a><span class="ln">1054</span>              <span class="hljs-keyword">let</span> hasInstrMaps <span class="hljs-symbol">=</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">Array</span>.isEmpty instrumentationMaps)
+<a id="L1055"></a><span class="ln">1055</span>              <span class="hljs-keyword">let</span> testCycleSpan <span class="hljs-symbol">=</span> <span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.testCycleSource <span class="hljs-string">&quot;test_cycle.test.execution&quot;</span> [<span class="hljs-string">&quot;test.count&quot;</span>, box tests.<span class="hljs-title">Length</span>; <span class="hljs-string">&quot;trigger&quot;</span>, box (sprintf <span class="hljs-string">&quot;%A&quot;</span> trigger); <span class="hljs-string">&quot;coverage.has_maps&quot;</span>, box hasInstrMaps; <span class="hljs-string">&quot;coverage.probe_count&quot;</span>, box (instrumentationMaps <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.sumBy (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">TotalProbes</span>))]
+<a id="L1056"></a><span class="ln">1056</span>              <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span>(async {
+<a id="L1057"></a><span class="ln">1057</span>                <span class="hljs-title">Instrumentation</span>.testExecutionActiveCount.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>)
+<a id="L1058"></a><span class="ln">1058</span>                <span class="hljs-keyword">use</span> activity <span class="hljs-symbol">=</span>
+<a id="L1059"></a><span class="ln">1059</span>                  <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LiveTestingInstrumentation</span>.activitySource.<span class="hljs-title">StartActivity</span>(
+<a id="L1060"></a><span class="ln">1060</span>                    <span class="hljs-string">&quot;SageFs.LiveTesting.TestExecution&quot;</span>)
+<a id="L1061"></a><span class="ln">1061</span>                <span class="hljs-keyword">let</span> sw <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Stopwatch</span>.<span class="hljs-title">StartNew</span>()
+<a id="L1062"></a><span class="ln">1062</span>                <span class="hljs-keyword">let</span> receivedIds <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">HashSet</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestId</span><span class="hljs-symbol">&gt;</span>()
+<a id="L1063"></a><span class="ln">1063</span>                <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> handoff <span class="hljs-symbol">=</span> <span class="hljs-title">RunHandoff</span>.<span class="hljs-title">ReportsCompletion</span>
+<a id="L1064"></a><span class="ln">1064</span>                <span class="hljs-keyword">try</span>
+<a id="L1065"></a><span class="ln">1065</span>                  <span class="hljs-keyword">let</span> targetSid <span class="hljs-symbol">=</span> targetSession <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> <span class="hljs-title">SessionId</span>.validate s <span class="hljs-keyword">with</span> <span class="hljs-title">Ok</span> sid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> sid <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1066"></a><span class="ln">1066</span>                  <span class="hljs-keyword">match</span> deps.<span class="hljs-title">ResolveSession</span> targetSid <span class="hljs-keyword">with</span>
+<a id="L1067"></a><span class="ln">1067</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> resolution <span class="hljs-symbol">-&gt;</span>
+<a id="L1068"></a><span class="ln">1068</span>                    <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-title">SessionOperations</span>.sessionId resolution
+<a id="L1069"></a><span class="ln">1069</span>                    <span class="hljs-comment">// Bounded by a DEADLINE, not an attempt count: four fixed</span>
+<a id="L1070"></a><span class="ln">1070</span>                    <span class="hljs-comment">// attempts (750ms) stranded every run under load. See</span>
+<a id="L1071"></a><span class="ln">1071</span>                    <span class="hljs-comment">// WorkerProxyWait.fs.</span>
+<a id="L1072"></a><span class="ln">1072</span>                    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> proxy <span class="hljs-symbol">=</span> deps.<span class="hljs-title">GetStreamingTestProxy</span> sid
+<a id="L1073"></a><span class="ln">1073</span>                    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> delays <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProxyWait</span>.delaysByDefault
+<a id="L1074"></a><span class="ln">1074</span>                    <span class="hljs-keyword">while</span> proxy.<span class="hljs-title">IsNone</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">List</span>.isEmpty delays) <span class="hljs-keyword">do</span>
+<a id="L1075"></a><span class="ln">1075</span>                      <span class="hljs-keyword">let</span> delay <span class="hljs-symbol">=</span> <span class="hljs-title">List</span>.head delays
+<a id="L1076"></a><span class="ln">1076</span>                      delays <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">List</span>.tail delays
+<a id="L1077"></a><span class="ln">1077</span>                      <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Sleep</span> delay
+<a id="L1078"></a><span class="ln">1078</span>                      proxy <span class="hljs-symbol">&lt;-</span> deps.<span class="hljs-title">GetStreamingTestProxy</span> sid
+<a id="L1079"></a><span class="ln">1079</span>                    <span class="hljs-keyword">match</span> proxy <span class="hljs-keyword">with</span>
+<a id="L1080"></a><span class="ln">1080</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> streamProxy <span class="hljs-symbol">-&gt;</span>
+<a id="L1081"></a><span class="ln">1081</span>                      <span class="hljs-keyword">use</span> resultFlusher <span class="hljs-symbol">=</span>
+<a id="L1082"></a><span class="ln">1082</span>                        <span class="hljs-keyword">new</span> <span class="hljs-title">BatchFlusher</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestRunResult</span><span class="hljs-symbol">&gt;</span>(<span class="hljs-number">25</span>, <span class="hljs-number">200</span>, <span class="hljs-keyword">fun</span> batch <span class="hljs-symbol">-&gt;</span>
+<a id="L1083"></a><span class="ln">1083</span>                          <span class="hljs-title">Instrumentation</span>.testResultBatchSize.<span class="hljs-title">Record</span>(int64 batch.<span class="hljs-title">Length</span>)
+<a id="L1084"></a><span class="ln">1084</span>                          dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestResultsBatch</span> (targetSession, batch)))
+<a id="L1085"></a><span class="ln">1085</span>                        )
+<a id="L1086"></a><span class="ln">1086</span>                      <span class="hljs-keyword">let</span> onResult (result<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestRunResult</span>) <span class="hljs-symbol">=</span>
+<a id="L1087"></a><span class="ln">1087</span>                        receivedIds.<span class="hljs-title">Add</span>(result.<span class="hljs-title">TestId</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1088"></a><span class="ln">1088</span>                        resultFlusher.<span class="hljs-title">Add</span>(result)
+<a id="L1089"></a><span class="ln">1089</span>                      <span class="hljs-comment">// Each reading belongs to the one test the worker took it for, and is recorded against that</span>
+<a id="L1090"></a><span class="ln">1090</span>                      <span class="hljs-comment">// test alone. The line-coverage view gets the union of the run once, when the run ends: one</span>
+<a id="L1091"></a><span class="ln">1091</span>                      <span class="hljs-comment">// reading per test would replace it with the last test&#39;s alone.</span>
+<a id="L1092"></a><span class="ln">1092</span>                      <span class="hljs-keyword">let</span> mergedMap <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">InstrumentationMap</span>.merge instrumentationMaps
+<a id="L1093"></a><span class="ln">1093</span>                      <span class="hljs-keyword">let</span> unionOfRun <span class="hljs-symbol">=</span> <span class="hljs-title">Array</span>.zeroCreate<span class="hljs-symbol">&lt;</span>bool<span class="hljs-symbol">&gt;</span> mergedMap.<span class="hljs-title">TotalProbes</span>
+<a id="L1094"></a><span class="ln">1094</span>                      <span class="hljs-keyword">let</span> onCoverage (reportedFor<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestId</span>) (hits<span class="hljs-symbol">:</span> bool array) <span class="hljs-symbol">=</span>
+<a id="L1095"></a><span class="ln">1095</span>                        <span class="hljs-keyword">match</span> mergedMap.<span class="hljs-title">TotalProbes</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span> <span class="hljs-symbol">&amp;&amp;</span> hits.<span class="hljs-title">Length</span> <span class="hljs-symbol">=</span> mergedMap.<span class="hljs-title">TotalProbes</span> <span class="hljs-keyword">with</span>
+<a id="L1096"></a><span class="ln">1096</span>                        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1097"></a><span class="ln">1097</span>                          <span class="hljs-keyword">for</span> probe <span class="hljs-keyword">in</span> <span class="hljs-number">0</span> .. hits.<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> <span class="hljs-number">1</span> <span class="hljs-keyword">do</span>
+<a id="L1098"></a><span class="ln">1098</span>                            <span class="hljs-keyword">match</span> hits.[probe] <span class="hljs-keyword">with</span>
+<a id="L1099"></a><span class="ln">1099</span>                            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> unionOfRun.[probe] <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L1100"></a><span class="ln">1100</span>                            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1101"></a><span class="ln">1101</span>                          <span class="hljs-keyword">let</span> bitmap <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">CoverageBitmap</span>.ofBoolArray hits
+<a id="L1102"></a><span class="ln">1102</span>                          dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">CoverageBitmapCollected</span> (targetSession, [<span class="hljs-symbol">|</span> reportedFor <span class="hljs-symbol">|</span>], bitmap)))
+<a id="L1103"></a><span class="ln">1103</span>                        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1104"></a><span class="ln">1104</span>                      <span class="hljs-keyword">let</span> parallelism <span class="hljs-symbol">=</span> max <span class="hljs-number">4</span> (<span class="hljs-title">Environment</span>.<span class="hljs-title">ProcessorCount</span> <span class="hljs-symbol">/</span> <span class="hljs-number">2</span>)
+<a id="L1105"></a><span class="ln">1105</span>                      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> outcome <span class="hljs-symbol">=</span> streamProxy tests parallelism onResult onCoverage ct <span class="hljs-comment">// ct explicit, not ambient — see HttpWorkerClient.fs&#39;s safeAwait</span>
+<a id="L1106"></a><span class="ln">1106</span>                      <span class="hljs-comment">// A run that recorded nothing (its tests ran against evaluated code, which the host&#39;s coverage</span>
+<a id="L1107"></a><span class="ln">1107</span>                      <span class="hljs-comment">// read skips) leaves the last line-coverage view alone instead of blanking it.</span>
+<a id="L1108"></a><span class="ln">1108</span>                      <span class="hljs-keyword">match</span> <span class="hljs-title">Array</span>.contains <span class="hljs-literal">true</span> unionOfRun <span class="hljs-keyword">with</span>
+<a id="L1109"></a><span class="ln">1109</span>                      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1110"></a><span class="ln">1110</span>                        dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">CoverageUpdated</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">InstrumentationMap</span>.toCoverageState unionOfRun mergedMap)))
+<a id="L1111"></a><span class="ln">1111</span>                        <span class="hljs-keyword">match</span> activity <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-keyword">null</span> <span class="hljs-keyword">with</span>
+<a id="L1112"></a><span class="ln">1112</span>                        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1113"></a><span class="ln">1113</span>                          activity.<span class="hljs-title">SetTag</span>(<span class="hljs-string">&quot;coverage.total_probes&quot;</span>, unionOfRun.<span class="hljs-title">Length</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1114"></a><span class="ln">1114</span>                          activity.<span class="hljs-title">SetTag</span>(<span class="hljs-string">&quot;coverage.hit_probes&quot;</span>, unionOfRun <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter id <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.length) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1115"></a><span class="ln">1115</span>                          activity.<span class="hljs-title">SetTag</span>(<span class="hljs-string">&quot;coverage.tests_in_batch&quot;</span>, testIds.<span class="hljs-title">Length</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1116"></a><span class="ln">1116</span>                        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1117"></a><span class="ln">1117</span>                      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1118"></a><span class="ln">1118</span>                      <span class="hljs-comment">// Whichever way the stream ended — a clean end with gaps, a</span>
+<a id="L1119"></a><span class="ln">1119</span>                      <span class="hljs-comment">// stall, a cancellation — every requested test that never</span>
+<a id="L1120"></a><span class="ln">1120</span>                      <span class="hljs-comment">// reported gets a truthful NoResult saying why, so none is</span>
+<a id="L1121"></a><span class="ln">1121</span>                      <span class="hljs-comment">// left spinning and none gets a fabricated failure. Tests that</span>
+<a id="L1122"></a><span class="ln">1122</span>                      <span class="hljs-comment">// did report are excluded: their outcome is never replaced.</span>
+<a id="L1123"></a><span class="ln">1123</span>                      <span class="hljs-comment">// BatchFlusher&#39;s Dispose (via &#39;use&#39;) flushes the reported ones.</span>
+<a id="L1124"></a><span class="ln">1124</span>                      <span class="hljs-keyword">let</span> reason <span class="hljs-symbol">=</span> <span class="hljs-title">HttpWorkerClient</span>.noResultReason outcome
+<a id="L1125"></a><span class="ln">1125</span>                      <span class="hljs-keyword">let</span> missing <span class="hljs-symbol">=</span>
+<a id="L1126"></a><span class="ln">1126</span>                        <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestRunResult</span>.neverReported
+<a id="L1127"></a><span class="ln">1127</span>                          reason <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span> tests (receivedIds <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.ofSeq)
+<a id="L1128"></a><span class="ln">1128</span>                      <span class="hljs-keyword">match</span> missing.<span class="hljs-title">Length</span> <span class="hljs-keyword">with</span>
+<a id="L1129"></a><span class="ln">1129</span>                      <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1130"></a><span class="ln">1130</span>                      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1131"></a><span class="ln">1131</span>                        dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestResultsBatch</span> (targetSession, missing)))
+<a id="L1132"></a><span class="ln">1132</span>                        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn
+<a id="L1133"></a><span class="ln">1133</span>                          <span class="hljs-string">&quot;[LiveTesting] %d of %d tests never reported: %s&quot;</span>
+<a id="L1134"></a><span class="ln">1134</span>                          missing.<span class="hljs-title">Length</span> tests.<span class="hljs-title">Length</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">NoResultReason</span>.describe reason)
+<a id="L1135"></a><span class="ln">1135</span>                      <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L1136"></a><span class="ln">1136</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">HttpWorkerClient</span>.<span class="hljs-title">StreamOutcome</span>.<span class="hljs-title">Cancelled</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1137"></a><span class="ln">1137</span>                        handoff <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">RunHandoff</span>.<span class="hljs-title">LeavesCompletionToSuccessor</span>
+<a id="L1138"></a><span class="ln">1138</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">HttpWorkerClient</span>.<span class="hljs-title">StreamOutcome</span>.<span class="hljs-title">Completed</span>
+<a id="L1139"></a><span class="ln">1139</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">HttpWorkerClient</span>.<span class="hljs-title">StreamOutcome</span>.<span class="hljs-title">TimedOut</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1140"></a><span class="ln">1140</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1141"></a><span class="ln">1141</span>                      <span class="hljs-keyword">let</span> notRunResults <span class="hljs-symbol">=</span>
+<a id="L1142"></a><span class="ln">1142</span>                        tests <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> tc <span class="hljs-symbol">-&gt;</span>
+<a id="L1143"></a><span class="ln">1143</span>                          { <span class="hljs-title">TestId</span> <span class="hljs-symbol">=</span> tc.<span class="hljs-title">Id</span>
+<a id="L1144"></a><span class="ln">1144</span>                            <span class="hljs-title">TestName</span> <span class="hljs-symbol">=</span> tc.<span class="hljs-title">FullName</span>
+<a id="L1145"></a><span class="ln">1145</span>                            <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span>.<span class="hljs-title">NotRun</span>
+<a id="L1146"></a><span class="ln">1146</span>                            <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1147"></a><span class="ln">1147</span>                            <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L1148"></a><span class="ln">1148</span>                          <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestRunResult</span>)
+<a id="L1149"></a><span class="ln">1149</span>                      dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestResultsBatch</span> (targetSession, notRunResults)))
+<a id="L1150"></a><span class="ln">1150</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1151"></a><span class="ln">1151</span>                    <span class="hljs-keyword">let</span> notRunResults <span class="hljs-symbol">=</span>
+<a id="L1152"></a><span class="ln">1152</span>                      tests <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> tc <span class="hljs-symbol">-&gt;</span>
+<a id="L1153"></a><span class="ln">1153</span>                        { <span class="hljs-title">TestId</span> <span class="hljs-symbol">=</span> tc.<span class="hljs-title">Id</span>
+<a id="L1154"></a><span class="ln">1154</span>                          <span class="hljs-title">TestName</span> <span class="hljs-symbol">=</span> tc.<span class="hljs-title">FullName</span>
+<a id="L1155"></a><span class="ln">1155</span>                          <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span>.<span class="hljs-title">NotRun</span>
+<a id="L1156"></a><span class="ln">1156</span>                          <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1157"></a><span class="ln">1157</span>                          <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L1158"></a><span class="ln">1158</span>                        <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestRunResult</span>)
+<a id="L1159"></a><span class="ln">1159</span>                    dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestResultsBatch</span> (targetSession, notRunResults)))
+<a id="L1160"></a><span class="ln">1160</span>                  <span class="hljs-keyword">match</span> handoff <span class="hljs-keyword">with</span>
+<a id="L1161"></a><span class="ln">1161</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">RunHandoff</span>.<span class="hljs-title">LeavesCompletionToSuccessor</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1162"></a><span class="ln">1162</span>                    <span class="hljs-comment">// Superseded: the replacing run owns this session&#39;s run phase,</span>
+<a id="L1163"></a><span class="ln">1163</span>                    <span class="hljs-comment">// so reporting completion here would end its phase early.</span>
+<a id="L1164"></a><span class="ln">1164</span>                    sw.<span class="hljs-title">Stop</span>()
+<a id="L1165"></a><span class="ln">1165</span>                    <span class="hljs-title">Instrumentation</span>.succeedSpan testCycleSpan
+<a id="L1166"></a><span class="ln">1166</span>                    <span class="hljs-title">Instrumentation</span>.testExecutionActiveCount.<span class="hljs-title">Add</span>(<span class="hljs-symbol">-</span><span class="hljs-number">1L</span>)
+<a id="L1167"></a><span class="ln">1167</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">RunHandoff</span>.<span class="hljs-title">ReportsCompletion</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1168"></a><span class="ln">1168</span>                    sw.<span class="hljs-title">Stop</span>()
+<a id="L1169"></a><span class="ln">1169</span>                    <span class="hljs-title">Instrumentation</span>.testExecutionMs.<span class="hljs-title">Record</span>(sw.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L1170"></a><span class="ln">1170</span>                    <span class="hljs-keyword">let</span> endToEndMs <span class="hljs-symbol">=</span> tsElapsed.<span class="hljs-title">TotalMilliseconds</span> <span class="hljs-symbol">+</span> fcsElapsed.<span class="hljs-title">TotalMilliseconds</span> <span class="hljs-symbol">+</span> sw.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L1171"></a><span class="ln">1171</span>                    <span class="hljs-title">Instrumentation</span>.testCycleEndToEnd.<span class="hljs-title">Record</span>(endToEndMs)
+<a id="L1172"></a><span class="ln">1172</span>                    <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LiveTestingInstrumentation</span>.executionHistogram.<span class="hljs-title">Record</span>(sw.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L1173"></a><span class="ln">1173</span>                    <span class="hljs-keyword">match</span> activity <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-keyword">null</span> <span class="hljs-keyword">with</span>
+<a id="L1174"></a><span class="ln">1174</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1175"></a><span class="ln">1175</span>                      activity.<span class="hljs-title">SetTag</span>(<span class="hljs-string">&quot;test_count&quot;</span>, tests.<span class="hljs-title">Length</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1176"></a><span class="ln">1176</span>                      activity.<span class="hljs-title">SetTag</span>(<span class="hljs-string">&quot;trigger&quot;</span>, sprintf <span class="hljs-string">&quot;%A&quot;</span> trigger) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1177"></a><span class="ln">1177</span>                      activity.<span class="hljs-title">SetTag</span>(<span class="hljs-string">&quot;duration_ms&quot;</span>, sw.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1178"></a><span class="ln">1178</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1179"></a><span class="ln">1179</span>                    dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunCompleted</span> targetSession))
+<a id="L1180"></a><span class="ln">1180</span>                    <span class="hljs-keyword">let</span> timing <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleTiming</span> <span class="hljs-symbol">=</span> {
+<a id="L1181"></a><span class="ln">1181</span>                      <span class="hljs-title">Depth</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleDepth</span>.<span class="hljs-title">ThroughExecution</span>(
+<a id="L1182"></a><span class="ln">1182</span>                                tsElapsed, fcsElapsed, sw.<span class="hljs-title">Elapsed</span>)
+<a id="L1183"></a><span class="ln">1183</span>                      <span class="hljs-title">TotalTests</span> <span class="hljs-symbol">=</span> tests.<span class="hljs-title">Length</span>
+<a id="L1184"></a><span class="ln">1184</span>                      <span class="hljs-title">AffectedTests</span> <span class="hljs-symbol">=</span> tests.<span class="hljs-title">Length</span>
+<a id="L1185"></a><span class="ln">1185</span>                      <span class="hljs-title">Trigger</span> <span class="hljs-symbol">=</span> trigger
+<a id="L1186"></a><span class="ln">1186</span>                      <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1187"></a><span class="ln">1187</span>                    }
+<a id="L1188"></a><span class="ln">1188</span>                    dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestCycleTimingRecorded</span> timing))
+<a id="L1189"></a><span class="ln">1189</span>                    <span class="hljs-title">Instrumentation</span>.succeedSpan testCycleSpan
+<a id="L1190"></a><span class="ln">1190</span>                    <span class="hljs-title">Instrumentation</span>.testExecutionActiveCount.<span class="hljs-title">Add</span>(<span class="hljs-symbol">-</span><span class="hljs-number">1L</span>)
+<a id="L1191"></a><span class="ln">1191</span>                <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L1192"></a><span class="ln">1192</span>                  sw.<span class="hljs-title">Stop</span>()
+<a id="L1193"></a><span class="ln">1193</span>                  <span class="hljs-title">Instrumentation</span>.failSpan testCycleSpan ex.<span class="hljs-title">Message</span>
+<a id="L1194"></a><span class="ln">1194</span>                  <span class="hljs-comment">// Transport failure: mark ONLY the tests that never reported, and</span>
+<a id="L1195"></a><span class="ln">1195</span>                  <span class="hljs-comment">// as never-reported — the connection failed, not the tests.</span>
+<a id="L1196"></a><span class="ln">1196</span>                  <span class="hljs-comment">// Tests that already streamed a result keep it (no double report).</span>
+<a id="L1197"></a><span class="ln">1197</span>                  <span class="hljs-keyword">let</span> errResults <span class="hljs-symbol">=</span>
+<a id="L1198"></a><span class="ln">1198</span>                    <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestRunResult</span>.neverReported
+<a id="L1199"></a><span class="ln">1199</span>                      (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">NoResultReason</span>.<span class="hljs-title">TransportFailed</span> ex.<span class="hljs-title">Message</span>)
+<a id="L1200"></a><span class="ln">1200</span>                      <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1201"></a><span class="ln">1201</span>                      tests
+<a id="L1202"></a><span class="ln">1202</span>                      (receivedIds <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.ofSeq)
+<a id="L1203"></a><span class="ln">1203</span>                  <span class="hljs-keyword">match</span> errResults.<span class="hljs-title">Length</span> <span class="hljs-keyword">with</span>
+<a id="L1204"></a><span class="ln">1204</span>                  <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1205"></a><span class="ln">1205</span>                    <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn
+<a id="L1206"></a><span class="ln">1206</span>                      <span class="hljs-string">&quot;[LiveTesting] Transport failure after all tests reported: %s&quot;</span> ex.<span class="hljs-title">Message</span>
+<a id="L1207"></a><span class="ln">1207</span>                  <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1208"></a><span class="ln">1208</span>                    dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestResultsBatch</span> (targetSession, errResults)))
+<a id="L1209"></a><span class="ln">1209</span>                    <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn
+<a id="L1210"></a><span class="ln">1210</span>                      <span class="hljs-string">&quot;[LiveTesting] Transport failure — %d of %d tests never reported: %s&quot;</span>
+<a id="L1211"></a><span class="ln">1211</span>                      errResults.<span class="hljs-title">Length</span> tests.<span class="hljs-title">Length</span> ex.<span class="hljs-title">Message</span>
+<a id="L1212"></a><span class="ln">1212</span>                  dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunCompleted</span> targetSession))
+<a id="L1213"></a><span class="ln">1213</span>                  <span class="hljs-title">Instrumentation</span>.testExecutionActiveCount.<span class="hljs-title">Add</span>(<span class="hljs-symbol">-</span><span class="hljs-number">1L</span>)
+<a id="L1214"></a><span class="ln">1214</span>              }, ct)
+<a id="L1215"></a><span class="ln">1215</span>        }
+<a id="L1216"></a><span class="ln">1216</span>  
+<a id="L1217"></a><span class="ln">1217</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SageFsEffect</span>.<span class="hljs-title">SwitchWorkflow</span> _targetWorkflow <span class="hljs-symbol">-&gt;</span>
+<a id="L1218"></a><span class="ln">1218</span>        <span class="hljs-comment">// Phase 4 will implement the actual switch logic (create new session, migrate)</span>
+<a id="L1219"></a><span class="ln">1219</span>        <span class="hljs-comment">// For now, this is a placeholder that satisfies exhaustive pattern matching</span>
+<a id="L1220"></a><span class="ln">1220</span>        async { () }
+<a id="L1221"></a><span class="ln">1221</span>  
+<a id="L1222"></a><span class="ln">1222</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SageFsEffect</span>.<span class="hljs-title">Confirm</span> (sessionId, confirmation) <span class="hljs-symbol">-&gt;</span>
+<a id="L1223"></a><span class="ln">1223</span>        async {
+<a id="L1224"></a><span class="ln">1224</span>          <span class="hljs-keyword">match</span> confirmation <span class="hljs-keyword">with</span>
+<a id="L1225"></a><span class="ln">1225</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEffect</span>.<span class="hljs-title">StartQuietWindow</span> <span class="hljs-symbol">-&gt;</span> startQuietWindow dispatch sessionId
+<a id="L1226"></a><span class="ln">1226</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEffect</span>.<span class="hljs-title">StartBuild</span> (generation, evaluated) <span class="hljs-symbol">-&gt;</span>
+<a id="L1227"></a><span class="ln">1227</span>            startConfirmationBuild deps dispatch sessionId generation evaluated
+<a id="L1228"></a><span class="ln">1228</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEffect</span>.<span class="hljs-title">AbandonBuild</span> generation <span class="hljs-symbol">-&gt;</span> abandonConfirmationBuild deps sessionId generation
+<a id="L1229"></a><span class="ln">1229</span>          <span class="hljs-comment">// The run against the build is an ordinary run effect the reducer emits beside this one (`RunInThrowaway` when the</span>
+<a id="L1230"></a><span class="ln">1230</span>          <span class="hljs-comment">// build&#39;s worker is a throwaway).</span>
+<a id="L1231"></a><span class="ln">1231</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEffect</span>.<span class="hljs-title">RunAgainstBuild</span> _
+<a id="L1232"></a><span class="ln">1232</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ConfirmationEffect</span>.<span class="hljs-title">Mark</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1233"></a><span class="ln">1233</span>        }
+<a id="L1234"></a><span class="ln">1234</span>  
+<a id="L1235"></a><span class="ln">1235</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SageFsEffect</span>.<span class="hljs-title">RunInThrowaway</span> (sessionId, generation, request) <span class="hljs-symbol">-&gt;</span>
+<a id="L1236"></a><span class="ln">1236</span>        <span class="hljs-comment">// The run is the ordinary one, asked of the throwaway worker built for this generation instead of the session&#39;s.</span>
+<a id="L1237"></a><span class="ln">1237</span>        <span class="hljs-comment">// A generation that was abandoned has no worker any more: its tests then end as not run, and the machine has</span>
+<a id="L1238"></a><span class="ln">1238</span>        <span class="hljs-comment">// already moved on, so nothing is said about them.</span>
+<a id="L1239"></a><span class="ln">1239</span>        <span class="hljs-keyword">let</span> proxy <span class="hljs-symbol">=</span>
+<a id="L1240"></a><span class="ln">1240</span>          <span class="hljs-keyword">match</span> confirmationThrowaways.<span class="hljs-title">TryGetValue</span>(<span class="hljs-keyword">struct</span> (sessionId, generation)) <span class="hljs-keyword">with</span>
+<a id="L1241"></a><span class="ln">1241</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, baseUrl <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">HttpWorkerClient</span>.streamingTestProxyWithCoverage <span class="hljs-title">Timeouts</span>.workerHttpRead baseUrl)
+<a id="L1242"></a><span class="ln">1242</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1243"></a><span class="ln">1243</span>        execute { deps <span class="hljs-keyword">with</span> <span class="hljs-title">GetStreamingTestProxy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> proxy } dispatch (<span class="hljs-title">SageFsEffect</span>.<span class="hljs-title">TestCycle</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCycleEffect</span>.<span class="hljs-title">RunAffectedTests</span> request))
+<a id="L1244"></a><span class="ln">1244</span>  
+</pre></body></html>

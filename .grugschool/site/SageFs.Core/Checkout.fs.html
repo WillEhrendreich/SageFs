@@ -1,108 +1,115 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/Checkout.fs</title></head><body>
-<p><a href="../index.html">back to the school</a></p>
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Core/Checkout.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
 <h1>SageFs.Core/Checkout.fs</h1>
-<pre>
-<a id="L1"></a>   1  namespace SageFs
-<a id="L2"></a>   2  
-<a id="L3"></a>   3  open System
-<a id="L4"></a>   4  open System.IO
-<a id="L5"></a>   5  
-<a id="L6"></a>   6  /// Git checkout identity, computed purely from the filesystem — no `git`
-<a id="L7"></a>   7  /// subprocess. Phase 0 item 3 of sagefs-multiagent-vision.md &#167;3.2: a checkout
-<a id="L8"></a>   8  /// marker (`.git`, directory in a normal checkout, FILE in a worktree) is a
-<a id="L9"></a>   9  /// ROUTING BOUNDARY, and the worktree case needs its own root/branch, not the
-<a id="L10"></a>  10  /// main checkout&#39;s.
-<a id="L11"></a>  11  module Checkout =
-<a id="L12"></a>  12  
-<a id="L13"></a>  13    /// A checkout marker on disk: `.git` is a directory in a repository and a
-<a id="L14"></a>  14    /// FILE (a &quot;gitdir:&quot; pointer) in a git worktree. Semantically the same
-<a id="L15"></a>  15    /// check as SageFs.FileWatcher.hasCheckoutMarker; kept independent here
-<a id="L16"></a>  16    /// because WorkerProtocol.fs (which needs this) compiles before
-<a id="L17"></a>  17    /// FileWatcher.fs in SageFs.Core.fsproj — see the module doc on `classify`.
-<a id="L18"></a>  18    let hasCheckoutMarker (dir: string) : bool =
-<a id="L19"></a>  19      let marker = Path.Combine(dir, &quot;.git&quot;)
-<a id="L20"></a>  20      Directory.Exists marker || File.Exists marker
-<a id="L21"></a>  21  
-<a id="L22"></a>  22    [&lt;RequireQualifiedAccess&gt;]
-<a id="L23"></a>  23    type Checkout =
-<a id="L24"></a>  24      /// An ordinary repository checkout — `.git` is a directory at `root`.
-<a id="L25"></a>  25      | MainCheckout of root: string
-<a id="L26"></a>  26      /// A `git worktree`-created checkout — `.git` at `root` is a pointer
-<a id="L27"></a>  27      /// file into the main checkout&#39;s `.git/worktrees/&lt;name&gt;` admin dir, and
-<a id="L28"></a>  28      /// `branch` is that worktree&#39;s own checked-out branch (from its admin
-<a id="L29"></a>  29      /// dir&#39;s own HEAD file, not the main checkout&#39;s).
-<a id="L30"></a>  30      | Worktree of root: string * branch: string
-<a id="L31"></a>  31      | NotAGitCheckout
-<a id="L32"></a>  32  
-<a id="L33"></a>  33    /// Walk up from `startDir` to the nearest checkout marker and classify what
-<a id="L34"></a>  34    /// was found. FIXED (sagefs-multiagent-vision.md &#167;1.6 #2): the previous
-<a id="L35"></a>  35    /// `SessionInfo.findGitRoot` checked `Directory.Exists &quot;.git&quot;` only, so
-<a id="L36"></a>  36    /// from inside a worktree it walked straight past the worktree&#39;s `.git`
-<a id="L37"></a>  37    /// FILE to the main checkout&#39;s `.git` DIRECTORY further up and returned
-<a id="L38"></a>  38    /// the wrong (main checkout&#39;s) root. This walk stops at the FIRST checkout
-<a id="L39"></a>  39    /// marker of either shape.
-<a id="L40"></a>  40    let classify (startDir: string) : Checkout =
-<a id="L41"></a>  41      let rec walk (dir: string) =
-<a id="L42"></a>  42        match String.IsNullOrEmpty dir with
-<a id="L43"></a>  43        | true -&gt; None
-<a id="L44"></a>  44        | false -&gt;
-<a id="L45"></a>  45          match hasCheckoutMarker dir with
-<a id="L46"></a>  46          | true -&gt; Some dir
-<a id="L47"></a>  47          | false -&gt;
-<a id="L48"></a>  48            let parent = Path.GetDirectoryName dir
-<a id="L49"></a>  49            match isNull parent || parent = dir with
-<a id="L50"></a>  50            | true -&gt; None
-<a id="L51"></a>  51            | false -&gt; walk parent
-<a id="L52"></a>  52      match walk startDir with
-<a id="L53"></a>  53      | None -&gt; Checkout.NotAGitCheckout
-<a id="L54"></a>  54      | Some root -&gt;
-<a id="L55"></a>  55        let gitPath = Path.Combine(root, &quot;.git&quot;)
-<a id="L56"></a>  56        match Directory.Exists gitPath with
-<a id="L57"></a>  57        | true -&gt; Checkout.MainCheckout root
-<a id="L58"></a>  58        | false -&gt;
-<a id="L59"></a>  59          // `.git` is a FILE: &quot;gitdir: &lt;path-to-this-worktree&#39;s-admin-dir&gt;&quot;,
-<a id="L60"></a>  60          // e.g. &quot;gitdir: /repo/.git/worktrees/agent-x&quot;. That admin dir has
-<a id="L61"></a>  61          // its OWN HEAD file naming this worktree&#39;s checked-out branch —
-<a id="L62"></a>  62          // reading the main checkout&#39;s HEAD instead (the old bug) would
-<a id="L63"></a>  63          // report every worktree as being on the main checkout&#39;s branch.
-<a id="L64"></a>  64          try
-<a id="L65"></a>  65            let contents = (File.ReadAllText gitPath).Trim()
-<a id="L66"></a>  66            let prefix = &quot;gitdir:&quot;
-<a id="L67"></a>  67            let adminDirRaw =
-<a id="L68"></a>  68              match contents.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) with
-<a id="L69"></a>  69              | true -&gt; contents.Substring(prefix.Length).Trim()
-<a id="L70"></a>  70              | false -&gt; contents
-<a id="L71"></a>  71            let adminDir =
-<a id="L72"></a>  72              match Path.IsPathRooted adminDirRaw with
-<a id="L73"></a>  73              | true -&gt; adminDirRaw
-<a id="L74"></a>  74              | false -&gt; Path.GetFullPath(Path.Combine(root, adminDirRaw))
-<a id="L75"></a>  75            let headPath = Path.Combine(adminDir, &quot;HEAD&quot;)
-<a id="L76"></a>  76            let branch =
-<a id="L77"></a>  77              match File.Exists headPath with
-<a id="L78"></a>  78              | false -&gt; &quot;unknown&quot;
-<a id="L79"></a>  79              | true -&gt;
-<a id="L80"></a>  80                let head = (File.ReadAllText headPath).Trim()
-<a id="L81"></a>  81                let refPrefix = &quot;ref: refs/heads/&quot;
-<a id="L82"></a>  82                match head.StartsWith(refPrefix, StringComparison.Ordinal) with
-<a id="L83"></a>  83                | true -&gt; head.Substring(refPrefix.Length)
-<a id="L84"></a>  84                | false -&gt; head // detached HEAD: the raw commit sha
-<a id="L85"></a>  85            Checkout.Worktree(root, branch)
-<a id="L86"></a>  86          with _ -&gt;
-<a id="L87"></a>  87            Checkout.Worktree(root, &quot;unknown&quot;)
-<a id="L88"></a>  88  
-<a id="L89"></a>  89    /// The checkout&#39;s root directory, when it is a git checkout at all.
-<a id="L90"></a>  90    let root = function
-<a id="L91"></a>  91      | Checkout.MainCheckout r -&gt; Some r
-<a id="L92"></a>  92      | Checkout.Worktree(r, _) -&gt; Some r
-<a id="L93"></a>  93      | Checkout.NotAGitCheckout -&gt; None
-<a id="L94"></a>  94  
-<a id="L95"></a>  95    let private lastSegment (path: string) =
-<a id="L96"></a>  96      Path.GetFileName(path.TrimEnd(&#39;/&#39;, &#39;\\&#39;))
-<a id="L97"></a>  97  
-<a id="L98"></a>  98    /// Short human-readable label — used in list_sessions / the dashboard.
-<a id="L99"></a>  99    let describe = function
-<a id="L100"></a> 100      | Checkout.MainCheckout r -&gt; lastSegment r
-<a id="L101"></a> 101      | Checkout.Worktree(r, branch) -&gt; sprintf &quot;%s (%s)&quot; (lastSegment r) branch
-<a id="L102"></a> 102      | Checkout.NotAGitCheckout -&gt; &quot;(not a git checkout)&quot;
-<a id="L103"></a> 103  
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L5"></a><span class="ln">   5</span>  
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">/// Git checkout identity, computed purely from the filesystem — no `git`</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">/// subprocess. Phase 0 item 3 of sagefs-multiagent-vision.md &#167;3.2: a checkout</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">/// marker (`.git`, directory in a normal checkout, FILE in a worktree) is a</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">/// ROUTING BOUNDARY, and the worktree case needs its own root/branch, not the</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">/// main checkout&#39;s.</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Checkout</span> <span class="hljs-symbol">=</span>
+<a id="L12"></a><span class="ln">  12</span>  
+<a id="L13"></a><span class="ln">  13</span>    <span class="hljs-comment">/// A checkout marker on disk: `.git` is a directory in a repository and a</span>
+<a id="L14"></a><span class="ln">  14</span>    <span class="hljs-comment">/// FILE (a &quot;gitdir:&quot; pointer) in a git worktree. Semantically the same</span>
+<a id="L15"></a><span class="ln">  15</span>    <span class="hljs-comment">/// check as SageFs.FileWatcher.hasCheckoutMarker; kept independent here</span>
+<a id="L16"></a><span class="ln">  16</span>    <span class="hljs-comment">/// because WorkerProtocol.fs (which needs this) compiles before</span>
+<a id="L17"></a><span class="ln">  17</span>    <span class="hljs-comment">/// FileWatcher.fs in SageFs.Core.fsproj — see the module doc on `classify`.</span>
+<a id="L18"></a><span class="ln">  18</span>    <span class="hljs-keyword">let</span> hasCheckoutMarker (dir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L19"></a><span class="ln">  19</span>      <span class="hljs-keyword">let</span> marker <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(dir, <span class="hljs-string">&quot;.git&quot;</span>)
+<a id="L20"></a><span class="ln">  20</span>      <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> marker <span class="hljs-symbol">||</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> marker
+<a id="L21"></a><span class="ln">  21</span>  
+<a id="L22"></a><span class="ln">  22</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L23"></a><span class="ln">  23</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Checkout</span> <span class="hljs-symbol">=</span>
+<a id="L24"></a><span class="ln">  24</span>      <span class="hljs-comment">/// An ordinary repository checkout — `.git` is a directory at `root`.</span>
+<a id="L25"></a><span class="ln">  25</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">MainCheckout</span> <span class="hljs-keyword">of</span> root<span class="hljs-symbol">:</span> string
+<a id="L26"></a><span class="ln">  26</span>      <span class="hljs-comment">/// A `git worktree`-created checkout — `.git` at `root` is a pointer</span>
+<a id="L27"></a><span class="ln">  27</span>      <span class="hljs-comment">/// file into the main checkout&#39;s `.git/worktrees/&lt;name&gt;` admin dir, and</span>
+<a id="L28"></a><span class="ln">  28</span>      <span class="hljs-comment">/// `branch` is that worktree&#39;s own checked-out branch (from its admin</span>
+<a id="L29"></a><span class="ln">  29</span>      <span class="hljs-comment">/// dir&#39;s own HEAD file, not the main checkout&#39;s).</span>
+<a id="L30"></a><span class="ln">  30</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Worktree</span> <span class="hljs-keyword">of</span> root<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> branch<span class="hljs-symbol">:</span> string
+<a id="L31"></a><span class="ln">  31</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NotAGitCheckout</span>
+<a id="L32"></a><span class="ln">  32</span>  
+<a id="L33"></a><span class="ln">  33</span>    <span class="hljs-comment">/// Walk up from `startDir` to the nearest checkout marker and classify what</span>
+<a id="L34"></a><span class="ln">  34</span>    <span class="hljs-comment">/// was found. FIXED (sagefs-multiagent-vision.md &#167;1.6 #2): the previous</span>
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-comment">/// `SessionInfo.findGitRoot` checked `Directory.Exists &quot;.git&quot;` only, so</span>
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-comment">/// from inside a worktree it walked straight past the worktree&#39;s `.git`</span>
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-comment">/// FILE to the main checkout&#39;s `.git` DIRECTORY further up and returned</span>
+<a id="L38"></a><span class="ln">  38</span>    <span class="hljs-comment">/// the wrong (main checkout&#39;s) root. This walk stops at the FIRST checkout</span>
+<a id="L39"></a><span class="ln">  39</span>    <span class="hljs-comment">/// marker of either shape.</span>
+<a id="L40"></a><span class="ln">  40</span>    <span class="hljs-keyword">let</span> classify (startDir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Checkout</span> <span class="hljs-symbol">=</span>
+<a id="L41"></a><span class="ln">  41</span>      <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> walk (dir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L42"></a><span class="ln">  42</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrEmpty</span> dir <span class="hljs-keyword">with</span>
+<a id="L43"></a><span class="ln">  43</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L44"></a><span class="ln">  44</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L45"></a><span class="ln">  45</span>          <span class="hljs-keyword">match</span> hasCheckoutMarker dir <span class="hljs-keyword">with</span>
+<a id="L46"></a><span class="ln">  46</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> dir
+<a id="L47"></a><span class="ln">  47</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L48"></a><span class="ln">  48</span>            <span class="hljs-keyword">let</span> parent <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> dir
+<a id="L49"></a><span class="ln">  49</span>            <span class="hljs-keyword">match</span> isNull parent <span class="hljs-symbol">||</span> parent <span class="hljs-symbol">=</span> dir <span class="hljs-keyword">with</span>
+<a id="L50"></a><span class="ln">  50</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L51"></a><span class="ln">  51</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> walk parent
+<a id="L52"></a><span class="ln">  52</span>      <span class="hljs-keyword">match</span> walk startDir <span class="hljs-keyword">with</span>
+<a id="L53"></a><span class="ln">  53</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Checkout</span>.<span class="hljs-title">NotAGitCheckout</span>
+<a id="L54"></a><span class="ln">  54</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> root <span class="hljs-symbol">-&gt;</span>
+<a id="L55"></a><span class="ln">  55</span>        <span class="hljs-keyword">let</span> gitPath <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(root, <span class="hljs-string">&quot;.git&quot;</span>)
+<a id="L56"></a><span class="ln">  56</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> gitPath <span class="hljs-keyword">with</span>
+<a id="L57"></a><span class="ln">  57</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Checkout</span>.<span class="hljs-title">MainCheckout</span> root
+<a id="L58"></a><span class="ln">  58</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L59"></a><span class="ln">  59</span>          <span class="hljs-comment">// `.git` is a FILE: &quot;gitdir: &lt;path-to-this-worktree&#39;s-admin-dir&gt;&quot;,</span>
+<a id="L60"></a><span class="ln">  60</span>          <span class="hljs-comment">// e.g. &quot;gitdir: /repo/.git/worktrees/agent-x&quot;. That admin dir has</span>
+<a id="L61"></a><span class="ln">  61</span>          <span class="hljs-comment">// its OWN HEAD file naming this worktree&#39;s checked-out branch —</span>
+<a id="L62"></a><span class="ln">  62</span>          <span class="hljs-comment">// reading the main checkout&#39;s HEAD instead (the old bug) would</span>
+<a id="L63"></a><span class="ln">  63</span>          <span class="hljs-comment">// report every worktree as being on the main checkout&#39;s branch.</span>
+<a id="L64"></a><span class="ln">  64</span>          <span class="hljs-keyword">try</span>
+<a id="L65"></a><span class="ln">  65</span>            <span class="hljs-keyword">let</span> contents <span class="hljs-symbol">=</span> (<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span> gitPath).<span class="hljs-title">Trim</span>()
+<a id="L66"></a><span class="ln">  66</span>            <span class="hljs-keyword">let</span> prefix <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;gitdir:&quot;</span>
+<a id="L67"></a><span class="ln">  67</span>            <span class="hljs-keyword">let</span> adminDirRaw <span class="hljs-symbol">=</span>
+<a id="L68"></a><span class="ln">  68</span>              <span class="hljs-keyword">match</span> contents.<span class="hljs-title">StartsWith</span>(prefix, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">OrdinalIgnoreCase</span>) <span class="hljs-keyword">with</span>
+<a id="L69"></a><span class="ln">  69</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> contents.<span class="hljs-title">Substring</span>(prefix.<span class="hljs-title">Length</span>).<span class="hljs-title">Trim</span>()
+<a id="L70"></a><span class="ln">  70</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> contents
+<a id="L71"></a><span class="ln">  71</span>            <span class="hljs-keyword">let</span> adminDir <span class="hljs-symbol">=</span>
+<a id="L72"></a><span class="ln">  72</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">Path</span>.<span class="hljs-title">IsPathRooted</span> adminDirRaw <span class="hljs-keyword">with</span>
+<a id="L73"></a><span class="ln">  73</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> adminDirRaw
+<a id="L74"></a><span class="ln">  74</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(root, adminDirRaw))
+<a id="L75"></a><span class="ln">  75</span>            <span class="hljs-keyword">let</span> headPath <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(adminDir, <span class="hljs-string">&quot;HEAD&quot;</span>)
+<a id="L76"></a><span class="ln">  76</span>            <span class="hljs-keyword">let</span> branch <span class="hljs-symbol">=</span>
+<a id="L77"></a><span class="ln">  77</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> headPath <span class="hljs-keyword">with</span>
+<a id="L78"></a><span class="ln">  78</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;unknown&quot;</span>
+<a id="L79"></a><span class="ln">  79</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L80"></a><span class="ln">  80</span>                <span class="hljs-keyword">let</span> head <span class="hljs-symbol">=</span> (<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span> headPath).<span class="hljs-title">Trim</span>()
+<a id="L81"></a><span class="ln">  81</span>                <span class="hljs-keyword">let</span> refPrefix <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;ref: refs/heads/&quot;</span>
+<a id="L82"></a><span class="ln">  82</span>                <span class="hljs-keyword">match</span> head.<span class="hljs-title">StartsWith</span>(refPrefix, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-keyword">with</span>
+<a id="L83"></a><span class="ln">  83</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> head.<span class="hljs-title">Substring</span>(refPrefix.<span class="hljs-title">Length</span>)
+<a id="L84"></a><span class="ln">  84</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> head <span class="hljs-comment">// detached HEAD: the raw commit sha</span>
+<a id="L85"></a><span class="ln">  85</span>            <span class="hljs-title">Checkout</span>.<span class="hljs-title">Worktree</span>(root, branch)
+<a id="L86"></a><span class="ln">  86</span>          <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L87"></a><span class="ln">  87</span>            <span class="hljs-title">Checkout</span>.<span class="hljs-title">Worktree</span>(root, <span class="hljs-string">&quot;unknown&quot;</span>)
+<a id="L88"></a><span class="ln">  88</span>  
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-comment">/// The checkout&#39;s root directory, when it is a git checkout at all.</span>
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-keyword">let</span> root <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L91"></a><span class="ln">  91</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Checkout</span>.<span class="hljs-title">MainCheckout</span> r <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> r
+<a id="L92"></a><span class="ln">  92</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Checkout</span>.<span class="hljs-title">Worktree</span>(r, _) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> r
+<a id="L93"></a><span class="ln">  93</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Checkout</span>.<span class="hljs-title">NotAGitCheckout</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L94"></a><span class="ln">  94</span>  
+<a id="L95"></a><span class="ln">  95</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> lastSegment (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L96"></a><span class="ln">  96</span>      <span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span>(path.<span class="hljs-title">TrimEnd</span>(&#39;<span class="hljs-symbol">/</span>&#39;, &#39;\\&#39;))
+<a id="L97"></a><span class="ln">  97</span>  
+<a id="L98"></a><span class="ln">  98</span>    <span class="hljs-comment">/// Short human-readable label — used in list_sessions / the dashboard.</span>
+<a id="L99"></a><span class="ln">  99</span>    <span class="hljs-keyword">let</span> describe <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L100"></a><span class="ln"> 100</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Checkout</span>.<span class="hljs-title">MainCheckout</span> r <span class="hljs-symbol">-&gt;</span> lastSegment r
+<a id="L101"></a><span class="ln"> 101</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Checkout</span>.<span class="hljs-title">Worktree</span>(r, branch) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s (%s)&quot;</span> (lastSegment r) branch
+<a id="L102"></a><span class="ln"> 102</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Checkout</span>.<span class="hljs-title">NotAGitCheckout</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;(not a git checkout)&quot;</span>
+<a id="L103"></a><span class="ln"> 103</span>  
 </pre></body></html>

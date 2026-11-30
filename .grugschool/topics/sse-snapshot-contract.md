@@ -3,6 +3,9 @@ tier: 3
 requires: daemon-worker-model
 concepts: initial-state-snapshot, snapshot-cadence, derived-client-parity, named-client-gaps
 covers: docs/architecture-decisions.md, SageFs/Dashboard.fs, SageFs.Tests/SseParityTests.fs
+already: You know the daemon serves clients over HTTP and SSE.
+learns: This page reads the snapshot contract and the parity tests, so you can say how a late joiner catches up and why a named gap stays visible until someone closes it.
+tools: proof, grill, quiz-why, demon-watch, fit-map
 ---
 
 # a late SSE client needs a snapshot and a named gap list
@@ -16,6 +19,11 @@ The current dashboard stream writes its first snapshot before it waits, then pos
 Parity comes from the real client source. `SseParityTests` derives the VS Code handled set by parsing `processEvent`, then walks the daemon's own event list (SageFs.Tests/SseParityTests.fs:70#SageFs.Server.SseEvent.sseEventTypeState, SageFs.Tests/SseParityTests.fs:106#ACTUALLY). A hand-copied list cannot catch its own drift.
 
 A gap stays visible until someone closes it. VS Code names four deferred cohort events, and Neovim names three events it does not route to a handler (SageFs.Tests/SseParityTests.fs:115#This, SageFs.Tests/SseParityTests.fs:228#decoration). The per-event tests accept a daemon event only when the derived handler set contains it or the named gap set contains it.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A shell shelf holds signals outside a dashed main window where a server-rendered snapshot is morphed into place by an SSE push.">
+  <figcaption>A state snapshot arrives over SSE and the shell morphs it into place.</figcaption>
+</figure>
 
 ## what breaks
 

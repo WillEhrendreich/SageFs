@@ -1,3 +1,4 @@
-# One row per form this school uses. The engine implements quizzes, koans and boss-battles; a fourth row
-# waits until the owner names a fourth form (docs/plans/exercise-system.md, open decision 1).
+# One row per form this school uses. The engine implements quizzes and the completion drill.
 form	what
+quizzes	question bank in quizzes/
+drill	safe-change-trial

@@ -1,718 +1,741 @@
-/// SageFs's side of the isolated FSI host: spawns the host (built by FsiHostBuild), does the port
-/// handshake, and multiplexes requests over the FsiProtocol socket. The host's stdout/stderr are drained
-/// continuously (an undrained pipe deadlocks a chatty child before it ever prints its ready line).
-///
-/// A call NEVER hangs on a dead host: when the connection closes, every pending call completes as lost
-/// and so does every later call.
-module SageFs.FsiHostClient
-
-open System
-open System.Collections.Concurrent
-open System.Diagnostics
-open System.IO
-open System.Net
-open System.Net.Sockets
-open System.Text
-open System.Threading
-open System.Threading.Tasks
-open SageFs.FsiHost.FsiProtocol
-open SageFs.ProcessEnvironment
-
-/// How one eval call ended from the caller's point of view.
-type EvalCall =
-  | Completed of outcome: EvalOutcome * diagnostics: FsiDiagnostic list * cost: EvalCost
-  | HostLost of reason: string
-  /// The host process went away on its own while in service. Its state, and the session's, are gone.
-  | HostCrashed of crash: HostCrash
-
-/// A non-eval request's answer, or the fact that the host was lost first.
-type HostCall<'T> =
-  | Answered of 'T
-  | HostGone of reason: string
-
-/// Why a host could not be started. Every case that has one carries the host's own last output.
-type StartError =
-  | CouldNotStartProcess of command: string * detail: string
-  | NoPortReported of timeoutMs: int * hostOutput: string
-  | ConnectFailed of detail: string * hostOutput: string
-  | NotReady of timeoutMs: int * hostOutput: string
-  | ClosedBeforeReady of hostOutput: string
-
-let describeStartError (error: StartError) : string =
-  let withOutput (message: string) (output: string) =
-    if output.Length = 0 then message else message + "\nHost output:\n" + output
-  match error with
-  | CouldNotStartProcess(command, detail) -> sprintf "could not start the FSI host (%s): %s" command detail
-  | NoPortReported(timeoutMs, output) -> withOutput (sprintf "the FSI host did not report a port within %d ms" timeoutMs) output
-  | ConnectFailed(detail, output) -> withOutput (sprintf "could not connect to the FSI host: %s" detail) output
-  | NotReady(timeoutMs, output) -> withOutput (sprintf "the FSI host did not become ready within %d ms" timeoutMs) output
-  | ClosedBeforeReady output -> withOutput "the FSI host closed the connection before it was ready" output
-
-type StartOptions =
-  { HostDll: string
-    Dotnet: string
-    /// The complete FSI command line (starting with "fsi"), one argument per element.
-    FsiArgs: string list
-    WorkingDir: string
-    /// Extra environment for the host process, e.g. RuntimeCompat.rollForwardEnv.
-    Environment: (string * string) list
-    /// The project's own copies of libraries the host also carries, loaded into the host at launch in
-    /// place of the host's. `AsBuilt` for most sessions. See HostAdaptation.
-    Libraries: HostAdaptation.HostLibraries
-    /// Text the user's code (or FSI itself) wrote to the console.
-    OnOutput: OutputStream -> string -> unit
-    /// Host stdout/stderr lines that are not protocol (diagnostics for the daemon log).
-    OnLog: string -> unit
-    StartupTimeoutMs: int }
-
-let private portPrefix = "FSIHOST_PORT="
-
-/// What a pending request is completed with: the host's response, or the reason it was lost.
-type private Reply =
-  | Got of Response
-  | Gone of HostEnd
-
-let private describeEnd (hostEnd: HostEnd) : string =
-  match hostEnd with
-  | Retired -> "the FSI host session was disposed"
-  | Crashed crash -> HostCrash.describe crash
-
-/// What a cancelled request does when the host does not answer after being interrupted.
-type private CancelGrace =
-  /// Keep waiting: the request is a short read or check, and a host that is busy answers it when it can.
-  | NoKill
-  /// An eval: the host has this long to say it stopped, then it is killed so the session does not stay stuck.
-  | KillAfter of TimeSpan
-
-/// The host process, as far as a session needs it: its id, when it exits (with its code), and a way to kill it.
-type HostProcess =
-  { Id: int
-    Exit: Task<int>
-    Kill: unit -> unit }
-
-module HostProcess =
-  let ofProcess (proc: Process) : HostProcess =
-    let exit = TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
-    proc.EnableRaisingEvents <- true
-    proc.Exited.Add(fun _ -> exit.TrySetResult(try proc.ExitCode with _ -> -1) |> ignore)
-    if proc.HasExited then exit.TrySetResult proc.ExitCode |> ignore
-    { Id = proc.Id
-      Exit = exit.Task
-      Kill = fun () -> (try proc.Kill true with _ -> ()) }
-
-/// The last lines the host wrote to stdout and stderr (bounded), and when it has finished writing. A host that
-/// crashes says why on its way out, so this is where the reason is.
-[<Sealed>]
-type HostOutputTail() =
-  let lines =
-    match TailBuffer<string>.TryCreate HostCrash.maxOutputLines with
-    | Result.Ok tail -> tail
-    | Result.Error error -> invalidOp (sprintf "HostCrash.maxOutputLines must be positive: %A" error)
-  let finished = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-  // The runtime's stack overflow report is a line, then a few hundred identical frames, so the tail ends in noise and
-  // has pushed the line itself out. The first lines are kept apart.
-  let overflowLock = obj ()
-  let mutable overflowReport : string list = []
-  let mutable overflowStillReading = 0
-  member _.Add(line: string) : unit =
-    lines.Push line
-    lock overflowLock (fun () ->
-      match overflowStillReading > 0, overflowReport.IsEmpty && HostCrash.isStackOverflowLine line with
-      | true, _ ->
-        overflowReport <- line :: overflowReport
-        overflowStillReading <- overflowStillReading - 1
-      | false, true ->
-        overflowReport <- [ line ]
-        overflowStillReading <- HostCrash.stackOverflowReportLines - 1
-      | false, false -> ())
-  member _.Lines() : string array = lines.Snapshot()
-  /// The runtime's report of a stack overflow (its first lines), or nothing if the host never reported one.
-  member _.StackOverflowReport() : string array = lock overflowLock (fun () -> overflowReport |> List.rev |> List.toArray)
-  /// Both of the host's output streams have reached the end.
-  member _.Finish() : unit = finished.TrySetResult() |> ignore
-  member _.Finished : Task = finished.Task
-
-/// One running isolated FSI host and the connection to it.
-[<Sealed; AllowNullLiteral>]
-type FsiHostSession
-  (
-    proc: HostProcess,
-    client: TcpClient,
-    reader: StreamReader,
-    runtime: string,
-    fsharpCore: string,
-    argsFile: string,
-    onOutput: OutputStream -> string -> unit,
-    onLog: string -> unit,
-    output: HostOutputTail
-  ) =
-  let writer = new StreamWriter(client.GetStream(), UTF8Encoding false, AutoFlush = true)
-  let pending = ConcurrentDictionary<int64, TaskCompletionSource<Reply>>()
-  let sendLock = obj ()
-  let lost = TaskCompletionSource<HostEnd>(TaskCreationOptions.RunContinuationsAsynchronously)
-  let mutable nextId = 0L
-  let mutable disposed = 0
-  // Whether the host is known to be silent: set when a bounded wait ended with no answer, cleared by any line the host sends.
-  let pulseLock = obj ()
-  let mutable pulse = SilentHost.Pulse.Responsive
-  let hear (event: SilentHost.PulseEvent) = lock pulseLock (fun () -> pulse <- SilentHost.Pulse.step pulse event)
-
-  /// The first end wins and completes every call still waiting; later ones change nothing.
-  let markEnded (hostEnd: HostEnd) =
-    if lost.TrySetResult hostEnd then
-      for entry in pending.ToArray() do
-        entry.Value.TrySetResult(Gone hostEnd) |> ignore
-
-  /// How the host ended, once its connection is gone. Our own dispose is a purposeful end; anything else is a
-  /// crash, carrying the exit code (the process reports it a moment after the connection closes) and the end of
-  /// what the host wrote, which is where an unhandled exception is printed.
-  let settleEnd () : HostEnd =
-    match Volatile.Read(&disposed) with
-    | 1 -> Retired
-    | _ ->
-      let exit =
-        match proc.Exit.Wait Timeouts.fsiHostExitReport with
-        | true -> ExitedWith proc.Exit.Result
-        | false -> ConnectionClosed
-      output.Finished.Wait Timeouts.stderrDrainGrace |> ignore
-      match output.StackOverflowReport() with
-      | [||] -> Crashed(HostCrash.ofTail exit (output.Lines()))
-      | report -> Crashed(HostCrash.ofStackOverflow report)
-
-  /// An eval was cancelled and the host never said it stopped: end the host's life as stopped-after-cancel (the first end
-  /// wins, so a host that crashed in the meantime keeps its own explanation), then kill the process.
-  let stopUnresponsive (waited: TimeSpan) =
-    markEnded (Crashed(HostCrash.ofTail (StoppedAfterCancel waited) (output.Lines())))
-    proc.Kill()
-
-  /// The grace of request `id` ran out. Taking the request off `pending` is what decides it, in one step: a reply that took it
-  /// first has answered, so the host is left alone; if this takes it, no reply can complete it any more, and the host is stopped.
-  let graceRanOut (id: int64) (waiting: TaskCompletionSource<Reply>) (waited: TimeSpan) =
-    let stillWaiting, _ = pending.TryRemove id
-    match EvalInterrupts.graceExpired stillWaiting with
-    | EvalInterrupts.GraceVerdict.KeepHost -> ()
-    | EvalInterrupts.GraceVerdict.KillHost ->
-      stopUnresponsive waited
-      waiting.TrySetResult(Gone lost.Task.Result) |> ignore
-
-  let complete (id: int64) (response: Response) =
-    match pending.TryRemove id with
-    | true, waiting -> waiting.TrySetResult(Got response) |> ignore
-    | false, _ -> ()
-
-  let readLoop () =
-    try
-      let mutable go = true
-      while go do
-        match reader.ReadLine() with
-        | null -> go <- false
-        | line ->
-          hear SilentHost.PulseEvent.HostSpoke
-          match decodeResponse line with
-          | Result.Error reason -> onLog (sprintf "[fsihost] unreadable response: %s" (describeError reason))
-          | Result.Ok(Ready _) -> ()
-          | Result.Ok(Output(stream, text)) -> (try onOutput stream text with _ -> ())
-          // Every request/response pair is matched by id. Listing the cases (no wildcard) means a new
-          // Response case is a compile error here until it is routed.
-          | Result.Ok(EvalResult(id, _, _, _) as answer) -> complete id answer
-          | Result.Ok(FlagResult(id, _) as answer) -> complete id answer
-          | Result.Ok(ValueResult(id, _) as answer) -> complete id answer
-          | Result.Ok(LiveValuesResult(id, _) as answer) -> complete id answer
-          | Result.Ok(MemberResult(id, _) as answer) -> complete id answer
-          | Result.Ok(WalkModeSet(id, _) as answer) -> complete id answer
-          | Result.Ok(CheckResult(id, _) as answer) -> complete id answer
-          | Result.Ok(SymbolsResult(id, _, _) as answer) -> complete id answer
-          | Result.Ok(CompletionsResult(id, _) as answer) -> complete id answer
-          | Result.Ok(CompletionsFailed(id, _) as answer) -> complete id answer
-          | Result.Ok(DescriptionResult(id, _) as answer) -> complete id answer
-          | Result.Ok(ConfigResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentStartResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentAfterEvalResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentDiscoveryResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentTestResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentDebugBeginResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentDebugContinueResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentLoadedAssembliesResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentCoverageResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentValueReadsResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentReflectionReadsResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentEntriesResult(id, _) as answer) -> complete id answer
-          | Result.Ok(AgentRefused(id, _) as answer) -> complete id answer
-    with ex ->
-      onLog (sprintf "[fsihost] read loop ended: %s" ex.Message)
-    // Give the process a moment to report its exit code, then fail everything still waiting.
-    markEnded (settleEnd ())
-
-  // The loop blocks in `reader.ReadLine()` for the life of the host, and `settleEnd` then waits on the process.
-  // On the thread pool that pins one worker per live host; a dedicated thread costs the pool nothing.
-  do WorkerSpawn.runOnDedicatedThread "fsihost-reply" readLoop |> ignore
-
-  let send (request: Request) : bool =
-    lock sendLock (fun () ->
-      try
-        writer.WriteLine(encodeRequest request)
-        true
-      with _ -> false)
-
-  /// A request that went out and is waiting in `pending` for its answer, or the reason it did not go out.
-  let dispatch (make: int64 -> Request) : Result<int64 * TaskCompletionSource<Reply>, Reply> =
-    match lost.Task.IsCompleted with
-    | true -> Result.Error(Gone lost.Task.Result)
-    | false ->
-      let id = Interlocked.Increment(&nextId)
-      let waiting = TaskCompletionSource<Reply>(TaskCreationOptions.RunContinuationsAsynchronously)
-      pending[id] <- waiting
-      match send (make id) with
-      | false ->
-        pending.TryRemove id |> ignore
-        markEnded (settleEnd ())
-        Result.Error(Gone lost.Task.Result)
-      | true ->
-        // The connection may have dropped between the check and the registration.
-        if lost.Task.IsCompleted then waiting.TrySetResult(Gone lost.Task.Result) |> ignore
-        Result.Ok(id, waiting)
-
-  /// Send a request carrying a fresh id and wait for its answer. Cancelling interrupts the host, and with `KillAfter` a
-  /// host that has not answered that long after the interrupt is killed (see `stopUnresponsive`).
-  let roundTripWith (grace: CancelGrace) (cancellationToken: CancellationToken) (make: int64 -> Request) : Async<Reply> =
-    async {
-      match dispatch make with
-      | Result.Error reply -> return reply
-      | Result.Ok(id, waiting) ->
-        use answered = new CancellationTokenSource()
-        use _ =
-          cancellationToken.Register(fun () ->
-            send (Interrupt id) |> ignore
-            match grace with
-            | NoKill -> ()
-            | KillAfter wait ->
-              Task.Delay(wait, answered.Token).ContinueWith(
-                (fun (delay: Task) -> if not delay.IsCanceled then graceRanOut id waiting wait),
-                TaskContinuationOptions.ExecuteSynchronously
-              )
-              |> ignore)
-        let! reply = Async.AwaitTask waiting.Task
-        answered.Cancel()
-        return reply
-    }
-
-  /// A request whose caller never cancels, or that is not worth killing the host for if it does.
-  let roundTrip = roundTripWith NoKill
-
-  /// A request the host owes an answer to within `ceiling`. A host that has not answered by then is silent and not gone:
-  /// the request stays in `pending`, so the answer the host gives when it can (a debugger let go of it) is read, and
-  /// counts as the host speaking. The answer wins a tie with the ceiling.
-  let roundTripWithin (ceiling: TimeSpan) (make: int64 -> Request) : Async<SilentHost.WaitEnd<Response>> =
-    async {
-      match dispatch make with
-      | Result.Error(Gone hostEnd) -> return SilentHost.WaitEnd.HostGone(describeEnd hostEnd)
-      | Result.Error(Got response) -> return SilentHost.WaitEnd.Replied response
-      | Result.Ok(_, waiting) ->
-        use spent = new CancellationTokenSource()
-        let! first = Task.WhenAny(waiting.Task, Task.Delay(ceiling, spent.Token)) |> Async.AwaitTask
-        spent.Cancel()
-        let event =
-          match obj.ReferenceEquals(first, waiting.Task) with
-          | false -> SilentHost.WaitEvent.CeilingSpent
-          | true ->
-            match waiting.Task.Result with
-            | Got response -> SilentHost.WaitEvent.Answer response
-            | Gone hostEnd -> SilentHost.WaitEvent.HostEnded(describeEnd hostEnd)
-        return SilentHost.Wait.endOf event
-    }
-
-  /// What this host is, as a silent one: its pid, how long was waited, and what can be found holding it.
-  let silenceAfter (waited: TimeSpan) : SageFs.HostAgent.TestDebug.HostSilence =
-    let silence : SageFs.HostAgent.TestDebug.HostSilence =
-      { HostPid = proc.Id; Waited = waited; Holder = SilentHost.Probe.holderOf proc.Id }
-    hear (SilentHost.PulseEvent.WentSilent silence)
-    silence
-
-  let unexpected (expected: string) (response: Response) =
-    sprintf "the FSI host answered a %s request with %A" expected response
-
-  /// The .NET runtime the host is running on, e.g. ".NET 11.0.0-rc.1.26425.128".
-  member _.Runtime = runtime
-  /// The FSharp.Core version the host loaded (the SDK's own).
-  member _.FSharpCoreVersion = fsharpCore
-  member _.ProcessId = proc.Id
-  /// Completes with the host's exit code when the process ends.
-  member _.Exited: Task<int> = proc.Exit
-  /// Completes once, when the host's life is over: Retired if this session disposed it, Crashed if it went away on
-  /// its own. Whoever reports the crash (a call that was waiting, or a watcher) reads this same value.
-  member _.Ended: Task<HostEnd> = lost.Task
-
-  /// Evaluate a submission. Cancelling the token interrupts the running eval.
-  member _.Eval(code: string, cancellationToken: CancellationToken) : Async<EvalCall> =
-    async {
-      // Cancelled before it was sent (the caller's timeout fired while the worker was still on its way to the host, behind another
-      // eval's reads): it never runs, and nothing is sent that would have to be taken back.
-      match cancellationToken.IsCancellationRequested with
-      | true -> return Completed(EvalNeverRan, [], EvalCost.unmeasured)
-      | false ->
-        match! roundTripWith (KillAfter Timeouts.evalCancelGrace) cancellationToken (fun id -> Eval(id, code)) with
-        | Got(EvalResult(_, outcome, diagnostics, cost)) -> return Completed(outcome, diagnostics, cost)
-        | Got other -> return HostLost(unexpected "eval" other)
-        | Gone(Crashed crash) -> return HostCrashed crash
-        | Gone Retired -> return HostLost(describeEnd Retired)
-    }
-
-  /// Read a boolean feature gate bound in the session.
-  member _.ReadFlag(name: string) : Async<HostCall<FlagReading>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> ReadFlag(id, name)) with
-      | Got(FlagResult(_, reading)) -> return Answered reading
-      | Got other -> return HostGone(unexpected "flag" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Read a bound name as display text.
-  member _.ReadValue(name: string) : Async<HostCall<ValueReading>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> ReadValue(id, name)) with
-      | Got(ValueResult(_, reading)) -> return Answered reading
-      | Got other -> return HostGone(unexpected "value" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// The session's bound values as the bounded watch-window tree; the caller supplies the generation.
-  member _.ReadLiveValues(generation: int64) : Async<HostCall<SageFs.Features.LiveValueTree.LiveValueSnapshot>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> ReadLiveValues(id, generation)) with
-      | Got(LiveValuesResult(_, snapshot)) -> return Answered snapshot
-      | Got other -> return HostGone(unexpected "live values" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Run one "not evaluated" getter under containment and get the binding walked again. `path` is the labels below
-  /// the binding, ending at the member.
-  member _.EvaluateMember(binding: string, path: string list) : Async<HostCall<MemberOutcome>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> EvaluateMember(id, binding, path)) with
-      | Got(MemberResult(_, outcome)) -> return Answered outcome
-      | Got other -> return HostGone(unexpected "evaluate member" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Choose how much of a class the live-values walk may run, from now on. Answers with the mode the host now holds.
-  member _.SetWalkMode(mode: SageFs.Features.LiveValueTree.WalkMode) : Async<HostCall<SageFs.Features.LiveValueTree.WalkMode>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> SetWalkMode(id, mode)) with
-      | Got(WalkModeSet(_, held)) -> return Answered held
-      | Got other -> return HostGone(unexpected "set walk mode" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Diagnostics for a snippet checked against the session's current state.
-  member _.Check(text: string) : Async<HostCall<FsiDiagnostic list>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> Check(id, text)) with
-      | Got(CheckResult(_, diagnostics)) -> return Answered diagnostics
-      | Got other -> return HostGone(unexpected "check" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Diagnostics plus the symbol references of error-free code.
-  member _.CheckWithSymbols(filePath: string, text: string) : Async<HostCall<FsiDiagnostic list * WireSymbolRef list>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> CheckWithSymbols(id, filePath, text)) with
-      | Got(SymbolsResult(_, diagnostics, symbols)) -> return Answered(diagnostics, symbols)
-      | Got other -> return HostGone(unexpected "check with symbols" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Unsorted completion candidates at the caret, with the id to pass to `Describe`; or why the host could not list them.
-  member _.Complete(text: string, caret: int) : Async<HostCall<Result<int64 * WireCompletion list, CompletionFailure>>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> Complete(id, text, caret)) with
-      | Got(CompletionsResult(id, items)) -> return Answered(Result.Ok(id, items))
-      | Got(CompletionsFailed(_, failure)) -> return Answered(Result.Error failure)
-      | Got other -> return HostGone(unexpected "complete" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// The description of candidate `index` of the `Complete` that returned `completionsId` (empty if superseded).
-  member _.Describe(completionsId: int64, index: int) : Async<HostCall<string>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> Describe(id, completionsId, index)) with
-      | Got(DescriptionResult(_, text)) -> return Answered text
-      | Got other -> return HostGone(unexpected "describe" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Evaluate a config.fsx expression in the host and get the DirectoryConfig it builds (or why it does not).
-  member _.EvalConfig(content: string) : Async<HostCall<ConfigOutcome>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> EvalConfig(id, content)) with
-      | Got(ConfigResult(_, outcome)) -> return Answered outcome
-      | Got other -> return HostGone(unexpected "config" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Start the agent (hot reload and live testing) beside the user's code, and learn which projects it could not load.
-  member _.AgentStart(init: SageFs.HostAgent.AgentInit) : Async<HostCall<SageFs.HostAgent.AgentStarted>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> AgentStart(id, init)) with
-      | Got(AgentStartResult(_, started)) -> return Answered started
-      | Got(AgentRefused(_, reason)) -> return HostGone reason
-      | Got other -> return HostGone(unexpected "agent start" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// The agent's work after an eval: methods redefined (detoured when asked) and the tests found.
-  member _.AgentAfterEval(request: SageFs.HostAgent.AfterEval) : Async<HostCall<SageFs.HostAgent.AfterEvalReport>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> AgentAfterEval(id, request)) with
-      | Got(AgentAfterEvalResult(_, report)) -> return Answered report
-      | Got(AgentRefused(_, reason)) -> return HostGone reason
-      | Got other -> return HostGone(unexpected "agent after-eval" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Where each named module value's reads went, and which readers ran (hot reload rule 2).
-  member _.AgentValueReads(values: string list) : Async<HostCall<SageFs.Middleware.ValueReads.ValueEvidence list>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> AgentValueReads(id, values)) with
-      | Got(AgentValueReadsResult(_, evidence)) -> return Answered evidence
-      | Got(AgentRefused(_, reason)) -> return HostGone reason
-      | Got other -> return HostGone(unexpected "agent value reads" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Where rule 2's reflection reads stand in the host.
-  member _.AgentReflectionReads() : Async<HostCall<SageFs.Middleware.ValueReads.ReflectionReadsReport>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> AgentReflectionReads id) with
-      | Got(AgentReflectionReadsResult(_, report)) -> return Answered report
-      | Got(AgentRefused(_, reason)) -> return HostGone reason
-      | Got other -> return HostGone(unexpected "agent reflection reads" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Switch the reflection read mode of the app in the host.
-  member _.AgentSetReflectionMode(mode: SageFs.Middleware.ValueReads.ReflectionReadMode) : Async<HostCall<SageFs.Middleware.ValueReads.ReflectionReadsReport>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> AgentSetReflectionMode(id, mode)) with
-      | Got(AgentReflectionReadsResult(_, report)) -> return Answered report
-      | Got(AgentRefused(_, reason)) -> return HostGone reason
-      | Got other -> return HostGone(unexpected "agent set reflection mode" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Wait in the host until every probe has been sighted or the bound passes. Runs beside the session thread.
-  member _.AgentAwaitEntries(probes: int64 list, bound: TimeSpan) : Async<HostCall<SageFs.Middleware.EntryProbes.EntryReading>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> AgentAwaitEntries(id, probes, bound)) with
-      | Got(AgentEntriesResult(_, reading)) -> return Answered reading
-      | Got(AgentRefused(_, reason)) -> return HostGone reason
-      | Got other -> return HostGone(unexpected "agent await entries" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Scan what the host process has loaded for tests.
-  member _.AgentDiscoverLoaded() : Async<HostCall<SageFs.HostAgent.Discovery>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> AgentDiscoverLoaded id) with
-      | Got(AgentDiscoveryResult(_, discovery)) -> return Answered discovery
-      | Got(AgentRefused(_, reason)) -> return HostGone reason
-      | Got other -> return HostGone(unexpected "agent discovery" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// The coverage the host process recorded since the last take.
-  member _.AgentTakeCoverage() : Async<HostCall<SageFs.HostAgent.CoverageReading>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> AgentTakeCoverage id) with
-      | Got(AgentCoverageResult(_, coverage)) -> return Answered coverage
-      | Got(AgentRefused(_, reason)) -> return HostGone reason
-      | Got other -> return HostGone(unexpected "agent coverage" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// The simple names of the assemblies the host process has loaded.
-  member _.AgentLoadedAssemblies() : Async<HostCall<string list>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> AgentLoadedAssemblies id) with
-      | Got(AgentLoadedAssembliesResult(_, names)) -> return Answered names
-      | Got(AgentRefused(_, reason)) -> return HostGone reason
-      | Got other -> return HostGone(unexpected "agent loaded-assemblies" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Run one test in the host, beside the session thread.
-  member _.AgentRunTest(test: SageFs.Features.LiveTesting.TestCase) : Async<HostCall<SageFs.Features.LiveTesting.TestResult>> =
-    async {
-      match! roundTrip CancellationToken.None (fun id -> AgentRunTest(id, test)) with
-      | Got(AgentTestResult(_, result)) -> return Answered result
-      | Got(AgentRefused(_, reason)) -> return HostGone reason
-      | Got other -> return HostGone(unexpected "agent run-test" other)
-      | Gone hostEnd -> return HostGone(describeEnd hostEnd)
-    }
-
-  /// Hold one test in the host for a debugger.
-  member _.AgentDebugBegin(test: SageFs.Features.LiveTesting.TestCase) : Async<HostCall<SageFs.HostAgent.TestDebug.DebugBegin>> =
-    async {
-      // A begin is answered at once, so the host owes it nothing beyond the grace.
-      let ceiling = SilentHost.Wait.ceilingFor TimeSpan.Zero Timeouts.debugHostAnswerGrace
-      match! roundTripWithin ceiling (fun id -> AgentDebugBegin(id, test)) with
-      | SilentHost.WaitEnd.Replied(AgentDebugBeginResult(_, answer)) -> return Answered answer
-      | SilentHost.WaitEnd.Replied(AgentRefused(_, reason)) -> return HostGone reason
-      | SilentHost.WaitEnd.Replied other -> return HostGone(unexpected "agent debug-begin" other)
-      | SilentHost.WaitEnd.NoAnswer ->
-        let silence = silenceAfter ceiling
-        return Answered(SageFs.HostAgent.TestDebug.DebugBegin.Unsupported(SageFs.HostAgent.TestDebug.UnsupportedReason.HostUnavailable(SilentHost.describe silence)))
-      | SilentHost.WaitEnd.HostGone reason -> return HostGone reason
-    }
-
-  /// Release a held test and wait up to `park` for it to finish. The host owes an answer by the end of the park, so a
-  /// host that has said nothing a grace after that is silent, and the answer says so. The hold is not touched: it stays
-  /// the host's, and the ticket keeps working once the host speaks again.
-  member _.AgentDebugContinue(ticket: SageFs.HostAgent.TestDebug.DebugTicket, park: TimeSpan) : Async<HostCall<SageFs.HostAgent.TestDebug.DebugProgress>> =
-    async {
-      let ceiling = SilentHost.Wait.ceilingFor park Timeouts.debugHostAnswerGrace
-      match! roundTripWithin ceiling (fun id -> AgentDebugContinue(id, ticket, park)) with
-      | SilentHost.WaitEnd.Replied(AgentDebugContinueResult(_, progress)) -> return Answered progress
-      | SilentHost.WaitEnd.Replied(AgentRefused(_, reason)) -> return HostGone reason
-      | SilentHost.WaitEnd.Replied other -> return HostGone(unexpected "agent debug-continue" other)
-      | SilentHost.WaitEnd.NoAnswer -> return Answered(SageFs.HostAgent.TestDebug.DebugProgress.HostSilent(silenceAfter ceiling))
-      | SilentHost.WaitEnd.HostGone reason -> return HostGone reason
-    }
-
-  /// Whether the host is known to be silent: set by a bounded wait that got no answer, cleared by any line the host sends.
-  member _.Pulse : SilentHost.Pulse = lock pulseLock (fun () -> pulse)
-
-  interface IDisposable with
-    member _.Dispose() =
-      if Interlocked.Exchange(&disposed, 1) = 0 then
-        send Shutdown |> ignore
-        (try
-          if not (proc.Exit.Wait Timeouts.fsiHostShutdownGrace) then proc.Kill()
-         with _ -> ())
-        markEnded Retired
-        (try client.Close() with _ -> ())
-        (try File.Delete argsFile with _ -> ())
-
-/// What the handshake read: the host is ready, or the connection ended first.
-type private Handshake =
-  | HostReady of runtime: string * fsharpCore: string
-  | ConnectionEnded
-
-/// Start a host process and complete the handshake. Errors say what happened and include the host's own output.
-let start (options: StartOptions) : Async<Result<FsiHostSession, StartError>> =
-  async {
-    let argsFile = Path.Combine(Path.GetTempPath(), sprintf "sagefs-fsihost-%s.args" (Guid.NewGuid().ToString "N"))
-    File.WriteAllLines(argsFile, options.FsiArgs)
-    // The extra dependency manifest is read once, when the runtime starts, so it can go as soon as the host
-    // has reported Ready (or failed to).
-    let depsFile = Path.ChangeExtension(argsFile, ".deps.json")
-    let overrides =
-      match options.Libraries with
-      | HostAdaptation.HostLibraries.AsBuilt -> []
-      | HostAdaptation.HostLibraries.WithProjectCopies(hostMajor, overrides) ->
-        File.WriteAllText(depsFile, HostAdaptation.additionalDepsJson hostMajor overrides)
-        overrides
-    let deleteDepsFile () = try File.Delete depsFile with _ -> ()
-    let deleteArgsFile () =
-      deleteDepsFile ()
-      try File.Delete argsFile with _ -> ()
-    let tail = HostOutputTail()
-    let log (line: string) =
-      tail.Add line
-      options.OnLog line
-    let hostOutput () = tail.Lines() |> String.concat "\n"
-    let command = options.Dotnet + " " + options.HostDll
-    let psi = ProcessStartInfo(options.Dotnet)
-    // Muxer options (the project's libraries to probe) go before the host dll.
-    for option in HostAdaptation.muxerOptions overrides do
-      psi.ArgumentList.Add option
-    psi.ArgumentList.Add options.HostDll
-    // The settings this worker runs on go to the host as one more argument, so a wait the host scales and a switch
-    // it reads (dev-reload, the editor) are the daemon's. An empty snapshot adds nothing.
-    for argument in FsiHostCommandLine.render argsFile (SettingsInForce.current ()) do
-      psi.ArgumentList.Add argument
-    psi.WorkingDirectory <- options.WorkingDir
-    psi.RedirectStandardOutput <- true
-    psi.RedirectStandardError <- true
-    psi.UseShellExecute <- false
-    psi.CreateNoWindow <- true
-    // This host is where the user's OWN code runs, so its environment is what
-    // any `dotnet` the user's code shells out to inherits. Strip whatever
-    // MSBuild-resolution variables the worker itself picked up (from the
-    // daemon that spawned it, or from loading the session's own projects) so
-    // that child sees the project's own SDK, not SageFs's. See
-    // SageFs.ProcessEnvironment.
-    //
-    // `applyToWithForwarding` also forwards any environment a tool has asked to
-    // pass through to every spawn (SAGEFS_FORWARD_PREFIXES). This is the host
-    // that runs the USER's own code, so it is the seam that matters most for an
-    // external agent: a fault-injection or determinism shim reaches the code
-    // under test here, not just the worker that supervises it.
-    // The host's diagnostics socket lives in its TMPDIR and a Unix socket path holds 107 characters, so a long TMPDIR is spelled
-    // through a short link to the same directory, or the profile tool cannot find the socket (`SageFs.Features.DiagnosticsSocket`).
-    applyToWithForwarding psi (HostAdaptation.additionalDepsEnvironment depsFile overrides @ SageFs.Features.DiagnosticsSocket.hostEnvironment () @ options.Environment)
-    let fail (proc: Process) (error: StartError) : Result<FsiHostSession, StartError> =
-      (try proc.Kill true with _ -> ())
-      deleteArgsFile ()
-      Error error
-    // Wait for `computation`, but no longer than the startup timeout: Choice2Of2 means it timed out.
-    let withinTimeout (computation: Async<'a>) : Async<Choice<'a, exn>> =
-      async {
-        let! child = Async.StartChild(computation, options.StartupTimeoutMs)
-        return! Async.Catch child
-      }
-    match (try Ok(Process.Start psi) with ex -> Error ex.Message) with
-    | Error detail ->
-      deleteArgsFile ()
-      return Error(CouldNotStartProcess(command, detail))
-    | Ok proc ->
-      let port = TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously)
-      // Both pumps block in ReadLine until the host closes its streams, so they live on dedicated threads:
-      // on the thread pool they would pin two workers for as long as the host runs.
-      let _stdoutPump =
-        WorkerSpawn.runOnDedicatedThread "fsihost-stdout" (fun () ->
-          let mutable line = proc.StandardOutput.ReadLine()
-          while not (isNull line) do
-            if line.StartsWith portPrefix then port.TrySetResult(int (line.Substring portPrefix.Length)) |> ignore
-            else log line
-            line <- proc.StandardOutput.ReadLine()
-          port.TrySetResult -1 |> ignore)
-      let stderrPump =
-        WorkerSpawn.runOnDedicatedThread "fsihost-stderr" (fun () ->
-          let mutable line = proc.StandardError.ReadLine()
-          while not (isNull line) do
-            log line
-            line <- proc.StandardError.ReadLine())
-      Task.WhenAll(_stdoutPump, stderrPump).ContinueWith(fun (_: Task) -> tail.Finish()) |> ignore
-      match! withinTimeout (Async.AwaitTask port.Task) with
-      | Choice2Of2 _ -> return fail proc (NoPortReported(options.StartupTimeoutMs, hostOutput ()))
-      | Choice1Of2 portNumber when portNumber <= 0 -> return fail proc (ClosedBeforeReady(hostOutput ()))
-      | Choice1Of2 portNumber ->
-        let tcp = new TcpClient()
-        match! Async.AwaitTask(tcp.ConnectAsync(IPAddress.Loopback, portNumber)) |> Async.Catch with
-        | Choice2Of2 ex -> return fail proc (ConnectFailed(ex.Message, hostOutput ()))
-        | Choice1Of2() ->
-          let reader = new StreamReader(tcp.GetStream(), UTF8Encoding false)
-          // FSI prints its own startup output before Ready: forward it and stop at Ready.
-          let rec awaitReady () : Async<Handshake> =
-            async {
-              match! Async.AwaitTask(reader.ReadLineAsync()) with
-              | null -> return ConnectionEnded
-              | text ->
-                match decodeResponse text with
-                | Result.Ok(Ready(runtime, fsharpCore)) -> return HostReady(runtime, fsharpCore)
-                | Result.Ok(Output(stream, output)) ->
-                  options.OnOutput stream output
-                  return! awaitReady ()
-                | Result.Ok _ -> return! awaitReady ()
-                | Result.Error reason ->
-                  options.OnLog(sprintf "[fsihost] unreadable response: %s" (describeError reason))
-                  return! awaitReady ()
-            }
-          match! withinTimeout (awaitReady ()) with
-          | Choice2Of2 _ -> return fail proc (NotReady(options.StartupTimeoutMs, hostOutput ()))
-          | Choice1Of2 ConnectionEnded -> return fail proc (ClosedBeforeReady(hostOutput ()))
-          | Choice1Of2(HostReady(runtime, fsharpCore)) ->
-            deleteDepsFile ()
-            return
-              Ok(new FsiHostSession(HostProcess.ofProcess proc, tcp, reader, runtime, fsharpCore, argsFile, options.OnOutput, options.OnLog, tail))
-  }
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Core/FsiHostClient.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/FsiHostClient.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// SageFs&#39;s side of the isolated FSI host: spawns the host (built by FsiHostBuild), does the port</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">/// handshake, and multiplexes requests over the FsiProtocol socket. The host&#39;s stdout/stderr are drained</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// continuously (an undrained pipe deadlocks a chatty child before it ever prints its ready line).</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-comment">///</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">/// A call NEVER hangs on a dead host: when the connection closes, every pending call completes as lost</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">/// and so does every later call.</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">FsiHostClient</span>
+<a id="L8"></a><span class="ln">   8</span>  
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Net</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Net</span>.<span class="hljs-title">Sockets</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">FsiHost</span>.<span class="hljs-title">FsiProtocol</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProcessEnvironment</span>
+<a id="L20"></a><span class="ln">  20</span>  
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">/// How one eval call ended from the caller&#39;s point of view.</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">EvalCall</span> <span class="hljs-symbol">=</span>
+<a id="L23"></a><span class="ln">  23</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Completed</span> <span class="hljs-keyword">of</span> outcome<span class="hljs-symbol">:</span> <span class="hljs-title">EvalOutcome</span> <span class="hljs-symbol">*</span> diagnostics<span class="hljs-symbol">:</span> <span class="hljs-title">FsiDiagnostic</span> list <span class="hljs-symbol">*</span> cost<span class="hljs-symbol">:</span> <span class="hljs-title">EvalCost</span>
+<a id="L24"></a><span class="ln">  24</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HostLost</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> string
+<a id="L25"></a><span class="ln">  25</span>    <span class="hljs-comment">/// The host process went away on its own while in service. Its state, and the session&#39;s, are gone.</span>
+<a id="L26"></a><span class="ln">  26</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HostCrashed</span> <span class="hljs-keyword">of</span> crash<span class="hljs-symbol">:</span> <span class="hljs-title">HostCrash</span>
+<a id="L27"></a><span class="ln">  27</span>  
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-comment">/// A non-eval request&#39;s answer, or the fact that the host was lost first.</span>
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span>&#39;<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L30"></a><span class="ln">  30</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Answered</span> <span class="hljs-keyword">of</span> &#39;<span class="hljs-title">T</span>
+<a id="L31"></a><span class="ln">  31</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HostGone</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> string
+<a id="L32"></a><span class="ln">  32</span>  
+<a id="L33"></a><span class="ln">  33</span>  <span class="hljs-comment">/// Why a host could not be started. Every case that has one carries the host&#39;s own last output.</span>
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StartError</span> <span class="hljs-symbol">=</span>
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CouldNotStartProcess</span> <span class="hljs-keyword">of</span> command<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> detail<span class="hljs-symbol">:</span> string
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoPortReported</span> <span class="hljs-keyword">of</span> timeoutMs<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> hostOutput<span class="hljs-symbol">:</span> string
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ConnectFailed</span> <span class="hljs-keyword">of</span> detail<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> hostOutput<span class="hljs-symbol">:</span> string
+<a id="L38"></a><span class="ln">  38</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotReady</span> <span class="hljs-keyword">of</span> timeoutMs<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> hostOutput<span class="hljs-symbol">:</span> string
+<a id="L39"></a><span class="ln">  39</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ClosedBeforeReady</span> <span class="hljs-keyword">of</span> hostOutput<span class="hljs-symbol">:</span> string
+<a id="L40"></a><span class="ln">  40</span>  
+<a id="L41"></a><span class="ln">  41</span>  <span class="hljs-keyword">let</span> describeStartError (error<span class="hljs-symbol">:</span> <span class="hljs-title">StartError</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-keyword">let</span> withOutput (message<span class="hljs-symbol">:</span> string) (output<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L43"></a><span class="ln">  43</span>      <span class="hljs-keyword">if</span> output.<span class="hljs-title">Length</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> <span class="hljs-keyword">then</span> message <span class="hljs-keyword">else</span> message <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;\nHost output:\n&quot;</span> <span class="hljs-symbol">+</span> output
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-keyword">match</span> error <span class="hljs-keyword">with</span>
+<a id="L45"></a><span class="ln">  45</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CouldNotStartProcess</span>(command, detail) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;could not start the FSI host (%s): %s&quot;</span> command detail
+<a id="L46"></a><span class="ln">  46</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoPortReported</span>(timeoutMs, output) <span class="hljs-symbol">-&gt;</span> withOutput (sprintf <span class="hljs-string">&quot;the FSI host did not report a port within %d ms&quot;</span> timeoutMs) output
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ConnectFailed</span>(detail, output) <span class="hljs-symbol">-&gt;</span> withOutput (sprintf <span class="hljs-string">&quot;could not connect to the FSI host: %s&quot;</span> detail) output
+<a id="L48"></a><span class="ln">  48</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotReady</span>(timeoutMs, output) <span class="hljs-symbol">-&gt;</span> withOutput (sprintf <span class="hljs-string">&quot;the FSI host did not become ready within %d ms&quot;</span> timeoutMs) output
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ClosedBeforeReady</span> output <span class="hljs-symbol">-&gt;</span> withOutput <span class="hljs-string">&quot;the FSI host closed the connection before it was ready&quot;</span> output
+<a id="L50"></a><span class="ln">  50</span>  
+<a id="L51"></a><span class="ln">  51</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StartOptions</span> <span class="hljs-symbol">=</span>
+<a id="L52"></a><span class="ln">  52</span>    { <span class="hljs-title">HostDll</span><span class="hljs-symbol">:</span> string
+<a id="L53"></a><span class="ln">  53</span>      <span class="hljs-title">Dotnet</span><span class="hljs-symbol">:</span> string
+<a id="L54"></a><span class="ln">  54</span>      <span class="hljs-comment">/// The complete FSI command line (starting with &quot;fsi&quot;), one argument per element.</span>
+<a id="L55"></a><span class="ln">  55</span>      <span class="hljs-title">FsiArgs</span><span class="hljs-symbol">:</span> string list
+<a id="L56"></a><span class="ln">  56</span>      <span class="hljs-title">WorkingDir</span><span class="hljs-symbol">:</span> string
+<a id="L57"></a><span class="ln">  57</span>      <span class="hljs-comment">/// Extra environment for the host process, e.g. RuntimeCompat.rollForwardEnv.</span>
+<a id="L58"></a><span class="ln">  58</span>      <span class="hljs-title">Environment</span><span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> string) list
+<a id="L59"></a><span class="ln">  59</span>      <span class="hljs-comment">/// The project&#39;s own copies of libraries the host also carries, loaded into the host at launch in</span>
+<a id="L60"></a><span class="ln">  60</span>      <span class="hljs-comment">/// place of the host&#39;s. `AsBuilt` for most sessions. See HostAdaptation.</span>
+<a id="L61"></a><span class="ln">  61</span>      <span class="hljs-title">Libraries</span><span class="hljs-symbol">:</span> <span class="hljs-title">HostAdaptation</span>.<span class="hljs-title">HostLibraries</span>
+<a id="L62"></a><span class="ln">  62</span>      <span class="hljs-comment">/// Text the user&#39;s code (or FSI itself) wrote to the console.</span>
+<a id="L63"></a><span class="ln">  63</span>      <span class="hljs-title">OnOutput</span><span class="hljs-symbol">:</span> <span class="hljs-title">OutputStream</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> unit
+<a id="L64"></a><span class="ln">  64</span>      <span class="hljs-comment">/// Host stdout/stderr lines that are not protocol (diagnostics for the daemon log).</span>
+<a id="L65"></a><span class="ln">  65</span>      <span class="hljs-title">OnLog</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> unit
+<a id="L66"></a><span class="ln">  66</span>      <span class="hljs-title">StartupTimeoutMs</span><span class="hljs-symbol">:</span> int }
+<a id="L67"></a><span class="ln">  67</span>  
+<a id="L68"></a><span class="ln">  68</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> portPrefix <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;FSIHOST_PORT=&quot;</span>
+<a id="L69"></a><span class="ln">  69</span>  
+<a id="L70"></a><span class="ln">  70</span>  <span class="hljs-comment">/// What a pending request is completed with: the host&#39;s response, or the reason it was lost.</span>
+<a id="L71"></a><span class="ln">  71</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Reply</span> <span class="hljs-symbol">=</span>
+<a id="L72"></a><span class="ln">  72</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Response</span>
+<a id="L73"></a><span class="ln">  73</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> <span class="hljs-keyword">of</span> <span class="hljs-title">HostEnd</span>
+<a id="L74"></a><span class="ln">  74</span>  
+<a id="L75"></a><span class="ln">  75</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> describeEnd (hostEnd<span class="hljs-symbol">:</span> <span class="hljs-title">HostEnd</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L76"></a><span class="ln">  76</span>    <span class="hljs-keyword">match</span> hostEnd <span class="hljs-keyword">with</span>
+<a id="L77"></a><span class="ln">  77</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Retired</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;the FSI host session was disposed&quot;</span>
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Crashed</span> crash <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">HostCrash</span>.describe crash
+<a id="L79"></a><span class="ln">  79</span>  
+<a id="L80"></a><span class="ln">  80</span>  <span class="hljs-comment">/// What a cancelled request does when the host does not answer after being interrupted.</span>
+<a id="L81"></a><span class="ln">  81</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">CancelGrace</span> <span class="hljs-symbol">=</span>
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-comment">/// Keep waiting: the request is a short read or check, and a host that is busy answers it when it can.</span>
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoKill</span>
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-comment">/// An eval: the host has this long to say it stopped, then it is killed so the session does not stay stuck.</span>
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">KillAfter</span> <span class="hljs-keyword">of</span> <span class="hljs-title">TimeSpan</span>
+<a id="L86"></a><span class="ln">  86</span>  
+<a id="L87"></a><span class="ln">  87</span>  <span class="hljs-comment">/// The host process, as far as a session needs it: its id, when it exits (with its code), and a way to kill it.</span>
+<a id="L88"></a><span class="ln">  88</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">HostProcess</span> <span class="hljs-symbol">=</span>
+<a id="L89"></a><span class="ln">  89</span>    { <span class="hljs-title">Id</span><span class="hljs-symbol">:</span> int
+<a id="L90"></a><span class="ln">  90</span>      <span class="hljs-title">Exit</span><span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>int<span class="hljs-symbol">&gt;</span>
+<a id="L91"></a><span class="ln">  91</span>      <span class="hljs-title">Kill</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> unit }
+<a id="L92"></a><span class="ln">  92</span>  
+<a id="L93"></a><span class="ln">  93</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">HostProcess</span> <span class="hljs-symbol">=</span>
+<a id="L94"></a><span class="ln">  94</span>    <span class="hljs-keyword">let</span> ofProcess (proc<span class="hljs-symbol">:</span> <span class="hljs-title">Process</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">HostProcess</span> <span class="hljs-symbol">=</span>
+<a id="L95"></a><span class="ln">  95</span>      <span class="hljs-keyword">let</span> exit <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>int<span class="hljs-symbol">&gt;</span>(<span class="hljs-title">TaskCreationOptions</span>.<span class="hljs-title">RunContinuationsAsynchronously</span>)
+<a id="L96"></a><span class="ln">  96</span>      proc.<span class="hljs-title">EnableRaisingEvents</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L97"></a><span class="ln">  97</span>      proc.<span class="hljs-title">Exited</span>.<span class="hljs-title">Add</span>(<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> exit.<span class="hljs-title">TrySetResult</span>(<span class="hljs-keyword">try</span> proc.<span class="hljs-title">ExitCode</span> <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-symbol">-</span><span class="hljs-number">1</span>) <span class="hljs-symbol">|&gt;</span> ignore)
+<a id="L98"></a><span class="ln">  98</span>      <span class="hljs-keyword">if</span> proc.<span class="hljs-title">HasExited</span> <span class="hljs-keyword">then</span> exit.<span class="hljs-title">TrySetResult</span> proc.<span class="hljs-title">ExitCode</span> <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L99"></a><span class="ln">  99</span>      { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> proc.<span class="hljs-title">Id</span>
+<a id="L100"></a><span class="ln"> 100</span>        <span class="hljs-title">Exit</span> <span class="hljs-symbol">=</span> exit.<span class="hljs-title">Task</span>
+<a id="L101"></a><span class="ln"> 101</span>        <span class="hljs-title">Kill</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> (<span class="hljs-keyword">try</span> proc.<span class="hljs-title">Kill</span> <span class="hljs-literal">true</span> <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ()) }
+<a id="L102"></a><span class="ln"> 102</span>  
+<a id="L103"></a><span class="ln"> 103</span>  <span class="hljs-comment">/// The last lines the host wrote to stdout and stderr (bounded), and when it has finished writing. A host that</span>
+<a id="L104"></a><span class="ln"> 104</span>  <span class="hljs-comment">/// crashes says why on its way out, so this is where the reason is.</span>
+<a id="L105"></a><span class="ln"> 105</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Sealed</span><span class="hljs-symbol">&gt;</span>]
+<a id="L106"></a><span class="ln"> 106</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">HostOutputTail</span>() <span class="hljs-symbol">=</span>
+<a id="L107"></a><span class="ln"> 107</span>    <span class="hljs-keyword">let</span> lines <span class="hljs-symbol">=</span>
+<a id="L108"></a><span class="ln"> 108</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">TailBuffer</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span>.<span class="hljs-title">TryCreate</span> <span class="hljs-title">HostCrash</span>.maxOutputLines <span class="hljs-keyword">with</span>
+<a id="L109"></a><span class="ln"> 109</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> tail <span class="hljs-symbol">-&gt;</span> tail
+<a id="L110"></a><span class="ln"> 110</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> error <span class="hljs-symbol">-&gt;</span> invalidOp (sprintf <span class="hljs-string">&quot;HostCrash.maxOutputLines must be positive: %A&quot;</span> error)
+<a id="L111"></a><span class="ln"> 111</span>    <span class="hljs-keyword">let</span> finished <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span>(<span class="hljs-title">TaskCreationOptions</span>.<span class="hljs-title">RunContinuationsAsynchronously</span>)
+<a id="L112"></a><span class="ln"> 112</span>    <span class="hljs-comment">// The runtime&#39;s stack overflow report is a line, then a few hundred identical frames, so the tail ends in noise and</span>
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-comment">// has pushed the line itself out. The first lines are kept apart.</span>
+<a id="L114"></a><span class="ln"> 114</span>    <span class="hljs-keyword">let</span> overflowLock <span class="hljs-symbol">=</span> obj ()
+<a id="L115"></a><span class="ln"> 115</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> overflowReport <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span> []
+<a id="L116"></a><span class="ln"> 116</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> overflowStillReading <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L117"></a><span class="ln"> 117</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Add</span>(line<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L118"></a><span class="ln"> 118</span>      lines.<span class="hljs-title">Push</span> line
+<a id="L119"></a><span class="ln"> 119</span>      lock overflowLock (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L120"></a><span class="ln"> 120</span>        <span class="hljs-keyword">match</span> overflowStillReading <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span>, overflowReport.<span class="hljs-title">IsEmpty</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">HostCrash</span>.isStackOverflowLine line <span class="hljs-keyword">with</span>
+<a id="L121"></a><span class="ln"> 121</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L122"></a><span class="ln"> 122</span>          overflowReport <span class="hljs-symbol">&lt;-</span> line <span class="hljs-symbol">::</span> overflowReport
+<a id="L123"></a><span class="ln"> 123</span>          overflowStillReading <span class="hljs-symbol">&lt;-</span> overflowStillReading <span class="hljs-symbol">-</span> <span class="hljs-number">1</span>
+<a id="L124"></a><span class="ln"> 124</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L125"></a><span class="ln"> 125</span>          overflowReport <span class="hljs-symbol">&lt;-</span> [ line ]
+<a id="L126"></a><span class="ln"> 126</span>          overflowStillReading <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">HostCrash</span>.stackOverflowReportLines <span class="hljs-symbol">-</span> <span class="hljs-number">1</span>
+<a id="L127"></a><span class="ln"> 127</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ())
+<a id="L128"></a><span class="ln"> 128</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Lines</span>() <span class="hljs-symbol">:</span> string array <span class="hljs-symbol">=</span> lines.<span class="hljs-title">Snapshot</span>()
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-comment">/// The runtime&#39;s report of a stack overflow (its first lines), or nothing if the host never reported one.</span>
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">StackOverflowReport</span>() <span class="hljs-symbol">:</span> string array <span class="hljs-symbol">=</span> lock overflowLock (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> overflowReport <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.rev <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.toArray)
+<a id="L131"></a><span class="ln"> 131</span>    <span class="hljs-comment">/// Both of the host&#39;s output streams have reached the end.</span>
+<a id="L132"></a><span class="ln"> 132</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Finish</span>() <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span> finished.<span class="hljs-title">TrySetResult</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L133"></a><span class="ln"> 133</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Finished</span> <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span> <span class="hljs-symbol">=</span> finished.<span class="hljs-title">Task</span>
+<a id="L134"></a><span class="ln"> 134</span>  
+<a id="L135"></a><span class="ln"> 135</span>  <span class="hljs-comment">/// One running isolated FSI host and the connection to it.</span>
+<a id="L136"></a><span class="ln"> 136</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Sealed</span>; <span class="hljs-title">AllowNullLiteral</span><span class="hljs-symbol">&gt;</span>]
+<a id="L137"></a><span class="ln"> 137</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">FsiHostSession</span>
+<a id="L138"></a><span class="ln"> 138</span>    (
+<a id="L139"></a><span class="ln"> 139</span>      proc<span class="hljs-symbol">:</span> <span class="hljs-title">HostProcess</span>,
+<a id="L140"></a><span class="ln"> 140</span>      client<span class="hljs-symbol">:</span> <span class="hljs-title">TcpClient</span>,
+<a id="L141"></a><span class="ln"> 141</span>      reader<span class="hljs-symbol">:</span> <span class="hljs-title">StreamReader</span>,
+<a id="L142"></a><span class="ln"> 142</span>      runtime<span class="hljs-symbol">:</span> string,
+<a id="L143"></a><span class="ln"> 143</span>      fsharpCore<span class="hljs-symbol">:</span> string,
+<a id="L144"></a><span class="ln"> 144</span>      argsFile<span class="hljs-symbol">:</span> string,
+<a id="L145"></a><span class="ln"> 145</span>      onOutput<span class="hljs-symbol">:</span> <span class="hljs-title">OutputStream</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> unit,
+<a id="L146"></a><span class="ln"> 146</span>      onLog<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> unit,
+<a id="L147"></a><span class="ln"> 147</span>      output<span class="hljs-symbol">:</span> <span class="hljs-title">HostOutputTail</span>
+<a id="L148"></a><span class="ln"> 148</span>    ) <span class="hljs-symbol">=</span>
+<a id="L149"></a><span class="ln"> 149</span>    <span class="hljs-keyword">let</span> writer <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">StreamWriter</span>(client.<span class="hljs-title">GetStream</span>(), <span class="hljs-title">UTF8Encoding</span> <span class="hljs-literal">false</span>, <span class="hljs-title">AutoFlush</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">true</span>)
+<a id="L150"></a><span class="ln"> 150</span>    <span class="hljs-keyword">let</span> pending <span class="hljs-symbol">=</span> <span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>int64, <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Reply</span><span class="hljs-symbol">&gt;&gt;</span>()
+<a id="L151"></a><span class="ln"> 151</span>    <span class="hljs-keyword">let</span> sendLock <span class="hljs-symbol">=</span> obj ()
+<a id="L152"></a><span class="ln"> 152</span>    <span class="hljs-keyword">let</span> lost <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostEnd</span><span class="hljs-symbol">&gt;</span>(<span class="hljs-title">TaskCreationOptions</span>.<span class="hljs-title">RunContinuationsAsynchronously</span>)
+<a id="L153"></a><span class="ln"> 153</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> nextId <span class="hljs-symbol">=</span> <span class="hljs-number">0L</span>
+<a id="L154"></a><span class="ln"> 154</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> disposed <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L155"></a><span class="ln"> 155</span>    <span class="hljs-comment">// Whether the host is known to be silent: set when a bounded wait ended with no answer, cleared by any line the host sends.</span>
+<a id="L156"></a><span class="ln"> 156</span>    <span class="hljs-keyword">let</span> pulseLock <span class="hljs-symbol">=</span> obj ()
+<a id="L157"></a><span class="ln"> 157</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> pulse <span class="hljs-symbol">=</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">Pulse</span>.<span class="hljs-title">Responsive</span>
+<a id="L158"></a><span class="ln"> 158</span>    <span class="hljs-keyword">let</span> hear (event<span class="hljs-symbol">:</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">PulseEvent</span>) <span class="hljs-symbol">=</span> lock pulseLock (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> pulse <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">Pulse</span>.step pulse event)
+<a id="L159"></a><span class="ln"> 159</span>  
+<a id="L160"></a><span class="ln"> 160</span>    <span class="hljs-comment">/// The first end wins and completes every call still waiting; later ones change nothing.</span>
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-keyword">let</span> markEnded (hostEnd<span class="hljs-symbol">:</span> <span class="hljs-title">HostEnd</span>) <span class="hljs-symbol">=</span>
+<a id="L162"></a><span class="ln"> 162</span>      <span class="hljs-keyword">if</span> lost.<span class="hljs-title">TrySetResult</span> hostEnd <span class="hljs-keyword">then</span>
+<a id="L163"></a><span class="ln"> 163</span>        <span class="hljs-keyword">for</span> entry <span class="hljs-keyword">in</span> pending.<span class="hljs-title">ToArray</span>() <span class="hljs-keyword">do</span>
+<a id="L164"></a><span class="ln"> 164</span>          entry.<span class="hljs-title">Value</span>.<span class="hljs-title">TrySetResult</span>(<span class="hljs-title">Gone</span> hostEnd) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L165"></a><span class="ln"> 165</span>  
+<a id="L166"></a><span class="ln"> 166</span>    <span class="hljs-comment">/// How the host ended, once its connection is gone. Our own dispose is a purposeful end; anything else is a</span>
+<a id="L167"></a><span class="ln"> 167</span>    <span class="hljs-comment">/// crash, carrying the exit code (the process reports it a moment after the connection closes) and the end of</span>
+<a id="L168"></a><span class="ln"> 168</span>    <span class="hljs-comment">/// what the host wrote, which is where an unhandled exception is printed.</span>
+<a id="L169"></a><span class="ln"> 169</span>    <span class="hljs-keyword">let</span> settleEnd () <span class="hljs-symbol">:</span> <span class="hljs-title">HostEnd</span> <span class="hljs-symbol">=</span>
+<a id="L170"></a><span class="ln"> 170</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Volatile</span>.<span class="hljs-title">Read</span>(<span class="hljs-symbol">&amp;</span>disposed) <span class="hljs-keyword">with</span>
+<a id="L171"></a><span class="ln"> 171</span>      <span class="hljs-symbol">|</span> <span class="hljs-number">1</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Retired</span>
+<a id="L172"></a><span class="ln"> 172</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L173"></a><span class="ln"> 173</span>        <span class="hljs-keyword">let</span> exit <span class="hljs-symbol">=</span>
+<a id="L174"></a><span class="ln"> 174</span>          <span class="hljs-keyword">match</span> proc.<span class="hljs-title">Exit</span>.<span class="hljs-title">Wait</span> <span class="hljs-title">Timeouts</span>.fsiHostExitReport <span class="hljs-keyword">with</span>
+<a id="L175"></a><span class="ln"> 175</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ExitedWith</span> proc.<span class="hljs-title">Exit</span>.<span class="hljs-title">Result</span>
+<a id="L176"></a><span class="ln"> 176</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ConnectionClosed</span>
+<a id="L177"></a><span class="ln"> 177</span>        output.<span class="hljs-title">Finished</span>.<span class="hljs-title">Wait</span> <span class="hljs-title">Timeouts</span>.stderrDrainGrace <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L178"></a><span class="ln"> 178</span>        <span class="hljs-keyword">match</span> output.<span class="hljs-title">StackOverflowReport</span>() <span class="hljs-keyword">with</span>
+<a id="L179"></a><span class="ln"> 179</span>        <span class="hljs-symbol">|</span> [<span class="hljs-symbol">||</span>] <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Crashed</span>(<span class="hljs-title">HostCrash</span>.ofTail exit (output.<span class="hljs-title">Lines</span>()))
+<a id="L180"></a><span class="ln"> 180</span>        <span class="hljs-symbol">|</span> report <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Crashed</span>(<span class="hljs-title">HostCrash</span>.ofStackOverflow report)
+<a id="L181"></a><span class="ln"> 181</span>  
+<a id="L182"></a><span class="ln"> 182</span>    <span class="hljs-comment">/// An eval was cancelled and the host never said it stopped: end the host&#39;s life as stopped-after-cancel (the first end</span>
+<a id="L183"></a><span class="ln"> 183</span>    <span class="hljs-comment">/// wins, so a host that crashed in the meantime keeps its own explanation), then kill the process.</span>
+<a id="L184"></a><span class="ln"> 184</span>    <span class="hljs-keyword">let</span> stopUnresponsive (waited<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>) <span class="hljs-symbol">=</span>
+<a id="L185"></a><span class="ln"> 185</span>      markEnded (<span class="hljs-title">Crashed</span>(<span class="hljs-title">HostCrash</span>.ofTail (<span class="hljs-title">StoppedAfterCancel</span> waited) (output.<span class="hljs-title">Lines</span>())))
+<a id="L186"></a><span class="ln"> 186</span>      proc.<span class="hljs-title">Kill</span>()
+<a id="L187"></a><span class="ln"> 187</span>  
+<a id="L188"></a><span class="ln"> 188</span>    <span class="hljs-comment">/// The grace of request `id` ran out. Taking the request off `pending` is what decides it, in one step: a reply that took it</span>
+<a id="L189"></a><span class="ln"> 189</span>    <span class="hljs-comment">/// first has answered, so the host is left alone; if this takes it, no reply can complete it any more, and the host is stopped.</span>
+<a id="L190"></a><span class="ln"> 190</span>    <span class="hljs-keyword">let</span> graceRanOut (id<span class="hljs-symbol">:</span> int64) (waiting<span class="hljs-symbol">:</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Reply</span><span class="hljs-symbol">&gt;</span>) (waited<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>) <span class="hljs-symbol">=</span>
+<a id="L191"></a><span class="ln"> 191</span>      <span class="hljs-keyword">let</span> stillWaiting, _ <span class="hljs-symbol">=</span> pending.<span class="hljs-title">TryRemove</span> id
+<a id="L192"></a><span class="ln"> 192</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">EvalInterrupts</span>.graceExpired stillWaiting <span class="hljs-keyword">with</span>
+<a id="L193"></a><span class="ln"> 193</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EvalInterrupts</span>.<span class="hljs-title">GraceVerdict</span>.<span class="hljs-title">KeepHost</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L194"></a><span class="ln"> 194</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EvalInterrupts</span>.<span class="hljs-title">GraceVerdict</span>.<span class="hljs-title">KillHost</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L195"></a><span class="ln"> 195</span>        stopUnresponsive waited
+<a id="L196"></a><span class="ln"> 196</span>        waiting.<span class="hljs-title">TrySetResult</span>(<span class="hljs-title">Gone</span> lost.<span class="hljs-title">Task</span>.<span class="hljs-title">Result</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L197"></a><span class="ln"> 197</span>  
+<a id="L198"></a><span class="ln"> 198</span>    <span class="hljs-keyword">let</span> complete (id<span class="hljs-symbol">:</span> int64) (response<span class="hljs-symbol">:</span> <span class="hljs-title">Response</span>) <span class="hljs-symbol">=</span>
+<a id="L199"></a><span class="ln"> 199</span>      <span class="hljs-keyword">match</span> pending.<span class="hljs-title">TryRemove</span> id <span class="hljs-keyword">with</span>
+<a id="L200"></a><span class="ln"> 200</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, waiting <span class="hljs-symbol">-&gt;</span> waiting.<span class="hljs-title">TrySetResult</span>(<span class="hljs-title">Got</span> response) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L201"></a><span class="ln"> 201</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L202"></a><span class="ln"> 202</span>  
+<a id="L203"></a><span class="ln"> 203</span>    <span class="hljs-keyword">let</span> readLoop () <span class="hljs-symbol">=</span>
+<a id="L204"></a><span class="ln"> 204</span>      <span class="hljs-keyword">try</span>
+<a id="L205"></a><span class="ln"> 205</span>        <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> go <span class="hljs-symbol">=</span> <span class="hljs-literal">true</span>
+<a id="L206"></a><span class="ln"> 206</span>        <span class="hljs-keyword">while</span> go <span class="hljs-keyword">do</span>
+<a id="L207"></a><span class="ln"> 207</span>          <span class="hljs-keyword">match</span> reader.<span class="hljs-title">ReadLine</span>() <span class="hljs-keyword">with</span>
+<a id="L208"></a><span class="ln"> 208</span>          <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> go <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">false</span>
+<a id="L209"></a><span class="ln"> 209</span>          <span class="hljs-symbol">|</span> line <span class="hljs-symbol">-&gt;</span>
+<a id="L210"></a><span class="ln"> 210</span>            hear <span class="hljs-title">SilentHost</span>.<span class="hljs-title">PulseEvent</span>.<span class="hljs-title">HostSpoke</span>
+<a id="L211"></a><span class="ln"> 211</span>            <span class="hljs-keyword">match</span> decodeResponse line <span class="hljs-keyword">with</span>
+<a id="L212"></a><span class="ln"> 212</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> onLog (sprintf <span class="hljs-string">&quot;[fsihost] unreadable response: %s&quot;</span> (describeError reason))
+<a id="L213"></a><span class="ln"> 213</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">Ready</span> _) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L214"></a><span class="ln"> 214</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">Output</span>(stream, text)) <span class="hljs-symbol">-&gt;</span> (<span class="hljs-keyword">try</span> onOutput stream text <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ())
+<a id="L215"></a><span class="ln"> 215</span>            <span class="hljs-comment">// Every request/response pair is matched by id. Listing the cases (no wildcard) means a new</span>
+<a id="L216"></a><span class="ln"> 216</span>            <span class="hljs-comment">// Response case is a compile error here until it is routed.</span>
+<a id="L217"></a><span class="ln"> 217</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">EvalResult</span>(id, _, _, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L218"></a><span class="ln"> 218</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">FlagResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L219"></a><span class="ln"> 219</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">ValueResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L220"></a><span class="ln"> 220</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">LiveValuesResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L221"></a><span class="ln"> 221</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">MemberResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L222"></a><span class="ln"> 222</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">WalkModeSet</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L223"></a><span class="ln"> 223</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">CheckResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L224"></a><span class="ln"> 224</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">SymbolsResult</span>(id, _, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L225"></a><span class="ln"> 225</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">CompletionsResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L226"></a><span class="ln"> 226</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">CompletionsFailed</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L227"></a><span class="ln"> 227</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">DescriptionResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L228"></a><span class="ln"> 228</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">ConfigResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L229"></a><span class="ln"> 229</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentStartResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L230"></a><span class="ln"> 230</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentAfterEvalResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L231"></a><span class="ln"> 231</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentDiscoveryResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L232"></a><span class="ln"> 232</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentTestResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L233"></a><span class="ln"> 233</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentDebugBeginResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L234"></a><span class="ln"> 234</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentDebugContinueResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L235"></a><span class="ln"> 235</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentLoadedAssembliesResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L236"></a><span class="ln"> 236</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentCoverageResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L237"></a><span class="ln"> 237</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentValueReadsResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L238"></a><span class="ln"> 238</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentReflectionReadsResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L239"></a><span class="ln"> 239</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentEntriesResult</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L240"></a><span class="ln"> 240</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">AgentRefused</span>(id, _) <span class="hljs-keyword">as</span> answer) <span class="hljs-symbol">-&gt;</span> complete id answer
+<a id="L241"></a><span class="ln"> 241</span>      <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L242"></a><span class="ln"> 242</span>        onLog (sprintf <span class="hljs-string">&quot;[fsihost] read loop ended: %s&quot;</span> ex.<span class="hljs-title">Message</span>)
+<a id="L243"></a><span class="ln"> 243</span>      <span class="hljs-comment">// Give the process a moment to report its exit code, then fail everything still waiting.</span>
+<a id="L244"></a><span class="ln"> 244</span>      markEnded (settleEnd ())
+<a id="L245"></a><span class="ln"> 245</span>  
+<a id="L246"></a><span class="ln"> 246</span>    <span class="hljs-comment">// The loop blocks in `reader.ReadLine()` for the life of the host, and `settleEnd` then waits on the process.</span>
+<a id="L247"></a><span class="ln"> 247</span>    <span class="hljs-comment">// On the thread pool that pins one worker per live host; a dedicated thread costs the pool nothing.</span>
+<a id="L248"></a><span class="ln"> 248</span>    <span class="hljs-keyword">do</span> <span class="hljs-title">WorkerSpawn</span>.runOnDedicatedThread <span class="hljs-string">&quot;fsihost-reply&quot;</span> readLoop <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L249"></a><span class="ln"> 249</span>  
+<a id="L250"></a><span class="ln"> 250</span>    <span class="hljs-keyword">let</span> send (request<span class="hljs-symbol">:</span> <span class="hljs-title">Request</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L251"></a><span class="ln"> 251</span>      lock sendLock (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L252"></a><span class="ln"> 252</span>        <span class="hljs-keyword">try</span>
+<a id="L253"></a><span class="ln"> 253</span>          writer.<span class="hljs-title">WriteLine</span>(encodeRequest request)
+<a id="L254"></a><span class="ln"> 254</span>          <span class="hljs-literal">true</span>
+<a id="L255"></a><span class="ln"> 255</span>        <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)
+<a id="L256"></a><span class="ln"> 256</span>  
+<a id="L257"></a><span class="ln"> 257</span>    <span class="hljs-comment">/// A request that went out and is waiting in `pending` for its answer, or the reason it did not go out.</span>
+<a id="L258"></a><span class="ln"> 258</span>    <span class="hljs-keyword">let</span> dispatch (make<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Request</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>int64 <span class="hljs-symbol">*</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Reply</span><span class="hljs-symbol">&gt;</span>, <span class="hljs-title">Reply</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L259"></a><span class="ln"> 259</span>      <span class="hljs-keyword">match</span> lost.<span class="hljs-title">Task</span>.<span class="hljs-title">IsCompleted</span> <span class="hljs-keyword">with</span>
+<a id="L260"></a><span class="ln"> 260</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Gone</span> lost.<span class="hljs-title">Task</span>.<span class="hljs-title">Result</span>)
+<a id="L261"></a><span class="ln"> 261</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L262"></a><span class="ln"> 262</span>        <span class="hljs-keyword">let</span> id <span class="hljs-symbol">=</span> <span class="hljs-title">Interlocked</span>.<span class="hljs-title">Increment</span>(<span class="hljs-symbol">&amp;</span>nextId)
+<a id="L263"></a><span class="ln"> 263</span>        <span class="hljs-keyword">let</span> waiting <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Reply</span><span class="hljs-symbol">&gt;</span>(<span class="hljs-title">TaskCreationOptions</span>.<span class="hljs-title">RunContinuationsAsynchronously</span>)
+<a id="L264"></a><span class="ln"> 264</span>        pending[id] <span class="hljs-symbol">&lt;-</span> waiting
+<a id="L265"></a><span class="ln"> 265</span>        <span class="hljs-keyword">match</span> send (make id) <span class="hljs-keyword">with</span>
+<a id="L266"></a><span class="ln"> 266</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L267"></a><span class="ln"> 267</span>          pending.<span class="hljs-title">TryRemove</span> id <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L268"></a><span class="ln"> 268</span>          markEnded (settleEnd ())
+<a id="L269"></a><span class="ln"> 269</span>          <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Gone</span> lost.<span class="hljs-title">Task</span>.<span class="hljs-title">Result</span>)
+<a id="L270"></a><span class="ln"> 270</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L271"></a><span class="ln"> 271</span>          <span class="hljs-comment">// The connection may have dropped between the check and the registration.</span>
+<a id="L272"></a><span class="ln"> 272</span>          <span class="hljs-keyword">if</span> lost.<span class="hljs-title">Task</span>.<span class="hljs-title">IsCompleted</span> <span class="hljs-keyword">then</span> waiting.<span class="hljs-title">TrySetResult</span>(<span class="hljs-title">Gone</span> lost.<span class="hljs-title">Task</span>.<span class="hljs-title">Result</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L273"></a><span class="ln"> 273</span>          <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(id, waiting)
+<a id="L274"></a><span class="ln"> 274</span>  
+<a id="L275"></a><span class="ln"> 275</span>    <span class="hljs-comment">/// Send a request carrying a fresh id and wait for its answer. Cancelling interrupts the host, and with `KillAfter` a</span>
+<a id="L276"></a><span class="ln"> 276</span>    <span class="hljs-comment">/// host that has not answered that long after the interrupt is killed (see `stopUnresponsive`).</span>
+<a id="L277"></a><span class="ln"> 277</span>    <span class="hljs-keyword">let</span> roundTripWith (grace<span class="hljs-symbol">:</span> <span class="hljs-title">CancelGrace</span>) (cancellationToken<span class="hljs-symbol">:</span> <span class="hljs-title">CancellationToken</span>) (make<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Request</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Reply</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L278"></a><span class="ln"> 278</span>      async {
+<a id="L279"></a><span class="ln"> 279</span>        <span class="hljs-keyword">match</span> dispatch make <span class="hljs-keyword">with</span>
+<a id="L280"></a><span class="ln"> 280</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reply <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> reply
+<a id="L281"></a><span class="ln"> 281</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(id, waiting) <span class="hljs-symbol">-&gt;</span>
+<a id="L282"></a><span class="ln"> 282</span>          <span class="hljs-keyword">use</span> answered <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">CancellationTokenSource</span>()
+<a id="L283"></a><span class="ln"> 283</span>          <span class="hljs-keyword">use</span> _ <span class="hljs-symbol">=</span>
+<a id="L284"></a><span class="ln"> 284</span>            cancellationToken.<span class="hljs-title">Register</span>(<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L285"></a><span class="ln"> 285</span>              send (<span class="hljs-title">Interrupt</span> id) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L286"></a><span class="ln"> 286</span>              <span class="hljs-keyword">match</span> grace <span class="hljs-keyword">with</span>
+<a id="L287"></a><span class="ln"> 287</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">NoKill</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L288"></a><span class="ln"> 288</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">KillAfter</span> wait <span class="hljs-symbol">-&gt;</span>
+<a id="L289"></a><span class="ln"> 289</span>                <span class="hljs-title">Task</span>.<span class="hljs-title">Delay</span>(wait, answered.<span class="hljs-title">Token</span>).<span class="hljs-title">ContinueWith</span>(
+<a id="L290"></a><span class="ln"> 290</span>                  (<span class="hljs-keyword">fun</span> (delay<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> delay.<span class="hljs-title">IsCanceled</span> <span class="hljs-keyword">then</span> graceRanOut id waiting wait),
+<a id="L291"></a><span class="ln"> 291</span>                  <span class="hljs-title">TaskContinuationOptions</span>.<span class="hljs-title">ExecuteSynchronously</span>
+<a id="L292"></a><span class="ln"> 292</span>                )
+<a id="L293"></a><span class="ln"> 293</span>                <span class="hljs-symbol">|&gt;</span> ignore)
+<a id="L294"></a><span class="ln"> 294</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> reply <span class="hljs-symbol">=</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span> waiting.<span class="hljs-title">Task</span>
+<a id="L295"></a><span class="ln"> 295</span>          answered.<span class="hljs-title">Cancel</span>()
+<a id="L296"></a><span class="ln"> 296</span>          <span class="hljs-keyword">return</span> reply
+<a id="L297"></a><span class="ln"> 297</span>      }
+<a id="L298"></a><span class="ln"> 298</span>  
+<a id="L299"></a><span class="ln"> 299</span>    <span class="hljs-comment">/// A request whose caller never cancels, or that is not worth killing the host for if it does.</span>
+<a id="L300"></a><span class="ln"> 300</span>    <span class="hljs-keyword">let</span> roundTrip <span class="hljs-symbol">=</span> roundTripWith <span class="hljs-title">NoKill</span>
+<a id="L301"></a><span class="ln"> 301</span>  
+<a id="L302"></a><span class="ln"> 302</span>    <span class="hljs-comment">/// A request the host owes an answer to within `ceiling`. A host that has not answered by then is silent and not gone:</span>
+<a id="L303"></a><span class="ln"> 303</span>    <span class="hljs-comment">/// the request stays in `pending`, so the answer the host gives when it can (a debugger let go of it) is read, and</span>
+<a id="L304"></a><span class="ln"> 304</span>    <span class="hljs-comment">/// counts as the host speaking. The answer wins a tie with the ceiling.</span>
+<a id="L305"></a><span class="ln"> 305</span>    <span class="hljs-keyword">let</span> roundTripWithin (ceiling<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>) (make<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Request</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Response</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L306"></a><span class="ln"> 306</span>      async {
+<a id="L307"></a><span class="ln"> 307</span>        <span class="hljs-keyword">match</span> dispatch make <span class="hljs-keyword">with</span>
+<a id="L308"></a><span class="ln"> 308</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Gone</span> hostEnd) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L309"></a><span class="ln"> 309</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Got</span> response) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">Replied</span> response
+<a id="L310"></a><span class="ln"> 310</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(_, waiting) <span class="hljs-symbol">-&gt;</span>
+<a id="L311"></a><span class="ln"> 311</span>          <span class="hljs-keyword">use</span> spent <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">CancellationTokenSource</span>()
+<a id="L312"></a><span class="ln"> 312</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> first <span class="hljs-symbol">=</span> <span class="hljs-title">Task</span>.<span class="hljs-title">WhenAny</span>(waiting.<span class="hljs-title">Task</span>, <span class="hljs-title">Task</span>.<span class="hljs-title">Delay</span>(ceiling, spent.<span class="hljs-title">Token</span>)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L313"></a><span class="ln"> 313</span>          spent.<span class="hljs-title">Cancel</span>()
+<a id="L314"></a><span class="ln"> 314</span>          <span class="hljs-keyword">let</span> event <span class="hljs-symbol">=</span>
+<a id="L315"></a><span class="ln"> 315</span>            <span class="hljs-keyword">match</span> obj.<span class="hljs-title">ReferenceEquals</span>(first, waiting.<span class="hljs-title">Task</span>) <span class="hljs-keyword">with</span>
+<a id="L316"></a><span class="ln"> 316</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEvent</span>.<span class="hljs-title">CeilingSpent</span>
+<a id="L317"></a><span class="ln"> 317</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L318"></a><span class="ln"> 318</span>              <span class="hljs-keyword">match</span> waiting.<span class="hljs-title">Task</span>.<span class="hljs-title">Result</span> <span class="hljs-keyword">with</span>
+<a id="L319"></a><span class="ln"> 319</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> response <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEvent</span>.<span class="hljs-title">Answer</span> response
+<a id="L320"></a><span class="ln"> 320</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEvent</span>.<span class="hljs-title">HostEnded</span>(describeEnd hostEnd)
+<a id="L321"></a><span class="ln"> 321</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">Wait</span>.endOf event
+<a id="L322"></a><span class="ln"> 322</span>      }
+<a id="L323"></a><span class="ln"> 323</span>  
+<a id="L324"></a><span class="ln"> 324</span>    <span class="hljs-comment">/// What this host is, as a silent one: its pid, how long was waited, and what can be found holding it.</span>
+<a id="L325"></a><span class="ln"> 325</span>    <span class="hljs-keyword">let</span> silenceAfter (waited<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">HostSilence</span> <span class="hljs-symbol">=</span>
+<a id="L326"></a><span class="ln"> 326</span>      <span class="hljs-keyword">let</span> silence <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">HostSilence</span> <span class="hljs-symbol">=</span>
+<a id="L327"></a><span class="ln"> 327</span>        { <span class="hljs-title">HostPid</span> <span class="hljs-symbol">=</span> proc.<span class="hljs-title">Id</span>; <span class="hljs-title">Waited</span> <span class="hljs-symbol">=</span> waited; <span class="hljs-title">Holder</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">Probe</span>.holderOf proc.<span class="hljs-title">Id</span> }
+<a id="L328"></a><span class="ln"> 328</span>      hear (<span class="hljs-title">SilentHost</span>.<span class="hljs-title">PulseEvent</span>.<span class="hljs-title">WentSilent</span> silence)
+<a id="L329"></a><span class="ln"> 329</span>      silence
+<a id="L330"></a><span class="ln"> 330</span>  
+<a id="L331"></a><span class="ln"> 331</span>    <span class="hljs-keyword">let</span> unexpected (expected<span class="hljs-symbol">:</span> string) (response<span class="hljs-symbol">:</span> <span class="hljs-title">Response</span>) <span class="hljs-symbol">=</span>
+<a id="L332"></a><span class="ln"> 332</span>      sprintf <span class="hljs-string">&quot;the FSI host answered a %s request with %A&quot;</span> expected response
+<a id="L333"></a><span class="ln"> 333</span>  
+<a id="L334"></a><span class="ln"> 334</span>    <span class="hljs-comment">/// The .NET runtime the host is running on, e.g. &quot;.NET 11.0.0-rc.1.26425.128&quot;.</span>
+<a id="L335"></a><span class="ln"> 335</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Runtime</span> <span class="hljs-symbol">=</span> runtime
+<a id="L336"></a><span class="ln"> 336</span>    <span class="hljs-comment">/// The FSharp.Core version the host loaded (the SDK&#39;s own).</span>
+<a id="L337"></a><span class="ln"> 337</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">FSharpCoreVersion</span> <span class="hljs-symbol">=</span> fsharpCore
+<a id="L338"></a><span class="ln"> 338</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">ProcessId</span> <span class="hljs-symbol">=</span> proc.<span class="hljs-title">Id</span>
+<a id="L339"></a><span class="ln"> 339</span>    <span class="hljs-comment">/// Completes with the host&#39;s exit code when the process ends.</span>
+<a id="L340"></a><span class="ln"> 340</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Exited</span><span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>int<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> proc.<span class="hljs-title">Exit</span>
+<a id="L341"></a><span class="ln"> 341</span>    <span class="hljs-comment">/// Completes once, when the host&#39;s life is over: Retired if this session disposed it, Crashed if it went away on</span>
+<a id="L342"></a><span class="ln"> 342</span>    <span class="hljs-comment">/// its own. Whoever reports the crash (a call that was waiting, or a watcher) reads this same value.</span>
+<a id="L343"></a><span class="ln"> 343</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Ended</span><span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostEnd</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> lost.<span class="hljs-title">Task</span>
+<a id="L344"></a><span class="ln"> 344</span>  
+<a id="L345"></a><span class="ln"> 345</span>    <span class="hljs-comment">/// Evaluate a submission. Cancelling the token interrupts the running eval.</span>
+<a id="L346"></a><span class="ln"> 346</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Eval</span>(code<span class="hljs-symbol">:</span> string, cancellationToken<span class="hljs-symbol">:</span> <span class="hljs-title">CancellationToken</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">EvalCall</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L347"></a><span class="ln"> 347</span>      async {
+<a id="L348"></a><span class="ln"> 348</span>        <span class="hljs-comment">// Cancelled before it was sent (the caller&#39;s timeout fired while the worker was still on its way to the host, behind another</span>
+<a id="L349"></a><span class="ln"> 349</span>        <span class="hljs-comment">// eval&#39;s reads): it never runs, and nothing is sent that would have to be taken back.</span>
+<a id="L350"></a><span class="ln"> 350</span>        <span class="hljs-keyword">match</span> cancellationToken.<span class="hljs-title">IsCancellationRequested</span> <span class="hljs-keyword">with</span>
+<a id="L351"></a><span class="ln"> 351</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Completed</span>(<span class="hljs-title">EvalNeverRan</span>, [], <span class="hljs-title">EvalCost</span>.unmeasured)
+<a id="L352"></a><span class="ln"> 352</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L353"></a><span class="ln"> 353</span>          <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTripWith (<span class="hljs-title">KillAfter</span> <span class="hljs-title">Timeouts</span>.evalCancelGrace) cancellationToken (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Eval</span>(id, code)) <span class="hljs-keyword">with</span>
+<a id="L354"></a><span class="ln"> 354</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">EvalResult</span>(_, outcome, diagnostics, cost)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Completed</span>(outcome, diagnostics, cost)
+<a id="L355"></a><span class="ln"> 355</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostLost</span>(unexpected <span class="hljs-string">&quot;eval&quot;</span> other)
+<a id="L356"></a><span class="ln"> 356</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span>(<span class="hljs-title">Crashed</span> crash) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostCrashed</span> crash
+<a id="L357"></a><span class="ln"> 357</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> <span class="hljs-title">Retired</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostLost</span>(describeEnd <span class="hljs-title">Retired</span>)
+<a id="L358"></a><span class="ln"> 358</span>      }
+<a id="L359"></a><span class="ln"> 359</span>  
+<a id="L360"></a><span class="ln"> 360</span>    <span class="hljs-comment">/// Read a boolean feature gate bound in the session.</span>
+<a id="L361"></a><span class="ln"> 361</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">ReadFlag</span>(name<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">FlagReading</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L362"></a><span class="ln"> 362</span>      async {
+<a id="L363"></a><span class="ln"> 363</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReadFlag</span>(id, name)) <span class="hljs-keyword">with</span>
+<a id="L364"></a><span class="ln"> 364</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">FlagResult</span>(_, reading)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> reading
+<a id="L365"></a><span class="ln"> 365</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;flag&quot;</span> other)
+<a id="L366"></a><span class="ln"> 366</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L367"></a><span class="ln"> 367</span>      }
+<a id="L368"></a><span class="ln"> 368</span>  
+<a id="L369"></a><span class="ln"> 369</span>    <span class="hljs-comment">/// Read a bound name as display text.</span>
+<a id="L370"></a><span class="ln"> 370</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">ReadValue</span>(name<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ValueReading</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L371"></a><span class="ln"> 371</span>      async {
+<a id="L372"></a><span class="ln"> 372</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReadValue</span>(id, name)) <span class="hljs-keyword">with</span>
+<a id="L373"></a><span class="ln"> 373</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">ValueResult</span>(_, reading)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> reading
+<a id="L374"></a><span class="ln"> 374</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;value&quot;</span> other)
+<a id="L375"></a><span class="ln"> 375</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L376"></a><span class="ln"> 376</span>      }
+<a id="L377"></a><span class="ln"> 377</span>  
+<a id="L378"></a><span class="ln"> 378</span>    <span class="hljs-comment">/// The session&#39;s bound values as the bounded watch-window tree; the caller supplies the generation.</span>
+<a id="L379"></a><span class="ln"> 379</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">ReadLiveValues</span>(generation<span class="hljs-symbol">:</span> int64) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">LiveValueSnapshot</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L380"></a><span class="ln"> 380</span>      async {
+<a id="L381"></a><span class="ln"> 381</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReadLiveValues</span>(id, generation)) <span class="hljs-keyword">with</span>
+<a id="L382"></a><span class="ln"> 382</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">LiveValuesResult</span>(_, snapshot)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> snapshot
+<a id="L383"></a><span class="ln"> 383</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;live values&quot;</span> other)
+<a id="L384"></a><span class="ln"> 384</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L385"></a><span class="ln"> 385</span>      }
+<a id="L386"></a><span class="ln"> 386</span>  
+<a id="L387"></a><span class="ln"> 387</span>    <span class="hljs-comment">/// Run one &quot;not evaluated&quot; getter under containment and get the binding walked again. `path` is the labels below</span>
+<a id="L388"></a><span class="ln"> 388</span>    <span class="hljs-comment">/// the binding, ending at the member.</span>
+<a id="L389"></a><span class="ln"> 389</span>    <span class="hljs-comment">///</span>
+<a id="L390"></a><span class="ln"> 390</span>    <span class="hljs-comment">/// Bounded, unlike the other calls: a click the host never answers used to leave the pane on &quot;evaluating&quot; for good.</span>
+<a id="L391"></a><span class="ln"> 391</span>    <span class="hljs-comment">/// A silent host is not gone — `roundTripWithin` keeps the request pending, so a late answer is still read — but the</span>
+<a id="L392"></a><span class="ln"> 392</span>    <span class="hljs-comment">/// caller gets an outcome it can show instead of waiting forever.</span>
+<a id="L393"></a><span class="ln"> 393</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">EvaluateMember</span>(binding<span class="hljs-symbol">:</span> string, path<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MemberOutcome</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L394"></a><span class="ln"> 394</span>      async {
+<a id="L395"></a><span class="ln"> 395</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTripWithin <span class="hljs-title">Timeouts</span>.memberHostCeiling (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">EvaluateMember</span>(id, binding, path)) <span class="hljs-keyword">with</span>
+<a id="L396"></a><span class="ln"> 396</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">Replied</span>(<span class="hljs-title">MemberResult</span>(_, outcome)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> outcome
+<a id="L397"></a><span class="ln"> 397</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">Replied</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;evaluate member&quot;</span> other)
+<a id="L398"></a><span class="ln"> 398</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">NoAnswer</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L399"></a><span class="ln"> 399</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span>(<span class="hljs-title">MemberUnavailable</span>(<span class="hljs-title">HostDidNotAnswer</span>(int <span class="hljs-title">Timeouts</span>.memberHostCeiling.<span class="hljs-title">TotalMilliseconds</span>)))
+<a id="L400"></a><span class="ln"> 400</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">HostGone</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L401"></a><span class="ln"> 401</span>      }
+<a id="L402"></a><span class="ln"> 402</span>  
+<a id="L403"></a><span class="ln"> 403</span>    <span class="hljs-comment">/// Choose how much of a class the live-values walk may run, from now on. Answers with the mode the host now holds.</span>
+<a id="L404"></a><span class="ln"> 404</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">SetWalkMode</span>(mode<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">WalkMode</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">WalkMode</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L405"></a><span class="ln"> 405</span>      async {
+<a id="L406"></a><span class="ln"> 406</span>        <span class="hljs-comment">// A click calls Ensure before it evaluates the member, so an unbounded mode call here hangs the click before</span>
+<a id="L407"></a><span class="ln"> 407</span>        <span class="hljs-comment">// the member&#39;s own deadline ever starts. Bound it with the same ceiling as the evaluation.</span>
+<a id="L408"></a><span class="ln"> 408</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTripWithin <span class="hljs-title">Timeouts</span>.memberHostCeiling (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SetWalkMode</span>(id, mode)) <span class="hljs-keyword">with</span>
+<a id="L409"></a><span class="ln"> 409</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">Replied</span>(<span class="hljs-title">WalkModeSet</span>(_, held)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> held
+<a id="L410"></a><span class="ln"> 410</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">Replied</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;set walk mode&quot;</span> other)
+<a id="L411"></a><span class="ln"> 411</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">NoAnswer</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L412"></a><span class="ln"> 412</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(sprintf <span class="hljs-string">&quot;the host did not answer the walk mode within %dms&quot;</span> (int <span class="hljs-title">Timeouts</span>.memberHostCeiling.<span class="hljs-title">TotalMilliseconds</span>))
+<a id="L413"></a><span class="ln"> 413</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">HostGone</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L414"></a><span class="ln"> 414</span>      }
+<a id="L415"></a><span class="ln"> 415</span>  
+<a id="L416"></a><span class="ln"> 416</span>    <span class="hljs-comment">/// Diagnostics for a snippet checked against the session&#39;s current state.</span>
+<a id="L417"></a><span class="ln"> 417</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Check</span>(text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">FsiDiagnostic</span> list<span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L418"></a><span class="ln"> 418</span>      async {
+<a id="L419"></a><span class="ln"> 419</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Check</span>(id, text)) <span class="hljs-keyword">with</span>
+<a id="L420"></a><span class="ln"> 420</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">CheckResult</span>(_, diagnostics)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> diagnostics
+<a id="L421"></a><span class="ln"> 421</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;check&quot;</span> other)
+<a id="L422"></a><span class="ln"> 422</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L423"></a><span class="ln"> 423</span>      }
+<a id="L424"></a><span class="ln"> 424</span>  
+<a id="L425"></a><span class="ln"> 425</span>    <span class="hljs-comment">/// Diagnostics plus the symbol references of error-free code.</span>
+<a id="L426"></a><span class="ln"> 426</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">CheckWithSymbols</span>(filePath<span class="hljs-symbol">:</span> string, text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">FsiDiagnostic</span> list <span class="hljs-symbol">*</span> <span class="hljs-title">WireSymbolRef</span> list<span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L427"></a><span class="ln"> 427</span>      async {
+<a id="L428"></a><span class="ln"> 428</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CheckWithSymbols</span>(id, filePath, text)) <span class="hljs-keyword">with</span>
+<a id="L429"></a><span class="ln"> 429</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">SymbolsResult</span>(_, diagnostics, symbols)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span>(diagnostics, symbols)
+<a id="L430"></a><span class="ln"> 430</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;check with symbols&quot;</span> other)
+<a id="L431"></a><span class="ln"> 431</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L432"></a><span class="ln"> 432</span>      }
+<a id="L433"></a><span class="ln"> 433</span>  
+<a id="L434"></a><span class="ln"> 434</span>    <span class="hljs-comment">/// Unsorted completion candidates at the caret, with the id to pass to `Describe`; or why the host could not list them.</span>
+<a id="L435"></a><span class="ln"> 435</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Complete</span>(text<span class="hljs-symbol">:</span> string, caret<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>int64 <span class="hljs-symbol">*</span> <span class="hljs-title">WireCompletion</span> list, <span class="hljs-title">CompletionFailure</span><span class="hljs-symbol">&gt;&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L436"></a><span class="ln"> 436</span>      async {
+<a id="L437"></a><span class="ln"> 437</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Complete</span>(id, text, caret)) <span class="hljs-keyword">with</span>
+<a id="L438"></a><span class="ln"> 438</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">CompletionsResult</span>(id, items)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(id, items))
+<a id="L439"></a><span class="ln"> 439</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">CompletionsFailed</span>(_, failure)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> failure)
+<a id="L440"></a><span class="ln"> 440</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;complete&quot;</span> other)
+<a id="L441"></a><span class="ln"> 441</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L442"></a><span class="ln"> 442</span>      }
+<a id="L443"></a><span class="ln"> 443</span>  
+<a id="L444"></a><span class="ln"> 444</span>    <span class="hljs-comment">/// The description of candidate `index` of the `Complete` that returned `completionsId` (empty if superseded).</span>
+<a id="L445"></a><span class="ln"> 445</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Describe</span>(completionsId<span class="hljs-symbol">:</span> int64, index<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L446"></a><span class="ln"> 446</span>      async {
+<a id="L447"></a><span class="ln"> 447</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Describe</span>(id, completionsId, index)) <span class="hljs-keyword">with</span>
+<a id="L448"></a><span class="ln"> 448</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">DescriptionResult</span>(_, text)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> text
+<a id="L449"></a><span class="ln"> 449</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;describe&quot;</span> other)
+<a id="L450"></a><span class="ln"> 450</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L451"></a><span class="ln"> 451</span>      }
+<a id="L452"></a><span class="ln"> 452</span>  
+<a id="L453"></a><span class="ln"> 453</span>    <span class="hljs-comment">/// Evaluate a config.fsx expression in the host and get the DirectoryConfig it builds (or why it does not).</span>
+<a id="L454"></a><span class="ln"> 454</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">EvalConfig</span>(content<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ConfigOutcome</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L455"></a><span class="ln"> 455</span>      async {
+<a id="L456"></a><span class="ln"> 456</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">EvalConfig</span>(id, content)) <span class="hljs-keyword">with</span>
+<a id="L457"></a><span class="ln"> 457</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">ConfigResult</span>(_, outcome)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> outcome
+<a id="L458"></a><span class="ln"> 458</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;config&quot;</span> other)
+<a id="L459"></a><span class="ln"> 459</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L460"></a><span class="ln"> 460</span>      }
+<a id="L461"></a><span class="ln"> 461</span>  
+<a id="L462"></a><span class="ln"> 462</span>    <span class="hljs-comment">/// Start the agent (hot reload and live testing) beside the user&#39;s code, and learn which projects it could not load.</span>
+<a id="L463"></a><span class="ln"> 463</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentStart</span>(init<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentInit</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentStarted</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L464"></a><span class="ln"> 464</span>      async {
+<a id="L465"></a><span class="ln"> 465</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentStart</span>(id, init)) <span class="hljs-keyword">with</span>
+<a id="L466"></a><span class="ln"> 466</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentStartResult</span>(_, started)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> started
+<a id="L467"></a><span class="ln"> 467</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L468"></a><span class="ln"> 468</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent start&quot;</span> other)
+<a id="L469"></a><span class="ln"> 469</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L470"></a><span class="ln"> 470</span>      }
+<a id="L471"></a><span class="ln"> 471</span>  
+<a id="L472"></a><span class="ln"> 472</span>    <span class="hljs-comment">/// The agent&#39;s work after an eval: methods redefined (detoured when asked) and the tests found.</span>
+<a id="L473"></a><span class="ln"> 473</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentAfterEval</span>(request<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">AfterEval</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">AfterEvalReport</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L474"></a><span class="ln"> 474</span>      async {
+<a id="L475"></a><span class="ln"> 475</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentAfterEval</span>(id, request)) <span class="hljs-keyword">with</span>
+<a id="L476"></a><span class="ln"> 476</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentAfterEvalResult</span>(_, report)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> report
+<a id="L477"></a><span class="ln"> 477</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L478"></a><span class="ln"> 478</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent after-eval&quot;</span> other)
+<a id="L479"></a><span class="ln"> 479</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L480"></a><span class="ln"> 480</span>      }
+<a id="L481"></a><span class="ln"> 481</span>  
+<a id="L482"></a><span class="ln"> 482</span>    <span class="hljs-comment">/// Where each named module value&#39;s reads went, and which readers ran (hot reload rule 2).</span>
+<a id="L483"></a><span class="ln"> 483</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentValueReads</span>(values<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ValueEvidence</span> list<span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L484"></a><span class="ln"> 484</span>      async {
+<a id="L485"></a><span class="ln"> 485</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentValueReads</span>(id, values)) <span class="hljs-keyword">with</span>
+<a id="L486"></a><span class="ln"> 486</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentValueReadsResult</span>(_, evidence)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> evidence
+<a id="L487"></a><span class="ln"> 487</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L488"></a><span class="ln"> 488</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent value reads&quot;</span> other)
+<a id="L489"></a><span class="ln"> 489</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L490"></a><span class="ln"> 490</span>      }
+<a id="L491"></a><span class="ln"> 491</span>  
+<a id="L492"></a><span class="ln"> 492</span>    <span class="hljs-comment">/// Where rule 2&#39;s reflection reads stand in the host.</span>
+<a id="L493"></a><span class="ln"> 493</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentReflectionReads</span>() <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ReflectionReadsReport</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L494"></a><span class="ln"> 494</span>      async {
+<a id="L495"></a><span class="ln"> 495</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentReflectionReads</span> id) <span class="hljs-keyword">with</span>
+<a id="L496"></a><span class="ln"> 496</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentReflectionReadsResult</span>(_, report)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> report
+<a id="L497"></a><span class="ln"> 497</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L498"></a><span class="ln"> 498</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent reflection reads&quot;</span> other)
+<a id="L499"></a><span class="ln"> 499</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L500"></a><span class="ln"> 500</span>      }
+<a id="L501"></a><span class="ln"> 501</span>  
+<a id="L502"></a><span class="ln"> 502</span>    <span class="hljs-comment">/// Switch the reflection read mode of the app in the host.</span>
+<a id="L503"></a><span class="ln"> 503</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentSetReflectionMode</span>(mode<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ReflectionReadMode</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ReflectionReadsReport</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L504"></a><span class="ln"> 504</span>      async {
+<a id="L505"></a><span class="ln"> 505</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentSetReflectionMode</span>(id, mode)) <span class="hljs-keyword">with</span>
+<a id="L506"></a><span class="ln"> 506</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentReflectionReadsResult</span>(_, report)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> report
+<a id="L507"></a><span class="ln"> 507</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L508"></a><span class="ln"> 508</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent set reflection mode&quot;</span> other)
+<a id="L509"></a><span class="ln"> 509</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L510"></a><span class="ln"> 510</span>      }
+<a id="L511"></a><span class="ln"> 511</span>  
+<a id="L512"></a><span class="ln"> 512</span>    <span class="hljs-comment">/// Wait in the host until every probe has been sighted or the bound passes. Runs beside the session thread.</span>
+<a id="L513"></a><span class="ln"> 513</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentAwaitEntries</span>(probes<span class="hljs-symbol">:</span> int64 list, bound<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">EntryProbes</span>.<span class="hljs-title">EntryReading</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L514"></a><span class="ln"> 514</span>      async {
+<a id="L515"></a><span class="ln"> 515</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentAwaitEntries</span>(id, probes, bound)) <span class="hljs-keyword">with</span>
+<a id="L516"></a><span class="ln"> 516</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentEntriesResult</span>(_, reading)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> reading
+<a id="L517"></a><span class="ln"> 517</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L518"></a><span class="ln"> 518</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent await entries&quot;</span> other)
+<a id="L519"></a><span class="ln"> 519</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L520"></a><span class="ln"> 520</span>      }
+<a id="L521"></a><span class="ln"> 521</span>  
+<a id="L522"></a><span class="ln"> 522</span>    <span class="hljs-comment">/// Scan what the host process has loaded for tests.</span>
+<a id="L523"></a><span class="ln"> 523</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentDiscoverLoaded</span>() <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">Discovery</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L524"></a><span class="ln"> 524</span>      async {
+<a id="L525"></a><span class="ln"> 525</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentDiscoverLoaded</span> id) <span class="hljs-keyword">with</span>
+<a id="L526"></a><span class="ln"> 526</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentDiscoveryResult</span>(_, discovery)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> discovery
+<a id="L527"></a><span class="ln"> 527</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L528"></a><span class="ln"> 528</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent discovery&quot;</span> other)
+<a id="L529"></a><span class="ln"> 529</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L530"></a><span class="ln"> 530</span>      }
+<a id="L531"></a><span class="ln"> 531</span>  
+<a id="L532"></a><span class="ln"> 532</span>    <span class="hljs-comment">/// The coverage the host process recorded since the last take.</span>
+<a id="L533"></a><span class="ln"> 533</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentTakeCoverage</span>() <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">CoverageReading</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L534"></a><span class="ln"> 534</span>      async {
+<a id="L535"></a><span class="ln"> 535</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentTakeCoverage</span> id) <span class="hljs-keyword">with</span>
+<a id="L536"></a><span class="ln"> 536</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentCoverageResult</span>(_, coverage)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> coverage
+<a id="L537"></a><span class="ln"> 537</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L538"></a><span class="ln"> 538</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent coverage&quot;</span> other)
+<a id="L539"></a><span class="ln"> 539</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L540"></a><span class="ln"> 540</span>      }
+<a id="L541"></a><span class="ln"> 541</span>  
+<a id="L542"></a><span class="ln"> 542</span>    <span class="hljs-comment">/// The simple names of the assemblies the host process has loaded.</span>
+<a id="L543"></a><span class="ln"> 543</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentLoadedAssemblies</span>() <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span>string list<span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L544"></a><span class="ln"> 544</span>      async {
+<a id="L545"></a><span class="ln"> 545</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentLoadedAssemblies</span> id) <span class="hljs-keyword">with</span>
+<a id="L546"></a><span class="ln"> 546</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentLoadedAssembliesResult</span>(_, names)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> names
+<a id="L547"></a><span class="ln"> 547</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L548"></a><span class="ln"> 548</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent loaded-assemblies&quot;</span> other)
+<a id="L549"></a><span class="ln"> 549</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L550"></a><span class="ln"> 550</span>      }
+<a id="L551"></a><span class="ln"> 551</span>  
+<a id="L552"></a><span class="ln"> 552</span>    <span class="hljs-comment">/// Run one test in the host, beside the session thread.</span>
+<a id="L553"></a><span class="ln"> 553</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentRunTest</span>(test<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L554"></a><span class="ln"> 554</span>      async {
+<a id="L555"></a><span class="ln"> 555</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTrip <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentRunTest</span>(id, test)) <span class="hljs-keyword">with</span>
+<a id="L556"></a><span class="ln"> 556</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentTestResult</span>(_, result)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> result
+<a id="L557"></a><span class="ln"> 557</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L558"></a><span class="ln"> 558</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Got</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent run-test&quot;</span> other)
+<a id="L559"></a><span class="ln"> 559</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> hostEnd <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(describeEnd hostEnd)
+<a id="L560"></a><span class="ln"> 560</span>      }
+<a id="L561"></a><span class="ln"> 561</span>  
+<a id="L562"></a><span class="ln"> 562</span>    <span class="hljs-comment">/// Hold one test in the host for a debugger.</span>
+<a id="L563"></a><span class="ln"> 563</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentDebugBegin</span>(test<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugBegin</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L564"></a><span class="ln"> 564</span>      async {
+<a id="L565"></a><span class="ln"> 565</span>        <span class="hljs-comment">// A begin is answered at once, so the host owes it nothing beyond the grace.</span>
+<a id="L566"></a><span class="ln"> 566</span>        <span class="hljs-keyword">let</span> ceiling <span class="hljs-symbol">=</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">Wait</span>.ceilingFor <span class="hljs-title">TimeSpan</span>.<span class="hljs-title">Zero</span> <span class="hljs-title">Timeouts</span>.debugHostAnswerGrace
+<a id="L567"></a><span class="ln"> 567</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTripWithin ceiling (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentDebugBegin</span>(id, test)) <span class="hljs-keyword">with</span>
+<a id="L568"></a><span class="ln"> 568</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">Replied</span>(<span class="hljs-title">AgentDebugBeginResult</span>(_, answer)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> answer
+<a id="L569"></a><span class="ln"> 569</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">Replied</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L570"></a><span class="ln"> 570</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">Replied</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent debug-begin&quot;</span> other)
+<a id="L571"></a><span class="ln"> 571</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">NoAnswer</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L572"></a><span class="ln"> 572</span>          <span class="hljs-keyword">let</span> silence <span class="hljs-symbol">=</span> silenceAfter ceiling
+<a id="L573"></a><span class="ln"> 573</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugBegin</span>.<span class="hljs-title">Unsupported</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">UnsupportedReason</span>.<span class="hljs-title">HostUnavailable</span>(<span class="hljs-title">SilentHost</span>.describe silence)))
+<a id="L574"></a><span class="ln"> 574</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">HostGone</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L575"></a><span class="ln"> 575</span>      }
+<a id="L576"></a><span class="ln"> 576</span>  
+<a id="L577"></a><span class="ln"> 577</span>    <span class="hljs-comment">/// Release a held test and wait up to `park` for it to finish. The host owes an answer by the end of the park, so a</span>
+<a id="L578"></a><span class="ln"> 578</span>    <span class="hljs-comment">/// host that has said nothing a grace after that is silent, and the answer says so. The hold is not touched: it stays</span>
+<a id="L579"></a><span class="ln"> 579</span>    <span class="hljs-comment">/// the host&#39;s, and the ticket keeps working once the host speaks again.</span>
+<a id="L580"></a><span class="ln"> 580</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">AgentDebugContinue</span>(ticket<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugTicket</span>, park<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostCall</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugProgress</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L581"></a><span class="ln"> 581</span>      async {
+<a id="L582"></a><span class="ln"> 582</span>        <span class="hljs-keyword">let</span> ceiling <span class="hljs-symbol">=</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">Wait</span>.ceilingFor park <span class="hljs-title">Timeouts</span>.debugHostAnswerGrace
+<a id="L583"></a><span class="ln"> 583</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> roundTripWithin ceiling (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentDebugContinue</span>(id, ticket, park)) <span class="hljs-keyword">with</span>
+<a id="L584"></a><span class="ln"> 584</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">Replied</span>(<span class="hljs-title">AgentDebugContinueResult</span>(_, progress)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span> progress
+<a id="L585"></a><span class="ln"> 585</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">Replied</span>(<span class="hljs-title">AgentRefused</span>(_, reason)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L586"></a><span class="ln"> 586</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">Replied</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span>(unexpected <span class="hljs-string">&quot;agent debug-continue&quot;</span> other)
+<a id="L587"></a><span class="ln"> 587</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">NoAnswer</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Answered</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugProgress</span>.<span class="hljs-title">HostSilent</span>(silenceAfter ceiling))
+<a id="L588"></a><span class="ln"> 588</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">WaitEnd</span>.<span class="hljs-title">HostGone</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostGone</span> reason
+<a id="L589"></a><span class="ln"> 589</span>      }
+<a id="L590"></a><span class="ln"> 590</span>  
+<a id="L591"></a><span class="ln"> 591</span>    <span class="hljs-comment">/// Whether the host is known to be silent: set by a bounded wait that got no answer, cleared by any line the host sends.</span>
+<a id="L592"></a><span class="ln"> 592</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Pulse</span> <span class="hljs-symbol">:</span> <span class="hljs-title">SilentHost</span>.<span class="hljs-title">Pulse</span> <span class="hljs-symbol">=</span> lock pulseLock (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> pulse)
+<a id="L593"></a><span class="ln"> 593</span>  
+<a id="L594"></a><span class="ln"> 594</span>    <span class="hljs-keyword">interface</span> <span class="hljs-title">IDisposable</span> <span class="hljs-keyword">with</span>
+<a id="L595"></a><span class="ln"> 595</span>      <span class="hljs-keyword">member</span> _.<span class="hljs-title">Dispose</span>() <span class="hljs-symbol">=</span>
+<a id="L596"></a><span class="ln"> 596</span>        <span class="hljs-keyword">if</span> <span class="hljs-title">Interlocked</span>.<span class="hljs-title">Exchange</span>(<span class="hljs-symbol">&amp;</span>disposed, <span class="hljs-number">1</span>) <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> <span class="hljs-keyword">then</span>
+<a id="L597"></a><span class="ln"> 597</span>          send <span class="hljs-title">Shutdown</span> <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L598"></a><span class="ln"> 598</span>          (<span class="hljs-keyword">try</span>
+<a id="L599"></a><span class="ln"> 599</span>            <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (proc.<span class="hljs-title">Exit</span>.<span class="hljs-title">Wait</span> <span class="hljs-title">Timeouts</span>.fsiHostShutdownGrace) <span class="hljs-keyword">then</span> proc.<span class="hljs-title">Kill</span>()
+<a id="L600"></a><span class="ln"> 600</span>           <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ())
+<a id="L601"></a><span class="ln"> 601</span>          markEnded <span class="hljs-title">Retired</span>
+<a id="L602"></a><span class="ln"> 602</span>          (<span class="hljs-keyword">try</span> client.<span class="hljs-title">Close</span>() <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ())
+<a id="L603"></a><span class="ln"> 603</span>          (<span class="hljs-keyword">try</span> <span class="hljs-title">File</span>.<span class="hljs-title">Delete</span> argsFile <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ())
+<a id="L604"></a><span class="ln"> 604</span>  
+<a id="L605"></a><span class="ln"> 605</span>  <span class="hljs-comment">/// What the handshake read: the host is ready, or the connection ended first.</span>
+<a id="L606"></a><span class="ln"> 606</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Handshake</span> <span class="hljs-symbol">=</span>
+<a id="L607"></a><span class="ln"> 607</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HostReady</span> <span class="hljs-keyword">of</span> runtime<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> fsharpCore<span class="hljs-symbol">:</span> string
+<a id="L608"></a><span class="ln"> 608</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ConnectionEnded</span>
+<a id="L609"></a><span class="ln"> 609</span>  
+<a id="L610"></a><span class="ln"> 610</span>  <span class="hljs-comment">/// Start a host process and complete the handshake. Errors say what happened and include the host&#39;s own output.</span>
+<a id="L611"></a><span class="ln"> 611</span>  <span class="hljs-keyword">let</span> start (options<span class="hljs-symbol">:</span> <span class="hljs-title">StartOptions</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">FsiHostSession</span>, <span class="hljs-title">StartError</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L612"></a><span class="ln"> 612</span>    async {
+<a id="L613"></a><span class="ln"> 613</span>      <span class="hljs-keyword">let</span> argsFile <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetTempPath</span>(), sprintf <span class="hljs-string">&quot;sagefs-fsihost-%s.args&quot;</span> (<span class="hljs-title">Guid</span>.<span class="hljs-title">NewGuid</span>().<span class="hljs-title">ToString</span> <span class="hljs-string">&quot;N&quot;</span>))
+<a id="L614"></a><span class="ln"> 614</span>      <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllLines</span>(argsFile, options.<span class="hljs-title">FsiArgs</span>)
+<a id="L615"></a><span class="ln"> 615</span>      <span class="hljs-comment">// The extra dependency manifest is read once, when the runtime starts, so it can go as soon as the host</span>
+<a id="L616"></a><span class="ln"> 616</span>      <span class="hljs-comment">// has reported Ready (or failed to).</span>
+<a id="L617"></a><span class="ln"> 617</span>      <span class="hljs-keyword">let</span> depsFile <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">ChangeExtension</span>(argsFile, <span class="hljs-string">&quot;.deps.json&quot;</span>)
+<a id="L618"></a><span class="ln"> 618</span>      <span class="hljs-keyword">let</span> overrides <span class="hljs-symbol">=</span>
+<a id="L619"></a><span class="ln"> 619</span>        <span class="hljs-keyword">match</span> options.<span class="hljs-title">Libraries</span> <span class="hljs-keyword">with</span>
+<a id="L620"></a><span class="ln"> 620</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">HostAdaptation</span>.<span class="hljs-title">HostLibraries</span>.<span class="hljs-title">AsBuilt</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L621"></a><span class="ln"> 621</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">HostAdaptation</span>.<span class="hljs-title">HostLibraries</span>.<span class="hljs-title">WithProjectCopies</span>(hostMajor, overrides) <span class="hljs-symbol">-&gt;</span>
+<a id="L622"></a><span class="ln"> 622</span>          <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(depsFile, <span class="hljs-title">HostAdaptation</span>.additionalDepsJson hostMajor overrides)
+<a id="L623"></a><span class="ln"> 623</span>          overrides
+<a id="L624"></a><span class="ln"> 624</span>      <span class="hljs-keyword">let</span> deleteDepsFile () <span class="hljs-symbol">=</span> <span class="hljs-keyword">try</span> <span class="hljs-title">File</span>.<span class="hljs-title">Delete</span> depsFile <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L625"></a><span class="ln"> 625</span>      <span class="hljs-keyword">let</span> deleteArgsFile () <span class="hljs-symbol">=</span>
+<a id="L626"></a><span class="ln"> 626</span>        deleteDepsFile ()
+<a id="L627"></a><span class="ln"> 627</span>        <span class="hljs-keyword">try</span> <span class="hljs-title">File</span>.<span class="hljs-title">Delete</span> argsFile <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L628"></a><span class="ln"> 628</span>      <span class="hljs-keyword">let</span> tail <span class="hljs-symbol">=</span> <span class="hljs-title">HostOutputTail</span>()
+<a id="L629"></a><span class="ln"> 629</span>      <span class="hljs-keyword">let</span> log (line<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L630"></a><span class="ln"> 630</span>        tail.<span class="hljs-title">Add</span> line
+<a id="L631"></a><span class="ln"> 631</span>        options.<span class="hljs-title">OnLog</span> line
+<a id="L632"></a><span class="ln"> 632</span>      <span class="hljs-keyword">let</span> hostOutput () <span class="hljs-symbol">=</span> tail.<span class="hljs-title">Lines</span>() <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;\n&quot;</span>
+<a id="L633"></a><span class="ln"> 633</span>      <span class="hljs-keyword">let</span> command <span class="hljs-symbol">=</span> options.<span class="hljs-title">Dotnet</span> <span class="hljs-symbol">+</span> <span class="hljs-string">&quot; &quot;</span> <span class="hljs-symbol">+</span> options.<span class="hljs-title">HostDll</span>
+<a id="L634"></a><span class="ln"> 634</span>      <span class="hljs-keyword">let</span> psi <span class="hljs-symbol">=</span> <span class="hljs-title">ProcessStartInfo</span>(options.<span class="hljs-title">Dotnet</span>)
+<a id="L635"></a><span class="ln"> 635</span>      <span class="hljs-comment">// Muxer options (the project&#39;s libraries to probe) go before the host dll.</span>
+<a id="L636"></a><span class="ln"> 636</span>      <span class="hljs-keyword">for</span> option <span class="hljs-keyword">in</span> <span class="hljs-title">HostAdaptation</span>.muxerOptions overrides <span class="hljs-keyword">do</span>
+<a id="L637"></a><span class="ln"> 637</span>        psi.<span class="hljs-title">ArgumentList</span>.<span class="hljs-title">Add</span> option
+<a id="L638"></a><span class="ln"> 638</span>      psi.<span class="hljs-title">ArgumentList</span>.<span class="hljs-title">Add</span> options.<span class="hljs-title">HostDll</span>
+<a id="L639"></a><span class="ln"> 639</span>      <span class="hljs-comment">// The settings this worker runs on go to the host as one more argument, so a wait the host scales and a switch</span>
+<a id="L640"></a><span class="ln"> 640</span>      <span class="hljs-comment">// it reads (dev-reload, the editor) are the daemon&#39;s. An empty snapshot adds nothing.</span>
+<a id="L641"></a><span class="ln"> 641</span>      <span class="hljs-keyword">for</span> argument <span class="hljs-keyword">in</span> <span class="hljs-title">FsiHostCommandLine</span>.render argsFile (<span class="hljs-title">SettingsInForce</span>.current ()) <span class="hljs-keyword">do</span>
+<a id="L642"></a><span class="ln"> 642</span>        psi.<span class="hljs-title">ArgumentList</span>.<span class="hljs-title">Add</span> argument
+<a id="L643"></a><span class="ln"> 643</span>      psi.<span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">&lt;-</span> options.<span class="hljs-title">WorkingDir</span>
+<a id="L644"></a><span class="ln"> 644</span>      psi.<span class="hljs-title">RedirectStandardOutput</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L645"></a><span class="ln"> 645</span>      psi.<span class="hljs-title">RedirectStandardError</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L646"></a><span class="ln"> 646</span>      psi.<span class="hljs-title">UseShellExecute</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">false</span>
+<a id="L647"></a><span class="ln"> 647</span>      psi.<span class="hljs-title">CreateNoWindow</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L648"></a><span class="ln"> 648</span>      <span class="hljs-comment">// This host is where the user&#39;s OWN code runs, so its environment is what</span>
+<a id="L649"></a><span class="ln"> 649</span>      <span class="hljs-comment">// any `dotnet` the user&#39;s code shells out to inherits. Strip whatever</span>
+<a id="L650"></a><span class="ln"> 650</span>      <span class="hljs-comment">// MSBuild-resolution variables the worker itself picked up (from the</span>
+<a id="L651"></a><span class="ln"> 651</span>      <span class="hljs-comment">// daemon that spawned it, or from loading the session&#39;s own projects) so</span>
+<a id="L652"></a><span class="ln"> 652</span>      <span class="hljs-comment">// that child sees the project&#39;s own SDK, not SageFs&#39;s. See</span>
+<a id="L653"></a><span class="ln"> 653</span>      <span class="hljs-comment">// SageFs.ProcessEnvironment.</span>
+<a id="L654"></a><span class="ln"> 654</span>      <span class="hljs-comment">//</span>
+<a id="L655"></a><span class="ln"> 655</span>      <span class="hljs-comment">// `applyToWithForwarding` also forwards any environment a tool has asked to</span>
+<a id="L656"></a><span class="ln"> 656</span>      <span class="hljs-comment">// pass through to every spawn (SAGEFS_FORWARD_PREFIXES). This is the host</span>
+<a id="L657"></a><span class="ln"> 657</span>      <span class="hljs-comment">// that runs the USER&#39;s own code, so it is the seam that matters most for an</span>
+<a id="L658"></a><span class="ln"> 658</span>      <span class="hljs-comment">// external agent: a fault-injection or determinism shim reaches the code</span>
+<a id="L659"></a><span class="ln"> 659</span>      <span class="hljs-comment">// under test here, not just the worker that supervises it.</span>
+<a id="L660"></a><span class="ln"> 660</span>      <span class="hljs-comment">// The host&#39;s diagnostics socket lives in its TMPDIR and a Unix socket path holds 107 characters, so a long TMPDIR is spelled</span>
+<a id="L661"></a><span class="ln"> 661</span>      <span class="hljs-comment">// through a short link to the same directory, or the profile tool cannot find the socket (`SageFs.Features.DiagnosticsSocket`).</span>
+<a id="L662"></a><span class="ln"> 662</span>      applyToWithForwarding psi (<span class="hljs-title">HostAdaptation</span>.additionalDepsEnvironment depsFile overrides <span class="hljs-symbol">@</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">DiagnosticsSocket</span>.hostEnvironment () <span class="hljs-symbol">@</span> options.<span class="hljs-title">Environment</span>)
+<a id="L663"></a><span class="ln"> 663</span>      <span class="hljs-keyword">let</span> fail (proc<span class="hljs-symbol">:</span> <span class="hljs-title">Process</span>) (error<span class="hljs-symbol">:</span> <span class="hljs-title">StartError</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">FsiHostSession</span>, <span class="hljs-title">StartError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L664"></a><span class="ln"> 664</span>        (<span class="hljs-keyword">try</span> proc.<span class="hljs-title">Kill</span> <span class="hljs-literal">true</span> <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ())
+<a id="L665"></a><span class="ln"> 665</span>        deleteArgsFile ()
+<a id="L666"></a><span class="ln"> 666</span>        <span class="hljs-title">Error</span> error
+<a id="L667"></a><span class="ln"> 667</span>      <span class="hljs-comment">// Wait for `computation`, but no longer than the startup timeout: Choice2Of2 means it timed out.</span>
+<a id="L668"></a><span class="ln"> 668</span>      <span class="hljs-keyword">let</span> withinTimeout (computation<span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span>&#39;a<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Choice</span><span class="hljs-symbol">&lt;</span>&#39;a, exn<span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L669"></a><span class="ln"> 669</span>        async {
+<a id="L670"></a><span class="ln"> 670</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> child <span class="hljs-symbol">=</span> <span class="hljs-title">Async</span>.<span class="hljs-title">StartChild</span>(computation, options.<span class="hljs-title">StartupTimeoutMs</span>)
+<a id="L671"></a><span class="ln"> 671</span>          <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Catch</span> child
+<a id="L672"></a><span class="ln"> 672</span>        }
+<a id="L673"></a><span class="ln"> 673</span>      <span class="hljs-keyword">match</span> (<span class="hljs-keyword">try</span> <span class="hljs-title">Ok</span>(<span class="hljs-title">Process</span>.<span class="hljs-title">Start</span> psi) <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>) <span class="hljs-keyword">with</span>
+<a id="L674"></a><span class="ln"> 674</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> detail <span class="hljs-symbol">-&gt;</span>
+<a id="L675"></a><span class="ln"> 675</span>        deleteArgsFile ()
+<a id="L676"></a><span class="ln"> 676</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span>(<span class="hljs-title">CouldNotStartProcess</span>(command, detail))
+<a id="L677"></a><span class="ln"> 677</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> proc <span class="hljs-symbol">-&gt;</span>
+<a id="L678"></a><span class="ln"> 678</span>        <span class="hljs-keyword">let</span> port <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>int<span class="hljs-symbol">&gt;</span>(<span class="hljs-title">TaskCreationOptions</span>.<span class="hljs-title">RunContinuationsAsynchronously</span>)
+<a id="L679"></a><span class="ln"> 679</span>        <span class="hljs-comment">// Both pumps block in ReadLine until the host closes its streams, so they live on dedicated threads:</span>
+<a id="L680"></a><span class="ln"> 680</span>        <span class="hljs-comment">// on the thread pool they would pin two workers for as long as the host runs.</span>
+<a id="L681"></a><span class="ln"> 681</span>        <span class="hljs-keyword">let</span> _stdoutPump <span class="hljs-symbol">=</span>
+<a id="L682"></a><span class="ln"> 682</span>          <span class="hljs-title">WorkerSpawn</span>.runOnDedicatedThread <span class="hljs-string">&quot;fsihost-stdout&quot;</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L683"></a><span class="ln"> 683</span>            <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> line <span class="hljs-symbol">=</span> proc.<span class="hljs-title">StandardOutput</span>.<span class="hljs-title">ReadLine</span>()
+<a id="L684"></a><span class="ln"> 684</span>            <span class="hljs-keyword">while</span> <span class="hljs-keyword">not</span> (isNull line) <span class="hljs-keyword">do</span>
+<a id="L685"></a><span class="ln"> 685</span>              <span class="hljs-keyword">if</span> line.<span class="hljs-title">StartsWith</span> portPrefix <span class="hljs-keyword">then</span> port.<span class="hljs-title">TrySetResult</span>(int (line.<span class="hljs-title">Substring</span> portPrefix.<span class="hljs-title">Length</span>)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L686"></a><span class="ln"> 686</span>              <span class="hljs-keyword">else</span> log line
+<a id="L687"></a><span class="ln"> 687</span>              line <span class="hljs-symbol">&lt;-</span> proc.<span class="hljs-title">StandardOutput</span>.<span class="hljs-title">ReadLine</span>()
+<a id="L688"></a><span class="ln"> 688</span>            port.<span class="hljs-title">TrySetResult</span> <span class="hljs-symbol">-</span><span class="hljs-number">1</span> <span class="hljs-symbol">|&gt;</span> ignore)
+<a id="L689"></a><span class="ln"> 689</span>        <span class="hljs-keyword">let</span> stderrPump <span class="hljs-symbol">=</span>
+<a id="L690"></a><span class="ln"> 690</span>          <span class="hljs-title">WorkerSpawn</span>.runOnDedicatedThread <span class="hljs-string">&quot;fsihost-stderr&quot;</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L691"></a><span class="ln"> 691</span>            <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> line <span class="hljs-symbol">=</span> proc.<span class="hljs-title">StandardError</span>.<span class="hljs-title">ReadLine</span>()
+<a id="L692"></a><span class="ln"> 692</span>            <span class="hljs-keyword">while</span> <span class="hljs-keyword">not</span> (isNull line) <span class="hljs-keyword">do</span>
+<a id="L693"></a><span class="ln"> 693</span>              log line
+<a id="L694"></a><span class="ln"> 694</span>              line <span class="hljs-symbol">&lt;-</span> proc.<span class="hljs-title">StandardError</span>.<span class="hljs-title">ReadLine</span>())
+<a id="L695"></a><span class="ln"> 695</span>        <span class="hljs-title">Task</span>.<span class="hljs-title">WhenAll</span>(_stdoutPump, stderrPump).<span class="hljs-title">ContinueWith</span>(<span class="hljs-keyword">fun</span> (_<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span>) <span class="hljs-symbol">-&gt;</span> tail.<span class="hljs-title">Finish</span>()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L696"></a><span class="ln"> 696</span>        <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> withinTimeout (<span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span> port.<span class="hljs-title">Task</span>) <span class="hljs-keyword">with</span>
+<a id="L697"></a><span class="ln"> 697</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Choice2Of2</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> fail proc (<span class="hljs-title">NoPortReported</span>(options.<span class="hljs-title">StartupTimeoutMs</span>, hostOutput ()))
+<a id="L698"></a><span class="ln"> 698</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Choice1Of2</span> portNumber <span class="hljs-keyword">when</span> portNumber <span class="hljs-symbol">&lt;=</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> fail proc (<span class="hljs-title">ClosedBeforeReady</span>(hostOutput ()))
+<a id="L699"></a><span class="ln"> 699</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Choice1Of2</span> portNumber <span class="hljs-symbol">-&gt;</span>
+<a id="L700"></a><span class="ln"> 700</span>          <span class="hljs-keyword">let</span> tcp <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">TcpClient</span>()
+<a id="L701"></a><span class="ln"> 701</span>          <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>(tcp.<span class="hljs-title">ConnectAsync</span>(<span class="hljs-title">IPAddress</span>.<span class="hljs-title">Loopback</span>, portNumber)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Catch</span> <span class="hljs-keyword">with</span>
+<a id="L702"></a><span class="ln"> 702</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Choice2Of2</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> fail proc (<span class="hljs-title">ConnectFailed</span>(ex.<span class="hljs-title">Message</span>, hostOutput ()))
+<a id="L703"></a><span class="ln"> 703</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Choice1Of2</span>() <span class="hljs-symbol">-&gt;</span>
+<a id="L704"></a><span class="ln"> 704</span>            <span class="hljs-keyword">let</span> reader <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">StreamReader</span>(tcp.<span class="hljs-title">GetStream</span>(), <span class="hljs-title">UTF8Encoding</span> <span class="hljs-literal">false</span>)
+<a id="L705"></a><span class="ln"> 705</span>            <span class="hljs-comment">// FSI prints its own startup output before Ready: forward it and stop at Ready.</span>
+<a id="L706"></a><span class="ln"> 706</span>            <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> awaitReady () <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Handshake</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L707"></a><span class="ln"> 707</span>              async {
+<a id="L708"></a><span class="ln"> 708</span>                <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>(reader.<span class="hljs-title">ReadLineAsync</span>()) <span class="hljs-keyword">with</span>
+<a id="L709"></a><span class="ln"> 709</span>                <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">ConnectionEnded</span>
+<a id="L710"></a><span class="ln"> 710</span>                <span class="hljs-symbol">|</span> text <span class="hljs-symbol">-&gt;</span>
+<a id="L711"></a><span class="ln"> 711</span>                  <span class="hljs-keyword">match</span> decodeResponse text <span class="hljs-keyword">with</span>
+<a id="L712"></a><span class="ln"> 712</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">Ready</span>(runtime, fsharpCore)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HostReady</span>(runtime, fsharpCore)
+<a id="L713"></a><span class="ln"> 713</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">Output</span>(stream, output)) <span class="hljs-symbol">-&gt;</span>
+<a id="L714"></a><span class="ln"> 714</span>                    options.<span class="hljs-title">OnOutput</span> stream output
+<a id="L715"></a><span class="ln"> 715</span>                    <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> awaitReady ()
+<a id="L716"></a><span class="ln"> 716</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> awaitReady ()
+<a id="L717"></a><span class="ln"> 717</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L718"></a><span class="ln"> 718</span>                    options.<span class="hljs-title">OnLog</span>(sprintf <span class="hljs-string">&quot;[fsihost] unreadable response: %s&quot;</span> (describeError reason))
+<a id="L719"></a><span class="ln"> 719</span>                    <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> awaitReady ()
+<a id="L720"></a><span class="ln"> 720</span>              }
+<a id="L721"></a><span class="ln"> 721</span>            <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> withinTimeout (awaitReady ()) <span class="hljs-keyword">with</span>
+<a id="L722"></a><span class="ln"> 722</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Choice2Of2</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> fail proc (<span class="hljs-title">NotReady</span>(options.<span class="hljs-title">StartupTimeoutMs</span>, hostOutput ()))
+<a id="L723"></a><span class="ln"> 723</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Choice1Of2</span> <span class="hljs-title">ConnectionEnded</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> fail proc (<span class="hljs-title">ClosedBeforeReady</span>(hostOutput ()))
+<a id="L724"></a><span class="ln"> 724</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Choice1Of2</span>(<span class="hljs-title">HostReady</span>(runtime, fsharpCore)) <span class="hljs-symbol">-&gt;</span>
+<a id="L725"></a><span class="ln"> 725</span>              deleteDepsFile ()
+<a id="L726"></a><span class="ln"> 726</span>              <span class="hljs-keyword">return</span>
+<a id="L727"></a><span class="ln"> 727</span>                <span class="hljs-title">Ok</span>(<span class="hljs-keyword">new</span> <span class="hljs-title">FsiHostSession</span>(<span class="hljs-title">HostProcess</span>.ofProcess proc, tcp, reader, runtime, fsharpCore, argsFile, options.<span class="hljs-title">OnOutput</span>, options.<span class="hljs-title">OnLog</span>, tail))
+<a id="L728"></a><span class="ln"> 728</span>    }
+<a id="L729"></a><span class="ln"> 729</span>  
+</pre></body></html>

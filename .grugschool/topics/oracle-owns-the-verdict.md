@@ -2,9 +2,22 @@
 tier: 2
 concepts: oracle-verdict, task-contract, completed-call-evidence
 covers: scripts/lemmings/LemRun/Oracles.fs, scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs
+already: You know that a clean exit code or a confident summary can hide what actually happened.
+learns: This page reads the lemming harness's oracles, so you can say why a model's report cannot stand in for an independent verdict and find the oracle that owns a task's verdict.
+tools: proof, grill, quiz-why, claim, oracle, mutation
+breadth: component
+depth: mechanism
+competency: say why a model's report cannot stand in for an independent verdict, and find the oracle that owns a task's verdict
+tests: scripts/lemmings/LemScore.Tests/OracleTests.fs
+claims: oracle-owns-the-verdict
 ---
 
 # measured evidence owns the verdict
+
+<figure class="thesis-diagram">
+<img src="art/diagram-oracle-verdict.svg" alt="A paper-cutout diagram: a model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip; one verdict slip passes out through the gate, and a dashed empty slot marks the harness error when no oracle is named">
+<figcaption>The report stops at the wall. Three kinds of evidence go in; one verdict comes out.</figcaption>
+</figure>
 
 ## why
 
@@ -13,6 +26,11 @@ A lemming can finish with polished prose and still miss the task. The harness cl
 Each task names its own proof. `parseSeed` refuses changes under `DemoEnv.Tests/` before it runs the suite (`scripts/lemmings/LemRun/Oracles.fs:87#StartsWith`). `sagefsSmallFix` requires exactly one changed file and builds the candidate's file beside the repository tests (`scripts/lemmings/LemRun/Oracles.fs:116#CopyRoot`). `sagefsReplEval` checks four runtime values and refuses source edits. The smoke task needs a completed `get_daemon_status` event in the stream (`scripts/lemmings/LemRun/Oracles.fs:184#tool_completed`).
 
 The sample keeps the first lesson small. `DemoEnv.parseSeed` takes an already-read string and returns an integer option (`scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs:38#parseSeed`). The oracle judges the fix through the project's tests while protecting those tests from the lemming.
+
+<figure class="thesis-diagram">
+  <img src="art/suite-proof-needs-a-summary.svg" alt="A paper-cutout diagram: a terminal slip holding only an exit code ends at a crossed mark; three evidence slips, an exit code, a suite summary and a protected-directory check, feed one bench that stamps a single pass seal; a missing summary falls into a dashed empty slot.">
+  <figcaption>A clean exit is one slip among several. The verdict needs the stream, the diff and the protected tests.</figcaption>
+</figure>
 
 ## what breaks
 

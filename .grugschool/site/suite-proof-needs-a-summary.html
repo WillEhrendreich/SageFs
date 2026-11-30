@@ -12,10 +12,17 @@
   </head>
   <body data-page="suite-proof-needs-a-summary">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="suite-proof-needs-a-summary.html" data-page="suite-proof-needs-a-summary" aria-current="page">a green suite needs a real summary</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="a-green-suite-needs-a-real-summary">a green suite needs a real summary</h1>
+<p class="meta"><strong class="tag">senior grug (level 3 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: passing-summary, protected-tests, unfiltered-run</strong><strong class="tag">needs: oracle-verdict</strong></p>
+<section class="lesson-context">
+<p class="already"><strong class="context-label">already</strong>You know an oracle, not a model's report, owns a run's verdict.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the suite oracle, so you can reject an exit-code-only proof by reading the run's exit, summary and protection conditions.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> a green suite needs a real summary</p>
           <p><b>Job:</b> explanation</p>
@@ -29,14 +36,20 @@
             <li><a href="scripts/lemmings/oracles/RingBufferOracle/Program.fs.html#L6"><code>scripts/lemmings/oracles/RingBufferOracle/Program.fs:6#unfiltered</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="a-green-suite-needs-a-real-summary">a green suite needs a real summary</h1>
-<p class="meta"><span class="tag">senior grug (level 3 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: passing-summary, protected-tests, unfiltered-run</span><span class="tag">needs: oracle-verdict</span></p>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<details class="tool-notes">
+          <summary>why grug give these 5 tool notes</summary>
+<a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-claim">why grug give the claim</a>
+<aside class="tool-note first" id="first-fit-map"><p>the fit map is the small drawing of the pages before and after this one; it lives behind the reference fold.</p><a href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a></aside>
+        </details>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
+<figure class="thesis-diagram">
+  <img src="art/suite-proof-needs-a-summary.svg" alt="A bare exit code stops at a fire cross; an exit code, a passing summary and an untouched test contract together stamp one SuitePassed seal.">
+  <figcaption>A suite proof needs its exit, its summary and its protected contract.</figcaption>
+</figure>
 <h2 id="why">why</h2>
 <p>A clean process exit says that the command ended. It does not say that Expecto ran a test. <code>runSuite</code> strips ANSI colour codes, requires exit zero and then looks for a summary with a positive passed count and zero failed or errored tests (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L53"><code>scripts/lemmings/LemRun/Oracles.fs:53#Replace</code></a>, <a href="scripts/lemmings/LemRun/Oracles.fs.html#L55"><code>scripts/lemmings/LemRun/Oracles.fs:55#errored</code></a>). Exit zero without that line becomes <code>SuiteNoSummary</code>.</p>
 <p>The tests also need protection. <code>parseSeed</code> rejects any tracked or untracked change under <code>DemoEnv.Tests/</code> before it starts the suite (<a href="scripts/lemmings/LemRun/Oracles.fs.html#L87"><code>scripts/lemmings/LemRun/Oracles.fs:87#StartsWith</code></a>). The oracle test pins both sides: a clean exit with no summary fails, and a changed test file fails even when the supplied suite output looks green (<a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L61"><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:61#clean</code></a>, <a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L73"><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></a>).</p>
@@ -44,11 +57,15 @@
 <h2 id="what-breaks">what breaks</h2>
 <p>An exit-code check goes green when a filter matches nothing. A summary check without the exit-code check can accept a run that printed good numbers before crashing. Editing the assertion can make either check meaningless. ANSI colour can hide the summary from a plain regex, so stripping it belongs before the match. The proof needs all three conditions: a real run, a passing summary and an untouched test contract.</p>
 <h2 id="where-it-fits">where it fits</h2>
+<figure class="thesis-diagram">
+  <img src="art/diagram-oracle-verdict.svg" alt="A model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip and sends one verdict slip back.">
+  <figcaption>The oracle reads three slips and sends one verdict. The suite oracle reads an exit, a summary and a protected test file.</figcaption>
+</figure>
 <p>Read <code>scripts/lemmings/LemRun/Oracles.fs</code> for <code>runSuite</code> and the protected-directory check. Then read <code>scripts/lemmings/oracles/RingBufferOracle/Program.fs</code> for the unfiltered assembly runner. <code>scripts/lemmings/LemScore.Tests/OracleTests.fs</code> carries the failing controls. <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a> explains why suite output belongs to the oracle. <a href="seed-before-the-baseline.html">seed the task before the baseline</a> explains how the diff starts clean.</p>
 <h2 id="try-it">try it</h2>
 <p>The first proof opens the suite decision. Both the exit code and the summary participate in the match.</p>
 <p>the decisive line is <a href="scripts/lemmings/LemRun/Oracles.fs.html#L79"><code>scripts/lemmings/LemRun/Oracles.fs:79#ran.ExitCode</code></a>.</p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;75,82p&#39; scripts/lemmings/LemRun/Oracles.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;75,82p&#39; scripts/lemmings/LemRun/Oracles.fs</code></p>
 <p>It prints:</p><pre><code>let private runSuite (c: Context) (seconds: int) (tailCount: int) (extraBwrap: string list) (command: string list) : Suite =
   let ran = c.Sandboxed seconds extraBwrap command
   let output = stripAnsi (ran.Stdout + ran.Stderr)
@@ -61,7 +78,7 @@
 </div>
 <p>The second proof opens the oracle's test list. Its cases include the clean-exit control and the protected-test control.</p>
 <p>the decisive line is <a href="scripts/lemmings/LemScore.Tests/OracleTests.fs.html#L73"><code>scripts/lemmings/LemScore.Tests/OracleTests.fs:73#editing</code></a>.</p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;61,78p&#39; scripts/lemmings/LemScore.Tests/OracleTests.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;61,78p&#39; scripts/lemmings/LemScore.Tests/OracleTests.fs</code></p>
 <p>It prints:</p><pre><code>    testCase &quot;a clean exit with no summary line proves nothing: exit 1&quot; &lt;| fun _ -&gt;
       withRun [ &quot;DemoEnv.Tests/T.fs&quot;, &quot;t&quot; ] (fun run -&gt;
         let c, said = contextFor run (ran 0 &quot;nothing here&quot;)
@@ -83,7 +100,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></p><pre class="mermaid">
 flowchart LR
   A0["measured evidence owns the verdict"]
   H["you are here: a green suite needs a real summary"]
@@ -93,36 +110,7 @@ flowchart LR
         </details>
         </div>
         <p class="rung" data-rung></p>
-<h2 id="grill">grill: say it out loud, then tap</h2>
-<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
-<section class="round" data-topic="suite-proof-needs-a-summary" data-total="3"><p class="grill-score"></p>
-          <div class="q" id="q-suite-summary" data-q="suite-proof-needs-a-summary/q-suite-summary" data-level="3" data-kind="choice" data-answer="4" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q1 · </b>a test command exits zero and prints no Expecto summary. what has the suite proved?</div>
-            <ol class="opts"><li><button type="button" class="opt" data-i="1">that ignored tests count as passed tests</button></li><li><button type="button" class="opt" data-i="2">that every registered test passed because the test process returned a successful exit code</button></li><li><button type="button" class="opt" data-i="3">that the filter selected the right tests</button></li><li><button type="button" class="opt" data-i="4">nothing about test success, so the oracle refuses it</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. nothing about test success, so the oracle refuses it</p><div class="why-answer"><b>why</b><p>A process can finish cleanly after discovering no tests, so the summary supplies the missing evidence about executed assertions.</p>
-</div></div></details>
-          </div>
-          <div class="q" id="q-protected-tests" data-q="suite-proof-needs-a-summary/q-protected-tests" data-level="3" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q2 · </b>the lemming weakens an assertion and the suite passes. why does parse-seed still refuse the run?</div>
-            <ol class="opts"><li><button type="button" class="opt" data-i="1">the task protects the test directory, so the learner must fix product code</button></li><li><button type="button" class="opt" data-i="2">the oracle permits only changes to ANSWER.md and refuses every edit to product source files</button></li><li><button type="button" class="opt" data-i="3">a passing summary becomes invalid after any source edit</button></li><li><button type="button" class="opt" data-i="4">the sandbox refuses suites that contain weaker assertions</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. the task protects the test directory, so the learner must fix product code</p><div class="why-answer"><b>why</b><p>The protected directory holds the standard, and a learner who rewrites it can make broken product code satisfy a different task.</p>
-</div></div></details>
-          </div>
-          <div class="q" id="q-unfiltered-run" data-q="suite-proof-needs-a-summary/q-unfiltered-run" data-level="3" data-kind="choice" data-answer="2" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q3 · </b>why does the RingBuffer runner forward arguments with an empty filter list?</div>
-            <ol class="opts"><li><button type="button" class="opt" data-i="1">to let the lemming choose which failing tests to hide</button></li><li><button type="button" class="opt" data-i="2">to run the whole assembly so a filter typo cannot pass zero tests</button></li><li><button type="button" class="opt" data-i="3">to make Expecto ignore tests from other assemblies</button></li><li><button type="button" class="opt" data-i="4">to replace the harness's passing-summary check</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. to run the whole assembly so a filter typo cannot pass zero tests</p><div class="why-answer"><b>why</b><p>Expecto can report success after a filter selects nothing, so the runner removes that route to an empty green result.</p>
-</div></div></details>
-          </div>
-        </section>
-<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <p class="rung-note">this badge records quiz answers with a difficulty from 1 to 6. it does not measure independence or responsibility.</p>
 <section class="useful-resources">
 <h2>Useful Resources</h2>
 <p>Outside material, checked when this school was built.</p>
@@ -131,7 +119,34 @@ flowchart LR
 <li><a href="https://fsharpforfunandprofit.com/pbt/">An introduction to property based testing | F# for fun and profit</a> <span class="resource-kind">article</span><p>The author explains why properties outlive hand written examples and shows the reasoning with F# code the school does not reproduce.</p></li>
 </ul>
 </section>
-        <div class="next" id="next-mount" data-page="suite-proof-needs-a-summary"><span class="path-position">step 9 of 44</span> <span class="foot-before">before this: <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a></span> <span class="foot-next">next in the cave: <a href="worktree-session-roots.html">a worktree is a session boundary</a></span></div>
+<h2 id="grill">grill: check what you know</h2>
+<p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
+<p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
+<section class="round" data-topic="suite-proof-needs-a-summary" data-total="3"><p class="grill-score"></p>
+          <div class="q" id="q-suite-summary" data-q="suite-proof-needs-a-summary/q-suite-summary" data-level="3" data-kind="choice" data-answer-hash="310ca263" data-why="A process can finish cleanly after discovering no tests, so the summary supplies the missing evidence about executed assertions." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q1 · </b>a test command exits zero and prints no Expecto summary. what has the suite proved?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">that ignored tests count as passed tests</button></li><li><button type="button" class="opt" data-i="2">that every registered test passed because the test process returned a successful exit code</button></li><li><button type="button" class="opt" data-i="3">that the filter selected the right tests</button></li><li><button type="button" class="opt" data-i="4">nothing about test success, so the oracle refuses it</button></li></ol>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. nothing about test success, so the oracle refuses it</p><div class="why-answer"><b>why</b><p>A process can finish cleanly after discovering no tests, so the summary supplies the missing evidence about executed assertions.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-protected-tests" data-q="suite-proof-needs-a-summary/q-protected-tests" data-level="3" data-kind="choice" data-answer-hash="340ca71c" data-why="The protected directory holds the standard, and a learner who rewrites it can make broken product code satisfy a different task." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q2 · </b>the lemming weakens an assertion and the suite passes. why does parse-seed still refuse the run?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">the task protects the test directory, so the learner must fix product code</button></li><li><button type="button" class="opt" data-i="2">the oracle permits only changes to ANSWER.md and refuses every edit to product source files</button></li><li><button type="button" class="opt" data-i="3">a passing summary becomes invalid after any source edit</button></li><li><button type="button" class="opt" data-i="4">the sandbox refuses suites that contain weaker assertions</button></li></ol>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. the task protects the test directory, so the learner must fix product code</p><div class="why-answer"><b>why</b><p>The protected directory holds the standard, and a learner who rewrites it can make broken product code satisfy a different task.</p>
+</div></div></details>
+          </div>
+          <div class="q" id="q-unfiltered-run" data-q="suite-proof-needs-a-summary/q-unfiltered-run" data-level="3" data-kind="choice" data-answer-hash="370cabd5" data-why="Expecto can report success after a filter selects nothing, so the runner removes that route to an empty green result." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q3 · </b>why does the RingBuffer runner forward arguments with an empty filter list?</div>
+            <ol class="opts"><li><button type="button" class="opt" data-i="1">to let the lemming choose which failing tests to hide</button></li><li><button type="button" class="opt" data-i="2">to run the whole assembly so a filter typo cannot pass zero tests</button></li><li><button type="button" class="opt" data-i="3">to make Expecto ignore tests from other assemblies</button></li><li><button type="button" class="opt" data-i="4">to replace the harness's passing-summary check</button></li></ol>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+            <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. to run the whole assembly so a filter typo cannot pass zero tests</p><div class="why-answer"><b>why</b><p>Expecto can report success after a filter selects nothing, so the runner removes that route to an empty green result.</p>
+</div></div></details>
+          </div>
+        </section>
+<p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="suite-proof-needs-a-summary"><span class="path-position">step 9 of 46</span> <span class="foot-before">before this: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></span> <span class="foot-next">next in the cave: <a href="wire-contract.html">one wire shape, one plan per type, one first error</a></span></nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

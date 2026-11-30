@@ -3,6 +3,9 @@ tier: 5
 requires: one-morph, browser-state-shell, connection-retarget
 concepts: heartbeat-proof, snapshot-cache-guard
 covers: SageFs/DashboardConnection.fs, SageFs/Dashboard.fs, SageFs.Tests/SnapshotRenderGuardTests.fs
+already: You know the dashboard renders one morphed main region and a tab targets its own session.
+learns: This page reads the dashboard stream, so you can say how a late heartbeat is probed before it is believed and why an identical snapshot skips the render.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # the stream proves life, and the snapshot cache keeps its guard
@@ -11,7 +14,7 @@ covers: SageFs/DashboardConnection.fs, SageFs/Dashboard.fs, SageFs.Tests/Snapsho
 
 A late heartbeat is a suspicion, never a verdict (`SageFs/DashboardConnection.fs:3#SUSPICION`). A late one starts a probe: the browser timestamps arrival with its own clock (`SageFs/DashboardConnection.fs:4#OWN`), then asks `/api/daemon-info` when the stream is late (`SageFs/DashboardConnection.fs:106#daemon-info`). Any answer proves life, because the dashboard is served by the daemon (`SageFs/DashboardConnection.fs:105#whatever`). A refusal means nothing is listening. A timeout needs two consecutive failures before the hard banner appears (`SageFs/DashboardConnection.fs:108#busy-looking`). A paused page gets a fresh window because its own timer may have been throttled.
 
-Worker answers have a two-second cache (`SageFs/Dashboard.fs:1657#dashboardWorkerDataTtl`). That cache stays safe because each connection compares the whole snapshot before it renders, then compares the serialized `#main` again before it sends (`SageFs/Dashboard.fs:821#monotonic`). The first tick always renders. An identical snapshot skips the renderer, and a real change still reaches the wire (`SageFs.Tests/SnapshotRenderGuardTests.fs:34#identical`).
+Worker answers have a two-second cache (`SageFs/Dashboard.fs:1659#dashboardWorkerDataTtl`). That cache stays safe because each connection compares the whole snapshot before it renders, then compares the serialized `#main` again before it sends (`SageFs/Dashboard.fs:823#monotonic`). The first tick always renders. An identical snapshot skips the renderer, and a real change still reaches the wire (`SageFs.Tests/SnapshotRenderGuardTests.fs:34#identical`).
 
 ## what breaks
 
@@ -20,6 +23,11 @@ A late heartbeat can mean a busy daemon, a dropped stream or a throttled page. C
 A TTL cache without the snapshot guard can resend stale HTML. The byte compare alone comes after the expensive render. The snapshot guard skips that work, and the byte compare catches a second unchanged result before send.
 
 A cache keyed per session is safe across retargets; a cache shared across sessions shows one session's answer under another's header.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A shell holds banners, a connection monitor, signal canisters and a clock outside one dashed main window. An SSE arrow morphs that main window, and a native details panel keeps its open attribute beside it.">
+  <figcaption>The connection monitor probes a late heartbeat, and an unchanged main window skips the morph.</figcaption>
+</figure>
 
 ## where it fits
 

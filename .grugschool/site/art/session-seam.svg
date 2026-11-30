@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="One evaluation crosses the session seam with its cancel token">
+  <title>The session seam passes one evaluation with its cancel token</title>
+  <desc>A worker bolts an FCS-free IFsiSession port to a rock seam. One rope carries Eval and its cancellation token to an isolated host; a raised thread.Interrupt hammer stops at the seam, and the host's Ended task sits on the far side. Grounded in SageFs.Core/FsiSession.fs, SageFs.Core/RemoteFsiSession.fs and docs/architecture-decisions.md.</desc>
+  <defs>
+    <pattern id="grit3" width="44" height="44" patternUnits="userSpaceOnUse">
+      <circle cx="9" cy="11" r="2" fill="#1a120c" opacity="0.45"/>
+      <circle cx="31" cy="33" r="1.6" fill="#f0e6d2" opacity="0.07"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="900" fill="#2a1d14"/>
+  <rect width="1600" height="900" fill="url(#grit3)"/>
+  <path d="M0 0 H1600 V92 L1440 104 L1240 86 L1040 108 L830 88 L620 106 L400 86 L190 108 L0 90 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+  <path d="M0 900 V820 L180 838 L360 812 L540 834 L730 810 L920 836 L1110 812 L1300 834 L1460 810 L1600 828 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+
+  <text x="800" y="152" fill="#f2a33a" font-family="sans-serif" font-size="48.00" font-weight="700" text-anchor="middle">the seam: one port, one connection</text>
+
+  <!-- worker silhouette -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <g fill="#1a120c" stroke="none" transform="translate(9 11)">
+      <rect x="130" y="648" width="34" height="82" rx="12"/>
+      <rect x="226" y="648" width="34" height="82" rx="12"/>
+      <ellipse cx="146" cy="736" rx="28" ry="12"/>
+      <ellipse cx="242" cy="736" rx="28" ry="12"/>
+    </g>
+    <rect x="130" y="648" width="34" height="82" rx="12" fill="#3d2c1e"/>
+    <rect x="226" y="648" width="34" height="82" rx="12" fill="#3d2c1e"/>
+    <ellipse cx="146" cy="736" rx="28" ry="12" fill="#cdbfa6"/>
+    <ellipse cx="242" cy="736" rx="28" ry="12" fill="#cdbfa6"/>
+    <path d="M60 480 Q70 432 116 430 L292 430 Q338 432 344 480 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <path d="M60 480 Q70 432 116 430 L292 430 Q338 432 344 480 Z" fill="#3d2c1e"/>
+    <path d="M92 650 L100 470 Q138 434 204 436 Q270 438 300 478 L310 650 Z" fill="#1a120c" stroke="none" transform="translate(10 12)"/>
+    <path d="M92 650 L100 470 Q138 434 204 436 Q270 438 300 478 L310 650 Z" fill="#3d2c1e"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M104 474 L68 530 L76 584" stroke="#1a120c" stroke-width="31" transform="translate(9 11)"/>
+      <path d="M298 474 L336 530 L326 584" stroke="#1a120c" stroke-width="31" transform="translate(9 11)"/>
+      <path d="M104 474 L68 530 L76 584" stroke="#3d2c1e" stroke-width="21"/>
+      <path d="M298 474 L336 530 L326 584" stroke="#3d2c1e" stroke-width="21"/>
+    </g>
+    <circle cx="76" cy="584" r="16" fill="#cdbfa6"/>
+    <circle cx="326" cy="584" r="16" fill="#cdbfa6"/>
+    <rect x="178" y="396" width="44" height="52" rx="12" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <rect x="178" y="396" width="44" height="52" rx="12" fill="#3d2c1e"/>
+    <circle cx="200" cy="360" r="62" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <circle cx="200" cy="360" r="62" fill="#3d2c1e"/>
+    <path d="M138 340 Q200 278 264 340 L250 318 Q202 288 152 318 Z" fill="#1a120c" stroke="none"/>
+  </g>
+  <text x="202" y="778" fill="#f0e6d2" font-family="sans-serif" font-size="37.89" font-weight="700" text-anchor="middle">worker</text>
+
+  <!-- the port plate, bolted to the worker side of the seam -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M430 296 L724 288 L738 548 L444 556 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M430 296 L724 288 L738 548 L444 556 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="580" y="356" fill="#1a120c" font-family="sans-serif" font-size="48.00" font-weight="700" text-anchor="middle">IFsiSession</text>
+  <text x="580" y="392" fill="#1a120c" font-family="sans-serif" font-size="25.26" text-anchor="middle">no compiler type above</text>
+  <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
+    <path d="M454 420 L716 414 L722 478 L460 484 Z" fill="#f2a33a"/>
+  </g>
+  <text x="588" y="458" fill="#1a120c" font-family="sans-serif" font-size="30.32" font-weight="700" text-anchor="middle">Eval(code, token)</text>
+  <g fill="#3d2c1e">
+    <rect x="462" y="504" width="244" height="12" rx="5"/>
+    <rect x="462" y="528" width="180" height="12" rx="5"/>
+  </g>
+  <circle cx="450" cy="312" r="7" fill="#1a120c"/>
+  <circle cx="714" cy="306" r="7" fill="#1a120c"/>
+
+  <!-- the raised hammer of a worker-thread interrupt, stopped at the seam -->
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M168 262 L330 262 L330 302 L168 302 Z" fill="#ee7048"/>
+    <path d="M316 282 L452 282" stroke="#1a120c" stroke-width="16" stroke-linecap="round"/>
+  </g>
+  <text x="248" y="244" fill="#ee7048" font-family="sans-serif" font-size="31.58" font-weight="700" text-anchor="middle">thread.Interrupt</text>
+  <g stroke="#1a120c" stroke-width="8">
+    <path d="M372 206 L444 274 M444 206 L372 274" stroke="#ee7048" stroke-width="11" stroke-linecap="round"/>
+  </g>
+  <text x="330" y="312" fill="#ee7048" font-family="sans-serif" font-size="25.26" text-anchor="middle">barred here</text>
+
+  <!-- the jagged seam -->
+  <path d="M796 178 L826 232 L790 286 L830 344 L792 404 L832 462 L794 522 L834 580 L796 642 L826 700 L800 768" fill="none" stroke="#1a120c" stroke-width="34" stroke-linejoin="round"/>
+  <path d="M796 178 L826 232 L790 286 L830 344 L792 404 L832 462 L794 522 L834 580 L796 642 L826 700 L800 768" fill="none" stroke="#f0e6d2" stroke-width="5" stroke-dasharray="14 18" opacity="0.4"/>
+  <!-- one notch, one rope -->
+  <path d="M700 448 L1150 448" stroke="#1a120c" stroke-width="24" stroke-linecap="round"/>
+  <path d="M700 448 L1150 448" stroke="#f2a33a" stroke-width="12" stroke-linecap="round"/>
+  <path d="M1150 448 L1102 426 L1102 470 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
+  <circle cx="812" cy="448" r="18" fill="#2a1d14" stroke="#1a120c" stroke-width="8"/>
+  <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
+    <path d="M836 446 L992 446 L1004 492 L844 492 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="922" y="478" fill="#1a120c" font-family="sans-serif" font-size="27.79" font-weight="700" text-anchor="middle">cancel token</text>
+  <text x="1010" y="410" fill="#f2a33a" font-family="sans-serif" font-size="30.32" font-weight="700" text-anchor="middle">one connection</text>
+
+  <!-- isolated host, with its FSI ember and its Ended task -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <g fill="#1a120c" stroke="none" transform="translate(9 11)">
+      <rect x="1178" y="668" width="34" height="74" rx="12"/>
+      <rect x="1274" y="668" width="34" height="74" rx="12"/>
+      <ellipse cx="1194" cy="748" rx="28" ry="12"/>
+      <ellipse cx="1290" cy="748" rx="28" ry="12"/>
+    </g>
+    <rect x="1178" y="668" width="34" height="74" rx="12" fill="#3d2c1e"/>
+    <rect x="1274" y="668" width="34" height="74" rx="12" fill="#3d2c1e"/>
+    <ellipse cx="1194" cy="748" rx="28" ry="12" fill="#cdbfa6"/>
+    <ellipse cx="1290" cy="748" rx="28" ry="12" fill="#cdbfa6"/>
+    <path d="M1138 480 Q1148 432 1194 430 L1370 430 Q1416 432 1422 480 Z" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <path d="M1138 480 Q1148 432 1194 430 L1370 430 Q1416 432 1422 480 Z" fill="#3d2c1e"/>
+    <path d="M1140 670 L1148 470 Q1186 434 1252 436 Q1318 438 1348 478 L1356 670 Z" fill="#1a120c" stroke="none" transform="translate(10 12)"/>
+    <path d="M1140 670 L1148 470 Q1186 434 1252 436 Q1318 438 1348 478 L1356 670 Z" fill="#3d2c1e"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M1152 474 L1116 530 L1124 584" stroke="#1a120c" stroke-width="31" transform="translate(9 11)"/>
+      <path d="M1344 474 L1382 530 L1374 584" stroke="#1a120c" stroke-width="31" transform="translate(9 11)"/>
+      <path d="M1152 474 L1116 530 L1124 584" stroke="#3d2c1e" stroke-width="21"/>
+      <path d="M1344 474 L1382 530 L1374 584" stroke="#3d2c1e" stroke-width="21"/>
+    </g>
+    <circle cx="1124" cy="584" r="16" fill="#cdbfa6"/>
+    <circle cx="1374" cy="584" r="16" fill="#cdbfa6"/>
+    <rect x="1226" y="396" width="44" height="52" rx="12" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <rect x="1226" y="396" width="44" height="52" rx="12" fill="#3d2c1e"/>
+    <circle cx="1248" cy="360" r="62" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
+    <circle cx="1248" cy="360" r="62" fill="#3d2c1e"/>
+    <path d="M1186 340 Q1248 278 1312 340 L1298 318 Q1250 288 1200 318 Z" fill="#1a120c" stroke="none"/>
+  </g>
+  <path d="M1400 343 Q1432 291 1464 343 Q1432 377 1400 343 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="8"/>
+  <text x="1248" y="788" fill="#f0e6d2" font-family="sans-serif" font-size="37.89" font-weight="700" text-anchor="middle">isolated host</text>
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M1070 210 L1460 210 L1472 272 L1082 272 Z" fill="#1a120c" transform="translate(9 10)"/>
+    <path d="M1070 210 L1460 210 L1472 272 L1082 272 Z" fill="#9cc27f"/>
+  </g>
+  <text x="1271" y="252" fill="#1a120c" font-family="sans-serif" font-size="29.05" font-weight="700" text-anchor="middle">SeparateHost(host.Ended)</text>
+
+  <!-- snapshot drawer, opened after the reply -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M430 618 L724 618 L740 762 L446 762 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M430 618 L724 618 L740 762 L446 762 Z" fill="#8d7f68"/>
+    <path d="M466 640 L742 640 L758 744 L482 744 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="610" y="694" fill="#1a120c" font-family="sans-serif" font-size="32.84" font-weight="700" text-anchor="middle">snapshot after reply</text>
+  <text x="610" y="726" fill="#1a120c" font-family="sans-serif" font-size="24.00" text-anchor="middle">generation advances here</text>
+
+  <text x="800" y="860" fill="#9cc27f" font-family="sans-serif" font-size="29.05" text-anchor="middle">the worker thread waits; the token reaches the host, and the host says when the eval stops</text>
+</svg>

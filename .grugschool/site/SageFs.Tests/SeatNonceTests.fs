@@ -1,264 +1,277 @@
-module SageFs.Tests.SeatNonceTests
-
-open System
-open Expecto
-open Expecto.Flip
-open Falco.Markup
-open SageFs
-open SageFs.Cohort
-open SageFs.MemberTable
-open SageFs.Server
-open SageFs.Server.DashboardFragments
-open SageFs.Server.SeatNonces
-
-/// The dashboard's Seat route is open to any process that can reach the dashboard port, and a browser header proves nothing
-/// against a process that sets the same header. These pin what the route does ask: a one-use ticket, issued by this daemon
-/// for that member's button, not yet used and not yet expired. A request with the right header and no ticket is refused.
-
-let private t0 = DateTime(2026, 11, 8, 9, 0, 0, DateTimeKind.Utc)
-
-/// A store on a clock the test moves.
-type private Clocked(lifetime: TimeSpan, capacity: int) =
-  let mutable now = t0
-  member val Store = Store((fun () -> now), lifetime, capacity) with get
-  member _.Advance(by: TimeSpan) = now <- now + by
-
-let private lifetime = Timeouts.dashboardSeatNonceLifetime
-
-let private fresh () = Clocked(lifetime, 8)
-
-let private refusalOf (outcome: Result<unit, NonceRefusal>) : NonceRefusal option =
-  match outcome with
-  | Result.Error refusal -> Some refusal
-  | Result.Ok() -> None
-
-[<Tests>]
-let storeTests =
-  testList "Seat tickets: one use, for one member, for a while" [
-
-    testCase "WHY - a ticket issued for a member is good for that member once" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue "bob"
-      c.Store.Redeem(ticket, "bob") |> Expect.equal "the first presentation is accepted" (Result.Ok())
-
-    testCase "WHY - a replayed ticket is refused" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue "bob"
-      c.Store.Redeem(ticket, "bob") |> ignore
-      c.Store.Redeem(ticket, "bob") |> refusalOf |> Expect.equal "the second is refused" (Some NonceRefusal.NotIssuedOrUsed)
-
-    testCase "WHY - a stale ticket is refused, and says it expired" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue "bob"
-      c.Advance(lifetime + TestTimeouts.clockMargin)
-      c.Store.Redeem(ticket, "bob") |> refusalOf |> Expect.equal "past its time" (Some NonceRefusal.Expired)
-
-    testCase "WHY - a ticket is good right up to its time" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue "bob"
-      c.Advance(lifetime - TestTimeouts.clockMargin)
-      c.Store.Redeem(ticket, "bob") |> Expect.equal "still good a margin before the end" (Result.Ok())
-
-    testCase "WHY - a ticket for one member's button does not seat another, and the attempt spends it" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue "bob"
-      c.Store.Redeem(ticket, "carol") |> refusalOf |> Expect.equal "wrong member" (Some NonceRefusal.ForAnotherMember)
-      c.Store.Redeem(ticket, "bob") |> refusalOf |> Expect.equal "and the guess cost the ticket" (Some NonceRefusal.NotIssuedOrUsed)
-
-    testCase "WHY - a ticket nobody issued, and no ticket at all, are refused" <| fun _ ->
-      let c = fresh ()
-      c.Store.Redeem("made-up", "bob") |> refusalOf |> Expect.equal "unknown" (Some NonceRefusal.NotIssuedOrUsed)
-      c.Store.Redeem("", "bob") |> refusalOf |> Expect.equal "blank" (Some NonceRefusal.Missing)
-      c.Store.Redeem(null, "bob") |> refusalOf |> Expect.equal "null" (Some NonceRefusal.Missing)
-
-    testCase "WHY - tickets cannot be guessed: they are long, and no two alike" <| fun _ ->
-      let c = Clocked(lifetime, 5000)
-      let tickets = [ for i in 1 .. 1000 -> c.Store.Issue(sprintf "member-%d" i) ]
-      tickets |> List.distinct |> List.length |> Expect.equal "all different" 1000
-      tickets |> List.forall (fun t -> t.Length >= 22 && t |> Seq.forall (fun ch -> Char.IsAsciiLetterOrDigit ch || ch = '-' || ch = '_'))
-      |> Expect.isTrue "128 bits or more, safe in a URL"
-
-    testCase "WHY - a page that renders again shows the same ticket until it is half spent, so a quiet page's button keeps working" <| fun _ ->
-      let c = fresh ()
-      let first = c.Store.Issue "bob"
-      c.Advance(lifetime / 4.0)
-      c.Store.Issue "bob" |> Expect.equal "same ticket on the next render" first
-      c.Advance(lifetime / 2.0)
-      let later = c.Store.Issue "bob"
-      later |> Expect.notEqual "a new one once the old is past half" first
-      c.Store.Redeem(first, "bob") |> Expect.equal "the old one is still good until its own end" (Result.Ok())
-
-    testCase "WHY - a spent ticket is not shown again: the next render gets a new one" <| fun _ ->
-      let c = fresh ()
-      let first = c.Store.Issue "bob"
-      c.Store.Redeem(first, "bob") |> ignore
-      c.Store.Issue "bob" |> Expect.notEqual "fresh after use" first
-
-    testCase "WHY - the store is bounded: the oldest tickets go first" <| fun _ ->
-      let c = Clocked(lifetime, 3)
-      let tickets = [ for i in 1 .. 6 -> c.Store.Issue(sprintf "m%d" i) ]
-      (c.Store.Outstanding <= 3) |> Expect.isTrue "never more than the capacity"
-      c.Store.Redeem(List.head tickets, "m1") |> refusalOf |> Expect.equal "the oldest was dropped" (Some NonceRefusal.NotIssuedOrUsed)
-      c.Store.Redeem(List.last tickets, "m6") |> Expect.equal "the newest is kept" (Result.Ok())
-
-    testCase "WHY - expired tickets are cleared when new ones are issued" <| fun _ ->
-      let c = fresh ()
-      for i in 1 .. 5 do
-        c.Store.Issue(sprintf "m%d" i) |> ignore
-      c.Advance(lifetime + TestTimeouts.clockMargin)
-      c.Store.Issue "later" |> ignore
-      c.Store.Outstanding |> Expect.equal "only the new one is held" 1
-  ]
-
-[<Tests>]
-let verdictTests =
-  testList "The Seat route's verdict: the header is an extra check, never proof" [
-
-    testCase "WHY - the right header and no ticket is refused" <| fun _ ->
-      let c = fresh ()
-      Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin "bob" ""
-      |> Expect.equal "refused for want of a ticket" (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.Missing))
-
-    testCase "WHY - the right header and a ticket nobody issued is refused" <| fun _ ->
-      let c = fresh ()
-      Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin "bob" "guess"
-      |> Expect.equal "refused" (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.NotIssuedOrUsed))
-
-    testCase "WHY - a good ticket without the header is refused, and keeps the ticket for the page that has the header" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue "bob"
-      for site in
-        [ Dashboard.FetchSite.NotSent
-          Dashboard.FetchSite.CrossSite
-          Dashboard.FetchSite.SameSite
-          Dashboard.FetchSite.UserInitiated
-          Dashboard.FetchSite.Unrecognized "weird" ] do
-        Dashboard.seatRequestVerdict c.Store site "bob" ticket
-        |> Expect.equal (sprintf "%A is not the page's own request" site) (Result.Error Dashboard.SeatRequestRefusal.NotFromABrowser)
-      Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin "bob" ticket |> Expect.equal "the page's own request" (Result.Ok())
-
-    testCase "WHY - a replayed ticket is refused even with the header" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue "bob"
-      Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin "bob" ticket |> ignore
-      Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin "bob" ticket
-      |> Expect.equal "replay" (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.NotIssuedOrUsed))
-
-    testCase "WHY - a stale ticket is refused even with the header" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue "bob"
-      c.Advance(lifetime + TestTimeouts.clockMargin)
-      Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin "bob" ticket
-      |> Expect.equal "stale" (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.Expired))
-
-    testCase "WHY - no member named is refused first" <| fun _ ->
-      let c = fresh ()
-      Dashboard.seatRequestVerdict c.Store Dashboard.FetchSite.SameOrigin "  " "anything" |> Expect.equal "blank member" (Result.Error Dashboard.SeatRequestRefusal.NoMemberNamed)
-
-    testCase "WHY - every refusal says nothing was done and what to do instead" <| fun _ ->
-      for refusal in
-        [ Dashboard.SeatRequestRefusal.NoMemberNamed
-          Dashboard.SeatRequestRefusal.NotFromABrowser
-          Dashboard.SeatRequestRefusal.Ticket NonceRefusal.Missing
-          Dashboard.SeatRequestRefusal.Ticket NonceRefusal.NotIssuedOrUsed
-          Dashboard.SeatRequestRefusal.Ticket NonceRefusal.ForAnotherMember
-          Dashboard.SeatRequestRefusal.Ticket NonceRefusal.Expired ] do
-        Dashboard.SeatRequestRefusal.describe refusal |> Expect.stringContains "says nothing was done" "Nothing was done"
-  ]
-
-[<Tests>]
-let renderTests =
-  testList "The Seat button carries the ticket the store issued for its member" [
-
-    testCase "WHY - the button's post names the member and the ticket issued for that member, escaped for a URL" <| fun _ ->
-      let epoch = DateTime(2026, 11, 8, 9, 0, 0, DateTimeKind.Utc)
-      let machine = CohortScope.Machine
-      let join who = CohortCommand.Join(who, JoinableRole.Implementer, None, machine)
-      let alice = MemberId.Minted "alice"
-      let bob = MemberId.Minted "bob"
-      let state =
-        [ join alice; join bob; CohortCommand.Depart(alice, machine) ]
-        |> List.fold
-          (fun s command ->
-            match decide epoch [| 1uy |] s command with
-            | Ok(next, _, _) -> next
-            | Error e -> failtestf "%A" e)
-          (CohortState.forScope machine)
-      let frame = project { Seq = 0L<Measures.ledgerSeq>; State = state } [||]
-      let issued = Collections.Generic.List<string>()
-      let html =
-        renderCohortPanelWith
-          (fun name ->
-            issued.Add name
-            "T/" + name)
-          frame
-        |> renderNode
-      issued |> List.ofSeq |> Expect.equal "a ticket was asked for the one present member, and only for them" [ "bob" ]
-      html |> Expect.stringContains "the post names the member" "member=bob"
-      html |> Expect.stringContains "and carries the ticket issued for that member, escaped" "nonce=T%2Fbob"
-  ]
-
-[<Tests>]
-let replaceTicketTests =
-  let pairOf (holder: string) (target: string) : ReplacePair = { HolderName = holder; TargetName = target }
-
-  testList "Replace tickets: one use, for one pair of holder and member" [
-
-    testCase "WHY - a ticket for one pair does not replace another pair, and the attempt spends it" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue(replaceSubject (pairOf "alice" "bob"))
-      c.Store.Redeem(ticket, replaceSubject (pairOf "alice" "carol")) |> refusalOf |> Expect.equal "another member" (Some NonceRefusal.ForAnotherMember)
-      c.Store.Redeem(ticket, replaceSubject (pairOf "alice" "bob")) |> refusalOf |> Expect.equal "and the guess cost the ticket" (Some NonceRefusal.NotIssuedOrUsed)
-
-    testCase "WHY - a ticket for the same member under another holder does not replace that holder" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue(replaceSubject (pairOf "alice" "bob"))
-      c.Store.Redeem(ticket, replaceSubject (pairOf "vera" "bob")) |> refusalOf |> Expect.equal "the holder is part of the pair" (Some NonceRefusal.ForAnotherMember)
-
-    testCase "WHY - a Seat ticket does not replace anyone, and a Replace ticket does not seat anyone" <| fun _ ->
-      let c = fresh ()
-      let seat = c.Store.Issue "bob"
-      c.Store.Redeem(seat, replaceSubject (pairOf "alice" "bob")) |> refusalOf |> Expect.equal "a seat ticket is not a replace ticket" (Some NonceRefusal.ForAnotherMember)
-      let replace = c.Store.Issue(replaceSubject (pairOf "alice" "bob"))
-      c.Store.Redeem(replace, "bob") |> refusalOf |> Expect.equal "a replace ticket is not a seat ticket" (Some NonceRefusal.ForAnotherMember)
-
-    testProperty "WHY - two different pairs never share a subject, whatever characters the names hold" <| fun (a: string, b: string, c: string, d: string) ->
-      let one = (string a, string b)
-      let other = (string c, string d)
-      (replaceSubject (pairOf (fst one) (snd one)) = replaceSubject (pairOf (fst other) (snd other))) = (one = other)
-
-    testCase "WHY - a name holding the separator cannot make one pair look like another" <| fun _ ->
-      replaceSubject (pairOf "a|b" "c") |> Expect.notEqual "split in another place" (replaceSubject (pairOf "a" "b|c"))
-      replaceSubject (pairOf "a" "b") |> Expect.notEqual "and a seat's own subject" "a"
-
-    testCase "WHY - the right header and no ticket is refused for a replacement too" <| fun _ ->
-      let c = fresh ()
-      Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf "alice" "bob") ""
-      |> Expect.equal "refused for want of a ticket" (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.Missing))
-
-    testCase "WHY - a good ticket for the pair, with the browser's header, is let through once" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue(replaceSubject (pairOf "alice" "bob"))
-      Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf "alice" "bob") ticket |> Expect.equal "the page's own request" (Result.Ok())
-      Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf "alice" "bob") ticket
-      |> Expect.equal "replayed" (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.NotIssuedOrUsed))
-
-    testCase "WHY - a ticket for another pair is refused for this one" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue(replaceSubject (pairOf "alice" "carol"))
-      Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf "alice" "bob") ticket
-      |> Expect.equal "refused" (Result.Error(Dashboard.SeatRequestRefusal.Ticket NonceRefusal.ForAnotherMember))
-
-    testCase "WHY - a good ticket without the header is refused, and keeps the ticket for the page that has it" <| fun _ ->
-      let c = fresh ()
-      let ticket = c.Store.Issue(replaceSubject (pairOf "alice" "bob"))
-      Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.NotSent (pairOf "alice" "bob") ticket
-      |> Expect.equal "not the page's own request" (Result.Error Dashboard.SeatRequestRefusal.NotFromABrowser)
-      Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf "alice" "bob") ticket |> Expect.equal "the page's own request" (Result.Ok())
-
-    testCase "WHY - no member or no holder named is refused first, with a sentence that says nothing was done" <| fun _ ->
-      let c = fresh ()
-      Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf "alice" " ") "x" |> Expect.equal "no member" (Result.Error Dashboard.SeatRequestRefusal.NoMemberNamed)
-      Dashboard.replaceRequestVerdict c.Store Dashboard.FetchSite.SameOrigin (pairOf " " "bob") "x" |> Expect.equal "no holder" (Result.Error Dashboard.SeatRequestRefusal.NoHolderNamed)
-      Dashboard.SeatRequestRefusal.describe Dashboard.SeatRequestRefusal.NoHolderNamed |> Expect.stringContains "says nothing was done" "Nothing was done"
-  ]
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Tests/SeatNonceTests.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/SeatNonceTests.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">SeatNonceTests</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>.<span class="hljs-title">Flip</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Cohort</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">MemberTable</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">DashboardFragments</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">SeatNonces</span>
+<a id="L13"></a><span class="ln">  13</span>  
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">/// The dashboard&#39;s Seat route is open to any process that can reach the dashboard port, and a browser header proves nothing</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// against a process that sets the same header. These pin what the route does ask: a one-use ticket, issued by this daemon</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">/// for that member&#39;s button, not yet used and not yet expired. A request with the right header and no ticket is refused.</span>
+<a id="L17"></a><span class="ln">  17</span>  
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> t0 <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>(<span class="hljs-number">2026</span>, <span class="hljs-number">11</span>, <span class="hljs-number">8</span>, <span class="hljs-number">9</span>, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>, <span class="hljs-title">DateTimeKind</span>.<span class="hljs-title">Utc</span>)
+<a id="L19"></a><span class="ln">  19</span>  
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-comment">/// A store on a clock the test moves.</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Clocked</span>(lifetime<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>, capacity<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">=</span>
+<a id="L22"></a><span class="ln">  22</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> now <span class="hljs-symbol">=</span> t0
+<a id="L23"></a><span class="ln">  23</span>    <span class="hljs-keyword">member</span> <span class="hljs-keyword">val</span> <span class="hljs-title">Store</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Store</span>((<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> now), lifetime, capacity) <span class="hljs-keyword">with</span> get
+<a id="L24"></a><span class="ln">  24</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Advance</span>(by<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>) <span class="hljs-symbol">=</span> now <span class="hljs-symbol">&lt;-</span> now <span class="hljs-symbol">+</span> by
+<a id="L25"></a><span class="ln">  25</span>  
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> lifetime <span class="hljs-symbol">=</span> <span class="hljs-title">Timeouts</span>.dashboardSeatNonceLifetime
+<a id="L27"></a><span class="ln">  27</span>  
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> fresh () <span class="hljs-symbol">=</span> <span class="hljs-title">Clocked</span>(lifetime, <span class="hljs-number">8</span>)
+<a id="L29"></a><span class="ln">  29</span>  
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> refusalOf (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">NonceRefusal</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">NonceRefusal</span> option <span class="hljs-symbol">=</span>
+<a id="L31"></a><span class="ln">  31</span>    <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L32"></a><span class="ln">  32</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> refusal
+<a id="L33"></a><span class="ln">  33</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>() <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L34"></a><span class="ln">  34</span>  
+<a id="L35"></a><span class="ln">  35</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-keyword">let</span> storeTests <span class="hljs-symbol">=</span>
+<a id="L37"></a><span class="ln">  37</span>    testList <span class="hljs-string">&quot;Seat tickets: one use, for one member, for a while&quot;</span> [
+<a id="L38"></a><span class="ln">  38</span>  
+<a id="L39"></a><span class="ln">  39</span>      testCase <span class="hljs-string">&quot;WHY - a ticket issued for a member is good for that member once&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L40"></a><span class="ln">  40</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L41"></a><span class="ln">  41</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L42"></a><span class="ln">  42</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(ticket, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the first presentation is accepted&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>())
+<a id="L43"></a><span class="ln">  43</span>  
+<a id="L44"></a><span class="ln">  44</span>      testCase <span class="hljs-string">&quot;WHY - a replayed ticket is refused&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L45"></a><span class="ln">  45</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L46"></a><span class="ln">  46</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L47"></a><span class="ln">  47</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(ticket, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L48"></a><span class="ln">  48</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(ticket, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the second is refused&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">NotIssuedOrUsed</span>)
+<a id="L49"></a><span class="ln">  49</span>  
+<a id="L50"></a><span class="ln">  50</span>      testCase <span class="hljs-string">&quot;WHY - a stale ticket is refused, and says it expired&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L51"></a><span class="ln">  51</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L52"></a><span class="ln">  52</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L53"></a><span class="ln">  53</span>        c.<span class="hljs-title">Advance</span>(lifetime <span class="hljs-symbol">+</span> <span class="hljs-title">TestTimeouts</span>.clockMargin)
+<a id="L54"></a><span class="ln">  54</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(ticket, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;past its time&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">Expired</span>)
+<a id="L55"></a><span class="ln">  55</span>  
+<a id="L56"></a><span class="ln">  56</span>      testCase <span class="hljs-string">&quot;WHY - a ticket is good right up to its time&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L57"></a><span class="ln">  57</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L58"></a><span class="ln">  58</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L59"></a><span class="ln">  59</span>        c.<span class="hljs-title">Advance</span>(lifetime <span class="hljs-symbol">-</span> <span class="hljs-title">TestTimeouts</span>.clockMargin)
+<a id="L60"></a><span class="ln">  60</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(ticket, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;still good a margin before the end&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>())
+<a id="L61"></a><span class="ln">  61</span>  
+<a id="L62"></a><span class="ln">  62</span>      testCase <span class="hljs-string">&quot;WHY - a ticket for one member&#39;s button does not seat another, and the attempt spends it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L63"></a><span class="ln">  63</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L64"></a><span class="ln">  64</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L65"></a><span class="ln">  65</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(ticket, <span class="hljs-string">&quot;carol&quot;</span>) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;wrong member&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">ForAnotherMember</span>)
+<a id="L66"></a><span class="ln">  66</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(ticket, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;and the guess cost the ticket&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">NotIssuedOrUsed</span>)
+<a id="L67"></a><span class="ln">  67</span>  
+<a id="L68"></a><span class="ln">  68</span>      testCase <span class="hljs-string">&quot;WHY - a ticket nobody issued, and no ticket at all, are refused&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L69"></a><span class="ln">  69</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L70"></a><span class="ln">  70</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(<span class="hljs-string">&quot;made-up&quot;</span>, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;unknown&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">NotIssuedOrUsed</span>)
+<a id="L71"></a><span class="ln">  71</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(<span class="hljs-string">&quot;&quot;</span>, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;blank&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">Missing</span>)
+<a id="L72"></a><span class="ln">  72</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(<span class="hljs-keyword">null</span>, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;null&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">Missing</span>)
+<a id="L73"></a><span class="ln">  73</span>  
+<a id="L74"></a><span class="ln">  74</span>      testCase <span class="hljs-string">&quot;WHY - tickets cannot be guessed: they are long, and no two alike&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L75"></a><span class="ln">  75</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> <span class="hljs-title">Clocked</span>(lifetime, <span class="hljs-number">5000</span>)
+<a id="L76"></a><span class="ln">  76</span>        <span class="hljs-keyword">let</span> tickets <span class="hljs-symbol">=</span> [ <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-number">1</span> .. <span class="hljs-number">1000</span> <span class="hljs-symbol">-&gt;</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span>(sprintf <span class="hljs-string">&quot;member-%d&quot;</span> i) ]
+<a id="L77"></a><span class="ln">  77</span>        tickets <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinct <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;all different&quot;</span> <span class="hljs-number">1000</span>
+<a id="L78"></a><span class="ln">  78</span>        tickets <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> t <span class="hljs-symbol">-&gt;</span> t.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;=</span> <span class="hljs-number">22</span> <span class="hljs-symbol">&amp;&amp;</span> t <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.forall (<span class="hljs-keyword">fun</span> ch <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Char</span>.<span class="hljs-title">IsAsciiLetterOrDigit</span> ch <span class="hljs-symbol">||</span> ch <span class="hljs-symbol">=</span> &#39;<span class="hljs-symbol">-</span>&#39; <span class="hljs-symbol">||</span> ch <span class="hljs-symbol">=</span> &#39;_&#39;))
+<a id="L79"></a><span class="ln">  79</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;128 bits or more, safe in a URL&quot;</span>
+<a id="L80"></a><span class="ln">  80</span>  
+<a id="L81"></a><span class="ln">  81</span>      testCase <span class="hljs-string">&quot;WHY - a page that renders again shows the same ticket until it is half spent, so a quiet page&#39;s button keeps working&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L82"></a><span class="ln">  82</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L83"></a><span class="ln">  83</span>        <span class="hljs-keyword">let</span> first <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L84"></a><span class="ln">  84</span>        c.<span class="hljs-title">Advance</span>(lifetime <span class="hljs-symbol">/</span> <span class="hljs-number">4.0</span>)
+<a id="L85"></a><span class="ln">  85</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;same ticket on the next render&quot;</span> first
+<a id="L86"></a><span class="ln">  86</span>        c.<span class="hljs-title">Advance</span>(lifetime <span class="hljs-symbol">/</span> <span class="hljs-number">2.0</span>)
+<a id="L87"></a><span class="ln">  87</span>        <span class="hljs-keyword">let</span> later <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L88"></a><span class="ln">  88</span>        later <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.notEqual <span class="hljs-string">&quot;a new one once the old is past half&quot;</span> first
+<a id="L89"></a><span class="ln">  89</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(first, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the old one is still good until its own end&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>())
+<a id="L90"></a><span class="ln">  90</span>  
+<a id="L91"></a><span class="ln">  91</span>      testCase <span class="hljs-string">&quot;WHY - a spent ticket is not shown again: the next render gets a new one&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L92"></a><span class="ln">  92</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L93"></a><span class="ln">  93</span>        <span class="hljs-keyword">let</span> first <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L94"></a><span class="ln">  94</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(first, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L95"></a><span class="ln">  95</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.notEqual <span class="hljs-string">&quot;fresh after use&quot;</span> first
+<a id="L96"></a><span class="ln">  96</span>  
+<a id="L97"></a><span class="ln">  97</span>      testCase <span class="hljs-string">&quot;WHY - the store is bounded: the oldest tickets go first&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L98"></a><span class="ln">  98</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> <span class="hljs-title">Clocked</span>(lifetime, <span class="hljs-number">3</span>)
+<a id="L99"></a><span class="ln">  99</span>        <span class="hljs-keyword">let</span> tickets <span class="hljs-symbol">=</span> [ <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-number">1</span> .. <span class="hljs-number">6</span> <span class="hljs-symbol">-&gt;</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span>(sprintf <span class="hljs-string">&quot;m%d&quot;</span> i) ]
+<a id="L100"></a><span class="ln"> 100</span>        (c.<span class="hljs-title">Store</span>.<span class="hljs-title">Outstanding</span> <span class="hljs-symbol">&lt;=</span> <span class="hljs-number">3</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;never more than the capacity&quot;</span>
+<a id="L101"></a><span class="ln"> 101</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(<span class="hljs-title">List</span>.head tickets, <span class="hljs-string">&quot;m1&quot;</span>) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the oldest was dropped&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">NotIssuedOrUsed</span>)
+<a id="L102"></a><span class="ln"> 102</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(<span class="hljs-title">List</span>.last tickets, <span class="hljs-string">&quot;m6&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the newest is kept&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>())
+<a id="L103"></a><span class="ln"> 103</span>  
+<a id="L104"></a><span class="ln"> 104</span>      testCase <span class="hljs-string">&quot;WHY - expired tickets are cleared when new ones are issued&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L105"></a><span class="ln"> 105</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L106"></a><span class="ln"> 106</span>        <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-number">1</span> .. <span class="hljs-number">5</span> <span class="hljs-keyword">do</span>
+<a id="L107"></a><span class="ln"> 107</span>          c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span>(sprintf <span class="hljs-string">&quot;m%d&quot;</span> i) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L108"></a><span class="ln"> 108</span>        c.<span class="hljs-title">Advance</span>(lifetime <span class="hljs-symbol">+</span> <span class="hljs-title">TestTimeouts</span>.clockMargin)
+<a id="L109"></a><span class="ln"> 109</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;later&quot;</span> <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L110"></a><span class="ln"> 110</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Outstanding</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;only the new one is held&quot;</span> <span class="hljs-number">1</span>
+<a id="L111"></a><span class="ln"> 111</span>    ]
+<a id="L112"></a><span class="ln"> 112</span>  
+<a id="L113"></a><span class="ln"> 113</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L114"></a><span class="ln"> 114</span>  <span class="hljs-keyword">let</span> verdictTests <span class="hljs-symbol">=</span>
+<a id="L115"></a><span class="ln"> 115</span>    testList <span class="hljs-string">&quot;The Seat route&#39;s verdict: the header is an extra check, never proof&quot;</span> [
+<a id="L116"></a><span class="ln"> 116</span>  
+<a id="L117"></a><span class="ln"> 117</span>      testCase <span class="hljs-string">&quot;WHY - the right header and no ticket is refused&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L118"></a><span class="ln"> 118</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L119"></a><span class="ln"> 119</span>        <span class="hljs-title">Dashboard</span>.seatRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> <span class="hljs-string">&quot;bob&quot;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L120"></a><span class="ln"> 120</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;refused for want of a ticket&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">Ticket</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">Missing</span>))
+<a id="L121"></a><span class="ln"> 121</span>  
+<a id="L122"></a><span class="ln"> 122</span>      testCase <span class="hljs-string">&quot;WHY - the right header and a ticket nobody issued is refused&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L123"></a><span class="ln"> 123</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L124"></a><span class="ln"> 124</span>        <span class="hljs-title">Dashboard</span>.seatRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> <span class="hljs-string">&quot;bob&quot;</span> <span class="hljs-string">&quot;guess&quot;</span>
+<a id="L125"></a><span class="ln"> 125</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;refused&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">Ticket</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">NotIssuedOrUsed</span>))
+<a id="L126"></a><span class="ln"> 126</span>  
+<a id="L127"></a><span class="ln"> 127</span>      testCase <span class="hljs-string">&quot;WHY - a good ticket without the header is refused, and keeps the ticket for the page that has the header&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L128"></a><span class="ln"> 128</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L129"></a><span class="ln"> 129</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L130"></a><span class="ln"> 130</span>        <span class="hljs-keyword">for</span> site <span class="hljs-keyword">in</span>
+<a id="L131"></a><span class="ln"> 131</span>          [ <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">NotSent</span>
+<a id="L132"></a><span class="ln"> 132</span>            <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">CrossSite</span>
+<a id="L133"></a><span class="ln"> 133</span>            <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameSite</span>
+<a id="L134"></a><span class="ln"> 134</span>            <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">UserInitiated</span>
+<a id="L135"></a><span class="ln"> 135</span>            <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">Unrecognized</span> <span class="hljs-string">&quot;weird&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L136"></a><span class="ln"> 136</span>          <span class="hljs-title">Dashboard</span>.seatRequestVerdict c.<span class="hljs-title">Store</span> site <span class="hljs-string">&quot;bob&quot;</span> ticket
+<a id="L137"></a><span class="ln"> 137</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal (sprintf <span class="hljs-string">&quot;%A is not the page&#39;s own request&quot;</span> site) (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">NotFromABrowser</span>)
+<a id="L138"></a><span class="ln"> 138</span>        <span class="hljs-title">Dashboard</span>.seatRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> <span class="hljs-string">&quot;bob&quot;</span> ticket <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the page&#39;s own request&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>())
+<a id="L139"></a><span class="ln"> 139</span>  
+<a id="L140"></a><span class="ln"> 140</span>      testCase <span class="hljs-string">&quot;WHY - a replayed ticket is refused even with the header&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L141"></a><span class="ln"> 141</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L142"></a><span class="ln"> 142</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L143"></a><span class="ln"> 143</span>        <span class="hljs-title">Dashboard</span>.seatRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> <span class="hljs-string">&quot;bob&quot;</span> ticket <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L144"></a><span class="ln"> 144</span>        <span class="hljs-title">Dashboard</span>.seatRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> <span class="hljs-string">&quot;bob&quot;</span> ticket
+<a id="L145"></a><span class="ln"> 145</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;replay&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">Ticket</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">NotIssuedOrUsed</span>))
+<a id="L146"></a><span class="ln"> 146</span>  
+<a id="L147"></a><span class="ln"> 147</span>      testCase <span class="hljs-string">&quot;WHY - a stale ticket is refused even with the header&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L148"></a><span class="ln"> 148</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L149"></a><span class="ln"> 149</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L150"></a><span class="ln"> 150</span>        c.<span class="hljs-title">Advance</span>(lifetime <span class="hljs-symbol">+</span> <span class="hljs-title">TestTimeouts</span>.clockMargin)
+<a id="L151"></a><span class="ln"> 151</span>        <span class="hljs-title">Dashboard</span>.seatRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> <span class="hljs-string">&quot;bob&quot;</span> ticket
+<a id="L152"></a><span class="ln"> 152</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;stale&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">Ticket</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">Expired</span>))
+<a id="L153"></a><span class="ln"> 153</span>  
+<a id="L154"></a><span class="ln"> 154</span>      testCase <span class="hljs-string">&quot;WHY - no member named is refused first&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L155"></a><span class="ln"> 155</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L156"></a><span class="ln"> 156</span>        <span class="hljs-title">Dashboard</span>.seatRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> <span class="hljs-string">&quot;  &quot;</span> <span class="hljs-string">&quot;anything&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;blank member&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">NoMemberNamed</span>)
+<a id="L157"></a><span class="ln"> 157</span>  
+<a id="L158"></a><span class="ln"> 158</span>      testCase <span class="hljs-string">&quot;WHY - every refusal says nothing was done and what to do instead&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L159"></a><span class="ln"> 159</span>        <span class="hljs-keyword">for</span> refusal <span class="hljs-keyword">in</span>
+<a id="L160"></a><span class="ln"> 160</span>          [ <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">NoMemberNamed</span>
+<a id="L161"></a><span class="ln"> 161</span>            <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">NotFromABrowser</span>
+<a id="L162"></a><span class="ln"> 162</span>            <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">Ticket</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">Missing</span>
+<a id="L163"></a><span class="ln"> 163</span>            <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">Ticket</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">NotIssuedOrUsed</span>
+<a id="L164"></a><span class="ln"> 164</span>            <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">Ticket</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">ForAnotherMember</span>
+<a id="L165"></a><span class="ln"> 165</span>            <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">Ticket</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">Expired</span> ] <span class="hljs-keyword">do</span>
+<a id="L166"></a><span class="ln"> 166</span>          <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.describe refusal <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;says nothing was done&quot;</span> <span class="hljs-string">&quot;Nothing was done&quot;</span>
+<a id="L167"></a><span class="ln"> 167</span>    ]
+<a id="L168"></a><span class="ln"> 168</span>  
+<a id="L169"></a><span class="ln"> 169</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L170"></a><span class="ln"> 170</span>  <span class="hljs-keyword">let</span> renderTests <span class="hljs-symbol">=</span>
+<a id="L171"></a><span class="ln"> 171</span>    testList <span class="hljs-string">&quot;The Seat button carries the ticket the store issued for its member&quot;</span> [
+<a id="L172"></a><span class="ln"> 172</span>  
+<a id="L173"></a><span class="ln"> 173</span>      testCase <span class="hljs-string">&quot;WHY - the button&#39;s post names the member and the ticket issued for that member, escaped for a URL&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L174"></a><span class="ln"> 174</span>        <span class="hljs-keyword">let</span> epoch <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>(<span class="hljs-number">2026</span>, <span class="hljs-number">11</span>, <span class="hljs-number">8</span>, <span class="hljs-number">9</span>, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>, <span class="hljs-title">DateTimeKind</span>.<span class="hljs-title">Utc</span>)
+<a id="L175"></a><span class="ln"> 175</span>        <span class="hljs-keyword">let</span> machine <span class="hljs-symbol">=</span> <span class="hljs-title">CohortScope</span>.<span class="hljs-title">Machine</span>
+<a id="L176"></a><span class="ln"> 176</span>        <span class="hljs-keyword">let</span> join who <span class="hljs-symbol">=</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(who, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L177"></a><span class="ln"> 177</span>        <span class="hljs-keyword">let</span> alice <span class="hljs-symbol">=</span> <span class="hljs-title">MemberId</span>.<span class="hljs-title">Minted</span> <span class="hljs-string">&quot;alice&quot;</span>
+<a id="L178"></a><span class="ln"> 178</span>        <span class="hljs-keyword">let</span> bob <span class="hljs-symbol">=</span> <span class="hljs-title">MemberId</span>.<span class="hljs-title">Minted</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L179"></a><span class="ln"> 179</span>        <span class="hljs-keyword">let</span> state <span class="hljs-symbol">=</span>
+<a id="L180"></a><span class="ln"> 180</span>          [ join alice; join bob; <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(alice, machine) ]
+<a id="L181"></a><span class="ln"> 181</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
+<a id="L182"></a><span class="ln"> 182</span>            (<span class="hljs-keyword">fun</span> s command <span class="hljs-symbol">-&gt;</span>
+<a id="L183"></a><span class="ln"> 183</span>              <span class="hljs-keyword">match</span> decide epoch [<span class="hljs-symbol">|</span> <span class="hljs-number">1uy</span> <span class="hljs-symbol">|</span>] s command <span class="hljs-keyword">with</span>
+<a id="L184"></a><span class="ln"> 184</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(next, _, _) <span class="hljs-symbol">-&gt;</span> next
+<a id="L185"></a><span class="ln"> 185</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;%A&quot;</span> e)
+<a id="L186"></a><span class="ln"> 186</span>            (<span class="hljs-title">CohortState</span>.forScope machine)
+<a id="L187"></a><span class="ln"> 187</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span> project { <span class="hljs-title">Seq</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0L</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Measures</span>.ledgerSeq<span class="hljs-symbol">&gt;</span>; <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> state } [<span class="hljs-symbol">||</span>]
+<a id="L188"></a><span class="ln"> 188</span>        <span class="hljs-keyword">let</span> issued <span class="hljs-symbol">=</span> <span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">List</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span>()
+<a id="L189"></a><span class="ln"> 189</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span>
+<a id="L190"></a><span class="ln"> 190</span>          renderCohortPanelWith
+<a id="L191"></a><span class="ln"> 191</span>            (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span>
+<a id="L192"></a><span class="ln"> 192</span>              issued.<span class="hljs-title">Add</span> name
+<a id="L193"></a><span class="ln"> 193</span>              <span class="hljs-string">&quot;T/&quot;</span> <span class="hljs-symbol">+</span> name)
+<a id="L194"></a><span class="ln"> 194</span>            frame
+<a id="L195"></a><span class="ln"> 195</span>          <span class="hljs-symbol">|&gt;</span> renderNode
+<a id="L196"></a><span class="ln"> 196</span>        issued <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a ticket was asked for the one present member, and only for them&quot;</span> [ <span class="hljs-string">&quot;bob&quot;</span> ]
+<a id="L197"></a><span class="ln"> 197</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the post names the member&quot;</span> <span class="hljs-string">&quot;member=bob&quot;</span>
+<a id="L198"></a><span class="ln"> 198</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;and carries the ticket issued for that member, escaped&quot;</span> <span class="hljs-string">&quot;nonce=T%2Fbob&quot;</span>
+<a id="L199"></a><span class="ln"> 199</span>    ]
+<a id="L200"></a><span class="ln"> 200</span>  
+<a id="L201"></a><span class="ln"> 201</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L202"></a><span class="ln"> 202</span>  <span class="hljs-keyword">let</span> replaceTicketTests <span class="hljs-symbol">=</span>
+<a id="L203"></a><span class="ln"> 203</span>    <span class="hljs-keyword">let</span> pairOf (holder<span class="hljs-symbol">:</span> string) (target<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">ReplacePair</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">HolderName</span> <span class="hljs-symbol">=</span> holder; <span class="hljs-title">TargetName</span> <span class="hljs-symbol">=</span> target }
+<a id="L204"></a><span class="ln"> 204</span>  
+<a id="L205"></a><span class="ln"> 205</span>    testList <span class="hljs-string">&quot;Replace tickets: one use, for one pair of holder and member&quot;</span> [
+<a id="L206"></a><span class="ln"> 206</span>  
+<a id="L207"></a><span class="ln"> 207</span>      testCase <span class="hljs-string">&quot;WHY - a ticket for one pair does not replace another pair, and the attempt spends it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L208"></a><span class="ln"> 208</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L209"></a><span class="ln"> 209</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span>(replaceSubject (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>))
+<a id="L210"></a><span class="ln"> 210</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(ticket, replaceSubject (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;carol&quot;</span>)) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;another member&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">ForAnotherMember</span>)
+<a id="L211"></a><span class="ln"> 211</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(ticket, replaceSubject (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>)) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;and the guess cost the ticket&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">NotIssuedOrUsed</span>)
+<a id="L212"></a><span class="ln"> 212</span>  
+<a id="L213"></a><span class="ln"> 213</span>      testCase <span class="hljs-string">&quot;WHY - a ticket for the same member under another holder does not replace that holder&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L214"></a><span class="ln"> 214</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L215"></a><span class="ln"> 215</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span>(replaceSubject (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>))
+<a id="L216"></a><span class="ln"> 216</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(ticket, replaceSubject (pairOf <span class="hljs-string">&quot;vera&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>)) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the holder is part of the pair&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">ForAnotherMember</span>)
+<a id="L217"></a><span class="ln"> 217</span>  
+<a id="L218"></a><span class="ln"> 218</span>      testCase <span class="hljs-string">&quot;WHY - a Seat ticket does not replace anyone, and a Replace ticket does not seat anyone&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L219"></a><span class="ln"> 219</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L220"></a><span class="ln"> 220</span>        <span class="hljs-keyword">let</span> seat <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L221"></a><span class="ln"> 221</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(seat, replaceSubject (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>)) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a seat ticket is not a replace ticket&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">ForAnotherMember</span>)
+<a id="L222"></a><span class="ln"> 222</span>        <span class="hljs-keyword">let</span> replace <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span>(replaceSubject (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>))
+<a id="L223"></a><span class="ln"> 223</span>        c.<span class="hljs-title">Store</span>.<span class="hljs-title">Redeem</span>(replace, <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-symbol">|&gt;</span> refusalOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a replace ticket is not a seat ticket&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">ForAnotherMember</span>)
+<a id="L224"></a><span class="ln"> 224</span>  
+<a id="L225"></a><span class="ln"> 225</span>      testProperty <span class="hljs-string">&quot;WHY - two different pairs never share a subject, whatever characters the names hold&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (a<span class="hljs-symbol">:</span> string, b<span class="hljs-symbol">:</span> string, c<span class="hljs-symbol">:</span> string, d<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">-&gt;</span>
+<a id="L226"></a><span class="ln"> 226</span>        <span class="hljs-keyword">let</span> one <span class="hljs-symbol">=</span> (string a, string b)
+<a id="L227"></a><span class="ln"> 227</span>        <span class="hljs-keyword">let</span> other <span class="hljs-symbol">=</span> (string c, string d)
+<a id="L228"></a><span class="ln"> 228</span>        (replaceSubject (pairOf (fst one) (snd one)) <span class="hljs-symbol">=</span> replaceSubject (pairOf (fst other) (snd other))) <span class="hljs-symbol">=</span> (one <span class="hljs-symbol">=</span> other)
+<a id="L229"></a><span class="ln"> 229</span>  
+<a id="L230"></a><span class="ln"> 230</span>      testCase <span class="hljs-string">&quot;WHY - a name holding the separator cannot make one pair look like another&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L231"></a><span class="ln"> 231</span>        replaceSubject (pairOf <span class="hljs-string">&quot;a|b&quot;</span> <span class="hljs-string">&quot;c&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.notEqual <span class="hljs-string">&quot;split in another place&quot;</span> (replaceSubject (pairOf <span class="hljs-string">&quot;a&quot;</span> <span class="hljs-string">&quot;b|c&quot;</span>))
+<a id="L232"></a><span class="ln"> 232</span>        replaceSubject (pairOf <span class="hljs-string">&quot;a&quot;</span> <span class="hljs-string">&quot;b&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.notEqual <span class="hljs-string">&quot;and a seat&#39;s own subject&quot;</span> <span class="hljs-string">&quot;a&quot;</span>
+<a id="L233"></a><span class="ln"> 233</span>  
+<a id="L234"></a><span class="ln"> 234</span>      testCase <span class="hljs-string">&quot;WHY - the right header and no ticket is refused for a replacement too&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L235"></a><span class="ln"> 235</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L236"></a><span class="ln"> 236</span>        <span class="hljs-title">Dashboard</span>.replaceRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-string">&quot;&quot;</span>
+<a id="L237"></a><span class="ln"> 237</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;refused for want of a ticket&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">Ticket</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">Missing</span>))
+<a id="L238"></a><span class="ln"> 238</span>  
+<a id="L239"></a><span class="ln"> 239</span>      testCase <span class="hljs-string">&quot;WHY - a good ticket for the pair, with the browser&#39;s header, is let through once&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L240"></a><span class="ln"> 240</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L241"></a><span class="ln"> 241</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span>(replaceSubject (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>))
+<a id="L242"></a><span class="ln"> 242</span>        <span class="hljs-title">Dashboard</span>.replaceRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>) ticket <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the page&#39;s own request&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>())
+<a id="L243"></a><span class="ln"> 243</span>        <span class="hljs-title">Dashboard</span>.replaceRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>) ticket
+<a id="L244"></a><span class="ln"> 244</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;replayed&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">Ticket</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">NotIssuedOrUsed</span>))
+<a id="L245"></a><span class="ln"> 245</span>  
+<a id="L246"></a><span class="ln"> 246</span>      testCase <span class="hljs-string">&quot;WHY - a ticket for another pair is refused for this one&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L247"></a><span class="ln"> 247</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L248"></a><span class="ln"> 248</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span>(replaceSubject (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;carol&quot;</span>))
+<a id="L249"></a><span class="ln"> 249</span>        <span class="hljs-title">Dashboard</span>.replaceRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>) ticket
+<a id="L250"></a><span class="ln"> 250</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;refused&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">Ticket</span> <span class="hljs-title">NonceRefusal</span>.<span class="hljs-title">ForAnotherMember</span>))
+<a id="L251"></a><span class="ln"> 251</span>  
+<a id="L252"></a><span class="ln"> 252</span>      testCase <span class="hljs-string">&quot;WHY - a good ticket without the header is refused, and keeps the ticket for the page that has it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L253"></a><span class="ln"> 253</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L254"></a><span class="ln"> 254</span>        <span class="hljs-keyword">let</span> ticket <span class="hljs-symbol">=</span> c.<span class="hljs-title">Store</span>.<span class="hljs-title">Issue</span>(replaceSubject (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>))
+<a id="L255"></a><span class="ln"> 255</span>        <span class="hljs-title">Dashboard</span>.replaceRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">NotSent</span> (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>) ticket
+<a id="L256"></a><span class="ln"> 256</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;not the page&#39;s own request&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">NotFromABrowser</span>)
+<a id="L257"></a><span class="ln"> 257</span>        <span class="hljs-title">Dashboard</span>.replaceRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot;bob&quot;</span>) ticket <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the page&#39;s own request&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>())
+<a id="L258"></a><span class="ln"> 258</span>  
+<a id="L259"></a><span class="ln"> 259</span>      testCase <span class="hljs-string">&quot;WHY - no member or no holder named is refused first, with a sentence that says nothing was done&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L260"></a><span class="ln"> 260</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> fresh ()
+<a id="L261"></a><span class="ln"> 261</span>        <span class="hljs-title">Dashboard</span>.replaceRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> (pairOf <span class="hljs-string">&quot;alice&quot;</span> <span class="hljs-string">&quot; &quot;</span>) <span class="hljs-string">&quot;x&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no member&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">NoMemberNamed</span>)
+<a id="L262"></a><span class="ln"> 262</span>        <span class="hljs-title">Dashboard</span>.replaceRequestVerdict c.<span class="hljs-title">Store</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> (pairOf <span class="hljs-string">&quot; &quot;</span> <span class="hljs-string">&quot;bob&quot;</span>) <span class="hljs-string">&quot;x&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no holder&quot;</span> (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">NoHolderNamed</span>)
+<a id="L263"></a><span class="ln"> 263</span>        <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.describe <span class="hljs-title">Dashboard</span>.<span class="hljs-title">SeatRequestRefusal</span>.<span class="hljs-title">NoHolderNamed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;says nothing was done&quot;</span> <span class="hljs-string">&quot;Nothing was done&quot;</span>
+<a id="L264"></a><span class="ln"> 264</span>    ]
+<a id="L265"></a><span class="ln"> 265</span>  
+</pre></body></html>

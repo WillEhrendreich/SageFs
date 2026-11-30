@@ -3,6 +3,9 @@ tier: 4
 requires: connection-retarget
 concepts: keyboard-navigation, post-payload
 covers: SageFs/DashboardTypes.fs, SageFs/Dashboard.fs
+already: You know each tab keeps its own session target through the viewing signal.
+learns: This page reads the keyboard handler and the workflow picker's post, so you can say what a shortcut leaves alone and how the target signal reaches the payload.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # the keyboard leaves typing alone, and the workflow rides the signal payload
@@ -11,7 +14,7 @@ covers: SageFs/DashboardTypes.fs, SageFs/Dashboard.fs
 
 The keyboard handler leaves text entry and native controls alone (`SageFs/Dashboard.fs:284#adjustment`). A shortcut that fires while a person types into the code box would steal a keystroke the person meant for the session, so the handler checks what the focus is before it acts.
 
-The workflow picker sets `$workflowTarget` before its post, because Datastar's second `@post` argument holds request options and an arbitrary key there is silently dropped (`SageFs/DashboardTypes.fs:340#WorkflowTarget`). Setting the signal puts the value into `@post`'s default payload, the current filtered signal set, and the server reads it back by name (`SageFs/Dashboard.fs:2345#Signals.WorkflowTarget`). The same `$sig = value` idiom the cursor-position tracker already uses carries the pick.
+The workflow picker sets `$workflowTarget` before its post, because Datastar's second `@post` argument holds request options and an arbitrary key there is silently dropped (`SageFs/DashboardTypes.fs:340#WorkflowTarget`). Setting the signal puts the value into `@post`'s default payload, the current filtered signal set, and the server reads it back by name (`SageFs/Dashboard.fs:2347#Signals.WorkflowTarget`). The same `$sig = value` idiom the cursor-position tracker already uses carries the pick.
 
 ## what breaks
 
@@ -24,6 +27,11 @@ A server that guesses the target from the active pointer retargets another tab's
 ## where it fits
 
 Read `sagefs-session-target` for the signal that names the session, and `sagefs-dashboard-shell` for the shell the handler and signals live in. `sagefs-theme-vars` is the other picker that carries its choice the same way.
+
+<figure class="thesis-diagram">
+  <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon in the centre, with three workers beneath it and an isolated FSI host behind a process boundary; dotted lines carry HTTP and SSE snapshots between daemon and clients.">
+  <figcaption>A client's posted pick crosses HTTP into the daemon, which reads the signal by name.</figcaption>
+</figure>
 
 ## try it
 
@@ -46,11 +54,13 @@ sed -n '334,341p' SageFs/DashboardTypes.fs
 
 The workflow-switch handler reads both the session and the pick from the posted signals.
 
-the decisive line is SageFs/Dashboard.fs:2345#Signals.WorkflowTarget.
+the decisive line is SageFs/Dashboard.fs:2347#Signals.WorkflowTarget.
 
 ```proof
 sed -n '2340,2350p' SageFs/Dashboard.fs
 ---
+        try
+          use! doc = readSignalsJsonSized ctx
           let sidResult =
             match doc.RootElement.TryGetProperty(Signals.ViewingSessionId) with
             | true, prop -> WorkerProtocol.SessionId.validate (prop.GetString())
@@ -60,6 +70,4 @@ sed -n '2340,2350p' SageFs/Dashboard.fs
             | true, prop when prop.ValueKind = Text.Json.JsonValueKind.String -> prop.GetString()
             | _ -> ""
           return sidResult, target
-        with ex ->
-          Log.warn "[Dashboard] workflow-switch request parse failed: %s" ex.Message
 ```

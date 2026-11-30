@@ -12,7 +12,7 @@
   </head>
   <body data-page="doc" data-root="../">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="doc.html" data-page="doc" aria-current="page">Where type-migration stands, and what each piece buys</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
 <div class="doc-page"><h1 id="where-type-migration-stands-and-what-each-piece-buys">Where type-migration stands, and what each piece buys</h1>
@@ -1439,7 +1439,7 @@ time: seven runs out of seven (six at once, then one alone).</p>
 session holds (<code>951754a0</code>), it read <code>this session holds no projects</code>. So the
 worker really had nothing to run. Running the worker by hand with its stderr
 captured showed why:</p>
-<pre><code>Loaded 0 project(s).
+<pre><code>Loaded 0 projects.
 Loader returned 0 projects, attempting manual fsproj parse
 </code></pre>
 <p>An Interactive worker and a HotReload worker behaved identically, line for line
@@ -1455,7 +1455,7 @@ the project as loaded (so the session reaches Ready) but has no built assembly
 for it, so <code>run_app</code> has no target. In the gate's clean checkout Core has never
 been built, so it happened every time there. The fix (<code>f56ff077</code>) skips the
 target during a design-time load. With it, the same worker logs
-<code>Loaded 1 project(s).</code> and the test passes.</p>
+<code>Loaded 1 project.</code> and the test passes.</p>
 <p>Dogfooding the released 0.6.842 turned up a second bug in the same target, which
 the first one had been hiding. When SageFs itself rebuilds the project (a hard
 reset, <code>run_app</code>) it injects SageFs.Core as a reference through

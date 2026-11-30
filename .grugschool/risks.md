@@ -37,7 +37,7 @@ SageFs/DashboardConnection.fs:87#Int32.MaxValue streamRetryMaxCount
 SageFs/DashboardConnection.fs:91#RequestOptions.Defaults = streamRetryMaxCount
 SageFs/DaemonClient.fs:300#30000 maxRetryDelay
 SageFs/DaemonClient.fs:328#Threading.Tasks.Task.Delay <- min (retryDelay * 2) maxRetryDelay
-SageFs.Core/Timeouts.fs:759#retryBaseDelay retryBaseDelay
+SageFs.Core/Timeouts.fs:763#retryBaseDelay retryBaseDelay
 SageFs.Core/ExpensiveWorkLease.fs:254#everything maxConcurrentFor
 SageFs.Core/ExpensiveWorkLease.fs:269#concurrency maxPerHolder
 SageFs.Core/ExpensiveWorkLease.fs:447#measures = retryAfter
@@ -57,7 +57,7 @@ $ grep -rnE 'RetryPolicy\.(decide|defaults|shouldRetry)' --include='*.fs' --incl
 SageFs.Core/Timeouts.fs:757:  /// The base of the generic retry backoff (`RetryPolicy.defaults`): attempt n
 ```
 
-The match in `SageFs.Core/Timeouts.fs:757#RetryPolicy.defaults` is a comment, not a production caller. `RetryPolicy.defaults`, `RetryPolicy.decide` and `RetryPolicy.shouldRetry` have no production call site.
+The match in `SageFs.Core/Timeouts.fs:761#RetryPolicy.defaults` is a comment, not a production caller. `RetryPolicy.defaults`, `RetryPolicy.decide` and `RetryPolicy.shouldRetry` have no production call site.
 
 ## duplicate-submits
 
@@ -377,11 +377,11 @@ verdict: partial
 
 Retention + local-only storage are real. Data dir `~/.SageFs` or `SAGEFS_DATA_DIR`. Owner-only Unix `0700`. Windows ACL current user. Best-effort. Local stores have age caps. `frictionMaxAge` 30 days rolled + deleted. `frictionMaxRows` 5000. `frictionMaxAggregateVersions` 20. `cohortLedgerRetention` 7 days. `pruneInterval` 1 h + startup. `SAGEFS_*` overrides. Stopped sessions older than 7 days pruned. `cutoff UtcNow.AddDays(-7)`. `StoppedAt` not `CreatedAt`. Logs daily + size + retained. `SAGEFS_DATA_DIR` isolated. `.sagefm.bak`. No separate PII store. **what personal data:** working dirs, session ids, member names, `AgentKey`, source code in session/friction/logs. No claim none. Friction telemetry sanitized before leaving machine. `FrictionSanitize` strips paths/IPs/emails/session-ids, caps. Cloudflare Worker re-applies. `SentReport`. `DestinationKind=cloudflare-worker`. `DestinationUrlHash`. User sends. Not claimed off by default. **what is missing / boundary:** retention strong. "who can read it" = same OS user on disk + any local process reaching loopback open routes + member/operator token holders on operator-only. No app-level read restriction beyond that. No GDPR/compliance claim. `FrictionReviewView`. `StoreUsage`.
 
-SageFs.Core/Timeouts.fs:1061#rolled
-SageFs.Core/Timeouts.fs:1062#deleted =
-SageFs.Core/Timeouts.fs:1065#5_000 =
-SageFs.Core/Timeouts.fs:1066#versions =
-SageFs.Core/Timeouts.fs:1070#7.0 =
+SageFs.Core/Timeouts.fs:1065#rolled
+SageFs.Core/Timeouts.fs:1066#deleted =
+SageFs.Core/Timeouts.fs:1069#5_000 =
+SageFs.Core/Timeouts.fs:1070#versions =
+SageFs.Core/Timeouts.fs:1074#7.0 =
 SageFs.Core/Features/ManifestPersistence.fs:385#DateTimeOffset.UtcNow.AddDays
 SageFs.Core/Features/ManifestPersistence.fs:391#Option.exists |> Option.exists
 SageFs.Core/DaemonState.fs:163#owner-only on Unix
@@ -398,9 +398,9 @@ SageFs.Core/Features/FrictionSanitize.fs:1#SageFs.Features.FrictionSanitize
 
 verdict: partial
 
-Releases are versioned and gated before push. `Directory.Build.props` `<Version>0.6.959</Version>`. No bump on commit. `scripts/ship.fsx` bumps once. `ReleaseRules`. Ratchet lane. Full gate on exact commit. Pushes gated sha. `origin/master`. `main build` publishes + promotes release bundle. `--skip-duplicate`. `scripts/pre-push.fsx` refuses master not gated + must RAISE version + one release commit. `SAGEFS_SKIP_GATE=1` logged override. `scripts/install-local.fsx`. `scripts/sync-nvim-version.fsx`. `scripts/sync-plugin-impact`. `Plugin:` trailer. **what is missing:** no script rolls a published version back. Rollback = re-pin/reinstall previous version or `SAGEFS_SKIP_GATE` + re-ship a fix. No automated NuGet unlist. No deployment rollback. Boundary: deployment partial. `SAGEFS_SKIP_GATE` is not rollback.
+Releases are versioned and gated before push. `Directory.Build.props` `<Version>0.6.1016</Version>`. No bump on commit. `scripts/ship.fsx` bumps once. `ReleaseRules`. Ratchet lane. Full gate on exact commit. Pushes gated sha. `origin/master`. `main build` publishes + promotes release bundle. `--skip-duplicate`. `scripts/pre-push.fsx` refuses master not gated + must RAISE version + one release commit. `SAGEFS_SKIP_GATE=1` logged override. `scripts/install-local.fsx`. `scripts/sync-nvim-version.fsx`. `scripts/sync-plugin-impact`. `Plugin:` trailer. **what is missing:** no script rolls a published version back. Rollback = re-pin/reinstall previous version or `SAGEFS_SKIP_GATE` + re-ship a fix. No automated NuGet unlist. No deployment rollback. Boundary: deployment partial. `SAGEFS_SKIP_GATE` is not rollback.
 
-Directory.Build.props:29#0.6.959#<Version>0.6.959
+Directory.Build.props:29#0.6.1016#<Version>0.6.1016
 scripts/pre-push.fsx:11#skip-duplicate master push must also RAISE
 scripts/pre-push.fsx:15#Emergency override
 scripts/pre-push.fsx:36#overrides.log skipGate
@@ -451,7 +451,7 @@ SageFs/DashboardConnection.fs:182#alert#"role" "alert"
 SageFs/DashboardConnection.fs:192#interrupting#"role" "status"
 SageFs.Tests/DashboardAccessibilityTests.fs:12#normal-size 2.x AA
 SageFs.Tests/DashboardAccessibilityTests.fs:13#apply private minimumContrast
-SageFs/dashboard.css:4122#prefers-reduced-motion
+SageFs/dashboard.css:4143#prefers-reduced-motion
 
 ## tests-of-the-risky-parts
 

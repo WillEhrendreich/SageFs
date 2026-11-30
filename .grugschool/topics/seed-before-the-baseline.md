@@ -3,6 +3,9 @@ tier: 3
 requires: oracle-verdict
 concepts: seed-before-baseline, exact-seed, tagged-diff, build-noise
 covers: scripts/lemmings/LemRun/Workspace.fs, scripts/lemmings/LemRun/Env.fs
+already: You know the oracle decides a run's verdict outside the sandbox.
+learns: This page reads the workspace setup, so you can say why the seed lands before the baseline commit and what the tagged diff counts as the lemming's work.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # seed the task before the baseline
@@ -14,6 +17,11 @@ A task needs a known starting state and a diff that belongs to the lemming. `set
 The repository then records that state as `lem-baseline` (`scripts/lemmings/LemRun/Env.fs:84#baselineTag`). `cmdBaseline` excludes `bin/`, `obj/` and `.SageFs/` so build output does not become the lemming's work (`scripts/lemmings/LemRun/Workspace.fs:140#cmdBaseline`). `changedFiles` combines the tracked diff from the tag with untracked files that git does not ignore (`scripts/lemmings/LemRun/Workspace.fs:145#changedFiles`).
 
 Harness git commands also pin repository configuration on the command line. A local config file can name programs to run, so the harness disables that route before it asks git for the diff (`scripts/lemmings/LemRun/Workspace.fs:101#beats`).
+
+<figure class="thesis-diagram">
+  <img src="art/diagram-oracle-verdict.svg" alt="An oracle chamber takes a diff slip with one changed file, a stream slip with a tool event and a filesystem slip with a read string, then returns one verdict slip.">
+  <figcaption>The oracle reads a diff slip, so setup edits and build output stay out of it.</figcaption>
+</figure>
 
 ## what breaks
 

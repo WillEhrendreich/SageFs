@@ -1,518 +1,531 @@
-namespace SageFs.Simulation
-
-open System.Collections.Generic
-open SageFs
-open SageFs.Cohort
-
-/// A SECOND, deliberately SMALL exhaustive proof — over MEMBERSHIP ONLY.
-///
-/// `CohortSpec.fs`'s exhaustive BFS does not model membership at all: `Depart`,
-/// `RenewLease`, `Tick` and `DelegateConductor` are absent from its alphabet, and
-/// it runs on ONE fixed clock, so no lease ever expires inside it. Adding them
-/// there would multiply its 351k-node exploration out of reach. So membership —
-/// the axis the conductor-vacancy defect actually lives on — gets its own
-/// exploration instead, sized to close instantly (measured: 149 distinct states,
-/// ~0.2s).
-///
-/// The alphabet is members x presence x conductor x claim-holder:
-///   * `Join m` / `Depart m` / `RenewLease m` for each of two members,
-///   * `AcquireClaim`/`ReleaseClaim` for one scope (so a claim can keep a
-///     departed member's seat alive and exercise the purge exemption),
-///   * `DelegateConductor` from whoever holds the seat to the other member,
-///     and
-///   * `ClearClaim` by every present member over every claim in every state, at the claim's current fence: the
-///     conductor's release of a claim whose holder is silent or gone, which needs the clocks below because "silent"
-///     is a lease that went unrenewed for `Timeouts.cohortHolderSilentAfter`, and
-///   * `Tick` as a SINGLE "everything silent lapses" action — the reaper's
-///     whole job in one edge, which is what keeps this from exploding into
-///     every intermediate clock.
-///
-/// Three clocks are explored from each node (now, +1 leaseWindow, +2 lease
-/// windows). That is the only thing a lease can do, so it covers expiry and
-/// purge without modelling a timeline.
-///
-/// ONE modelling decision is forced by measurement rather than taste, and it is
-/// recorded here because a silently-wrong choice would make this proof look
-/// stronger than it is. The dedup KEY is the PROJECTION the rules read —
-/// presence per member, the conductor binding, and who HOLDS a claim per scope
-/// — not the whole `CohortState`. Keying on the whole state does not close:
-/// `CohortState.NextFence` is a monotone GLOBAL counter and claim ids are minted
-/// from the caller's entropy, so every release/re-acquire cycle is a genuinely
-/// new state and the frontier never empties (measured: 1,000,000+ nodes and
-/// still climbing, with the full-state key). Since both rules below read nothing
-/// but the projection, two states sharing a key are interchangeable FOR THESE
-/// RULES, and claiming a proof over states we did not enumerate would be the
-/// overclaim this repo's roast doctrine exists to prevent.
-module CohortVacancySpec =
-
-  /// Member identity in the bounded model is an opaque string.
-  type Member = string
-
-  type Decide =
-    Clock
-      -> Entropy
-      -> CohortState<Member>
-      -> CohortCommand<Member>
-      -> Result<CohortState<Member> * CohortEvent<Member> list * CohortEffect<Member> list, CohortError<Member>>
-
-  // ── Named rules — state predicates (CsCheck `Rule`s) ──────────────────────
-
-  /// An id deliberately outside the model's member alphabet, used to check that
-  /// the door fails closed for someone who never joined at all.
-  let notAMember : Member = "\u0000not-a-member"
-
-  /// THE ROOT INVARIANT. `ConductorBinding`'s own doc makes `Bound m` mean
-  /// "m is Present"; this is the check that it stayed true. Before the typed
-  /// binding it had no expression at all — an `'m option` said nothing about
-  /// presence — which is precisely how a departed conductor came to hold the
-  /// highest authority.
-  let boundIsPresent (s: CohortState<Member>) : bool =
-    match s.Conductor with
-    | ConductorBinding.Bound m ->
-      match Map.tryFind m s.Members with
-      | Some { Presence = MemberPresence.Present } -> true
-      | _ -> false
-    | ConductorBinding.NeverBound
-    | ConductorBinding.Vacant _ -> true
-
-  /// FAIL CLOSED, stated over the real door (`Authority.present`) rather than
-  /// over the binding: presenting as `Conductor` IMPLIES the seat is `Bound` to
-  /// that same member.
-  ///
-  /// The direction of this implication is the whole point, and it is easy to
-  /// write backwards. `ConductorOnlyWhenSeatEmpty` — "no member may be Conductor
-  /// unless the seat is bound" — is FALSE on the one state that is supposed to
-  /// work: `a` joins a never-bound cohort, binds the seat, and legitimately IS
-  /// the conductor. This rule therefore asserts the one-way implication that
-  /// actually closes the fail-open (no other direction admits a stale binding),
-  /// and the complement that makes it a two-way statement about the DOOR is the
-  /// first rule plus `Bound m`'s own invariant.
-  let conductorOnlyWhenBoundToThem (s: CohortState<Member>) : bool =
-    let membersOk =
-      s.Members
-      |> Map.toList
-      |> List.forall (fun (m, _) ->
-        match Authority.present m s with
-        | Authority.Conductor _ -> s.Conductor = ConductorBinding.Bound m
-        | Authority.Member _
-        | Authority.Anonymous -> true)
-    // A member who never joined is checked too, because the old bug's shape was
-    // "this id resolves to Conductor regardless of whether there is a seat".
-    let strangerOk =
-      match Authority.present notAMember s with
-      | Authority.Conductor _ -> false
-      | Authority.Member _
-      | Authority.Anonymous -> true
-    membersOk && strangerOk
-
-  /// No two `Held` claims cover overlapping scope, whatever mix of acquires, departures, reaper ticks and clears
-  /// got the cohort here: clearing frees a scope and never double-books one.
-  let claimsExclusive (s: CohortState<Member>) : bool =
-    let held =
-      s.Claims
-      |> Map.toList
-      |> List.choose (fun (_, c) -> match c.State with ClaimState.Held _ -> Some c.Scope | _ -> None)
-    let rec pairsOk =
-      function
-      | [] -> true
-      | x :: rest -> (rest |> List.forall (fun y -> not (ClaimScope.overlaps x y))) && pairsOk rest
-    pairsOk held
-
-  let rules : (string * (CohortState<Member> -> bool)) list =
-    [ "BOUND-IS-PRESENT", boundIsPresent
-      "CONDUCTOR-ONLY-WHEN-BOUND-TO-THEM", conductorOnlyWhenBoundToThem
-      "CLAIMS-EXCLUSIVE", claimsExclusive ]
-
-  // ── The bounded alphabet ──────────────────────────────────────────────────
-
-  let private members : Member list = [ "a"; "b" ]
-  /// The CLAIM scope the single modelled claim is taken on — NOT the cohort scope.
-  let private scope = ClaimScope.File "f1"
-  /// The cohort scope every command names, matching the `CohortState.empty` the
-  /// exploration starts from: one machine-wide cohort, as in v1. The spec drives
-  /// the reducer with no session and no working directory, so what it proves is
-  /// membership and the conductor seat, not scope isolation.
-  let private cohortScope = CohortScope.Machine
-  let private baseClock : Clock = System.DateTime(2020, 1, 1)
-
-  /// `now`, one window, two windows. Far enough for `Retention.sweep` to have
-  /// run as well as the reaper, since `settledRetention` and `leaseWindow` are
-  /// the same size in the product's `Timeouts` today — if they ever diverge, the
-  /// "+2 windows" clock is the one that has to move.
-  let private clocks : Clock list =
-    [ baseClock
-      baseClock.Add leaseWindow
-      baseClock.Add(2.0 * leaseWindow) ]
-
-  /// One fixed entropy per claim so the same logical acquire mints the same id
-  /// at every node — the modelled determinism `CohortSpec.fs` also relies on.
-  let private claimEntropy : Entropy = [| 1uy |]
-
-  let private isPresent (s: CohortState<Member>) (m: Member) =
-    match Map.tryFind m s.Members with
-    | Some { Presence = MemberPresence.Present } -> true
-    | _ -> false
-
-  let private heldBy (s: CohortState<Member>) (m: Member) =
-    s.Claims
-    |> Map.toList
-    |> List.choose (fun (cid, c) -> match c.State with ClaimState.Held h when h = m -> Some(cid, c.Fence) | _ -> None)
-
-  // ── Named rules over ONE accepted step (before, command, after) ───────────
-
-  /// A person fills an EMPTY seat. `SeatConductor` over a seat that is bound would move a held seat, which is the
-  /// conductor's `DelegateConductor`, so an accepted seating over a `Bound` binding is the rule broken.
-  let seatingFillsOnlyAnEmptySeat (before: CohortState<Member>) (command: CohortCommand<Member>) (_after: CohortState<Member>) : bool =
-    match command, before.Conductor with
-    | CohortCommand.SeatConductor _, ConductorBinding.Bound _ -> false
-    | _ -> true
-
-  /// A seating names a member who was present, and the seat is bound to exactly that member afterwards.
-  let seatingNamesAPresentMember (before: CohortState<Member>) (command: CohortCommand<Member>) (after: CohortState<Member>) : bool =
-    match command with
-    | CohortCommand.SeatConductor(target, _) -> isPresent before target && after.Conductor = ConductorBinding.Bound target
-    | _ -> true
-
-  /// A person's replacement names the holder it replaces: it is accepted only over a seat bound to exactly that
-  /// member, so a person who looked at the seat cannot move one that changed under them, and never over a holder
-  /// that is also the replacement.
-  let replaceNamesTheHolder (before: CohortState<Member>) (command: CohortCommand<Member>) (_after: CohortState<Member>) : bool =
-    match command with
-    | CohortCommand.ReplaceConductor(holder, target, _) -> before.Conductor = ConductorBinding.Bound holder && holder <> target
-    | _ -> true
-
-  /// A replacement seats a member who was present and moves the seat and nothing else: every member keeps its
-  /// presence (the replaced holder becomes an ordinary member, neither departed nor purged) and every claim keeps its
-  /// holder.
-  let replaceMovesOnlyTheSeat (before: CohortState<Member>) (command: CohortCommand<Member>) (after: CohortState<Member>) : bool =
-    match command with
-    | CohortCommand.ReplaceConductor(_, target, _) ->
-      isPresent before target
-      && after.Conductor = ConductorBinding.Bound target
-      && after.Members = before.Members
-      && after.Claims = before.Claims
-    | _ -> true
-
-  /// A clear is the conductor's: it is accepted only over a seat bound to the member that issued it.
-  let clearIsTheConductors (before: CohortState<Member>) (command: CohortCommand<Member>) (_after: CohortState<Member>) : bool =
-    match command with
-    | CohortCommand.ClearClaim(by, _, _, _) -> before.Conductor = ConductorBinding.Bound by
-    | _ -> true
-
-  /// A claim of a member that is here is never cleared. A `Held` claim goes only when its holder had been silent for the
-  /// window at the clock of the clear (read back from the `Released(_, at)` the clear stamps), and an `Orphaned` claim
-  /// has no holder to protect. A clear accepted over a claim that was already released broke the rule too.
-  let clearNeverTakesAPresentHoldersClaim (before: CohortState<Member>) (command: CohortCommand<Member>) (after: CohortState<Member>) : bool =
-    match command with
-    | CohortCommand.ClearClaim(_, claimId, _, _) ->
-      match Map.tryFind claimId before.Claims, Map.tryFind claimId after.Claims with
-      | Some { State = ClaimState.Held holder }, Some { State = ClaimState.Released(_, at) } ->
-        match Map.tryFind holder before.Members with
-        | Some record -> at - record.LastRenewal >= Timeouts.cohortHolderSilentAfter
-        | None -> true
-      | Some { State = ClaimState.Orphaned _ }, Some { State = ClaimState.Released _ } -> true
-      | _ -> false
-    | _ -> true
-
-  /// A clear moves one claim and nothing else: that claim ends released at a later fence (so the old holder's release
-  /// is stale and the claim is never held again under its old fence), and every other claim, every member, the seat,
-  /// the landings and the queue are exactly as they were. So a clear never loses another member's claim.
-  let clearTouchesOnlyThatClaim (before: CohortState<Member>) (command: CohortCommand<Member>) (after: CohortState<Member>) : bool =
-    match command with
-    | CohortCommand.ClearClaim(_, claimId, fence, _) ->
-      match Map.tryFind claimId after.Claims with
-      | Some { State = ClaimState.Released _; Fence = newFence } ->
-        newFence > fence
-        && Map.remove claimId after.Claims = Map.remove claimId before.Claims
-        && after.Members = before.Members
-        && after.Conductor = before.Conductor
-        && after.Landings = before.Landings
-        && after.Queue = before.Queue
-      | _ -> false
-    | _ -> true
-
-  /// The conductor does not walk away from claims it holds: an accepted `Depart` of the seat's holder had no `Held`
-  /// claim of theirs before it. Leaving with one would orphan it while the seat empties, and an orphaned claim needs a
-  /// seated conductor's `reassign_claim`. A lapse (`Tick`) is not a choice and still orphans them.
-  let conductorDepartsEmptyHanded (before: CohortState<Member>) (command: CohortCommand<Member>) (_after: CohortState<Member>) : bool =
-    match (match command with CohortCommand.Depart(who, _) -> Some who | _ -> None) with
-    | Some who when before.Conductor = ConductorBinding.Bound who -> heldBy before who |> List.isEmpty
-    | Some _
-    | None -> true
-
-  let stepRules : (string * (CohortState<Member> -> CohortCommand<Member> -> CohortState<Member> -> bool)) list =
-    [ "CONDUCTOR-DEPARTS-EMPTY-HANDED", conductorDepartsEmptyHanded
-      "SEATING-FILLS-ONLY-AN-EMPTY-SEAT", seatingFillsOnlyAnEmptySeat
-      "SEATING-NAMES-A-PRESENT-MEMBER", seatingNamesAPresentMember
-      "REPLACE-NAMES-THE-HOLDER", replaceNamesTheHolder
-      "REPLACE-MOVES-ONLY-THE-SEAT", replaceMovesOnlyTheSeat
-      "CLEAR-IS-THE-CONDUCTORS", clearIsTheConductors
-      "CLEAR-NEVER-TAKES-A-PRESENT-HOLDERS-CLAIM", clearNeverTakesAPresentHoldersClaim
-      "CLEAR-TOUCHES-ONLY-THAT-CLAIM", clearTouchesOnlyThatClaim ]
-
-  /// The dedup key: exactly the projection the two rules above read. See the
-  /// module doc for why this is the key and not the whole state.
-  let private keyOf (s: CohortState<Member>) : string =
-    let presence =
-      s.Members
-      |> Map.toList
-      |> List.map (fun (m, r) ->
-        sprintf
-          "%s:%s"
-          m
-          (match r.Presence with
-           | MemberPresence.Present -> "P"
-           | MemberPresence.Departed _ -> "D"))
-      |> String.concat ","
-    let holders =
-      s.Claims
-      |> Map.toList
-      |> List.choose (fun (cid, c) -> match c.State with ClaimState.Held h -> Some(sprintf "%A=%s" cid h) | _ -> None)
-      |> List.sort
-      |> String.concat ","
-    sprintf "%s | %A | %s" presence s.Conductor holders
-
-  let private enabled (s: CohortState<Member>) : (CohortCommand<Member> * Entropy) list =
-    let acc = ResizeArray<CohortCommand<Member> * Entropy>()
-    for m in members do
-      if not (isPresent s m) then
-        acc.Add(CohortCommand.Join(m, JoinableRole.Implementer, None, cohortScope), [||])
-    for m in members do
-      if isPresent s m then
-        acc.Add(CohortCommand.Depart(m, cohortScope), [||])
-        acc.Add(CohortCommand.RenewLease(m, cohortScope), [||])
-        acc.Add(CohortCommand.AcquireClaim(m, scope, "p", cohortScope), claimEntropy)
-        for (cid, fence) in heldBy s m do
-          acc.Add(CohortCommand.ReleaseClaim(m, cid, fence, cohortScope), [||])
-        match s.Conductor with
-        | ConductorBinding.Bound c when c <> m ->
-          acc.Add(CohortCommand.DelegateConductor(c, m, cohortScope), [||])
-        // default policy: `NeverBound` has no holder to delegate from and
-        // `Vacant` has nobody to delegate — the vacancy is filled by a person,
-        // never by the holder of a vacancy delegating one.
-        | ConductorBinding.NeverBound
-        | ConductorBinding.Bound _
-        | ConductorBinding.Vacant _ -> ()
-    // A person's seating, offered for EVERY member in EVERY state (a bound seat, an absent member, a vacancy), so the
-    // refusals are explored as well as the acceptances.
-    for m in members do
-      acc.Add(CohortCommand.SeatConductor(m, cohortScope), [||])
-    // A person's replacement, for EVERY holder name and EVERY target in every state: the right holder, a stale one,
-    // the holder as its own replacement, an absent target, and a seat that is empty.
-    for holder in members do
-      for m in members do
-        acc.Add(CohortCommand.ReplaceConductor(holder, m, cohortScope), [||])
-    // A conductor's clear, offered for EVERY present member (so the conductor and a non-conductor both try) and EVERY claim
-    // in whatever state it is in (held by a silent or an active member, orphaned, released), at the claim's current fence.
-    for m in members do
-      if isPresent s m then
-        for KeyValue(cid, c) in s.Claims do
-          acc.Add(CohortCommand.ClearClaim(m, cid, c.Fence, cohortScope), [||])
-    // "everything silent lapses", in one edge
-    acc.Add(CohortCommand.Tick cohortScope, [||])
-    List.ofSeq acc
-
-  // ── The exploration ───────────────────────────────────────────────────────
-
-  type ExploreResult =
-    { /// Distinct projection-keys reached — the enumerated space.
-      Nodes: int
-      /// True iff the frontier emptied within the cap — an empty `Violations`
-      /// is then a PROOF over that space, not a sample.
-      Complete: bool
-      Capped: bool
-      Violations: string list }
-
-  let explore (decide: Decide) (cap: int) : ExploreResult =
-    let visited = HashSet<string>(HashIdentity.Structural)
-    let frontier = Queue<CohortState<Member>>()
-    let start = CohortState.empty ()
-    visited.Add(keyOf start) |> ignore
-    frontier.Enqueue start
-    let violations = HashSet<string>()
-    let mutable capped = false
-    while frontier.Count > 0 && not capped do
-      let s = frontier.Dequeue ()
-      for name, rule in rules do
-        if not (rule s) then violations.Add name |> ignore
-      for clock in clocks do
-        for cmd, ent in enabled s do
-          match decide clock ent s cmd with
-          | Result.Ok(s', _, _) ->
-            for name, rule in stepRules do
-              if not (rule s cmd s') then violations.Add name |> ignore
-            if visited.Add(keyOf s') then
-              if visited.Count > cap then capped <- true else frontier.Enqueue s'
-          | Result.Error _ -> ()
-    { Nodes = visited.Count
-      Complete = (frontier.Count = 0 && not capped)
-      Capped = capped
-      Violations = List.ofSeq violations }
-
-  /// A generous cap: this space is deliberately tiny (see the module doc).
-  let defaultCap = 100_000
-
-  /// PROVE the rules over the real `Cohort.decide`.
-  let proof () : ExploreResult = explore (fun c e s cmd -> Cohort.decide c e s cmd) defaultCap
-
-  // ── Faults mode: the checker must have teeth ──────────────────────────────
-
-  /// The PRE-FIX world, re-expressed in the new type: `departMember` marked the
-  /// seat Departed and never touched the binding, so the binding went on naming
-  /// a member who had left. This reducer is the real `decide` with that one
-  /// defect re-imposed on every result — exactly the state the old code
-  /// produced and the old `Authority.present` honoured.
-  let faultDepartedConductorKeepsSeat : Decide =
-    fun clk ent state command ->
-      match Cohort.decide clk ent state command with
-      | Error e -> Error e
-      | Ok(s, evs, effs) ->
-        let faulted =
-          match s.Conductor with
-          | ConductorBinding.Vacant (former, _, _) -> { s with Conductor = ConductorBinding.Bound former }
-          | ConductorBinding.NeverBound
-          | ConductorBinding.Bound _ -> s
-        Ok(faulted, evs, effs)
-
-  /// Explore through that twin — expected to VIOLATE `BOUND-IS-PRESENT`. A rule
-  /// that no broken world can violate is not proving anything, so this is the
-  /// half of the module that says the other half is real.
-  let faults () : ExploreResult = explore faultDepartedConductorKeepsSeat defaultCap
-
-  /// A careless seating: whoever is named gets the empty seat, present or not. The world where `SeatConductor` skips
-  /// the presence check, which is the `Bound m` invariant ("m is Present") broken by the one command a person types.
-  let faultSeatsAbsentMember : Decide =
-    fun clk ent state command ->
-      match command, state.Conductor with
-      | CohortCommand.SeatConductor(target, _), (ConductorBinding.Vacant _ | ConductorBinding.NeverBound) when not (isPresent state target) ->
-        Ok({ state with Conductor = ConductorBinding.Bound target }, [ CohortEvent.ConductorSeated(target, state.Conductor) ], [])
-      | _ -> Cohort.decide clk ent state command
-
-  /// A careless seating the other way: it takes a seat that is held. The person's command would then move a conductor
-  /// who never agreed to go, which only the conductor may do (`DelegateConductor`).
-  let faultSeatsOverBoundConductor : Decide =
-    fun clk ent state command ->
-      match command, state.Conductor with
-      | CohortCommand.SeatConductor(target, _), ConductorBinding.Bound _ when isPresent state target ->
-        Ok({ state with Conductor = ConductorBinding.Bound target }, [ CohortEvent.ConductorSeated(target, state.Conductor) ], [])
-      | _ -> Cohort.decide clk ent state command
-
-  let seatFaultsAbsent () : ExploreResult = explore faultSeatsAbsentMember defaultCap
-  let seatFaultsOverBound () : ExploreResult = explore faultSeatsOverBoundConductor defaultCap
-
-  /// A replacement that does not check who it replaces: whoever the person names, the seat moves. The person who
-  /// looked at the seat then moves a conductor that changed under them.
-  let faultReplacesWithoutNamingTheHolder : Decide =
-    fun clk ent state command ->
-      match command, state.Conductor with
-      | CohortCommand.ReplaceConductor(holder, target, _), ConductorBinding.Bound sitting when holder <> sitting && target <> sitting && isPresent state target ->
-        Ok(
-          { state with Conductor = ConductorBinding.Bound target },
-          [ CohortEvent.ConductorReplaced(target, ConductorBinding.Vacant(sitting, clk, VacancyReason.Replaced)) ],
-          []
-        )
-      | _ -> Cohort.decide clk ent state command
-
-  /// A replacement that seats a member who is not here: the `Bound m` invariant, broken by the person's command.
-  let faultReplaceSeatsAbsentMember : Decide =
-    fun clk ent state command ->
-      match command, state.Conductor with
-      | CohortCommand.ReplaceConductor(holder, target, _), ConductorBinding.Bound sitting when holder = sitting && target <> sitting && not (isPresent state target) ->
-        Ok(
-          { state with Conductor = ConductorBinding.Bound target },
-          [ CohortEvent.ConductorReplaced(target, ConductorBinding.Vacant(sitting, clk, VacancyReason.Replaced)) ],
-          []
-        )
-      | _ -> Cohort.decide clk ent state command
-
-  /// A replacement that also sends the replaced holder away: it is departed on the spot, so it is not the ordinary
-  /// member the rules promise (its claims would be orphaned by a command that only meant to move the seat).
-  let faultReplaceDepartsTheHolder : Decide =
-    fun clk ent state command ->
-      match Cohort.decide clk ent state command, command with
-      | Ok(after, events, effects), CohortCommand.ReplaceConductor(holder, _, _) ->
-        let departed = { after with Members = Map.add holder { after.Members.[holder] with Presence = MemberPresence.Departed clk } after.Members }
-        Ok(departed, events, effects)
-      | result, _ -> result
-
-  /// The state and event of a clear that asks nothing: the claim is released by `by` at `clk`, at the next fence.
-  let forcedClear (clk: Clock) (state: CohortState<Member>) (by: Member) (claim: Claim<Member>) (former: Member) : CohortState<Member> * CohortEvent<Member> list =
-    let fence = state.NextFence + 1L<Measures.fence>
-    let released = { claim with Fence = fence; State = ClaimState.Released(by, clk) }
-    { state with NextFence = fence; Claims = Map.add claim.Id released state.Claims },
-    [ CohortEvent.ClaimCleared(claim.Id, former, System.TimeSpan.Zero, by, fence) ]
-
-  /// A clear that never asks whether the holder is here: the conductor clears any `Held` claim. The claim of a member that
-  /// renewed a moment ago goes, which is the loss the silence rule exists to prevent.
-  let faultClearsAnyClaim : Decide =
-    fun clk ent state command ->
-      match command with
-      | CohortCommand.ClearClaim(by, claimId, fence, _) when Authority.present by state = Authority.Conductor by ->
-        match Map.tryFind claimId state.Claims with
-        | Some({ State = ClaimState.Held holder } as claim) when claim.Fence = fence ->
-          let after, events = forcedClear clk state by claim holder
-          Ok(after, events, [])
-        | _ -> Cohort.decide clk ent state command
-      | _ -> Cohort.decide clk ent state command
-
-  /// A clear any present member may make: a member that is not the conductor is treated as if it were. The seat's holder
-  /// stands in for the authority check and the clear is recorded under the name of the member that asked.
-  let faultAnyMemberClears : Decide =
-    fun clk ent state command ->
-      match command, state.Conductor with
-      | CohortCommand.ClearClaim(by, claimId, fence, scope), ConductorBinding.Bound conductor when by <> conductor && isPresent state by ->
-        match Cohort.decide clk ent state (CohortCommand.ClearClaim(conductor, claimId, fence, scope)) with
-        | Ok(after, events, effects) ->
-          let relabelled =
-            events
-            |> List.map (function
-              | CohortEvent.ClaimCleared(id, former, silentFor, _, f) -> CohortEvent.ClaimCleared(id, former, silentFor, by, f)
-              | other -> other)
-          Ok(after, relabelled, effects)
-        | Error e -> Error e
-      | _ -> Cohort.decide clk ent state command
-
-  /// A clear that forgets to move the fence on: the claim is released at the fence it had, so the old holder's release
-  /// presents a fence that still matches, and the compare-and-swap that guards the claim no longer guards it.
-  let faultClearKeepsFence : Decide =
-    fun clk ent state command ->
-      match Cohort.decide clk ent state command, command with
-      | Ok(after, events, effects), CohortCommand.ClearClaim(_, claimId, fence, _) ->
-        let kept = { after.Claims.[claimId] with Fence = fence }
-        Ok({ after with Claims = Map.add claimId kept after.Claims }, events, effects)
-      | result, _ -> result
-
-  /// The departure before the guard: the conductor leaves holding claims, and they are orphaned as the seat empties. It is
-  /// re-imposed through `Tick` with only the conductor's lease run out, the one path that still departs a holder of claims.
-  let faultConductorLeavesWithClaims : Decide =
-    fun clk ent state command ->
-      match Cohort.decide clk ent state command, command with
-      | Error(CohortError.ConductorHoldsClaims _), CohortCommand.Depart(who, scope) ->
-        let lapsed = state.Members |> Map.map (fun m r -> { r with LastRenewal = (if m = who then clk - Cohort.leaseWindow else clk) })
-        Cohort.decide clk ent { state with Members = lapsed } (CohortCommand.Tick scope)
-      | result, _ -> result
-
-  let departFaultsWithClaims () : ExploreResult = explore faultConductorLeavesWithClaims defaultCap
-
-  let clearFaultsAny () : ExploreResult = explore faultClearsAnyClaim defaultCap
-  let clearFaultsNonConductor () : ExploreResult = explore faultAnyMemberClears defaultCap
-  let clearFaultsKeepFence () : ExploreResult = explore faultClearKeepsFence defaultCap
-
-  let replaceFaultsStale () : ExploreResult = explore faultReplacesWithoutNamingTheHolder defaultCap
-  let replaceFaultsAbsent () : ExploreResult = explore faultReplaceSeatsAbsentMember defaultCap
-  let replaceFaultsDeparts () : ExploreResult = explore faultReplaceDepartsTheHolder defaultCap
-
-  /// The OLD lookup, frozen as a regression witness: the conductor binding
-  /// checked BEFORE presence, which is the whole defect in four lines. NOT wired
-  /// into any product path — `CohortVacancyTests.fs` drives it to show the
-  /// difference rather than merely assert it.
-  let presentIgnoringPresence (who: Member) (s: CohortState<Member>) : Authority<Member> =
-    match s.Conductor with
-    | ConductorBinding.Bound c when c = who -> Authority.Conductor who
-    | ConductorBinding.NeverBound
-    | ConductorBinding.Bound _
-    | ConductorBinding.Vacant _ ->
-      match Map.tryFind who s.Members with
-      | Some { Presence = MemberPresence.Present; Role = role } -> Authority.Member(who, role)
-      | Some { Presence = MemberPresence.Departed _ } -> Authority.Anonymous
-      | None -> Authority.Anonymous
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Simulation/CohortVacancySpec.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Simulation/CohortVacancySpec.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Simulation</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Cohort</span>
+<a id="L6"></a><span class="ln">   6</span>  
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">/// A SECOND, deliberately SMALL exhaustive proof — over MEMBERSHIP ONLY.</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">///</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">/// `CohortSpec.fs`&#39;s exhaustive BFS does not model membership at all: `Depart`,</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">/// `RenewLease`, `Tick` and `DelegateConductor` are absent from its alphabet, and</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">/// it runs on ONE fixed clock, so no lease ever expires inside it. Adding them</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">/// there would multiply its 351k-node exploration out of reach. So membership —</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">/// the axis the conductor-vacancy defect actually lives on — gets its own</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">/// exploration instead, sized to close instantly (measured: 149 distinct states,</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// ~0.2s).</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">///</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">/// The alphabet is members x presence x conductor x claim-holder:</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">///   * `Join m` / `Depart m` / `RenewLease m` for each of two members,</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">///   * `AcquireClaim`/`ReleaseClaim` for one scope (so a claim can keep a</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-comment">///     departed member&#39;s seat alive and exercise the purge exemption),</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">///   * `DelegateConductor` from whoever holds the seat to the other member,</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">///     and</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-comment">///   * `ClearClaim` by every present member over every claim in every state, at the claim&#39;s current fence: the</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-comment">///     conductor&#39;s release of a claim whose holder is silent or gone, which needs the clocks below because &quot;silent&quot;</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-comment">///     is a lease that went unrenewed for `Timeouts.cohortHolderSilentAfter`, and</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-comment">///   * `Tick` as a SINGLE &quot;everything silent lapses&quot; action — the reaper&#39;s</span>
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">///     whole job in one edge, which is what keeps this from exploding into</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-comment">///     every intermediate clock.</span>
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-comment">///</span>
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-comment">/// Three clocks are explored from each node (now, +1 leaseWindow, +2 lease</span>
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-comment">/// windows). That is the only thing a lease can do, so it covers expiry and</span>
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-comment">/// purge without modelling a timeline.</span>
+<a id="L33"></a><span class="ln">  33</span>  <span class="hljs-comment">///</span>
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-comment">/// ONE modelling decision is forced by measurement rather than taste, and it is</span>
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-comment">/// recorded here because a silently-wrong choice would make this proof look</span>
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-comment">/// stronger than it is. The dedup KEY is the PROJECTION the rules read —</span>
+<a id="L37"></a><span class="ln">  37</span>  <span class="hljs-comment">/// presence per member, the conductor binding, and who HOLDS a claim per scope</span>
+<a id="L38"></a><span class="ln">  38</span>  <span class="hljs-comment">/// — not the whole `CohortState`. Keying on the whole state does not close:</span>
+<a id="L39"></a><span class="ln">  39</span>  <span class="hljs-comment">/// `CohortState.NextFence` is a monotone GLOBAL counter and claim ids are minted</span>
+<a id="L40"></a><span class="ln">  40</span>  <span class="hljs-comment">/// from the caller&#39;s entropy, so every release/re-acquire cycle is a genuinely</span>
+<a id="L41"></a><span class="ln">  41</span>  <span class="hljs-comment">/// new state and the frontier never empties (measured: 1,000,000+ nodes and</span>
+<a id="L42"></a><span class="ln">  42</span>  <span class="hljs-comment">/// still climbing, with the full-state key). Since both rules below read nothing</span>
+<a id="L43"></a><span class="ln">  43</span>  <span class="hljs-comment">/// but the projection, two states sharing a key are interchangeable FOR THESE</span>
+<a id="L44"></a><span class="ln">  44</span>  <span class="hljs-comment">/// RULES, and claiming a proof over states we did not enumerate would be the</span>
+<a id="L45"></a><span class="ln">  45</span>  <span class="hljs-comment">/// overclaim this repo&#39;s roast doctrine exists to prevent.</span>
+<a id="L46"></a><span class="ln">  46</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">CohortVacancySpec</span> <span class="hljs-symbol">=</span>
+<a id="L47"></a><span class="ln">  47</span>  
+<a id="L48"></a><span class="ln">  48</span>    <span class="hljs-comment">/// Member identity in the bounded model is an opaque string.</span>
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Member</span> <span class="hljs-symbol">=</span> string
+<a id="L50"></a><span class="ln">  50</span>  
+<a id="L51"></a><span class="ln">  51</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L52"></a><span class="ln">  52</span>      <span class="hljs-title">Clock</span>
+<a id="L53"></a><span class="ln">  53</span>        <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Entropy</span>
+<a id="L54"></a><span class="ln">  54</span>        <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>
+<a id="L55"></a><span class="ln">  55</span>        <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>
+<a id="L56"></a><span class="ln">  56</span>        <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">*</span> <span class="hljs-title">CohortEvent</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> list <span class="hljs-symbol">*</span> <span class="hljs-title">CohortEffect</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> list, <span class="hljs-title">CohortError</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L57"></a><span class="ln">  57</span>  
+<a id="L58"></a><span class="ln">  58</span>    <span class="hljs-comment">// ── Named rules — state predicates (CsCheck `Rule`s) ──────────────────────</span>
+<a id="L59"></a><span class="ln">  59</span>  
+<a id="L60"></a><span class="ln">  60</span>    <span class="hljs-comment">/// An id deliberately outside the model&#39;s member alphabet, used to check that</span>
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-comment">/// the door fails closed for someone who never joined at all.</span>
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-keyword">let</span> notAMember <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;\u0000not-a-member&quot;</span>
+<a id="L63"></a><span class="ln">  63</span>  
+<a id="L64"></a><span class="ln">  64</span>    <span class="hljs-comment">/// THE ROOT INVARIANT. `ConductorBinding`&#39;s own doc makes `Bound m` mean</span>
+<a id="L65"></a><span class="ln">  65</span>    <span class="hljs-comment">/// &quot;m is Present&quot;; this is the check that it stayed true. Before the typed</span>
+<a id="L66"></a><span class="ln">  66</span>    <span class="hljs-comment">/// binding it had no expression at all — an `&#39;m option` said nothing about</span>
+<a id="L67"></a><span class="ln">  67</span>    <span class="hljs-comment">/// presence — which is precisely how a departed conductor came to hold the</span>
+<a id="L68"></a><span class="ln">  68</span>    <span class="hljs-comment">/// highest authority.</span>
+<a id="L69"></a><span class="ln">  69</span>    <span class="hljs-keyword">let</span> boundIsPresent (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L70"></a><span class="ln">  70</span>      <span class="hljs-keyword">match</span> s.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L71"></a><span class="ln">  71</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> m <span class="hljs-symbol">-&gt;</span>
+<a id="L72"></a><span class="ln">  72</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind m s.<span class="hljs-title">Members</span> <span class="hljs-keyword">with</span>
+<a id="L73"></a><span class="ln">  73</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Presence</span> <span class="hljs-symbol">=</span> <span class="hljs-title">MemberPresence</span>.<span class="hljs-title">Present</span> } <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L74"></a><span class="ln">  74</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L75"></a><span class="ln">  75</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">NeverBound</span>
+<a id="L76"></a><span class="ln">  76</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Vacant</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L77"></a><span class="ln">  77</span>  
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-comment">/// FAIL CLOSED, stated over the real door (`Authority.present`) rather than</span>
+<a id="L79"></a><span class="ln">  79</span>    <span class="hljs-comment">/// over the binding: presenting as `Conductor` IMPLIES the seat is `Bound` to</span>
+<a id="L80"></a><span class="ln">  80</span>    <span class="hljs-comment">/// that same member.</span>
+<a id="L81"></a><span class="ln">  81</span>    <span class="hljs-comment">///</span>
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-comment">/// The direction of this implication is the whole point, and it is easy to</span>
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-comment">/// write backwards. `ConductorOnlyWhenSeatEmpty` — &quot;no member may be Conductor</span>
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-comment">/// unless the seat is bound&quot; — is FALSE on the one state that is supposed to</span>
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-comment">/// work: `a` joins a never-bound cohort, binds the seat, and legitimately IS</span>
+<a id="L86"></a><span class="ln">  86</span>    <span class="hljs-comment">/// the conductor. This rule therefore asserts the one-way implication that</span>
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-comment">/// actually closes the fail-open (no other direction admits a stale binding),</span>
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-comment">/// and the complement that makes it a two-way statement about the DOOR is the</span>
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-comment">/// first rule plus `Bound m`&#39;s own invariant.</span>
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-keyword">let</span> conductorOnlyWhenBoundToThem (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L91"></a><span class="ln">  91</span>      <span class="hljs-keyword">let</span> membersOk <span class="hljs-symbol">=</span>
+<a id="L92"></a><span class="ln">  92</span>        s.<span class="hljs-title">Members</span>
+<a id="L93"></a><span class="ln">  93</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList
+<a id="L94"></a><span class="ln">  94</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> (m, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L95"></a><span class="ln">  95</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Authority</span>.present m s <span class="hljs-keyword">with</span>
+<a id="L96"></a><span class="ln">  96</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> _ <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> m
+<a id="L97"></a><span class="ln">  97</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Member</span> _
+<a id="L98"></a><span class="ln">  98</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Anonymous</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>)
+<a id="L99"></a><span class="ln">  99</span>      <span class="hljs-comment">// A member who never joined is checked too, because the old bug&#39;s shape was</span>
+<a id="L100"></a><span class="ln"> 100</span>      <span class="hljs-comment">// &quot;this id resolves to Conductor regardless of whether there is a seat&quot;.</span>
+<a id="L101"></a><span class="ln"> 101</span>      <span class="hljs-keyword">let</span> strangerOk <span class="hljs-symbol">=</span>
+<a id="L102"></a><span class="ln"> 102</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Authority</span>.present notAMember s <span class="hljs-keyword">with</span>
+<a id="L103"></a><span class="ln"> 103</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L104"></a><span class="ln"> 104</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Member</span> _
+<a id="L105"></a><span class="ln"> 105</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Anonymous</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L106"></a><span class="ln"> 106</span>      membersOk <span class="hljs-symbol">&amp;&amp;</span> strangerOk
+<a id="L107"></a><span class="ln"> 107</span>  
+<a id="L108"></a><span class="ln"> 108</span>    <span class="hljs-comment">/// No two `Held` claims cover overlapping scope, whatever mix of acquires, departures, reaper ticks and clears</span>
+<a id="L109"></a><span class="ln"> 109</span>    <span class="hljs-comment">/// got the cohort here: clearing frees a scope and never double-books one.</span>
+<a id="L110"></a><span class="ln"> 110</span>    <span class="hljs-keyword">let</span> claimsExclusive (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L111"></a><span class="ln"> 111</span>      <span class="hljs-keyword">let</span> held <span class="hljs-symbol">=</span>
+<a id="L112"></a><span class="ln"> 112</span>        s.<span class="hljs-title">Claims</span>
+<a id="L113"></a><span class="ln"> 113</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList
+<a id="L114"></a><span class="ln"> 114</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> (_, c) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> c.<span class="hljs-title">State</span> <span class="hljs-keyword">with</span> <span class="hljs-title">ClaimState</span>.<span class="hljs-title">Held</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> c.<span class="hljs-title">Scope</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L115"></a><span class="ln"> 115</span>      <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> pairsOk <span class="hljs-symbol">=</span>
+<a id="L116"></a><span class="ln"> 116</span>        <span class="hljs-keyword">function</span>
+<a id="L117"></a><span class="ln"> 117</span>        <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L118"></a><span class="ln"> 118</span>        <span class="hljs-symbol">|</span> x <span class="hljs-symbol">::</span> rest <span class="hljs-symbol">-&gt;</span> (rest <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> y <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">ClaimScope</span>.overlaps x y))) <span class="hljs-symbol">&amp;&amp;</span> pairsOk rest
+<a id="L119"></a><span class="ln"> 119</span>      pairsOk held
+<a id="L120"></a><span class="ln"> 120</span>  
+<a id="L121"></a><span class="ln"> 121</span>    <span class="hljs-keyword">let</span> rules <span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> (<span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">-&gt;</span> bool)) list <span class="hljs-symbol">=</span>
+<a id="L122"></a><span class="ln"> 122</span>      [ <span class="hljs-string">&quot;BOUND-IS-PRESENT&quot;</span>, boundIsPresent
+<a id="L123"></a><span class="ln"> 123</span>        <span class="hljs-string">&quot;CONDUCTOR-ONLY-WHEN-BOUND-TO-THEM&quot;</span>, conductorOnlyWhenBoundToThem
+<a id="L124"></a><span class="ln"> 124</span>        <span class="hljs-string">&quot;CLAIMS-EXCLUSIVE&quot;</span>, claimsExclusive ]
+<a id="L125"></a><span class="ln"> 125</span>  
+<a id="L126"></a><span class="ln"> 126</span>    <span class="hljs-comment">// ── The bounded alphabet ──────────────────────────────────────────────────</span>
+<a id="L127"></a><span class="ln"> 127</span>  
+<a id="L128"></a><span class="ln"> 128</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> members <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> list <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;a&quot;</span>; <span class="hljs-string">&quot;b&quot;</span> ]
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-comment">/// The CLAIM scope the single modelled claim is taken on — NOT the cohort scope.</span>
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> scope <span class="hljs-symbol">=</span> <span class="hljs-title">ClaimScope</span>.<span class="hljs-title">File</span> <span class="hljs-string">&quot;f1&quot;</span>
+<a id="L131"></a><span class="ln"> 131</span>    <span class="hljs-comment">/// The cohort scope every command names, matching the `CohortState.empty` the</span>
+<a id="L132"></a><span class="ln"> 132</span>    <span class="hljs-comment">/// exploration starts from: one machine-wide cohort, as in v1. The spec drives</span>
+<a id="L133"></a><span class="ln"> 133</span>    <span class="hljs-comment">/// the reducer with no session and no working directory, so what it proves is</span>
+<a id="L134"></a><span class="ln"> 134</span>    <span class="hljs-comment">/// membership and the conductor seat, not scope isolation.</span>
+<a id="L135"></a><span class="ln"> 135</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> cohortScope <span class="hljs-symbol">=</span> <span class="hljs-title">CohortScope</span>.<span class="hljs-title">Machine</span>
+<a id="L136"></a><span class="ln"> 136</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> baseClock <span class="hljs-symbol">:</span> <span class="hljs-title">Clock</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>(<span class="hljs-number">2020</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>)
+<a id="L137"></a><span class="ln"> 137</span>  
+<a id="L138"></a><span class="ln"> 138</span>    <span class="hljs-comment">/// `now`, one window, two windows. Far enough for `Retention.sweep` to have</span>
+<a id="L139"></a><span class="ln"> 139</span>    <span class="hljs-comment">/// run as well as the reaper, since `settledRetention` and `leaseWindow` are</span>
+<a id="L140"></a><span class="ln"> 140</span>    <span class="hljs-comment">/// the same size in the product&#39;s `Timeouts` today — if they ever diverge, the</span>
+<a id="L141"></a><span class="ln"> 141</span>    <span class="hljs-comment">/// &quot;+2 windows&quot; clock is the one that has to move.</span>
+<a id="L142"></a><span class="ln"> 142</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> clocks <span class="hljs-symbol">:</span> <span class="hljs-title">Clock</span> list <span class="hljs-symbol">=</span>
+<a id="L143"></a><span class="ln"> 143</span>      [ baseClock
+<a id="L144"></a><span class="ln"> 144</span>        baseClock.<span class="hljs-title">Add</span> leaseWindow
+<a id="L145"></a><span class="ln"> 145</span>        baseClock.<span class="hljs-title">Add</span>(<span class="hljs-number">2.0</span> <span class="hljs-symbol">*</span> leaseWindow) ]
+<a id="L146"></a><span class="ln"> 146</span>  
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-comment">/// One fixed entropy per claim so the same logical acquire mints the same id</span>
+<a id="L148"></a><span class="ln"> 148</span>    <span class="hljs-comment">/// at every node — the modelled determinism `CohortSpec.fs` also relies on.</span>
+<a id="L149"></a><span class="ln"> 149</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> claimEntropy <span class="hljs-symbol">:</span> <span class="hljs-title">Entropy</span> <span class="hljs-symbol">=</span> [<span class="hljs-symbol">|</span> <span class="hljs-number">1uy</span> <span class="hljs-symbol">|</span>]
+<a id="L150"></a><span class="ln"> 150</span>  
+<a id="L151"></a><span class="ln"> 151</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> isPresent (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (m<span class="hljs-symbol">:</span> <span class="hljs-title">Member</span>) <span class="hljs-symbol">=</span>
+<a id="L152"></a><span class="ln"> 152</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind m s.<span class="hljs-title">Members</span> <span class="hljs-keyword">with</span>
+<a id="L153"></a><span class="ln"> 153</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Presence</span> <span class="hljs-symbol">=</span> <span class="hljs-title">MemberPresence</span>.<span class="hljs-title">Present</span> } <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L154"></a><span class="ln"> 154</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L155"></a><span class="ln"> 155</span>  
+<a id="L156"></a><span class="ln"> 156</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> heldBy (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (m<span class="hljs-symbol">:</span> <span class="hljs-title">Member</span>) <span class="hljs-symbol">=</span>
+<a id="L157"></a><span class="ln"> 157</span>      s.<span class="hljs-title">Claims</span>
+<a id="L158"></a><span class="ln"> 158</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList
+<a id="L159"></a><span class="ln"> 159</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> (cid, c) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> c.<span class="hljs-title">State</span> <span class="hljs-keyword">with</span> <span class="hljs-title">ClaimState</span>.<span class="hljs-title">Held</span> h <span class="hljs-keyword">when</span> h <span class="hljs-symbol">=</span> m <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span>(cid, c.<span class="hljs-title">Fence</span>) <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L160"></a><span class="ln"> 160</span>  
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-comment">// ── Named rules over ONE accepted step (before, command, after) ───────────</span>
+<a id="L162"></a><span class="ln"> 162</span>  
+<a id="L163"></a><span class="ln"> 163</span>    <span class="hljs-comment">/// A person fills an EMPTY seat. `SeatConductor` over a seat that is bound would move a held seat, which is the</span>
+<a id="L164"></a><span class="ln"> 164</span>    <span class="hljs-comment">/// conductor&#39;s `DelegateConductor`, so an accepted seating over a `Bound` binding is the rule broken.</span>
+<a id="L165"></a><span class="ln"> 165</span>    <span class="hljs-keyword">let</span> seatingFillsOnlyAnEmptySeat (before<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (command<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (_after<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L166"></a><span class="ln"> 166</span>      <span class="hljs-keyword">match</span> command, before.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L167"></a><span class="ln"> 167</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">SeatConductor</span> _, <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L168"></a><span class="ln"> 168</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L169"></a><span class="ln"> 169</span>  
+<a id="L170"></a><span class="ln"> 170</span>    <span class="hljs-comment">/// A seating names a member who was present, and the seat is bound to exactly that member afterwards.</span>
+<a id="L171"></a><span class="ln"> 171</span>    <span class="hljs-keyword">let</span> seatingNamesAPresentMember (before<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (command<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (after<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L172"></a><span class="ln"> 172</span>      <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L173"></a><span class="ln"> 173</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">SeatConductor</span>(target, _) <span class="hljs-symbol">-&gt;</span> isPresent before target <span class="hljs-symbol">&amp;&amp;</span> after.<span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> target
+<a id="L174"></a><span class="ln"> 174</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L175"></a><span class="ln"> 175</span>  
+<a id="L176"></a><span class="ln"> 176</span>    <span class="hljs-comment">/// A person&#39;s replacement names the holder it replaces: it is accepted only over a seat bound to exactly that</span>
+<a id="L177"></a><span class="ln"> 177</span>    <span class="hljs-comment">/// member, so a person who looked at the seat cannot move one that changed under them, and never over a holder</span>
+<a id="L178"></a><span class="ln"> 178</span>    <span class="hljs-comment">/// that is also the replacement.</span>
+<a id="L179"></a><span class="ln"> 179</span>    <span class="hljs-keyword">let</span> replaceNamesTheHolder (before<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (command<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (_after<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L180"></a><span class="ln"> 180</span>      <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L181"></a><span class="ln"> 181</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ReplaceConductor</span>(holder, target, _) <span class="hljs-symbol">-&gt;</span> before.<span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> holder <span class="hljs-symbol">&amp;&amp;</span> holder <span class="hljs-symbol">&lt;&gt;</span> target
+<a id="L182"></a><span class="ln"> 182</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L183"></a><span class="ln"> 183</span>  
+<a id="L184"></a><span class="ln"> 184</span>    <span class="hljs-comment">/// A replacement seats a member who was present and moves the seat and nothing else: every member keeps its</span>
+<a id="L185"></a><span class="ln"> 185</span>    <span class="hljs-comment">/// presence (the replaced holder becomes an ordinary member, neither departed nor purged) and every claim keeps its</span>
+<a id="L186"></a><span class="ln"> 186</span>    <span class="hljs-comment">/// holder.</span>
+<a id="L187"></a><span class="ln"> 187</span>    <span class="hljs-keyword">let</span> replaceMovesOnlyTheSeat (before<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (command<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (after<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L188"></a><span class="ln"> 188</span>      <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L189"></a><span class="ln"> 189</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ReplaceConductor</span>(_, target, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L190"></a><span class="ln"> 190</span>        isPresent before target
+<a id="L191"></a><span class="ln"> 191</span>        <span class="hljs-symbol">&amp;&amp;</span> after.<span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> target
+<a id="L192"></a><span class="ln"> 192</span>        <span class="hljs-symbol">&amp;&amp;</span> after.<span class="hljs-title">Members</span> <span class="hljs-symbol">=</span> before.<span class="hljs-title">Members</span>
+<a id="L193"></a><span class="ln"> 193</span>        <span class="hljs-symbol">&amp;&amp;</span> after.<span class="hljs-title">Claims</span> <span class="hljs-symbol">=</span> before.<span class="hljs-title">Claims</span>
+<a id="L194"></a><span class="ln"> 194</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L195"></a><span class="ln"> 195</span>  
+<a id="L196"></a><span class="ln"> 196</span>    <span class="hljs-comment">/// A clear is the conductor&#39;s: it is accepted only over a seat bound to the member that issued it.</span>
+<a id="L197"></a><span class="ln"> 197</span>    <span class="hljs-keyword">let</span> clearIsTheConductors (before<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (command<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (_after<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L198"></a><span class="ln"> 198</span>      <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L199"></a><span class="ln"> 199</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ClearClaim</span>(by, _, _, _) <span class="hljs-symbol">-&gt;</span> before.<span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> by
+<a id="L200"></a><span class="ln"> 200</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L201"></a><span class="ln"> 201</span>  
+<a id="L202"></a><span class="ln"> 202</span>    <span class="hljs-comment">/// A claim of a member that is here is never cleared. A `Held` claim goes only when its holder had been silent for the</span>
+<a id="L203"></a><span class="ln"> 203</span>    <span class="hljs-comment">/// window at the clock of the clear (read back from the `Released(_, at)` the clear stamps), and an `Orphaned` claim</span>
+<a id="L204"></a><span class="ln"> 204</span>    <span class="hljs-comment">/// has no holder to protect. A clear accepted over a claim that was already released broke the rule too.</span>
+<a id="L205"></a><span class="ln"> 205</span>    <span class="hljs-keyword">let</span> clearNeverTakesAPresentHoldersClaim (before<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (command<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (after<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L206"></a><span class="ln"> 206</span>      <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L207"></a><span class="ln"> 207</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ClearClaim</span>(_, claimId, _, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L208"></a><span class="ln"> 208</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind claimId before.<span class="hljs-title">Claims</span>, <span class="hljs-title">Map</span>.tryFind claimId after.<span class="hljs-title">Claims</span> <span class="hljs-keyword">with</span>
+<a id="L209"></a><span class="ln"> 209</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ClaimState</span>.<span class="hljs-title">Held</span> holder }, <span class="hljs-title">Some</span> { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ClaimState</span>.<span class="hljs-title">Released</span>(_, at) } <span class="hljs-symbol">-&gt;</span>
+<a id="L210"></a><span class="ln"> 210</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind holder before.<span class="hljs-title">Members</span> <span class="hljs-keyword">with</span>
+<a id="L211"></a><span class="ln"> 211</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> record <span class="hljs-symbol">-&gt;</span> at <span class="hljs-symbol">-</span> record.<span class="hljs-title">LastRenewal</span> <span class="hljs-symbol">&gt;=</span> <span class="hljs-title">Timeouts</span>.cohortHolderSilentAfter
+<a id="L212"></a><span class="ln"> 212</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L213"></a><span class="ln"> 213</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ClaimState</span>.<span class="hljs-title">Orphaned</span> _ }, <span class="hljs-title">Some</span> { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ClaimState</span>.<span class="hljs-title">Released</span> _ } <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L214"></a><span class="ln"> 214</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L215"></a><span class="ln"> 215</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L216"></a><span class="ln"> 216</span>  
+<a id="L217"></a><span class="ln"> 217</span>    <span class="hljs-comment">/// A clear moves one claim and nothing else: that claim ends released at a later fence (so the old holder&#39;s release</span>
+<a id="L218"></a><span class="ln"> 218</span>    <span class="hljs-comment">/// is stale and the claim is never held again under its old fence), and every other claim, every member, the seat,</span>
+<a id="L219"></a><span class="ln"> 219</span>    <span class="hljs-comment">/// the landings and the queue are exactly as they were. So a clear never loses another member&#39;s claim.</span>
+<a id="L220"></a><span class="ln"> 220</span>    <span class="hljs-keyword">let</span> clearTouchesOnlyThatClaim (before<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (command<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (after<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L221"></a><span class="ln"> 221</span>      <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L222"></a><span class="ln"> 222</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ClearClaim</span>(_, claimId, fence, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L223"></a><span class="ln"> 223</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind claimId after.<span class="hljs-title">Claims</span> <span class="hljs-keyword">with</span>
+<a id="L224"></a><span class="ln"> 224</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ClaimState</span>.<span class="hljs-title">Released</span> _; <span class="hljs-title">Fence</span> <span class="hljs-symbol">=</span> newFence } <span class="hljs-symbol">-&gt;</span>
+<a id="L225"></a><span class="ln"> 225</span>          newFence <span class="hljs-symbol">&gt;</span> fence
+<a id="L226"></a><span class="ln"> 226</span>          <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">Map</span>.remove claimId after.<span class="hljs-title">Claims</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove claimId before.<span class="hljs-title">Claims</span>
+<a id="L227"></a><span class="ln"> 227</span>          <span class="hljs-symbol">&amp;&amp;</span> after.<span class="hljs-title">Members</span> <span class="hljs-symbol">=</span> before.<span class="hljs-title">Members</span>
+<a id="L228"></a><span class="ln"> 228</span>          <span class="hljs-symbol">&amp;&amp;</span> after.<span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> before.<span class="hljs-title">Conductor</span>
+<a id="L229"></a><span class="ln"> 229</span>          <span class="hljs-symbol">&amp;&amp;</span> after.<span class="hljs-title">Landings</span> <span class="hljs-symbol">=</span> before.<span class="hljs-title">Landings</span>
+<a id="L230"></a><span class="ln"> 230</span>          <span class="hljs-symbol">&amp;&amp;</span> after.<span class="hljs-title">Queue</span> <span class="hljs-symbol">=</span> before.<span class="hljs-title">Queue</span>
+<a id="L231"></a><span class="ln"> 231</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L232"></a><span class="ln"> 232</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L233"></a><span class="ln"> 233</span>  
+<a id="L234"></a><span class="ln"> 234</span>    <span class="hljs-comment">/// The conductor does not walk away from claims it holds: an accepted `Depart` of the seat&#39;s holder had no `Held`</span>
+<a id="L235"></a><span class="ln"> 235</span>    <span class="hljs-comment">/// claim of theirs before it. Leaving with one would orphan it while the seat empties, and an orphaned claim needs a</span>
+<a id="L236"></a><span class="ln"> 236</span>    <span class="hljs-comment">/// seated conductor&#39;s `reassign_claim`. A lapse (`Tick`) is not a choice and still orphans them.</span>
+<a id="L237"></a><span class="ln"> 237</span>    <span class="hljs-keyword">let</span> conductorDepartsEmptyHanded (before<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (command<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (_after<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L238"></a><span class="ln"> 238</span>      <span class="hljs-keyword">match</span> (<span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(who, _) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> who <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>) <span class="hljs-keyword">with</span>
+<a id="L239"></a><span class="ln"> 239</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> who <span class="hljs-keyword">when</span> before.<span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> who <span class="hljs-symbol">-&gt;</span> heldBy before who <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.isEmpty
+<a id="L240"></a><span class="ln"> 240</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _
+<a id="L241"></a><span class="ln"> 241</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L242"></a><span class="ln"> 242</span>  
+<a id="L243"></a><span class="ln"> 243</span>    <span class="hljs-keyword">let</span> stepRules <span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> (<span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">-&gt;</span> bool)) list <span class="hljs-symbol">=</span>
+<a id="L244"></a><span class="ln"> 244</span>      [ <span class="hljs-string">&quot;CONDUCTOR-DEPARTS-EMPTY-HANDED&quot;</span>, conductorDepartsEmptyHanded
+<a id="L245"></a><span class="ln"> 245</span>        <span class="hljs-string">&quot;SEATING-FILLS-ONLY-AN-EMPTY-SEAT&quot;</span>, seatingFillsOnlyAnEmptySeat
+<a id="L246"></a><span class="ln"> 246</span>        <span class="hljs-string">&quot;SEATING-NAMES-A-PRESENT-MEMBER&quot;</span>, seatingNamesAPresentMember
+<a id="L247"></a><span class="ln"> 247</span>        <span class="hljs-string">&quot;REPLACE-NAMES-THE-HOLDER&quot;</span>, replaceNamesTheHolder
+<a id="L248"></a><span class="ln"> 248</span>        <span class="hljs-string">&quot;REPLACE-MOVES-ONLY-THE-SEAT&quot;</span>, replaceMovesOnlyTheSeat
+<a id="L249"></a><span class="ln"> 249</span>        <span class="hljs-string">&quot;CLEAR-IS-THE-CONDUCTORS&quot;</span>, clearIsTheConductors
+<a id="L250"></a><span class="ln"> 250</span>        <span class="hljs-string">&quot;CLEAR-NEVER-TAKES-A-PRESENT-HOLDERS-CLAIM&quot;</span>, clearNeverTakesAPresentHoldersClaim
+<a id="L251"></a><span class="ln"> 251</span>        <span class="hljs-string">&quot;CLEAR-TOUCHES-ONLY-THAT-CLAIM&quot;</span>, clearTouchesOnlyThatClaim ]
+<a id="L252"></a><span class="ln"> 252</span>  
+<a id="L253"></a><span class="ln"> 253</span>    <span class="hljs-comment">/// The dedup key: exactly the projection the two rules above read. See the</span>
+<a id="L254"></a><span class="ln"> 254</span>    <span class="hljs-comment">/// module doc for why this is the key and not the whole state.</span>
+<a id="L255"></a><span class="ln"> 255</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> keyOf (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L256"></a><span class="ln"> 256</span>      <span class="hljs-keyword">let</span> presence <span class="hljs-symbol">=</span>
+<a id="L257"></a><span class="ln"> 257</span>        s.<span class="hljs-title">Members</span>
+<a id="L258"></a><span class="ln"> 258</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList
+<a id="L259"></a><span class="ln"> 259</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (m, r) <span class="hljs-symbol">-&gt;</span>
+<a id="L260"></a><span class="ln"> 260</span>          sprintf
+<a id="L261"></a><span class="ln"> 261</span>            <span class="hljs-string">&quot;%s:%s&quot;</span>
+<a id="L262"></a><span class="ln"> 262</span>            m
+<a id="L263"></a><span class="ln"> 263</span>            (<span class="hljs-keyword">match</span> r.<span class="hljs-title">Presence</span> <span class="hljs-keyword">with</span>
+<a id="L264"></a><span class="ln"> 264</span>             <span class="hljs-symbol">|</span> <span class="hljs-title">MemberPresence</span>.<span class="hljs-title">Present</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;P&quot;</span>
+<a id="L265"></a><span class="ln"> 265</span>             <span class="hljs-symbol">|</span> <span class="hljs-title">MemberPresence</span>.<span class="hljs-title">Departed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;D&quot;</span>))
+<a id="L266"></a><span class="ln"> 266</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;,&quot;</span>
+<a id="L267"></a><span class="ln"> 267</span>      <span class="hljs-keyword">let</span> holders <span class="hljs-symbol">=</span>
+<a id="L268"></a><span class="ln"> 268</span>        s.<span class="hljs-title">Claims</span>
+<a id="L269"></a><span class="ln"> 269</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList
+<a id="L270"></a><span class="ln"> 270</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> (cid, c) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> c.<span class="hljs-title">State</span> <span class="hljs-keyword">with</span> <span class="hljs-title">ClaimState</span>.<span class="hljs-title">Held</span> h <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span>(sprintf <span class="hljs-string">&quot;%A=%s&quot;</span> cid h) <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L271"></a><span class="ln"> 271</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sort
+<a id="L272"></a><span class="ln"> 272</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;,&quot;</span>
+<a id="L273"></a><span class="ln"> 273</span>      sprintf <span class="hljs-string">&quot;%s | %A | %s&quot;</span> presence s.<span class="hljs-title">Conductor</span> holders
+<a id="L274"></a><span class="ln"> 274</span>  
+<a id="L275"></a><span class="ln"> 275</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> enabled (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> (<span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Entropy</span>) list <span class="hljs-symbol">=</span>
+<a id="L276"></a><span class="ln"> 276</span>      <span class="hljs-keyword">let</span> acc <span class="hljs-symbol">=</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Entropy</span><span class="hljs-symbol">&gt;</span>()
+<a id="L277"></a><span class="ln"> 277</span>      <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> members <span class="hljs-keyword">do</span>
+<a id="L278"></a><span class="ln"> 278</span>        <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (isPresent s m) <span class="hljs-keyword">then</span>
+<a id="L279"></a><span class="ln"> 279</span>          acc.<span class="hljs-title">Add</span>(<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(m, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, cohortScope), [<span class="hljs-symbol">||</span>])
+<a id="L280"></a><span class="ln"> 280</span>      <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> members <span class="hljs-keyword">do</span>
+<a id="L281"></a><span class="ln"> 281</span>        <span class="hljs-keyword">if</span> isPresent s m <span class="hljs-keyword">then</span>
+<a id="L282"></a><span class="ln"> 282</span>          acc.<span class="hljs-title">Add</span>(<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(m, cohortScope), [<span class="hljs-symbol">||</span>])
+<a id="L283"></a><span class="ln"> 283</span>          acc.<span class="hljs-title">Add</span>(<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">RenewLease</span>(m, cohortScope), [<span class="hljs-symbol">||</span>])
+<a id="L284"></a><span class="ln"> 284</span>          acc.<span class="hljs-title">Add</span>(<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AcquireClaim</span>(m, scope, <span class="hljs-string">&quot;p&quot;</span>, cohortScope), claimEntropy)
+<a id="L285"></a><span class="ln"> 285</span>          <span class="hljs-keyword">for</span> (cid, fence) <span class="hljs-keyword">in</span> heldBy s m <span class="hljs-keyword">do</span>
+<a id="L286"></a><span class="ln"> 286</span>            acc.<span class="hljs-title">Add</span>(<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ReleaseClaim</span>(m, cid, fence, cohortScope), [<span class="hljs-symbol">||</span>])
+<a id="L287"></a><span class="ln"> 287</span>          <span class="hljs-keyword">match</span> s.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L288"></a><span class="ln"> 288</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> c <span class="hljs-keyword">when</span> c <span class="hljs-symbol">&lt;&gt;</span> m <span class="hljs-symbol">-&gt;</span>
+<a id="L289"></a><span class="ln"> 289</span>            acc.<span class="hljs-title">Add</span>(<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span>(c, m, cohortScope), [<span class="hljs-symbol">||</span>])
+<a id="L290"></a><span class="ln"> 290</span>          <span class="hljs-comment">// default policy: `NeverBound` has no holder to delegate from and</span>
+<a id="L291"></a><span class="ln"> 291</span>          <span class="hljs-comment">// `Vacant` has nobody to delegate — the vacancy is filled by a person,</span>
+<a id="L292"></a><span class="ln"> 292</span>          <span class="hljs-comment">// never by the holder of a vacancy delegating one.</span>
+<a id="L293"></a><span class="ln"> 293</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">NeverBound</span>
+<a id="L294"></a><span class="ln"> 294</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> _
+<a id="L295"></a><span class="ln"> 295</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Vacant</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L296"></a><span class="ln"> 296</span>      <span class="hljs-comment">// A person&#39;s seating, offered for EVERY member in EVERY state (a bound seat, an absent member, a vacancy), so the</span>
+<a id="L297"></a><span class="ln"> 297</span>      <span class="hljs-comment">// refusals are explored as well as the acceptances.</span>
+<a id="L298"></a><span class="ln"> 298</span>      <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> members <span class="hljs-keyword">do</span>
+<a id="L299"></a><span class="ln"> 299</span>        acc.<span class="hljs-title">Add</span>(<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">SeatConductor</span>(m, cohortScope), [<span class="hljs-symbol">||</span>])
+<a id="L300"></a><span class="ln"> 300</span>      <span class="hljs-comment">// A person&#39;s replacement, for EVERY holder name and EVERY target in every state: the right holder, a stale one,</span>
+<a id="L301"></a><span class="ln"> 301</span>      <span class="hljs-comment">// the holder as its own replacement, an absent target, and a seat that is empty.</span>
+<a id="L302"></a><span class="ln"> 302</span>      <span class="hljs-keyword">for</span> holder <span class="hljs-keyword">in</span> members <span class="hljs-keyword">do</span>
+<a id="L303"></a><span class="ln"> 303</span>        <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> members <span class="hljs-keyword">do</span>
+<a id="L304"></a><span class="ln"> 304</span>          acc.<span class="hljs-title">Add</span>(<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ReplaceConductor</span>(holder, m, cohortScope), [<span class="hljs-symbol">||</span>])
+<a id="L305"></a><span class="ln"> 305</span>      <span class="hljs-comment">// A conductor&#39;s clear, offered for EVERY present member (so the conductor and a non-conductor both try) and EVERY claim</span>
+<a id="L306"></a><span class="ln"> 306</span>      <span class="hljs-comment">// in whatever state it is in (held by a silent or an active member, orphaned, released), at the claim&#39;s current fence.</span>
+<a id="L307"></a><span class="ln"> 307</span>      <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> members <span class="hljs-keyword">do</span>
+<a id="L308"></a><span class="ln"> 308</span>        <span class="hljs-keyword">if</span> isPresent s m <span class="hljs-keyword">then</span>
+<a id="L309"></a><span class="ln"> 309</span>          <span class="hljs-keyword">for</span> <span class="hljs-title">KeyValue</span>(cid, c) <span class="hljs-keyword">in</span> s.<span class="hljs-title">Claims</span> <span class="hljs-keyword">do</span>
+<a id="L310"></a><span class="ln"> 310</span>            acc.<span class="hljs-title">Add</span>(<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ClearClaim</span>(m, cid, c.<span class="hljs-title">Fence</span>, cohortScope), [<span class="hljs-symbol">||</span>])
+<a id="L311"></a><span class="ln"> 311</span>      <span class="hljs-comment">// &quot;everything silent lapses&quot;, in one edge</span>
+<a id="L312"></a><span class="ln"> 312</span>      acc.<span class="hljs-title">Add</span>(<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Tick</span> cohortScope, [<span class="hljs-symbol">||</span>])
+<a id="L313"></a><span class="ln"> 313</span>      <span class="hljs-title">List</span>.ofSeq acc
+<a id="L314"></a><span class="ln"> 314</span>  
+<a id="L315"></a><span class="ln"> 315</span>    <span class="hljs-comment">// ── The exploration ───────────────────────────────────────────────────────</span>
+<a id="L316"></a><span class="ln"> 316</span>  
+<a id="L317"></a><span class="ln"> 317</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span>
+<a id="L318"></a><span class="ln"> 318</span>      { <span class="hljs-comment">/// Distinct projection-keys reached — the enumerated space.</span>
+<a id="L319"></a><span class="ln"> 319</span>        <span class="hljs-title">Nodes</span><span class="hljs-symbol">:</span> int
+<a id="L320"></a><span class="ln"> 320</span>        <span class="hljs-comment">/// True iff the frontier emptied within the cap — an empty `Violations`</span>
+<a id="L321"></a><span class="ln"> 321</span>        <span class="hljs-comment">/// is then a PROOF over that space, not a sample.</span>
+<a id="L322"></a><span class="ln"> 322</span>        <span class="hljs-title">Complete</span><span class="hljs-symbol">:</span> bool
+<a id="L323"></a><span class="ln"> 323</span>        <span class="hljs-title">Capped</span><span class="hljs-symbol">:</span> bool
+<a id="L324"></a><span class="ln"> 324</span>        <span class="hljs-title">Violations</span><span class="hljs-symbol">:</span> string list }
+<a id="L325"></a><span class="ln"> 325</span>  
+<a id="L326"></a><span class="ln"> 326</span>    <span class="hljs-keyword">let</span> explore (decide<span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span>) (cap<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span>
+<a id="L327"></a><span class="ln"> 327</span>      <span class="hljs-keyword">let</span> visited <span class="hljs-symbol">=</span> <span class="hljs-title">HashSet</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span>(<span class="hljs-title">HashIdentity</span>.<span class="hljs-title">Structural</span>)
+<a id="L328"></a><span class="ln"> 328</span>      <span class="hljs-keyword">let</span> frontier <span class="hljs-symbol">=</span> <span class="hljs-title">Queue</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;&gt;</span>()
+<a id="L329"></a><span class="ln"> 329</span>      <span class="hljs-keyword">let</span> start <span class="hljs-symbol">=</span> <span class="hljs-title">CohortState</span>.empty ()
+<a id="L330"></a><span class="ln"> 330</span>      visited.<span class="hljs-title">Add</span>(keyOf start) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L331"></a><span class="ln"> 331</span>      frontier.<span class="hljs-title">Enqueue</span> start
+<a id="L332"></a><span class="ln"> 332</span>      <span class="hljs-keyword">let</span> violations <span class="hljs-symbol">=</span> <span class="hljs-title">HashSet</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span>()
+<a id="L333"></a><span class="ln"> 333</span>      <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> capped <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L334"></a><span class="ln"> 334</span>      <span class="hljs-keyword">while</span> frontier.<span class="hljs-title">Count</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> capped <span class="hljs-keyword">do</span>
+<a id="L335"></a><span class="ln"> 335</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> frontier.<span class="hljs-title">Dequeue</span> ()
+<a id="L336"></a><span class="ln"> 336</span>        <span class="hljs-keyword">for</span> name, rule <span class="hljs-keyword">in</span> rules <span class="hljs-keyword">do</span>
+<a id="L337"></a><span class="ln"> 337</span>          <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (rule s) <span class="hljs-keyword">then</span> violations.<span class="hljs-title">Add</span> name <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L338"></a><span class="ln"> 338</span>        <span class="hljs-keyword">for</span> clock <span class="hljs-keyword">in</span> clocks <span class="hljs-keyword">do</span>
+<a id="L339"></a><span class="ln"> 339</span>          <span class="hljs-keyword">for</span> cmd, ent <span class="hljs-keyword">in</span> enabled s <span class="hljs-keyword">do</span>
+<a id="L340"></a><span class="ln"> 340</span>            <span class="hljs-keyword">match</span> decide clock ent s cmd <span class="hljs-keyword">with</span>
+<a id="L341"></a><span class="ln"> 341</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(s&#39;, _, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L342"></a><span class="ln"> 342</span>              <span class="hljs-keyword">for</span> name, rule <span class="hljs-keyword">in</span> stepRules <span class="hljs-keyword">do</span>
+<a id="L343"></a><span class="ln"> 343</span>                <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (rule s cmd s&#39;) <span class="hljs-keyword">then</span> violations.<span class="hljs-title">Add</span> name <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L344"></a><span class="ln"> 344</span>              <span class="hljs-keyword">if</span> visited.<span class="hljs-title">Add</span>(keyOf s&#39;) <span class="hljs-keyword">then</span>
+<a id="L345"></a><span class="ln"> 345</span>                <span class="hljs-keyword">if</span> visited.<span class="hljs-title">Count</span> <span class="hljs-symbol">&gt;</span> cap <span class="hljs-keyword">then</span> capped <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span> <span class="hljs-keyword">else</span> frontier.<span class="hljs-title">Enqueue</span> s&#39;
+<a id="L346"></a><span class="ln"> 346</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L347"></a><span class="ln"> 347</span>      { <span class="hljs-title">Nodes</span> <span class="hljs-symbol">=</span> visited.<span class="hljs-title">Count</span>
+<a id="L348"></a><span class="ln"> 348</span>        <span class="hljs-title">Complete</span> <span class="hljs-symbol">=</span> (frontier.<span class="hljs-title">Count</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> capped)
+<a id="L349"></a><span class="ln"> 349</span>        <span class="hljs-title">Capped</span> <span class="hljs-symbol">=</span> capped
+<a id="L350"></a><span class="ln"> 350</span>        <span class="hljs-title">Violations</span> <span class="hljs-symbol">=</span> <span class="hljs-title">List</span>.ofSeq violations }
+<a id="L351"></a><span class="ln"> 351</span>  
+<a id="L352"></a><span class="ln"> 352</span>    <span class="hljs-comment">/// A generous cap: this space is deliberately tiny (see the module doc).</span>
+<a id="L353"></a><span class="ln"> 353</span>    <span class="hljs-keyword">let</span> defaultCap <span class="hljs-symbol">=</span> <span class="hljs-number">100_000</span>
+<a id="L354"></a><span class="ln"> 354</span>  
+<a id="L355"></a><span class="ln"> 355</span>    <span class="hljs-comment">/// PROVE the rules over the real `Cohort.decide`.</span>
+<a id="L356"></a><span class="ln"> 356</span>    <span class="hljs-keyword">let</span> proof () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore (<span class="hljs-keyword">fun</span> c e s cmd <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide c e s cmd) defaultCap
+<a id="L357"></a><span class="ln"> 357</span>  
+<a id="L358"></a><span class="ln"> 358</span>    <span class="hljs-comment">// ── Faults mode: the checker must have teeth ──────────────────────────────</span>
+<a id="L359"></a><span class="ln"> 359</span>  
+<a id="L360"></a><span class="ln"> 360</span>    <span class="hljs-comment">/// The PRE-FIX world, re-expressed in the new type: `departMember` marked the</span>
+<a id="L361"></a><span class="ln"> 361</span>    <span class="hljs-comment">/// seat Departed and never touched the binding, so the binding went on naming</span>
+<a id="L362"></a><span class="ln"> 362</span>    <span class="hljs-comment">/// a member who had left. This reducer is the real `decide` with that one</span>
+<a id="L363"></a><span class="ln"> 363</span>    <span class="hljs-comment">/// defect re-imposed on every result — exactly the state the old code</span>
+<a id="L364"></a><span class="ln"> 364</span>    <span class="hljs-comment">/// produced and the old `Authority.present` honoured.</span>
+<a id="L365"></a><span class="ln"> 365</span>    <span class="hljs-keyword">let</span> faultDepartedConductorKeepsSeat <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L366"></a><span class="ln"> 366</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L367"></a><span class="ln"> 367</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Cohort</span>.decide clk ent state command <span class="hljs-keyword">with</span>
+<a id="L368"></a><span class="ln"> 368</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> e
+<a id="L369"></a><span class="ln"> 369</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(s, evs, effs) <span class="hljs-symbol">-&gt;</span>
+<a id="L370"></a><span class="ln"> 370</span>          <span class="hljs-keyword">let</span> faulted <span class="hljs-symbol">=</span>
+<a id="L371"></a><span class="ln"> 371</span>            <span class="hljs-keyword">match</span> s.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L372"></a><span class="ln"> 372</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Vacant</span> (former, _, _) <span class="hljs-symbol">-&gt;</span> { s <span class="hljs-keyword">with</span> <span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> former }
+<a id="L373"></a><span class="ln"> 373</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">NeverBound</span>
+<a id="L374"></a><span class="ln"> 374</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> _ <span class="hljs-symbol">-&gt;</span> s
+<a id="L375"></a><span class="ln"> 375</span>          <span class="hljs-title">Ok</span>(faulted, evs, effs)
+<a id="L376"></a><span class="ln"> 376</span>  
+<a id="L377"></a><span class="ln"> 377</span>    <span class="hljs-comment">/// Explore through that twin — expected to VIOLATE `BOUND-IS-PRESENT`. A rule</span>
+<a id="L378"></a><span class="ln"> 378</span>    <span class="hljs-comment">/// that no broken world can violate is not proving anything, so this is the</span>
+<a id="L379"></a><span class="ln"> 379</span>    <span class="hljs-comment">/// half of the module that says the other half is real.</span>
+<a id="L380"></a><span class="ln"> 380</span>    <span class="hljs-keyword">let</span> faults () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore faultDepartedConductorKeepsSeat defaultCap
+<a id="L381"></a><span class="ln"> 381</span>  
+<a id="L382"></a><span class="ln"> 382</span>    <span class="hljs-comment">/// A careless seating: whoever is named gets the empty seat, present or not. The world where `SeatConductor` skips</span>
+<a id="L383"></a><span class="ln"> 383</span>    <span class="hljs-comment">/// the presence check, which is the `Bound m` invariant (&quot;m is Present&quot;) broken by the one command a person types.</span>
+<a id="L384"></a><span class="ln"> 384</span>    <span class="hljs-keyword">let</span> faultSeatsAbsentMember <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L385"></a><span class="ln"> 385</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L386"></a><span class="ln"> 386</span>        <span class="hljs-keyword">match</span> command, state.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L387"></a><span class="ln"> 387</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">SeatConductor</span>(target, _), (<span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Vacant</span> _ <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">NeverBound</span>) <span class="hljs-keyword">when</span> <span class="hljs-keyword">not</span> (isPresent state target) <span class="hljs-symbol">-&gt;</span>
+<a id="L388"></a><span class="ln"> 388</span>          <span class="hljs-title">Ok</span>({ state <span class="hljs-keyword">with</span> <span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> target }, [ <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">ConductorSeated</span>(target, state.<span class="hljs-title">Conductor</span>) ], [])
+<a id="L389"></a><span class="ln"> 389</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L390"></a><span class="ln"> 390</span>  
+<a id="L391"></a><span class="ln"> 391</span>    <span class="hljs-comment">/// A careless seating the other way: it takes a seat that is held. The person&#39;s command would then move a conductor</span>
+<a id="L392"></a><span class="ln"> 392</span>    <span class="hljs-comment">/// who never agreed to go, which only the conductor may do (`DelegateConductor`).</span>
+<a id="L393"></a><span class="ln"> 393</span>    <span class="hljs-keyword">let</span> faultSeatsOverBoundConductor <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L394"></a><span class="ln"> 394</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L395"></a><span class="ln"> 395</span>        <span class="hljs-keyword">match</span> command, state.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L396"></a><span class="ln"> 396</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">SeatConductor</span>(target, _), <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> _ <span class="hljs-keyword">when</span> isPresent state target <span class="hljs-symbol">-&gt;</span>
+<a id="L397"></a><span class="ln"> 397</span>          <span class="hljs-title">Ok</span>({ state <span class="hljs-keyword">with</span> <span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> target }, [ <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">ConductorSeated</span>(target, state.<span class="hljs-title">Conductor</span>) ], [])
+<a id="L398"></a><span class="ln"> 398</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L399"></a><span class="ln"> 399</span>  
+<a id="L400"></a><span class="ln"> 400</span>    <span class="hljs-keyword">let</span> seatFaultsAbsent () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore faultSeatsAbsentMember defaultCap
+<a id="L401"></a><span class="ln"> 401</span>    <span class="hljs-keyword">let</span> seatFaultsOverBound () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore faultSeatsOverBoundConductor defaultCap
+<a id="L402"></a><span class="ln"> 402</span>  
+<a id="L403"></a><span class="ln"> 403</span>    <span class="hljs-comment">/// A replacement that does not check who it replaces: whoever the person names, the seat moves. The person who</span>
+<a id="L404"></a><span class="ln"> 404</span>    <span class="hljs-comment">/// looked at the seat then moves a conductor that changed under them.</span>
+<a id="L405"></a><span class="ln"> 405</span>    <span class="hljs-keyword">let</span> faultReplacesWithoutNamingTheHolder <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L406"></a><span class="ln"> 406</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L407"></a><span class="ln"> 407</span>        <span class="hljs-keyword">match</span> command, state.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L408"></a><span class="ln"> 408</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ReplaceConductor</span>(holder, target, _), <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> sitting <span class="hljs-keyword">when</span> holder <span class="hljs-symbol">&lt;&gt;</span> sitting <span class="hljs-symbol">&amp;&amp;</span> target <span class="hljs-symbol">&lt;&gt;</span> sitting <span class="hljs-symbol">&amp;&amp;</span> isPresent state target <span class="hljs-symbol">-&gt;</span>
+<a id="L409"></a><span class="ln"> 409</span>          <span class="hljs-title">Ok</span>(
+<a id="L410"></a><span class="ln"> 410</span>            { state <span class="hljs-keyword">with</span> <span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> target },
+<a id="L411"></a><span class="ln"> 411</span>            [ <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">ConductorReplaced</span>(target, <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Vacant</span>(sitting, clk, <span class="hljs-title">VacancyReason</span>.<span class="hljs-title">Replaced</span>)) ],
+<a id="L412"></a><span class="ln"> 412</span>            []
+<a id="L413"></a><span class="ln"> 413</span>          )
+<a id="L414"></a><span class="ln"> 414</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L415"></a><span class="ln"> 415</span>  
+<a id="L416"></a><span class="ln"> 416</span>    <span class="hljs-comment">/// A replacement that seats a member who is not here: the `Bound m` invariant, broken by the person&#39;s command.</span>
+<a id="L417"></a><span class="ln"> 417</span>    <span class="hljs-keyword">let</span> faultReplaceSeatsAbsentMember <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L418"></a><span class="ln"> 418</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L419"></a><span class="ln"> 419</span>        <span class="hljs-keyword">match</span> command, state.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L420"></a><span class="ln"> 420</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ReplaceConductor</span>(holder, target, _), <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> sitting <span class="hljs-keyword">when</span> holder <span class="hljs-symbol">=</span> sitting <span class="hljs-symbol">&amp;&amp;</span> target <span class="hljs-symbol">&lt;&gt;</span> sitting <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (isPresent state target) <span class="hljs-symbol">-&gt;</span>
+<a id="L421"></a><span class="ln"> 421</span>          <span class="hljs-title">Ok</span>(
+<a id="L422"></a><span class="ln"> 422</span>            { state <span class="hljs-keyword">with</span> <span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> target },
+<a id="L423"></a><span class="ln"> 423</span>            [ <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">ConductorReplaced</span>(target, <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Vacant</span>(sitting, clk, <span class="hljs-title">VacancyReason</span>.<span class="hljs-title">Replaced</span>)) ],
+<a id="L424"></a><span class="ln"> 424</span>            []
+<a id="L425"></a><span class="ln"> 425</span>          )
+<a id="L426"></a><span class="ln"> 426</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L427"></a><span class="ln"> 427</span>  
+<a id="L428"></a><span class="ln"> 428</span>    <span class="hljs-comment">/// A replacement that also sends the replaced holder away: it is departed on the spot, so it is not the ordinary</span>
+<a id="L429"></a><span class="ln"> 429</span>    <span class="hljs-comment">/// member the rules promise (its claims would be orphaned by a command that only meant to move the seat).</span>
+<a id="L430"></a><span class="ln"> 430</span>    <span class="hljs-keyword">let</span> faultReplaceDepartsTheHolder <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L431"></a><span class="ln"> 431</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L432"></a><span class="ln"> 432</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Cohort</span>.decide clk ent state command, command <span class="hljs-keyword">with</span>
+<a id="L433"></a><span class="ln"> 433</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(after, events, effects), <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ReplaceConductor</span>(holder, _, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L434"></a><span class="ln"> 434</span>          <span class="hljs-keyword">let</span> departed <span class="hljs-symbol">=</span> { after <span class="hljs-keyword">with</span> <span class="hljs-title">Members</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add holder { after.<span class="hljs-title">Members</span>.[holder] <span class="hljs-keyword">with</span> <span class="hljs-title">Presence</span> <span class="hljs-symbol">=</span> <span class="hljs-title">MemberPresence</span>.<span class="hljs-title">Departed</span> clk } after.<span class="hljs-title">Members</span> }
+<a id="L435"></a><span class="ln"> 435</span>          <span class="hljs-title">Ok</span>(departed, events, effects)
+<a id="L436"></a><span class="ln"> 436</span>        <span class="hljs-symbol">|</span> result, _ <span class="hljs-symbol">-&gt;</span> result
+<a id="L437"></a><span class="ln"> 437</span>  
+<a id="L438"></a><span class="ln"> 438</span>    <span class="hljs-comment">/// The state and event of a clear that asks nothing: the claim is released by `by` at `clk`, at the next fence.</span>
+<a id="L439"></a><span class="ln"> 439</span>    <span class="hljs-keyword">let</span> forcedClear (clk<span class="hljs-symbol">:</span> <span class="hljs-title">Clock</span>) (state<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (by<span class="hljs-symbol">:</span> <span class="hljs-title">Member</span>) (claim<span class="hljs-symbol">:</span> <span class="hljs-title">Claim</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (former<span class="hljs-symbol">:</span> <span class="hljs-title">Member</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">*</span> <span class="hljs-title">CohortEvent</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> list <span class="hljs-symbol">=</span>
+<a id="L440"></a><span class="ln"> 440</span>      <span class="hljs-keyword">let</span> fence <span class="hljs-symbol">=</span> state.<span class="hljs-title">NextFence</span> <span class="hljs-symbol">+</span> <span class="hljs-number">1L</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Measures</span>.fence<span class="hljs-symbol">&gt;</span>
+<a id="L441"></a><span class="ln"> 441</span>      <span class="hljs-keyword">let</span> released <span class="hljs-symbol">=</span> { claim <span class="hljs-keyword">with</span> <span class="hljs-title">Fence</span> <span class="hljs-symbol">=</span> fence; <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ClaimState</span>.<span class="hljs-title">Released</span>(by, clk) }
+<a id="L442"></a><span class="ln"> 442</span>      { state <span class="hljs-keyword">with</span> <span class="hljs-title">NextFence</span> <span class="hljs-symbol">=</span> fence; <span class="hljs-title">Claims</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add claim.<span class="hljs-title">Id</span> released state.<span class="hljs-title">Claims</span> },
+<a id="L443"></a><span class="ln"> 443</span>      [ <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">ClaimCleared</span>(claim.<span class="hljs-title">Id</span>, former, <span class="hljs-title">System</span>.<span class="hljs-title">TimeSpan</span>.<span class="hljs-title">Zero</span>, by, fence) ]
+<a id="L444"></a><span class="ln"> 444</span>  
+<a id="L445"></a><span class="ln"> 445</span>    <span class="hljs-comment">/// A clear that never asks whether the holder is here: the conductor clears any `Held` claim. The claim of a member that</span>
+<a id="L446"></a><span class="ln"> 446</span>    <span class="hljs-comment">/// renewed a moment ago goes, which is the loss the silence rule exists to prevent.</span>
+<a id="L447"></a><span class="ln"> 447</span>    <span class="hljs-keyword">let</span> faultClearsAnyClaim <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L448"></a><span class="ln"> 448</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L449"></a><span class="ln"> 449</span>        <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L450"></a><span class="ln"> 450</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ClearClaim</span>(by, claimId, fence, _) <span class="hljs-keyword">when</span> <span class="hljs-title">Authority</span>.present by state <span class="hljs-symbol">=</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> by <span class="hljs-symbol">-&gt;</span>
+<a id="L451"></a><span class="ln"> 451</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind claimId state.<span class="hljs-title">Claims</span> <span class="hljs-keyword">with</span>
+<a id="L452"></a><span class="ln"> 452</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span>({ <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ClaimState</span>.<span class="hljs-title">Held</span> holder } <span class="hljs-keyword">as</span> claim) <span class="hljs-keyword">when</span> claim.<span class="hljs-title">Fence</span> <span class="hljs-symbol">=</span> fence <span class="hljs-symbol">-&gt;</span>
+<a id="L453"></a><span class="ln"> 453</span>            <span class="hljs-keyword">let</span> after, events <span class="hljs-symbol">=</span> forcedClear clk state by claim holder
+<a id="L454"></a><span class="ln"> 454</span>            <span class="hljs-title">Ok</span>(after, events, [])
+<a id="L455"></a><span class="ln"> 455</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L456"></a><span class="ln"> 456</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L457"></a><span class="ln"> 457</span>  
+<a id="L458"></a><span class="ln"> 458</span>    <span class="hljs-comment">/// A clear any present member may make: a member that is not the conductor is treated as if it were. The seat&#39;s holder</span>
+<a id="L459"></a><span class="ln"> 459</span>    <span class="hljs-comment">/// stands in for the authority check and the clear is recorded under the name of the member that asked.</span>
+<a id="L460"></a><span class="ln"> 460</span>    <span class="hljs-keyword">let</span> faultAnyMemberClears <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L461"></a><span class="ln"> 461</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L462"></a><span class="ln"> 462</span>        <span class="hljs-keyword">match</span> command, state.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L463"></a><span class="ln"> 463</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ClearClaim</span>(by, claimId, fence, scope), <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> conductor <span class="hljs-keyword">when</span> by <span class="hljs-symbol">&lt;&gt;</span> conductor <span class="hljs-symbol">&amp;&amp;</span> isPresent state by <span class="hljs-symbol">-&gt;</span>
+<a id="L464"></a><span class="ln"> 464</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Cohort</span>.decide clk ent state (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ClearClaim</span>(conductor, claimId, fence, scope)) <span class="hljs-keyword">with</span>
+<a id="L465"></a><span class="ln"> 465</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(after, events, effects) <span class="hljs-symbol">-&gt;</span>
+<a id="L466"></a><span class="ln"> 466</span>            <span class="hljs-keyword">let</span> relabelled <span class="hljs-symbol">=</span>
+<a id="L467"></a><span class="ln"> 467</span>              events
+<a id="L468"></a><span class="ln"> 468</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">function</span>
+<a id="L469"></a><span class="ln"> 469</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">ClaimCleared</span>(id, former, silentFor, _, f) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">ClaimCleared</span>(id, former, silentFor, by, f)
+<a id="L470"></a><span class="ln"> 470</span>                <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> other)
+<a id="L471"></a><span class="ln"> 471</span>            <span class="hljs-title">Ok</span>(after, relabelled, effects)
+<a id="L472"></a><span class="ln"> 472</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> e
+<a id="L473"></a><span class="ln"> 473</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L474"></a><span class="ln"> 474</span>  
+<a id="L475"></a><span class="ln"> 475</span>    <span class="hljs-comment">/// A clear that forgets to move the fence on: the claim is released at the fence it had, so the old holder&#39;s release</span>
+<a id="L476"></a><span class="ln"> 476</span>    <span class="hljs-comment">/// presents a fence that still matches, and the compare-and-swap that guards the claim no longer guards it.</span>
+<a id="L477"></a><span class="ln"> 477</span>    <span class="hljs-keyword">let</span> faultClearKeepsFence <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L478"></a><span class="ln"> 478</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L479"></a><span class="ln"> 479</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Cohort</span>.decide clk ent state command, command <span class="hljs-keyword">with</span>
+<a id="L480"></a><span class="ln"> 480</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(after, events, effects), <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ClearClaim</span>(_, claimId, fence, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L481"></a><span class="ln"> 481</span>          <span class="hljs-keyword">let</span> kept <span class="hljs-symbol">=</span> { after.<span class="hljs-title">Claims</span>.[claimId] <span class="hljs-keyword">with</span> <span class="hljs-title">Fence</span> <span class="hljs-symbol">=</span> fence }
+<a id="L482"></a><span class="ln"> 482</span>          <span class="hljs-title">Ok</span>({ after <span class="hljs-keyword">with</span> <span class="hljs-title">Claims</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add claimId kept after.<span class="hljs-title">Claims</span> }, events, effects)
+<a id="L483"></a><span class="ln"> 483</span>        <span class="hljs-symbol">|</span> result, _ <span class="hljs-symbol">-&gt;</span> result
+<a id="L484"></a><span class="ln"> 484</span>  
+<a id="L485"></a><span class="ln"> 485</span>    <span class="hljs-comment">/// The departure before the guard: the conductor leaves holding claims, and they are orphaned as the seat empties. It is</span>
+<a id="L486"></a><span class="ln"> 486</span>    <span class="hljs-comment">/// re-imposed through `Tick` with only the conductor&#39;s lease run out, the one path that still departs a holder of claims.</span>
+<a id="L487"></a><span class="ln"> 487</span>    <span class="hljs-keyword">let</span> faultConductorLeavesWithClaims <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L488"></a><span class="ln"> 488</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L489"></a><span class="ln"> 489</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Cohort</span>.decide clk ent state command, command <span class="hljs-keyword">with</span>
+<a id="L490"></a><span class="ln"> 490</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span>(<span class="hljs-title">CohortError</span>.<span class="hljs-title">ConductorHoldsClaims</span> _), <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(who, scope) <span class="hljs-symbol">-&gt;</span>
+<a id="L491"></a><span class="ln"> 491</span>          <span class="hljs-keyword">let</span> lapsed <span class="hljs-symbol">=</span> state.<span class="hljs-title">Members</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.map (<span class="hljs-keyword">fun</span> m r <span class="hljs-symbol">-&gt;</span> { r <span class="hljs-keyword">with</span> <span class="hljs-title">LastRenewal</span> <span class="hljs-symbol">=</span> (<span class="hljs-keyword">if</span> m <span class="hljs-symbol">=</span> who <span class="hljs-keyword">then</span> clk <span class="hljs-symbol">-</span> <span class="hljs-title">Cohort</span>.leaseWindow <span class="hljs-keyword">else</span> clk) })
+<a id="L492"></a><span class="ln"> 492</span>          <span class="hljs-title">Cohort</span>.decide clk ent { state <span class="hljs-keyword">with</span> <span class="hljs-title">Members</span> <span class="hljs-symbol">=</span> lapsed } (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Tick</span> scope)
+<a id="L493"></a><span class="ln"> 493</span>        <span class="hljs-symbol">|</span> result, _ <span class="hljs-symbol">-&gt;</span> result
+<a id="L494"></a><span class="ln"> 494</span>  
+<a id="L495"></a><span class="ln"> 495</span>    <span class="hljs-keyword">let</span> departFaultsWithClaims () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore faultConductorLeavesWithClaims defaultCap
+<a id="L496"></a><span class="ln"> 496</span>  
+<a id="L497"></a><span class="ln"> 497</span>    <span class="hljs-keyword">let</span> clearFaultsAny () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore faultClearsAnyClaim defaultCap
+<a id="L498"></a><span class="ln"> 498</span>    <span class="hljs-keyword">let</span> clearFaultsNonConductor () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore faultAnyMemberClears defaultCap
+<a id="L499"></a><span class="ln"> 499</span>    <span class="hljs-keyword">let</span> clearFaultsKeepFence () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore faultClearKeepsFence defaultCap
+<a id="L500"></a><span class="ln"> 500</span>  
+<a id="L501"></a><span class="ln"> 501</span>    <span class="hljs-keyword">let</span> replaceFaultsStale () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore faultReplacesWithoutNamingTheHolder defaultCap
+<a id="L502"></a><span class="ln"> 502</span>    <span class="hljs-keyword">let</span> replaceFaultsAbsent () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore faultReplaceSeatsAbsentMember defaultCap
+<a id="L503"></a><span class="ln"> 503</span>    <span class="hljs-keyword">let</span> replaceFaultsDeparts () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore faultReplaceDepartsTheHolder defaultCap
+<a id="L504"></a><span class="ln"> 504</span>  
+<a id="L505"></a><span class="ln"> 505</span>    <span class="hljs-comment">/// The OLD lookup, frozen as a regression witness: the conductor binding</span>
+<a id="L506"></a><span class="ln"> 506</span>    <span class="hljs-comment">/// checked BEFORE presence, which is the whole defect in four lines. NOT wired</span>
+<a id="L507"></a><span class="ln"> 507</span>    <span class="hljs-comment">/// into any product path — `CohortVacancyTests.fs` drives it to show the</span>
+<a id="L508"></a><span class="ln"> 508</span>    <span class="hljs-comment">/// difference rather than merely assert it.</span>
+<a id="L509"></a><span class="ln"> 509</span>    <span class="hljs-keyword">let</span> presentIgnoringPresence (who<span class="hljs-symbol">:</span> <span class="hljs-title">Member</span>) (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Authority</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L510"></a><span class="ln"> 510</span>      <span class="hljs-keyword">match</span> s.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L511"></a><span class="ln"> 511</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> c <span class="hljs-keyword">when</span> c <span class="hljs-symbol">=</span> who <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> who
+<a id="L512"></a><span class="ln"> 512</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">NeverBound</span>
+<a id="L513"></a><span class="ln"> 513</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> _
+<a id="L514"></a><span class="ln"> 514</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Vacant</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L515"></a><span class="ln"> 515</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind who s.<span class="hljs-title">Members</span> <span class="hljs-keyword">with</span>
+<a id="L516"></a><span class="ln"> 516</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Presence</span> <span class="hljs-symbol">=</span> <span class="hljs-title">MemberPresence</span>.<span class="hljs-title">Present</span>; <span class="hljs-title">Role</span> <span class="hljs-symbol">=</span> role } <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Member</span>(who, role)
+<a id="L517"></a><span class="ln"> 517</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Presence</span> <span class="hljs-symbol">=</span> <span class="hljs-title">MemberPresence</span>.<span class="hljs-title">Departed</span> _ } <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Anonymous</span>
+<a id="L518"></a><span class="ln"> 518</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Anonymous</span>
+<a id="L519"></a><span class="ln"> 519</span>  
+</pre></body></html>

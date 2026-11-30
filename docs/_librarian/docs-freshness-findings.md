@@ -38,15 +38,6 @@ register and points at the catalogue in `~/.claude/CLAUDE.md` ("Writing: no slop
 - Phrase: "The short version is that".
 - Proof: Will's revised voice removes staged "short version" openers. Fixed by stating the two behaviours directly.
 
-### 5. Repeated provider-error sentence in pure-outcome-scoring.md
-
-- File: `.grugschool/topics/pure-outcome-scoring.md`, line 14.
-- Phrase: "A provider error wins only when the oracle has not passed."
-- Proof: the sentence before it already states that rule and cites
-  `scripts/lemmings/LemScore/Classify.fs:327#ProviderQuota`. The proof block in
-  the same doc shows the one guard at `Classify.fs:326#oraclePassed`. The second
-  sentence adds no fact, so it goes.
-
 ## Broken relative links
 
 None found. The link checker resolved every relative Markdown link in `docs/` and the

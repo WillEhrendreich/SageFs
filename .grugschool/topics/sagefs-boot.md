@@ -2,17 +2,37 @@
 tier: 3
 concepts: settings-before-timeouts, one-port, closed-verbs, fail-closed-sweeps
 covers: SageFs/Program.fs, SageFs.Core/DaemonPort.fs, SageFs.Core/OrphanTempDirSweep.fs, SageFs/DaemonMode.fs
+already: You know which processes SageFs runs and that the dashboard, MCP agents and editor integrations are clients of one daemon.
+learns: This page follows boot from the settings snapshot through the one-port rule and closed verbs to the fail-closed temp sweep, so you can predict what a too-early read captures.
+tools: proof, grill, quiz-why, claim
+breadth: subsystem
+depth: mechanism
+competency: predict what a too-early read captures at boot, and say why the port rule and the temp sweep fail closed
+tests: SageFs.Tests/SettingsSnapshotTests.fs, SageFs.Tests/CustomPortOwnershipTests.fs, SageFs.Tests/OrphanTempDirSweepTests.fs
+claims: boot-port-one-resolver
 ---
 
 # boot fixes settings and ownership before work starts
 
+<figure class="thesis-diagram">
+  <img src="art/sagefs-boot.svg" alt="Saved settings sheets and one port rule seat two pins in a stone gate while the clock for work stays dark on the far side.">
+  <figcaption>Settings and port ownership are seated before the clock starts.</figcaption>
+</figure>
+
 ## why
+
+This is the lifecycle half of the journey. Before any worker exists, boot fixes the settings, the port and the ownership rules that make the process model in `daemon-worker-process-model` trustworthy.
 
 SageFs scales its waits to the machine and fixes each scaled wait on the first read. The top-level `do` in `Program.fs` runs before `main`, reads the saved settings, establishes the machine tier and publishes one settings snapshot. Help and version skip the probe. The order matters because an early module value can read `Timeouts` before the tier exists (`SageFs/Program.fs:36#SettingsSnapshot.add`).
 
 The daemon port has one home for the same reason. The command line wins over the configured port, and the configured port already holds the environment, saved setting and default. The watchdog and stdio bridge call that one rule. A plain `sagefs` reaches the shared daemon even when `SAGEFS_MCP_PORT` names its port (`SageFs.Core/DaemonPort.fs:46#Whether`).
 
 The command line is a closed set. `Verb.all` reads every union case through reflection, so a new verb reaches the unknown-command refusal without a second hand-written list (`SageFs/Program.fs:203#union`, `SageFs/Program.fs:205#FSharpType.GetUnionCases`). A typo gets a nearby suggestion when one exists. Starting a daemon for an unknown word would leave a terminal attached to a process that keeps running.
+
+<figure class="thesis-diagram">
+  <img src="art/diagram-daemon-worker.svg" alt="A daemon building holds one mailbox and a session registry shelf; per-session island huts hold benches and kilns behind process cones, with HTTP and SSE roads between them.">
+  <figcaption>The daemon's mailbox and registry shelf sit beside its session workers. Boot seats settings and port ownership before those workers start.</figcaption>
+</figure>
 
 Temp cleanup fails closed. A directory needs a recorded owner pid and proof that the owner is gone. A missing marker, a live owner or an owner whose liveness cannot be determined leaves the directory alone (`SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone`, `SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown`). The daemon writes its own marker and runs the sweep at startup and on a timer (`SageFs/DaemonMode.fs:143#daemon.pid`).
 
@@ -29,6 +49,11 @@ A sweep that guesses at ownership can delete a live daemon's data. The safe fail
 ## where it fits
 
 Read `.grugschool/start.md` first, then `SageFs/Program.fs` for the top-level `do`, `DaemonPort` and `Verb`. Read `SageFs.Core/OrphanTempDirSweep.fs` for the ownership proof. This page sits before `sagefs-loop`, which explains the model and effect edge that boot brings to life. `sagefs-mcp` later shows how tool calls reach the workers that boot starts.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="A paper-cutout assembly line: a facts slip feeds a pure standing press that sorts into three doors; a plan ticket carries a plan id and one confirmation clip; a guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it.">
+  <figcaption>A sweep removes a directory only after a recorded owner is gone. An owner whose liveness stays unknown leaves the directory alone.</figcaption>
+</figure>
 
 ## try it
 

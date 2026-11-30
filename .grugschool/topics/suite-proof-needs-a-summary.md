@@ -3,9 +3,22 @@ tier: 3
 requires: oracle-verdict
 concepts: passing-summary, protected-tests, unfiltered-run
 covers: scripts/lemmings/oracles/RingBufferOracle/Program.fs, scripts/lemmings/LemScore.Tests/OracleTests.fs
+already: You know an oracle, not a model's report, owns a run's verdict.
+learns: This page reads the suite oracle, so you can reject an exit-code-only proof by reading the run's exit, summary and protection conditions.
+tools: proof, grill, quiz-why, claim, fit-map
+breadth: component
+depth: implementation
+competency: reject an exit-code-only proof by reading the run's exit, summary and protection conditions
+tests: scripts/lemmings/LemScore.Tests/OracleTests.fs
+claims: suite-summary-gate
 ---
 
 # a green suite needs a real summary
+
+<figure class="thesis-diagram">
+  <img src="art/suite-proof-needs-a-summary.svg" alt="A bare exit code stops at a fire cross; an exit code, a passing summary and an untouched test contract together stamp one SuitePassed seal.">
+  <figcaption>A suite proof needs its exit, its summary and its protected contract.</figcaption>
+</figure>
 
 ## why
 
@@ -20,6 +33,11 @@ The small-fix oracle compiles the lemming's `RingBuffer.fs` beside the repositor
 An exit-code check goes green when a filter matches nothing. A summary check without the exit-code check can accept a run that printed good numbers before crashing. Editing the assertion can make either check meaningless. ANSI colour can hide the summary from a plain regex, so stripping it belongs before the match. The proof needs all three conditions: a real run, a passing summary and an untouched test contract.
 
 ## where it fits
+
+<figure class="thesis-diagram">
+  <img src="art/diagram-oracle-verdict.svg" alt="A model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip and sends one verdict slip back.">
+  <figcaption>The oracle reads three slips and sends one verdict. The suite oracle reads an exit, a summary and a protected test file.</figcaption>
+</figure>
 
 Read `scripts/lemmings/LemRun/Oracles.fs` for `runSuite` and the protected-directory check. Then read `scripts/lemmings/oracles/RingBufferOracle/Program.fs` for the unfiltered assembly runner. `scripts/lemmings/LemScore.Tests/OracleTests.fs` carries the failing controls. `oracle-owns-the-verdict` explains why suite output belongs to the oracle. `seed-before-the-baseline` explains how the diff starts clean.
 

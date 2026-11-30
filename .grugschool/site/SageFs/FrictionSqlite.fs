@@ -1,669 +1,682 @@
-module SageFs.Features.FrictionSqlite
-
-open System
-open Microsoft.Data.Sqlite
-open SageFs.Features.FrictionTelemetryTypes
-open SageFs.Features.FrictionTelemetry
-
-type SentReport = {
-  ReportId: string
-  SentAtUtc: DateTimeOffset
-  SageFsVersion: string
-  TotalEvents: int
-  TotalFeedbackItems: int
-  DestinationKind: string
-  DestinationUrlHash: string
-}
-
-/// One table's footprint, for the "what's stored" view.
-type TableUsage = {
-  Table: string
-  Rows: int64
-  /// When the oldest row was written. `NoRows` when the table is empty.
-  Oldest: OldestRow
-}
-
-and [<RequireQualifiedAccess>] OldestRow =
-  | NoRows
-  | WrittenAt of DateTimeOffset
-
-type StoreUsage = {
-  Bytes: int64
-  Tables: TableUsage list
-}
-
-type FrictionPruneOutcome = {
-  EventsDropped: int
-  FeedbackDropped: int
-  /// Versions whose aggregate rows were dropped to stay under the version cap.
-  AggregateVersionsDropped: string list
-}
-
-type FrictionStore = {
-  Initialize: unit -> Result<unit, string>
-  AppendEvent: FrictionEvent -> Result<unit, string>
-  AppendFeedback: ExplicitFeedback -> Result<unit, string>
-  ReadEvents: unit -> Result<FrictionEvent list, string>
-  ReadFeedback: unit -> Result<ExplicitFeedback list, string>
-  RecordSentReport: SentReport -> Result<unit, string>
-  ListSentReports: unit -> Result<SentReport list, string>
-  /// Roll rows from other versions, rows past the age cap and rows over the
-  /// row cap into the per-version aggregate, and delete them.
-  Prune: SageFs.Features.LocalDataRetention.FrictionPolicy -> DateTimeOffset -> string -> Result<FrictionPruneOutcome, string>
-  Usage: unit -> Result<StoreUsage, string>
-  /// Delete every row in every table. Returns how many rows went.
-  Clear: unit -> Result<int64, string>
-}
-
-/// Table names, in one place, so the prune, the usage view and the clear
-/// can't drift apart.
-[<RequireQualifiedAccess>]
-module FrictionTables =
-  let events = "friction_events"
-  let feedback = "explicit_feedback"
-  let sentReports = "sent_reports"
-  let aggregate = "friction_version_aggregate"
-  /// Every table, with the column that says when a row was written.
-  let all =
-    [ events, "occurred_at_utc"
-      feedback, "occurred_at_utc"
-      sentReports, "sent_at_utc"
-      aggregate, "last_seen_utc" ]
-
-module private Encoding =
-  let outcomeParts outcome =
-    match outcome with
-    | FrictionOutcome.CompletedCleanly -> "CompletedCleanly", None, None, None
-    | FrictionOutcome.EncounteredBlocker blocker -> "EncounteredBlocker", Some (string blocker), None, None
-    | FrictionOutcome.RecoveredVia ResolutionKind.SolvedWithRetry -> "RecoveredVia", None, Some "SolvedWithRetry", None
-    | FrictionOutcome.RecoveredVia (ResolutionKind.SolvedWithDifferentTool tool) -> "RecoveredVia", None, Some "SolvedWithDifferentTool", Some (ToolName.value tool)
-    | FrictionOutcome.RecoveredVia ResolutionKind.SolvedAfterReset -> "RecoveredVia", None, Some "SolvedAfterReset", None
-    | FrictionOutcome.RecoveredVia ResolutionKind.SolvedAfterSessionSwitch -> "RecoveredVia", None, Some "SolvedAfterSessionSwitch", None
-    | FrictionOutcome.RecoveredVia ResolutionKind.Unresolved -> "RecoveredVia", None, Some "Unresolved", None
-    | FrictionOutcome.AbandonedWithoutResolution -> "AbandonedWithoutResolution", None, None, None
-
-  let followUpParts followUp =
-    match followUp with
-    | FollowUp.NoFollowUpYet -> "NoFollowUpYet", None
-    | FollowUp.FollowedByTool tool -> "FollowedByTool", Some (ToolName.value tool)
-    | FollowUp.SessionEnded -> "SessionEnded", None
-
-  let contextCostText = function
-    | ContextCost.Tiny -> "Tiny"
-    | ContextCost.Focused -> "Focused"
-    | ContextCost.Heavy -> "Heavy"
-
-  let explicitFeedbackKindText = function
-    | ExplicitFeedbackKind.ToolOutputWasTooLarge -> "ToolOutputWasTooLarge"
-    | ExplicitFeedbackKind.ToolIntentWasUnclear -> "ToolIntentWasUnclear"
-    | ExplicitFeedbackKind.ToolNameWasMisleading -> "ToolNameWasMisleading"
-    | ExplicitFeedbackKind.NeededAnotherToolToFinish -> "NeededAnotherToolToFinish"
-    | ExplicitFeedbackKind.ResultDidNotEstablishTrust -> "ResultDidNotEstablishTrust"
-
-  let alternativeParts = function
-    | AlternativePath.NoAlternativeRecorded -> "NoAlternativeRecorded", None
-    | AlternativePath.ResolvedWithTool tool -> "ResolvedWithTool", Some (ToolName.value tool)
-    | AlternativePath.ResolvedOutsideMcp -> "ResolvedOutsideMcp", None
-
-module private Decoding =
-  let private parseTool text = ToolName.create text |> Result.mapError id
-  let private parseSession text = SessionRef.create text |> Result.mapError id
-  let private parseDuration value = DurationMs.create value |> Result.mapError id
-
-  let parseIntent = function
-    | "VerifyChangedBehavior" -> Ok IntentKind.VerifyChangedBehavior
-    | "RunExactTest" -> Ok IntentKind.RunExactTest
-    | "ExploreCode" -> Ok IntentKind.ExploreCode
-    | "InspectFailure" -> Ok IntentKind.InspectFailure
-    | "RecoverSession" -> Ok IntentKind.RecoverSession
-    | "ManageSession" -> Ok IntentKind.ManageSession
-    | other -> Error (sprintf "Unknown intent kind '%s'." other)
-
-  let private parseBlocker = function
-    | "SessionAmbiguous" -> Ok BlockerKind.SessionAmbiguous
-    | "SessionMissing" -> Ok BlockerKind.SessionMissing
-    | "SessionWarming" -> Ok BlockerKind.SessionWarming
-    | "LoadedStateUnknown" -> Ok BlockerKind.LoadedStateUnknown
-    | "LoadedStateStale" -> Ok BlockerKind.LoadedStateStale
-    | "TypeIdentityCompromised" -> Ok BlockerKind.TypeIdentityCompromised
-    | "ExactTestNotFound" -> Ok BlockerKind.ExactTestNotFound
-    | "OutputTooLarge" -> Ok BlockerKind.OutputTooLarge
-    | "AffordanceMismatch" -> Ok BlockerKind.AffordanceMismatch
-    | "TransportFailure" -> Ok BlockerKind.TransportFailure
-    | "OperationFailed" -> Ok BlockerKind.OperationFailed
-    | "InvalidRequest" -> Ok BlockerKind.InvalidRequest
-    | other -> Error (sprintf "Unknown blocker kind '%s'." other)
-
-  let private parseResolution resolutionKind resolutionTool =
-    match resolutionKind, resolutionTool with
-    | Some "SolvedWithRetry", _ -> Ok ResolutionKind.SolvedWithRetry
-    | Some "SolvedWithDifferentTool", Some tool -> parseTool tool |> Result.map ResolutionKind.SolvedWithDifferentTool
-    | Some "SolvedAfterReset", _ -> Ok ResolutionKind.SolvedAfterReset
-    | Some "SolvedAfterSessionSwitch", _ -> Ok ResolutionKind.SolvedAfterSessionSwitch
-    | Some "Unresolved", _ -> Ok ResolutionKind.Unresolved
-    | None, _ -> Error "Missing resolution kind."
-    | Some other, _ -> Error (sprintf "Unknown resolution kind '%s'." other)
-
-  let private parseOutcome outcomeKind blockerKind resolutionKind resolutionTool =
-    match outcomeKind with
-    | "CompletedCleanly" -> Ok FrictionOutcome.CompletedCleanly
-    | "EncounteredBlocker" ->
-      match blockerKind with
-      | Some blocker -> parseBlocker blocker |> Result.map FrictionOutcome.EncounteredBlocker
-      | None -> Error "Blocked outcome missing blocker kind."
-    | "RecoveredVia" ->
-      parseResolution resolutionKind resolutionTool |> Result.map FrictionOutcome.RecoveredVia
-    | "AbandonedWithoutResolution" -> Ok FrictionOutcome.AbandonedWithoutResolution
-    | other -> Error (sprintf "Unknown outcome kind '%s'." other)
-
-  let private parseFollowUp followUpKind followUpTool =
-    match followUpKind with
-    | "NoFollowUpYet" -> Ok FollowUp.NoFollowUpYet
-    | "FollowedByTool" ->
-      match followUpTool with
-      | Some tool -> parseTool tool |> Result.map FollowUp.FollowedByTool
-      | None -> Error "Follow-up tool missing tool name."
-    | "SessionEnded" -> Ok FollowUp.SessionEnded
-    | other -> Error (sprintf "Unknown follow-up kind '%s'." other)
-
-  let private parseContextCost = function
-    | "Tiny" -> Ok ContextCost.Tiny
-    | "Focused" -> Ok ContextCost.Focused
-    | "Heavy" -> Ok ContextCost.Heavy
-    | other -> Error (sprintf "Unknown context cost '%s'." other)
-
-  let private parseFeedbackKind = function
-    | "ToolOutputWasTooLarge" -> Ok ExplicitFeedbackKind.ToolOutputWasTooLarge
-    | "ToolIntentWasUnclear" -> Ok ExplicitFeedbackKind.ToolIntentWasUnclear
-    | "ToolNameWasMisleading" -> Ok ExplicitFeedbackKind.ToolNameWasMisleading
-    | "NeededAnotherToolToFinish" -> Ok ExplicitFeedbackKind.NeededAnotherToolToFinish
-    | "ResultDidNotEstablishTrust" -> Ok ExplicitFeedbackKind.ResultDidNotEstablishTrust
-    | other -> Error (sprintf "Unknown explicit feedback kind '%s'." other)
-
-  let private parseAlternative kind toolName =
-    match kind with
-    | "NoAlternativeRecorded" -> Ok AlternativePath.NoAlternativeRecorded
-    | "ResolvedWithTool" ->
-      match toolName with
-      | Some tool -> parseTool tool |> Result.map AlternativePath.ResolvedWithTool
-      | None -> Error "Alternative tool missing name."
-    | "ResolvedOutsideMcp" -> Ok AlternativePath.ResolvedOutsideMcp
-    | other -> Error (sprintf "Unknown alternative kind '%s'." other)
-
-  let decodeEvent occurredAt sessionId toolName intent outcome blocker resolution resolutionTool duration followUp followUpTool contextCost sageFsVersion agentKey errorSignature =
-    match parseSession sessionId with
-    | Error err -> Error err
-    | Ok session ->
-      match parseTool toolName with
-      | Error err -> Error err
-      | Ok tool ->
-        match parseOutcome outcome blocker resolution resolutionTool with
-        | Error err -> Error err
-        | Ok parsedOutcome ->
-          match parseDuration duration with
-          | Error err -> Error err
-          | Ok parsedDuration ->
-            match parseFollowUp followUp followUpTool with
-            | Error err -> Error err
-            | Ok parsedFollowUp ->
-              match parseContextCost contextCost with
-              | Error err -> Error err
-              | Ok parsedCost ->
-                Ok {
-                  OccurredAtUtc = occurredAt
-                  Session = session
-                  Tool = tool
-                  Intent = intent
-                  Outcome = parsedOutcome
-                  Duration = parsedDuration
-                  FollowUp = parsedFollowUp
-                  ContextCost = parsedCost
-                  SageFsVersion = sageFsVersion
-                  AgentKey = agentKey
-                  ErrorSignature = errorSignature
-                }
-
-  let decodeFeedback occurredAt sessionId toolName kind shortReason alternativeKind alternativeTool sageFsVersion =
-    match parseSession sessionId with
-    | Error err -> Error err
-    | Ok session ->
-      match parseTool toolName with
-      | Error err -> Error err
-      | Ok tool ->
-        match parseFeedbackKind kind with
-        | Error err -> Error err
-        | Ok feedbackKind ->
-          match parseAlternative alternativeKind alternativeTool with
-          | Error err -> Error err
-          | Ok alternative ->
-            Ok {
-              OccurredAtUtc = occurredAt
-              Session = session
-              Tool = tool
-              Kind = feedbackKind
-              ShortReason = shortReason
-              AlternativeUsed = alternative
-              SageFsVersion = sageFsVersion
-            }
-
-module Store =
-  let create (connectionString: string) : FrictionStore =
-    let openConnection () =
-      let connection = new SqliteConnection(connectionString)
-      connection.Open()
-      connection
-
-    let initialize () =
-      try
-        use connection = openConnection ()
-        use command = connection.CreateCommand()
-        command.CommandText <- "
-CREATE TABLE IF NOT EXISTS friction_events (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  occurred_at_utc TEXT NOT NULL,
-  session_id TEXT NOT NULL,
-  tool_name TEXT NOT NULL,
-  intent_kind TEXT NOT NULL,
-  outcome_kind TEXT NOT NULL,
-  blocker_kind TEXT NULL,
-  resolution_kind TEXT NULL,
-  resolution_tool_name TEXT NULL,
-  duration_ms INTEGER NOT NULL,
-  follow_up_kind TEXT NOT NULL,
-  follow_up_tool_name TEXT NULL,
-  context_cost_kind TEXT NOT NULL,
-  sagefs_version TEXT NOT NULL DEFAULT '',
-  agent_key TEXT NOT NULL DEFAULT '',
-  error_signature TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS explicit_feedback (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  occurred_at_utc TEXT NOT NULL,
-  session_id TEXT NOT NULL,
-  tool_name TEXT NOT NULL,
-  feedback_kind TEXT NOT NULL,
-  short_reason TEXT NOT NULL,
-  alternative_kind TEXT NOT NULL,
-  alternative_tool_name TEXT NULL,
-  sagefs_version TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS sent_reports (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  report_id TEXT NOT NULL,
-  sent_at_utc TEXT NOT NULL,
-  sagefs_version TEXT NOT NULL,
-  total_events INTEGER NOT NULL,
-  total_feedback_items INTEGER NOT NULL,
-  destination_kind TEXT NOT NULL,
-  destination_url_hash TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_sent_reports_report_id ON sent_reports (report_id);
-CREATE TABLE IF NOT EXISTS friction_version_aggregate (
-  sagefs_version TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  count INTEGER NOT NULL,
-  last_seen_utc TEXT NOT NULL,
-  PRIMARY KEY (sagefs_version, kind)
-);"
-        command.ExecuteNonQuery() |> ignore
-        // Schema versioning (mirrors CohortLedger): read PRAGMA user_version and
-        // only run the one-time migration when the DB predates it, instead of
-        // re-issuing an ALTER that fails every startup on an up-to-date DB.
-        let readUserVersion () =
-          use cmd = connection.CreateCommand()
-          cmd.CommandText <- "PRAGMA user_version"
-          Convert.ToInt64(cmd.ExecuteScalar())
-        // A duplicate-column error means the column is already present (fresh
-        // DBs get every column from CREATE above); any OTHER error is a real
-        // failure and must surface, not be swallowed.
-        let addColumn tableName columnDef =
-          try
-            use cmd = connection.CreateCommand()
-            cmd.CommandText <- sprintf "ALTER TABLE %s ADD COLUMN %s" tableName columnDef
-            cmd.ExecuteNonQuery() |> ignore
-          with :? SqliteException as e when e.Message.Contains "duplicate column" -> ()
-        let setUserVersion version =
-          use cmd = connection.CreateCommand()
-          cmd.CommandText <- sprintf "PRAGMA user_version = %d" (version: int)
-          cmd.ExecuteNonQuery() |> ignore
-        match readUserVersion () < 1L with
-        | false -> ()
-        | true ->
-          // Migrate pre-versioning tables that lack the sagefs_version column.
-          addColumn "friction_events" "sagefs_version TEXT NOT NULL DEFAULT ''"
-          addColumn "explicit_feedback" "sagefs_version TEXT NOT NULL DEFAULT ''"
-          setUserVersion 1
-        match readUserVersion () < 2L with
-        | false -> ()
-        | true ->
-          // Brief B9 (observed-friction-plan.md §B9): additive attribution +
-          // sanitized error-signature columns on friction_events only — an
-          // old-schema DB (columns absent) still decodes cleanly because
-          // ReadEvents below treats a missing column as "".
-          addColumn "friction_events" "agent_key TEXT NOT NULL DEFAULT ''"
-          addColumn "friction_events" "error_signature TEXT NOT NULL DEFAULT ''"
-          setUserVersion 2
-        Ok ()
-      with ex -> Error ex.Message
-
-    let appendEvent event =
-      try
-        use connection = openConnection ()
-        let outcomeKind, blockerKind, resolutionKind, resolutionTool = Encoding.outcomeParts event.Outcome
-        let followUpKind, followUpTool = Encoding.followUpParts event.FollowUp
-        let dbNullObj = box DBNull.Value
-        use command = connection.CreateCommand()
-        command.CommandText <- "
-INSERT INTO friction_events (
-  occurred_at_utc, session_id, tool_name, intent_kind, outcome_kind, blocker_kind,
-  resolution_kind, resolution_tool_name, duration_ms, follow_up_kind, follow_up_tool_name, context_cost_kind, sagefs_version,
-  agent_key, error_signature)
-VALUES ($occurred_at_utc, $session_id, $tool_name, $intent_kind, $outcome_kind, $blocker_kind,
-  $resolution_kind, $resolution_tool_name, $duration_ms, $follow_up_kind, $follow_up_tool_name, $context_cost_kind, $sagefs_version,
-  $agent_key, $error_signature);"
-        command.Parameters.AddWithValue("$occurred_at_utc", event.OccurredAtUtc.ToString("O")) |> ignore
-        command.Parameters.AddWithValue("$session_id", SessionRef.value event.Session) |> ignore
-        command.Parameters.AddWithValue("$tool_name", ToolName.value event.Tool) |> ignore
-        command.Parameters.AddWithValue("$intent_kind", string event.Intent) |> ignore
-        command.Parameters.AddWithValue("$outcome_kind", outcomeKind) |> ignore
-        command.Parameters.AddWithValue("$blocker_kind", blockerKind |> Option.map box |> Option.defaultValue dbNullObj) |> ignore
-        command.Parameters.AddWithValue("$resolution_kind", resolutionKind |> Option.map box |> Option.defaultValue dbNullObj) |> ignore
-        command.Parameters.AddWithValue("$resolution_tool_name", resolutionTool |> Option.map box |> Option.defaultValue dbNullObj) |> ignore
-        command.Parameters.AddWithValue("$duration_ms", DurationMs.value event.Duration) |> ignore
-        command.Parameters.AddWithValue("$follow_up_kind", followUpKind) |> ignore
-        command.Parameters.AddWithValue("$follow_up_tool_name", followUpTool |> Option.map box |> Option.defaultValue dbNullObj) |> ignore
-        command.Parameters.AddWithValue("$context_cost_kind", Encoding.contextCostText event.ContextCost) |> ignore
-        command.Parameters.AddWithValue("$sagefs_version", event.SageFsVersion) |> ignore
-        command.Parameters.AddWithValue("$agent_key", event.AgentKey) |> ignore
-        command.Parameters.AddWithValue("$error_signature", event.ErrorSignature) |> ignore
-        command.ExecuteNonQuery() |> ignore
-        Ok ()
-      with ex -> Error ex.Message
-
-    let appendFeedback feedback =
-      try
-        use connection = openConnection ()
-        let alternativeKind, alternativeTool = Encoding.alternativeParts feedback.AlternativeUsed
-        let dbNullObj = box DBNull.Value
-        use command = connection.CreateCommand()
-        command.CommandText <- "
-INSERT INTO explicit_feedback (
-  occurred_at_utc, session_id, tool_name, feedback_kind, short_reason, alternative_kind, alternative_tool_name, sagefs_version)
-VALUES ($occurred_at_utc, $session_id, $tool_name, $feedback_kind, $short_reason, $alternative_kind, $alternative_tool_name, $sagefs_version);"
-        command.Parameters.AddWithValue("$occurred_at_utc", feedback.OccurredAtUtc.ToString("O")) |> ignore
-        command.Parameters.AddWithValue("$session_id", SessionRef.value feedback.Session) |> ignore
-        command.Parameters.AddWithValue("$tool_name", ToolName.value feedback.Tool) |> ignore
-        command.Parameters.AddWithValue("$feedback_kind", Encoding.explicitFeedbackKindText feedback.Kind) |> ignore
-        command.Parameters.AddWithValue("$short_reason", feedback.ShortReason) |> ignore
-        command.Parameters.AddWithValue("$alternative_kind", alternativeKind) |> ignore
-        command.Parameters.AddWithValue("$alternative_tool_name", alternativeTool |> Option.map box |> Option.defaultValue dbNullObj) |> ignore
-        command.Parameters.AddWithValue("$sagefs_version", feedback.SageFsVersion) |> ignore
-        command.ExecuteNonQuery() |> ignore
-        Ok ()
-      with ex -> Error ex.Message
-
-    let readEvents () =
-      try
-        use connection = openConnection ()
-        use command = connection.CreateCommand()
-        command.CommandText <- "
-SELECT occurred_at_utc, session_id, tool_name, intent_kind, outcome_kind, blocker_kind,
-       resolution_kind, resolution_tool_name, duration_ms, follow_up_kind, follow_up_tool_name, context_cost_kind, sagefs_version,
-       agent_key, error_signature
-FROM friction_events
-ORDER BY id;"
-        use reader = command.ExecuteReader()
-        let mutable events = []
-        while reader.Read() do
-          match Decoding.parseIntent (reader.GetString(3)) with
-          | Error err -> raise (InvalidOperationException err)
-          | Ok intent ->
-            let sageFsVersion = if reader.IsDBNull(12) then "" else reader.GetString(12)
-            // Additive B9 columns — a DB migrated up-front by Initialize()
-            // always has them, but IsDBNull guards a legitimately-NULL value
-            // the same way sagefs_version does above (belt-and-suspenders,
-            // matching the migration's back-compat contract).
-            let agentKey = if reader.IsDBNull(13) then "" else reader.GetString(13)
-            let errorSignature = if reader.IsDBNull(14) then "" else reader.GetString(14)
-            let decoded =
-              Decoding.decodeEvent
-                (DateTimeOffset.Parse(reader.GetString(0)))
-                (reader.GetString(1))
-                (reader.GetString(2))
-                intent
-                (reader.GetString(4))
-                (if reader.IsDBNull(5) then None else Some (reader.GetString(5)))
-                (if reader.IsDBNull(6) then None else Some (reader.GetString(6)))
-                (if reader.IsDBNull(7) then None else Some (reader.GetString(7)))
-                (reader.GetInt32(8))
-                (reader.GetString(9))
-                (if reader.IsDBNull(10) then None else Some (reader.GetString(10)))
-                (reader.GetString(11))
-                sageFsVersion
-                agentKey
-                errorSignature
-            match decoded with
-            | Ok event -> events <- event :: events
-            | Error err -> raise (InvalidOperationException err)
-        Ok (List.rev events)
-      with ex -> Error ex.Message
-
-    let readFeedback () =
-      try
-        use connection = openConnection ()
-        use command = connection.CreateCommand()
-        command.CommandText <- "
-SELECT occurred_at_utc, session_id, tool_name, feedback_kind, short_reason, alternative_kind, alternative_tool_name, sagefs_version
-FROM explicit_feedback
-ORDER BY id;"
-        use reader = command.ExecuteReader()
-        let mutable feedback = []
-        while reader.Read() do
-          let sageFsVersion = if reader.IsDBNull(7) then "" else reader.GetString(7)
-          let decoded =
-            Decoding.decodeFeedback
-              (DateTimeOffset.Parse(reader.GetString(0)))
-              (reader.GetString(1))
-              (reader.GetString(2))
-              (reader.GetString(3))
-              (reader.GetString(4))
-              (reader.GetString(5))
-              (if reader.IsDBNull(6) then None else Some (reader.GetString(6)))
-              sageFsVersion
-          match decoded with
-          | Ok item -> feedback <- item :: feedback
-          | Error err -> raise (InvalidOperationException err)
-        Ok (List.rev feedback)
-      with ex -> Error ex.Message
-
-    let recordSentReport report =
-      try
-        use connection = openConnection ()
-        use command = connection.CreateCommand()
-        command.CommandText <- "
-INSERT INTO sent_reports (
-  report_id, sent_at_utc, sagefs_version, total_events, total_feedback_items,
-  destination_kind, destination_url_hash)
-VALUES ($report_id, $sent_at_utc, $sagefs_version, $total_events, $total_feedback_items,
-  $destination_kind, $destination_url_hash);"
-        command.Parameters.AddWithValue("$report_id", report.ReportId) |> ignore
-        command.Parameters.AddWithValue("$sent_at_utc", report.SentAtUtc.ToString("O")) |> ignore
-        command.Parameters.AddWithValue("$sagefs_version", report.SageFsVersion) |> ignore
-        command.Parameters.AddWithValue("$total_events", report.TotalEvents) |> ignore
-        command.Parameters.AddWithValue("$total_feedback_items", report.TotalFeedbackItems) |> ignore
-        command.Parameters.AddWithValue("$destination_kind", report.DestinationKind) |> ignore
-        command.Parameters.AddWithValue("$destination_url_hash", report.DestinationUrlHash) |> ignore
-        command.ExecuteNonQuery() |> ignore
-        Ok ()
-      with ex -> Error ex.Message
-
-    let listSentReports () =
-      try
-        use connection = openConnection ()
-        use command = connection.CreateCommand()
-        command.CommandText <- "
-SELECT report_id, sent_at_utc, sagefs_version, total_events, total_feedback_items,
-       destination_kind, destination_url_hash
-FROM sent_reports
-ORDER BY id DESC;"
-        use reader = command.ExecuteReader()
-        let mutable reports = []
-        while reader.Read() do
-          reports <-
-            {
-              ReportId = reader.GetString(0)
-              SentAtUtc = DateTimeOffset.Parse(reader.GetString(1))
-              SageFsVersion = reader.GetString(2)
-              TotalEvents = reader.GetInt32(3)
-              TotalFeedbackItems = reader.GetInt32(4)
-              DestinationKind = reader.GetString(5)
-              DestinationUrlHash = reader.GetString(6)
-            } :: reports
-        Ok (List.rev reports)
-      with ex -> Error ex.Message
-
-    let parseStamp (text: string) =
-      DateTimeOffset.Parse(text, Globalization.CultureInfo.InvariantCulture, Globalization.DateTimeStyles.RoundtripKind)
-
-    let stamp (at: DateTimeOffset) = at.ToUniversalTime().ToString("O")
-
-    /// The four columns retention looks at. `kindSql` is how the table's rows
-    /// get counted in the aggregate.
-    let readRetained (connection: SqliteConnection) (transaction: SqliteTransaction) (table: string) (kindSql: string) =
-      use command = connection.CreateCommand()
-      command.Transaction <- transaction
-      command.CommandText <- sprintf "SELECT id, occurred_at_utc, sagefs_version, %s FROM %s;" kindSql table
-      use reader = command.ExecuteReader()
-      let rows = ResizeArray()
-      while reader.Read() do
-        rows.Add
-          ({ Id = reader.GetInt64 0
-             OccurredAt = parseStamp (reader.GetString 1)
-             Version = (if reader.IsDBNull 2 then "" else reader.GetString 2)
-             Kind = reader.GetString 3 } : SageFs.Features.LocalDataRetention.RetainedRow)
-      List.ofSeq rows
-
-    let applyDecision (connection: SqliteConnection) (transaction: SqliteTransaction) (table: string) (decision: SageFs.Features.LocalDataRetention.FrictionDecision) =
-      for KeyValue(key, count) in decision.Aggregated do
-        use upsert = connection.CreateCommand()
-        upsert.Transaction <- transaction
-        upsert.CommandText <- "
-INSERT INTO friction_version_aggregate (sagefs_version, kind, count, last_seen_utc)
-VALUES ($version, $kind, $count, $last_seen)
-ON CONFLICT (sagefs_version, kind) DO UPDATE SET
-  count = count + excluded.count,
-  last_seen_utc = max(last_seen_utc, excluded.last_seen_utc);"
-        upsert.Parameters.AddWithValue("$version", key.Version) |> ignore
-        upsert.Parameters.AddWithValue("$kind", key.Kind) |> ignore
-        upsert.Parameters.AddWithValue("$count", count) |> ignore
-        upsert.Parameters.AddWithValue("$last_seen", stamp (Map.find key.Version decision.LastSeen)) |> ignore
-        upsert.ExecuteNonQuery() |> ignore
-      use delete = connection.CreateCommand()
-      delete.Transaction <- transaction
-      delete.CommandText <- sprintf "DELETE FROM %s WHERE id = $id;" table
-      let idParam = delete.Parameters.Add("$id", SqliteType.Integer)
-      for row, _ in decision.Dropped do
-        idParam.Value <- row.Id
-        delete.ExecuteNonQuery() |> ignore
-      decision.Dropped.Length
-
-    let vacuum (connection: SqliteConnection) =
-      use command = connection.CreateCommand()
-      command.CommandText <- "VACUUM;"
-      command.ExecuteNonQuery() |> ignore
-
-    let prune (policy: SageFs.Features.LocalDataRetention.FrictionPolicy) (now: DateTimeOffset) (currentVersion: string) =
-      try
-        use connection = openConnection ()
-        let outcome =
-          use transaction = connection.BeginTransaction()
-          let decideFor table kindSql =
-            readRetained connection transaction table kindSql
-            |> SageFs.Features.LocalDataRetention.decide policy now currentVersion
-          let eventsDropped =
-            decideFor FrictionTables.events "tool_name || '/' || outcome_kind"
-            |> applyDecision connection transaction FrictionTables.events
-          let feedbackDropped =
-            decideFor FrictionTables.feedback "'feedback/' || feedback_kind"
-            |> applyDecision connection transaction FrictionTables.feedback
-          let lastSeen =
-            use command = connection.CreateCommand()
-            command.Transaction <- transaction
-            command.CommandText <- "SELECT sagefs_version, max(last_seen_utc) FROM friction_version_aggregate GROUP BY sagefs_version;"
-            use reader = command.ExecuteReader()
-            let seen = ResizeArray()
-            while reader.Read() do
-              seen.Add(reader.GetString 0, parseStamp (reader.GetString 1))
-            Map.ofSeq seen
-          let versionsDropped = SageFs.Features.LocalDataRetention.aggregateVersionsToDrop policy currentVersion lastSeen
-          for version in versionsDropped do
-            use delete = connection.CreateCommand()
-            delete.Transaction <- transaction
-            delete.CommandText <- "DELETE FROM friction_version_aggregate WHERE sagefs_version = $version;"
-            delete.Parameters.AddWithValue("$version", version) |> ignore
-            delete.ExecuteNonQuery() |> ignore
-          transaction.Commit()
-          { EventsDropped = eventsDropped; FeedbackDropped = feedbackDropped; AggregateVersionsDropped = versionsDropped }
-        // Deleting rows doesn't shrink the file; VACUUM does. Only worth it
-        // when something actually went.
-        match outcome.EventsDropped + outcome.FeedbackDropped + outcome.AggregateVersionsDropped.Length with
-        | 0 -> ()
-        | _ -> vacuum connection
-        Ok outcome
-      with ex -> Error ex.Message
-
-    let usage () =
-      try
-        use connection = openConnection ()
-        let scalar (sql: string) =
-          use command = connection.CreateCommand()
-          command.CommandText <- sql
-          command.ExecuteScalar()
-        let bytes = Convert.ToInt64(scalar "PRAGMA page_count;") * Convert.ToInt64(scalar "PRAGMA page_size;")
-        let tables =
-          [ for table, stampColumn in FrictionTables.all ->
-              let rows = Convert.ToInt64(scalar (sprintf "SELECT count(*) FROM %s;" table))
-              let oldest =
-                match scalar (sprintf "SELECT min(%s) FROM %s;" stampColumn table) with
-                | :? string as text -> OldestRow.WrittenAt (parseStamp text)
-                | _ -> OldestRow.NoRows
-              { Table = table; Rows = rows; Oldest = oldest } ]
-        Ok { Bytes = bytes; Tables = tables }
-      with ex -> Error ex.Message
-
-    let clear () =
-      try
-        use connection = openConnection ()
-        let deleted =
-          use transaction = connection.BeginTransaction()
-          let total =
-            FrictionTables.all
-            |> List.sumBy (fun (table, _) ->
-              use command = connection.CreateCommand()
-              command.Transaction <- transaction
-              command.CommandText <- sprintf "DELETE FROM %s;" table
-              int64 (command.ExecuteNonQuery()))
-          transaction.Commit()
-          total
-        vacuum connection
-        Ok deleted
-      with ex -> Error ex.Message
-
-    { Initialize = initialize
-      Prune = prune
-      Usage = usage
-      Clear = clear
-      AppendEvent = appendEvent
-      AppendFeedback = appendFeedback
-      ReadEvents = readEvents
-      ReadFeedback = readFeedback
-      RecordSentReport = recordSentReport
-      ListSentReports = listSentReports }
-  let private parseIntent = function
-    | "VerifyChangedBehavior" -> Ok IntentKind.VerifyChangedBehavior
-    | "RunExactTest" -> Ok IntentKind.RunExactTest
-    | "ExploreCode" -> Ok IntentKind.ExploreCode
-    | "InspectFailure" -> Ok IntentKind.InspectFailure
-    | "RecoverSession" -> Ok IntentKind.RecoverSession
-    | "ManageSession" -> Ok IntentKind.ManageSession
-    | other -> Error (sprintf "Unknown intent kind '%s'." other)
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs/FrictionSqlite.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs/FrictionSqlite.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionSqlite</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Microsoft</span>.<span class="hljs-title">Data</span>.<span class="hljs-title">Sqlite</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetry</span>
+<a id="L7"></a><span class="ln">   7</span>  
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">SentReport</span> <span class="hljs-symbol">=</span> {
+<a id="L9"></a><span class="ln">   9</span>    <span class="hljs-title">ReportId</span><span class="hljs-symbol">:</span> string
+<a id="L10"></a><span class="ln">  10</span>    <span class="hljs-title">SentAtUtc</span><span class="hljs-symbol">:</span> <span class="hljs-title">DateTimeOffset</span>
+<a id="L11"></a><span class="ln">  11</span>    <span class="hljs-title">SageFsVersion</span><span class="hljs-symbol">:</span> string
+<a id="L12"></a><span class="ln">  12</span>    <span class="hljs-title">TotalEvents</span><span class="hljs-symbol">:</span> int
+<a id="L13"></a><span class="ln">  13</span>    <span class="hljs-title">TotalFeedbackItems</span><span class="hljs-symbol">:</span> int
+<a id="L14"></a><span class="ln">  14</span>    <span class="hljs-title">DestinationKind</span><span class="hljs-symbol">:</span> string
+<a id="L15"></a><span class="ln">  15</span>    <span class="hljs-title">DestinationUrlHash</span><span class="hljs-symbol">:</span> string
+<a id="L16"></a><span class="ln">  16</span>  }
+<a id="L17"></a><span class="ln">  17</span>  
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">/// One table&#39;s footprint, for the &quot;what&#39;s stored&quot; view.</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">TableUsage</span> <span class="hljs-symbol">=</span> {
+<a id="L20"></a><span class="ln">  20</span>    <span class="hljs-title">Table</span><span class="hljs-symbol">:</span> string
+<a id="L21"></a><span class="ln">  21</span>    <span class="hljs-title">Rows</span><span class="hljs-symbol">:</span> int64
+<a id="L22"></a><span class="ln">  22</span>    <span class="hljs-comment">/// When the oldest row was written. `NoRows` when the table is empty.</span>
+<a id="L23"></a><span class="ln">  23</span>    <span class="hljs-title">Oldest</span><span class="hljs-symbol">:</span> <span class="hljs-title">OldestRow</span>
+<a id="L24"></a><span class="ln">  24</span>  }
+<a id="L25"></a><span class="ln">  25</span>  
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-keyword">and</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OldestRow</span> <span class="hljs-symbol">=</span>
+<a id="L27"></a><span class="ln">  27</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoRows</span>
+<a id="L28"></a><span class="ln">  28</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WrittenAt</span> <span class="hljs-keyword">of</span> <span class="hljs-title">DateTimeOffset</span>
+<a id="L29"></a><span class="ln">  29</span>  
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StoreUsage</span> <span class="hljs-symbol">=</span> {
+<a id="L31"></a><span class="ln">  31</span>    <span class="hljs-title">Bytes</span><span class="hljs-symbol">:</span> int64
+<a id="L32"></a><span class="ln">  32</span>    <span class="hljs-title">Tables</span><span class="hljs-symbol">:</span> <span class="hljs-title">TableUsage</span> list
+<a id="L33"></a><span class="ln">  33</span>  }
+<a id="L34"></a><span class="ln">  34</span>  
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">FrictionPruneOutcome</span> <span class="hljs-symbol">=</span> {
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-title">EventsDropped</span><span class="hljs-symbol">:</span> int
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-title">FeedbackDropped</span><span class="hljs-symbol">:</span> int
+<a id="L38"></a><span class="ln">  38</span>    <span class="hljs-comment">/// Versions whose aggregate rows were dropped to stay under the version cap.</span>
+<a id="L39"></a><span class="ln">  39</span>    <span class="hljs-title">AggregateVersionsDropped</span><span class="hljs-symbol">:</span> string list
+<a id="L40"></a><span class="ln">  40</span>  }
+<a id="L41"></a><span class="ln">  41</span>  
+<a id="L42"></a><span class="ln">  42</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span> {
+<a id="L43"></a><span class="ln">  43</span>    <span class="hljs-title">Initialize</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, string<span class="hljs-symbol">&gt;</span>
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-title">AppendEvent</span><span class="hljs-symbol">:</span> <span class="hljs-title">FrictionEvent</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, string<span class="hljs-symbol">&gt;</span>
+<a id="L45"></a><span class="ln">  45</span>    <span class="hljs-title">AppendFeedback</span><span class="hljs-symbol">:</span> <span class="hljs-title">ExplicitFeedback</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, string<span class="hljs-symbol">&gt;</span>
+<a id="L46"></a><span class="ln">  46</span>    <span class="hljs-title">ReadEvents</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">FrictionEvent</span> list, string<span class="hljs-symbol">&gt;</span>
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-title">ReadFeedback</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ExplicitFeedback</span> list, string<span class="hljs-symbol">&gt;</span>
+<a id="L48"></a><span class="ln">  48</span>    <span class="hljs-title">RecordSentReport</span><span class="hljs-symbol">:</span> <span class="hljs-title">SentReport</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, string<span class="hljs-symbol">&gt;</span>
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-title">ListSentReports</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SentReport</span> list, string<span class="hljs-symbol">&gt;</span>
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-comment">/// Roll rows from other versions, rows past the age cap and rows over the</span>
+<a id="L51"></a><span class="ln">  51</span>    <span class="hljs-comment">/// row cap into the per-version aggregate, and delete them.</span>
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-title">Prune</span><span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LocalDataRetention</span>.<span class="hljs-title">FrictionPolicy</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DateTimeOffset</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">FrictionPruneOutcome</span>, string<span class="hljs-symbol">&gt;</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-title">Usage</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">StoreUsage</span>, string<span class="hljs-symbol">&gt;</span>
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-comment">/// Delete every row in every table. Returns how many rows went.</span>
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-title">Clear</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>int64, string<span class="hljs-symbol">&gt;</span>
+<a id="L56"></a><span class="ln">  56</span>  }
+<a id="L57"></a><span class="ln">  57</span>  
+<a id="L58"></a><span class="ln">  58</span>  <span class="hljs-comment">/// Table names, in one place, so the prune, the usage view and the clear</span>
+<a id="L59"></a><span class="ln">  59</span>  <span class="hljs-comment">/// can&#39;t drift apart.</span>
+<a id="L60"></a><span class="ln">  60</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L61"></a><span class="ln">  61</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">FrictionTables</span> <span class="hljs-symbol">=</span>
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-keyword">let</span> events <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;friction_events&quot;</span>
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-keyword">let</span> feedback <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;explicit_feedback&quot;</span>
+<a id="L64"></a><span class="ln">  64</span>    <span class="hljs-keyword">let</span> sentReports <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sent_reports&quot;</span>
+<a id="L65"></a><span class="ln">  65</span>    <span class="hljs-keyword">let</span> aggregate <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;friction_version_aggregate&quot;</span>
+<a id="L66"></a><span class="ln">  66</span>    <span class="hljs-comment">/// Every table, with the column that says when a row was written.</span>
+<a id="L67"></a><span class="ln">  67</span>    <span class="hljs-keyword">let</span> all <span class="hljs-symbol">=</span>
+<a id="L68"></a><span class="ln">  68</span>      [ events, <span class="hljs-string">&quot;occurred_at_utc&quot;</span>
+<a id="L69"></a><span class="ln">  69</span>        feedback, <span class="hljs-string">&quot;occurred_at_utc&quot;</span>
+<a id="L70"></a><span class="ln">  70</span>        sentReports, <span class="hljs-string">&quot;sent_at_utc&quot;</span>
+<a id="L71"></a><span class="ln">  71</span>        aggregate, <span class="hljs-string">&quot;last_seen_utc&quot;</span> ]
+<a id="L72"></a><span class="ln">  72</span>  
+<a id="L73"></a><span class="ln">  73</span>  <span class="hljs-keyword">module</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Encoding</span> <span class="hljs-symbol">=</span>
+<a id="L74"></a><span class="ln">  74</span>    <span class="hljs-keyword">let</span> outcomeParts outcome <span class="hljs-symbol">=</span>
+<a id="L75"></a><span class="ln">  75</span>      <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L76"></a><span class="ln">  76</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">CompletedCleanly</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;CompletedCleanly&quot;</span>, <span class="hljs-title">None</span>, <span class="hljs-title">None</span>, <span class="hljs-title">None</span>
+<a id="L77"></a><span class="ln">  77</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">EncounteredBlocker</span> blocker <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;EncounteredBlocker&quot;</span>, <span class="hljs-title">Some</span> (string blocker), <span class="hljs-title">None</span>, <span class="hljs-title">None</span>
+<a id="L78"></a><span class="ln">  78</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">RecoveredVia</span> <span class="hljs-title">ResolutionKind</span>.<span class="hljs-title">SolvedWithRetry</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;RecoveredVia&quot;</span>, <span class="hljs-title">None</span>, <span class="hljs-title">Some</span> <span class="hljs-string">&quot;SolvedWithRetry&quot;</span>, <span class="hljs-title">None</span>
+<a id="L79"></a><span class="ln">  79</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">RecoveredVia</span> (<span class="hljs-title">ResolutionKind</span>.<span class="hljs-title">SolvedWithDifferentTool</span> tool) <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;RecoveredVia&quot;</span>, <span class="hljs-title">None</span>, <span class="hljs-title">Some</span> <span class="hljs-string">&quot;SolvedWithDifferentTool&quot;</span>, <span class="hljs-title">Some</span> (<span class="hljs-title">ToolName</span>.value tool)
+<a id="L80"></a><span class="ln">  80</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">RecoveredVia</span> <span class="hljs-title">ResolutionKind</span>.<span class="hljs-title">SolvedAfterReset</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;RecoveredVia&quot;</span>, <span class="hljs-title">None</span>, <span class="hljs-title">Some</span> <span class="hljs-string">&quot;SolvedAfterReset&quot;</span>, <span class="hljs-title">None</span>
+<a id="L81"></a><span class="ln">  81</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">RecoveredVia</span> <span class="hljs-title">ResolutionKind</span>.<span class="hljs-title">SolvedAfterSessionSwitch</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;RecoveredVia&quot;</span>, <span class="hljs-title">None</span>, <span class="hljs-title">Some</span> <span class="hljs-string">&quot;SolvedAfterSessionSwitch&quot;</span>, <span class="hljs-title">None</span>
+<a id="L82"></a><span class="ln">  82</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">RecoveredVia</span> <span class="hljs-title">ResolutionKind</span>.<span class="hljs-title">Unresolved</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;RecoveredVia&quot;</span>, <span class="hljs-title">None</span>, <span class="hljs-title">Some</span> <span class="hljs-string">&quot;Unresolved&quot;</span>, <span class="hljs-title">None</span>
+<a id="L83"></a><span class="ln">  83</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">AbandonedWithoutResolution</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;AbandonedWithoutResolution&quot;</span>, <span class="hljs-title">None</span>, <span class="hljs-title">None</span>, <span class="hljs-title">None</span>
+<a id="L84"></a><span class="ln">  84</span>  
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-keyword">let</span> followUpParts followUp <span class="hljs-symbol">=</span>
+<a id="L86"></a><span class="ln">  86</span>      <span class="hljs-keyword">match</span> followUp <span class="hljs-keyword">with</span>
+<a id="L87"></a><span class="ln">  87</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">FollowUp</span>.<span class="hljs-title">NoFollowUpYet</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NoFollowUpYet&quot;</span>, <span class="hljs-title">None</span>
+<a id="L88"></a><span class="ln">  88</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">FollowUp</span>.<span class="hljs-title">FollowedByTool</span> tool <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;FollowedByTool&quot;</span>, <span class="hljs-title">Some</span> (<span class="hljs-title">ToolName</span>.value tool)
+<a id="L89"></a><span class="ln">  89</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">FollowUp</span>.<span class="hljs-title">SessionEnded</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;SessionEnded&quot;</span>, <span class="hljs-title">None</span>
+<a id="L90"></a><span class="ln">  90</span>  
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-keyword">let</span> contextCostText <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L92"></a><span class="ln">  92</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextCost</span>.<span class="hljs-title">Tiny</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Tiny&quot;</span>
+<a id="L93"></a><span class="ln">  93</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextCost</span>.<span class="hljs-title">Focused</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Focused&quot;</span>
+<a id="L94"></a><span class="ln">  94</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextCost</span>.<span class="hljs-title">Heavy</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Heavy&quot;</span>
+<a id="L95"></a><span class="ln">  95</span>  
+<a id="L96"></a><span class="ln">  96</span>    <span class="hljs-keyword">let</span> explicitFeedbackKindText <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L97"></a><span class="ln">  97</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolOutputWasTooLarge</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ToolOutputWasTooLarge&quot;</span>
+<a id="L98"></a><span class="ln">  98</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolIntentWasUnclear</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ToolIntentWasUnclear&quot;</span>
+<a id="L99"></a><span class="ln">  99</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolNameWasMisleading</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ToolNameWasMisleading&quot;</span>
+<a id="L100"></a><span class="ln"> 100</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">NeededAnotherToolToFinish</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NeededAnotherToolToFinish&quot;</span>
+<a id="L101"></a><span class="ln"> 101</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ResultDidNotEstablishTrust</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ResultDidNotEstablishTrust&quot;</span>
+<a id="L102"></a><span class="ln"> 102</span>  
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-keyword">let</span> alternativeParts <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L104"></a><span class="ln"> 104</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AlternativePath</span>.<span class="hljs-title">NoAlternativeRecorded</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NoAlternativeRecorded&quot;</span>, <span class="hljs-title">None</span>
+<a id="L105"></a><span class="ln"> 105</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AlternativePath</span>.<span class="hljs-title">ResolvedWithTool</span> tool <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ResolvedWithTool&quot;</span>, <span class="hljs-title">Some</span> (<span class="hljs-title">ToolName</span>.value tool)
+<a id="L106"></a><span class="ln"> 106</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AlternativePath</span>.<span class="hljs-title">ResolvedOutsideMcp</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ResolvedOutsideMcp&quot;</span>, <span class="hljs-title">None</span>
+<a id="L107"></a><span class="ln"> 107</span>  
+<a id="L108"></a><span class="ln"> 108</span>  <span class="hljs-keyword">module</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Decoding</span> <span class="hljs-symbol">=</span>
+<a id="L109"></a><span class="ln"> 109</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parseTool text <span class="hljs-symbol">=</span> <span class="hljs-title">ToolName</span>.create text <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.mapError id
+<a id="L110"></a><span class="ln"> 110</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parseSession text <span class="hljs-symbol">=</span> <span class="hljs-title">SessionRef</span>.create text <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.mapError id
+<a id="L111"></a><span class="ln"> 111</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parseDuration value <span class="hljs-symbol">=</span> <span class="hljs-title">DurationMs</span>.create value <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.mapError id
+<a id="L112"></a><span class="ln"> 112</span>  
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-keyword">let</span> parseIntent <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L114"></a><span class="ln"> 114</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;VerifyChangedBehavior&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">VerifyChangedBehavior</span>
+<a id="L115"></a><span class="ln"> 115</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;RunExactTest&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">RunExactTest</span>
+<a id="L116"></a><span class="ln"> 116</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;ExploreCode&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">ExploreCode</span>
+<a id="L117"></a><span class="ln"> 117</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;InspectFailure&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">InspectFailure</span>
+<a id="L118"></a><span class="ln"> 118</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;RecoverSession&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">RecoverSession</span>
+<a id="L119"></a><span class="ln"> 119</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;ManageSession&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">ManageSession</span>
+<a id="L120"></a><span class="ln"> 120</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;Unknown intent kind &#39;%s&#39;.&quot;</span> other)
+<a id="L121"></a><span class="ln"> 121</span>  
+<a id="L122"></a><span class="ln"> 122</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parseBlocker <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L123"></a><span class="ln"> 123</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;SessionAmbiguous&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">SessionAmbiguous</span>
+<a id="L124"></a><span class="ln"> 124</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;SessionMissing&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">SessionMissing</span>
+<a id="L125"></a><span class="ln"> 125</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;SessionWarming&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">SessionWarming</span>
+<a id="L126"></a><span class="ln"> 126</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;LoadedStateUnknown&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">LoadedStateUnknown</span>
+<a id="L127"></a><span class="ln"> 127</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;LoadedStateStale&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">LoadedStateStale</span>
+<a id="L128"></a><span class="ln"> 128</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;TypeIdentityCompromised&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">TypeIdentityCompromised</span>
+<a id="L129"></a><span class="ln"> 129</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;ExactTestNotFound&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">ExactTestNotFound</span>
+<a id="L130"></a><span class="ln"> 130</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;OutputTooLarge&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OutputTooLarge</span>
+<a id="L131"></a><span class="ln"> 131</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;AffordanceMismatch&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">AffordanceMismatch</span>
+<a id="L132"></a><span class="ln"> 132</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;TransportFailure&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">TransportFailure</span>
+<a id="L133"></a><span class="ln"> 133</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;OperationFailed&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L134"></a><span class="ln"> 134</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;InvalidRequest&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">BlockerKind</span>.<span class="hljs-title">InvalidRequest</span>
+<a id="L135"></a><span class="ln"> 135</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;Unknown blocker kind &#39;%s&#39;.&quot;</span> other)
+<a id="L136"></a><span class="ln"> 136</span>  
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parseResolution resolutionKind resolutionTool <span class="hljs-symbol">=</span>
+<a id="L138"></a><span class="ln"> 138</span>      <span class="hljs-keyword">match</span> resolutionKind, resolutionTool <span class="hljs-keyword">with</span>
+<a id="L139"></a><span class="ln"> 139</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;SolvedWithRetry&quot;</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ResolutionKind</span>.<span class="hljs-title">SolvedWithRetry</span>
+<a id="L140"></a><span class="ln"> 140</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;SolvedWithDifferentTool&quot;</span>, <span class="hljs-title">Some</span> tool <span class="hljs-symbol">-&gt;</span> parseTool tool <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.map <span class="hljs-title">ResolutionKind</span>.<span class="hljs-title">SolvedWithDifferentTool</span>
+<a id="L141"></a><span class="ln"> 141</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;SolvedAfterReset&quot;</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ResolutionKind</span>.<span class="hljs-title">SolvedAfterReset</span>
+<a id="L142"></a><span class="ln"> 142</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;SolvedAfterSessionSwitch&quot;</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ResolutionKind</span>.<span class="hljs-title">SolvedAfterSessionSwitch</span>
+<a id="L143"></a><span class="ln"> 143</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;Unresolved&quot;</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ResolutionKind</span>.<span class="hljs-title">Unresolved</span>
+<a id="L144"></a><span class="ln"> 144</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> <span class="hljs-string">&quot;Missing resolution kind.&quot;</span>
+<a id="L145"></a><span class="ln"> 145</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> other, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;Unknown resolution kind &#39;%s&#39;.&quot;</span> other)
+<a id="L146"></a><span class="ln"> 146</span>  
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parseOutcome outcomeKind blockerKind resolutionKind resolutionTool <span class="hljs-symbol">=</span>
+<a id="L148"></a><span class="ln"> 148</span>      <span class="hljs-keyword">match</span> outcomeKind <span class="hljs-keyword">with</span>
+<a id="L149"></a><span class="ln"> 149</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;CompletedCleanly&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">CompletedCleanly</span>
+<a id="L150"></a><span class="ln"> 150</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;EncounteredBlocker&quot;</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L151"></a><span class="ln"> 151</span>        <span class="hljs-keyword">match</span> blockerKind <span class="hljs-keyword">with</span>
+<a id="L152"></a><span class="ln"> 152</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> blocker <span class="hljs-symbol">-&gt;</span> parseBlocker blocker <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.map <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">EncounteredBlocker</span>
+<a id="L153"></a><span class="ln"> 153</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> <span class="hljs-string">&quot;Blocked outcome missing blocker kind.&quot;</span>
+<a id="L154"></a><span class="ln"> 154</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;RecoveredVia&quot;</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L155"></a><span class="ln"> 155</span>        parseResolution resolutionKind resolutionTool <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.map <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">RecoveredVia</span>
+<a id="L156"></a><span class="ln"> 156</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;AbandonedWithoutResolution&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">AbandonedWithoutResolution</span>
+<a id="L157"></a><span class="ln"> 157</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;Unknown outcome kind &#39;%s&#39;.&quot;</span> other)
+<a id="L158"></a><span class="ln"> 158</span>  
+<a id="L159"></a><span class="ln"> 159</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parseFollowUp followUpKind followUpTool <span class="hljs-symbol">=</span>
+<a id="L160"></a><span class="ln"> 160</span>      <span class="hljs-keyword">match</span> followUpKind <span class="hljs-keyword">with</span>
+<a id="L161"></a><span class="ln"> 161</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;NoFollowUpYet&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">FollowUp</span>.<span class="hljs-title">NoFollowUpYet</span>
+<a id="L162"></a><span class="ln"> 162</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;FollowedByTool&quot;</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L163"></a><span class="ln"> 163</span>        <span class="hljs-keyword">match</span> followUpTool <span class="hljs-keyword">with</span>
+<a id="L164"></a><span class="ln"> 164</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> tool <span class="hljs-symbol">-&gt;</span> parseTool tool <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.map <span class="hljs-title">FollowUp</span>.<span class="hljs-title">FollowedByTool</span>
+<a id="L165"></a><span class="ln"> 165</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> <span class="hljs-string">&quot;Follow-up tool missing tool name.&quot;</span>
+<a id="L166"></a><span class="ln"> 166</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;SessionEnded&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">FollowUp</span>.<span class="hljs-title">SessionEnded</span>
+<a id="L167"></a><span class="ln"> 167</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;Unknown follow-up kind &#39;%s&#39;.&quot;</span> other)
+<a id="L168"></a><span class="ln"> 168</span>  
+<a id="L169"></a><span class="ln"> 169</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parseContextCost <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L170"></a><span class="ln"> 170</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;Tiny&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ContextCost</span>.<span class="hljs-title">Tiny</span>
+<a id="L171"></a><span class="ln"> 171</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;Focused&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ContextCost</span>.<span class="hljs-title">Focused</span>
+<a id="L172"></a><span class="ln"> 172</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;Heavy&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ContextCost</span>.<span class="hljs-title">Heavy</span>
+<a id="L173"></a><span class="ln"> 173</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;Unknown context cost &#39;%s&#39;.&quot;</span> other)
+<a id="L174"></a><span class="ln"> 174</span>  
+<a id="L175"></a><span class="ln"> 175</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parseFeedbackKind <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L176"></a><span class="ln"> 176</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;ToolOutputWasTooLarge&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolOutputWasTooLarge</span>
+<a id="L177"></a><span class="ln"> 177</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;ToolIntentWasUnclear&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolIntentWasUnclear</span>
+<a id="L178"></a><span class="ln"> 178</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;ToolNameWasMisleading&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolNameWasMisleading</span>
+<a id="L179"></a><span class="ln"> 179</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;NeededAnotherToolToFinish&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">NeededAnotherToolToFinish</span>
+<a id="L180"></a><span class="ln"> 180</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;ResultDidNotEstablishTrust&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ResultDidNotEstablishTrust</span>
+<a id="L181"></a><span class="ln"> 181</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;Unknown explicit feedback kind &#39;%s&#39;.&quot;</span> other)
+<a id="L182"></a><span class="ln"> 182</span>  
+<a id="L183"></a><span class="ln"> 183</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parseAlternative kind toolName <span class="hljs-symbol">=</span>
+<a id="L184"></a><span class="ln"> 184</span>      <span class="hljs-keyword">match</span> kind <span class="hljs-keyword">with</span>
+<a id="L185"></a><span class="ln"> 185</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;NoAlternativeRecorded&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">AlternativePath</span>.<span class="hljs-title">NoAlternativeRecorded</span>
+<a id="L186"></a><span class="ln"> 186</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;ResolvedWithTool&quot;</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L187"></a><span class="ln"> 187</span>        <span class="hljs-keyword">match</span> toolName <span class="hljs-keyword">with</span>
+<a id="L188"></a><span class="ln"> 188</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> tool <span class="hljs-symbol">-&gt;</span> parseTool tool <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.map <span class="hljs-title">AlternativePath</span>.<span class="hljs-title">ResolvedWithTool</span>
+<a id="L189"></a><span class="ln"> 189</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> <span class="hljs-string">&quot;Alternative tool missing name.&quot;</span>
+<a id="L190"></a><span class="ln"> 190</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;ResolvedOutsideMcp&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">AlternativePath</span>.<span class="hljs-title">ResolvedOutsideMcp</span>
+<a id="L191"></a><span class="ln"> 191</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;Unknown alternative kind &#39;%s&#39;.&quot;</span> other)
+<a id="L192"></a><span class="ln"> 192</span>  
+<a id="L193"></a><span class="ln"> 193</span>    <span class="hljs-keyword">let</span> decodeEvent occurredAt sessionId toolName intent outcome blocker resolution resolutionTool duration followUp followUpTool contextCost sageFsVersion agentKey errorSignature <span class="hljs-symbol">=</span>
+<a id="L194"></a><span class="ln"> 194</span>      <span class="hljs-keyword">match</span> parseSession sessionId <span class="hljs-keyword">with</span>
+<a id="L195"></a><span class="ln"> 195</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> err
+<a id="L196"></a><span class="ln"> 196</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L197"></a><span class="ln"> 197</span>        <span class="hljs-keyword">match</span> parseTool toolName <span class="hljs-keyword">with</span>
+<a id="L198"></a><span class="ln"> 198</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> err
+<a id="L199"></a><span class="ln"> 199</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> tool <span class="hljs-symbol">-&gt;</span>
+<a id="L200"></a><span class="ln"> 200</span>          <span class="hljs-keyword">match</span> parseOutcome outcome blocker resolution resolutionTool <span class="hljs-keyword">with</span>
+<a id="L201"></a><span class="ln"> 201</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> err
+<a id="L202"></a><span class="ln"> 202</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> parsedOutcome <span class="hljs-symbol">-&gt;</span>
+<a id="L203"></a><span class="ln"> 203</span>            <span class="hljs-keyword">match</span> parseDuration duration <span class="hljs-keyword">with</span>
+<a id="L204"></a><span class="ln"> 204</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> err
+<a id="L205"></a><span class="ln"> 205</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> parsedDuration <span class="hljs-symbol">-&gt;</span>
+<a id="L206"></a><span class="ln"> 206</span>              <span class="hljs-keyword">match</span> parseFollowUp followUp followUpTool <span class="hljs-keyword">with</span>
+<a id="L207"></a><span class="ln"> 207</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> err
+<a id="L208"></a><span class="ln"> 208</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> parsedFollowUp <span class="hljs-symbol">-&gt;</span>
+<a id="L209"></a><span class="ln"> 209</span>                <span class="hljs-keyword">match</span> parseContextCost contextCost <span class="hljs-keyword">with</span>
+<a id="L210"></a><span class="ln"> 210</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> err
+<a id="L211"></a><span class="ln"> 211</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> parsedCost <span class="hljs-symbol">-&gt;</span>
+<a id="L212"></a><span class="ln"> 212</span>                  <span class="hljs-title">Ok</span> {
+<a id="L213"></a><span class="ln"> 213</span>                    <span class="hljs-title">OccurredAtUtc</span> <span class="hljs-symbol">=</span> occurredAt
+<a id="L214"></a><span class="ln"> 214</span>                    <span class="hljs-title">Session</span> <span class="hljs-symbol">=</span> session
+<a id="L215"></a><span class="ln"> 215</span>                    <span class="hljs-title">Tool</span> <span class="hljs-symbol">=</span> tool
+<a id="L216"></a><span class="ln"> 216</span>                    <span class="hljs-title">Intent</span> <span class="hljs-symbol">=</span> intent
+<a id="L217"></a><span class="ln"> 217</span>                    <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> parsedOutcome
+<a id="L218"></a><span class="ln"> 218</span>                    <span class="hljs-title">Duration</span> <span class="hljs-symbol">=</span> parsedDuration
+<a id="L219"></a><span class="ln"> 219</span>                    <span class="hljs-title">FollowUp</span> <span class="hljs-symbol">=</span> parsedFollowUp
+<a id="L220"></a><span class="ln"> 220</span>                    <span class="hljs-title">ContextCost</span> <span class="hljs-symbol">=</span> parsedCost
+<a id="L221"></a><span class="ln"> 221</span>                    <span class="hljs-title">SageFsVersion</span> <span class="hljs-symbol">=</span> sageFsVersion
+<a id="L222"></a><span class="ln"> 222</span>                    <span class="hljs-title">AgentKey</span> <span class="hljs-symbol">=</span> agentKey
+<a id="L223"></a><span class="ln"> 223</span>                    <span class="hljs-title">ErrorSignature</span> <span class="hljs-symbol">=</span> errorSignature
+<a id="L224"></a><span class="ln"> 224</span>                  }
+<a id="L225"></a><span class="ln"> 225</span>  
+<a id="L226"></a><span class="ln"> 226</span>    <span class="hljs-keyword">let</span> decodeFeedback occurredAt sessionId toolName kind shortReason alternativeKind alternativeTool sageFsVersion <span class="hljs-symbol">=</span>
+<a id="L227"></a><span class="ln"> 227</span>      <span class="hljs-keyword">match</span> parseSession sessionId <span class="hljs-keyword">with</span>
+<a id="L228"></a><span class="ln"> 228</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> err
+<a id="L229"></a><span class="ln"> 229</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L230"></a><span class="ln"> 230</span>        <span class="hljs-keyword">match</span> parseTool toolName <span class="hljs-keyword">with</span>
+<a id="L231"></a><span class="ln"> 231</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> err
+<a id="L232"></a><span class="ln"> 232</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> tool <span class="hljs-symbol">-&gt;</span>
+<a id="L233"></a><span class="ln"> 233</span>          <span class="hljs-keyword">match</span> parseFeedbackKind kind <span class="hljs-keyword">with</span>
+<a id="L234"></a><span class="ln"> 234</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> err
+<a id="L235"></a><span class="ln"> 235</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> feedbackKind <span class="hljs-symbol">-&gt;</span>
+<a id="L236"></a><span class="ln"> 236</span>            <span class="hljs-keyword">match</span> parseAlternative alternativeKind alternativeTool <span class="hljs-keyword">with</span>
+<a id="L237"></a><span class="ln"> 237</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> err
+<a id="L238"></a><span class="ln"> 238</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> alternative <span class="hljs-symbol">-&gt;</span>
+<a id="L239"></a><span class="ln"> 239</span>              <span class="hljs-title">Ok</span> {
+<a id="L240"></a><span class="ln"> 240</span>                <span class="hljs-title">OccurredAtUtc</span> <span class="hljs-symbol">=</span> occurredAt
+<a id="L241"></a><span class="ln"> 241</span>                <span class="hljs-title">Session</span> <span class="hljs-symbol">=</span> session
+<a id="L242"></a><span class="ln"> 242</span>                <span class="hljs-title">Tool</span> <span class="hljs-symbol">=</span> tool
+<a id="L243"></a><span class="ln"> 243</span>                <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> feedbackKind
+<a id="L244"></a><span class="ln"> 244</span>                <span class="hljs-title">ShortReason</span> <span class="hljs-symbol">=</span> shortReason
+<a id="L245"></a><span class="ln"> 245</span>                <span class="hljs-title">AlternativeUsed</span> <span class="hljs-symbol">=</span> alternative
+<a id="L246"></a><span class="ln"> 246</span>                <span class="hljs-title">SageFsVersion</span> <span class="hljs-symbol">=</span> sageFsVersion
+<a id="L247"></a><span class="ln"> 247</span>              }
+<a id="L248"></a><span class="ln"> 248</span>  
+<a id="L249"></a><span class="ln"> 249</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Store</span> <span class="hljs-symbol">=</span>
+<a id="L250"></a><span class="ln"> 250</span>    <span class="hljs-keyword">let</span> create (connectionString<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span>
+<a id="L251"></a><span class="ln"> 251</span>      <span class="hljs-keyword">let</span> openConnection () <span class="hljs-symbol">=</span>
+<a id="L252"></a><span class="ln"> 252</span>        <span class="hljs-keyword">let</span> connection <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">SqliteConnection</span>(connectionString)
+<a id="L253"></a><span class="ln"> 253</span>        connection.<span class="hljs-title">Open</span>()
+<a id="L254"></a><span class="ln"> 254</span>        connection
+<a id="L255"></a><span class="ln"> 255</span>  
+<a id="L256"></a><span class="ln"> 256</span>      <span class="hljs-keyword">let</span> initialize () <span class="hljs-symbol">=</span>
+<a id="L257"></a><span class="ln"> 257</span>        <span class="hljs-keyword">try</span>
+<a id="L258"></a><span class="ln"> 258</span>          <span class="hljs-keyword">use</span> connection <span class="hljs-symbol">=</span> openConnection ()
+<a id="L259"></a><span class="ln"> 259</span>          <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L260"></a><span class="ln"> 260</span>          command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;</span>
+<a id="L261"></a><span class="ln"> 261</span>  <span class="hljs-title">CREATE</span> <span class="hljs-title">TABLE</span> <span class="hljs-title">IF</span> <span class="hljs-title">NOT</span> <span class="hljs-title">EXISTS</span> friction_events (
+<a id="L262"></a><span class="ln"> 262</span>    id <span class="hljs-title">INTEGER</span> <span class="hljs-title">PRIMARY</span> <span class="hljs-title">KEY</span> <span class="hljs-title">AUTOINCREMENT</span>,
+<a id="L263"></a><span class="ln"> 263</span>    occurred_at_utc <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L264"></a><span class="ln"> 264</span>    session_id <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L265"></a><span class="ln"> 265</span>    tool_name <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L266"></a><span class="ln"> 266</span>    intent_kind <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L267"></a><span class="ln"> 267</span>    outcome_kind <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L268"></a><span class="ln"> 268</span>    blocker_kind <span class="hljs-title">TEXT</span> <span class="hljs-title">NULL</span>,
+<a id="L269"></a><span class="ln"> 269</span>    resolution_kind <span class="hljs-title">TEXT</span> <span class="hljs-title">NULL</span>,
+<a id="L270"></a><span class="ln"> 270</span>    resolution_tool_name <span class="hljs-title">TEXT</span> <span class="hljs-title">NULL</span>,
+<a id="L271"></a><span class="ln"> 271</span>    duration_ms <span class="hljs-title">INTEGER</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L272"></a><span class="ln"> 272</span>    follow_up_kind <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L273"></a><span class="ln"> 273</span>    follow_up_tool_name <span class="hljs-title">TEXT</span> <span class="hljs-title">NULL</span>,
+<a id="L274"></a><span class="ln"> 274</span>    context_cost_kind <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L275"></a><span class="ln"> 275</span>    sagefs_version <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span> <span class="hljs-title">DEFAULT</span> &#39;&#39;,
+<a id="L276"></a><span class="ln"> 276</span>    agent_key <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span> <span class="hljs-title">DEFAULT</span> &#39;&#39;,
+<a id="L277"></a><span class="ln"> 277</span>    error_signature <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span> <span class="hljs-title">DEFAULT</span> &#39;&#39;
+<a id="L278"></a><span class="ln"> 278</span>  );
+<a id="L279"></a><span class="ln"> 279</span>  <span class="hljs-title">CREATE</span> <span class="hljs-title">TABLE</span> <span class="hljs-title">IF</span> <span class="hljs-title">NOT</span> <span class="hljs-title">EXISTS</span> explicit_feedback (
+<a id="L280"></a><span class="ln"> 280</span>    id <span class="hljs-title">INTEGER</span> <span class="hljs-title">PRIMARY</span> <span class="hljs-title">KEY</span> <span class="hljs-title">AUTOINCREMENT</span>,
+<a id="L281"></a><span class="ln"> 281</span>    occurred_at_utc <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L282"></a><span class="ln"> 282</span>    session_id <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L283"></a><span class="ln"> 283</span>    tool_name <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L284"></a><span class="ln"> 284</span>    feedback_kind <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L285"></a><span class="ln"> 285</span>    short_reason <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L286"></a><span class="ln"> 286</span>    alternative_kind <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L287"></a><span class="ln"> 287</span>    alternative_tool_name <span class="hljs-title">TEXT</span> <span class="hljs-title">NULL</span>,
+<a id="L288"></a><span class="ln"> 288</span>    sagefs_version <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span> <span class="hljs-title">DEFAULT</span> &#39;&#39;
+<a id="L289"></a><span class="ln"> 289</span>  );
+<a id="L290"></a><span class="ln"> 290</span>  <span class="hljs-title">CREATE</span> <span class="hljs-title">TABLE</span> <span class="hljs-title">IF</span> <span class="hljs-title">NOT</span> <span class="hljs-title">EXISTS</span> sent_reports (
+<a id="L291"></a><span class="ln"> 291</span>    id <span class="hljs-title">INTEGER</span> <span class="hljs-title">PRIMARY</span> <span class="hljs-title">KEY</span> <span class="hljs-title">AUTOINCREMENT</span>,
+<a id="L292"></a><span class="ln"> 292</span>    report_id <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L293"></a><span class="ln"> 293</span>    sent_at_utc <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L294"></a><span class="ln"> 294</span>    sagefs_version <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L295"></a><span class="ln"> 295</span>    total_events <span class="hljs-title">INTEGER</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L296"></a><span class="ln"> 296</span>    total_feedback_items <span class="hljs-title">INTEGER</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L297"></a><span class="ln"> 297</span>    destination_kind <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L298"></a><span class="ln"> 298</span>    destination_url_hash <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>
+<a id="L299"></a><span class="ln"> 299</span>  );
+<a id="L300"></a><span class="ln"> 300</span>  <span class="hljs-title">CREATE</span> <span class="hljs-title">INDEX</span> <span class="hljs-title">IF</span> <span class="hljs-title">NOT</span> <span class="hljs-title">EXISTS</span> idx_sent_reports_report_id <span class="hljs-title">ON</span> sent_reports (report_id);
+<a id="L301"></a><span class="ln"> 301</span>  <span class="hljs-title">CREATE</span> <span class="hljs-title">TABLE</span> <span class="hljs-title">IF</span> <span class="hljs-title">NOT</span> <span class="hljs-title">EXISTS</span> friction_version_aggregate (
+<a id="L302"></a><span class="ln"> 302</span>    sagefs_version <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L303"></a><span class="ln"> 303</span>    kind <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L304"></a><span class="ln"> 304</span>    count <span class="hljs-title">INTEGER</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L305"></a><span class="ln"> 305</span>    last_seen_utc <span class="hljs-title">TEXT</span> <span class="hljs-title">NOT</span> <span class="hljs-title">NULL</span>,
+<a id="L306"></a><span class="ln"> 306</span>    <span class="hljs-title">PRIMARY</span> <span class="hljs-title">KEY</span> (sagefs_version, kind)
+<a id="L307"></a><span class="ln"> 307</span>  );<span class="hljs-string">&quot;</span>
+<a id="L308"></a><span class="ln"> 308</span>          command.<span class="hljs-title">ExecuteNonQuery</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L309"></a><span class="ln"> 309</span>          <span class="hljs-comment">// Schema versioning (mirrors CohortLedger): read PRAGMA user_version and</span>
+<a id="L310"></a><span class="ln"> 310</span>          <span class="hljs-comment">// only run the one-time migration when the DB predates it, instead of</span>
+<a id="L311"></a><span class="ln"> 311</span>          <span class="hljs-comment">// re-issuing an ALTER that fails every startup on an up-to-date DB.</span>
+<a id="L312"></a><span class="ln"> 312</span>          <span class="hljs-keyword">let</span> readUserVersion () <span class="hljs-symbol">=</span>
+<a id="L313"></a><span class="ln"> 313</span>            <span class="hljs-keyword">use</span> cmd <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L314"></a><span class="ln"> 314</span>            cmd.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;PRAGMA user_version&quot;</span>
+<a id="L315"></a><span class="ln"> 315</span>            <span class="hljs-title">Convert</span>.<span class="hljs-title">ToInt64</span>(cmd.<span class="hljs-title">ExecuteScalar</span>())
+<a id="L316"></a><span class="ln"> 316</span>          <span class="hljs-comment">// A duplicate-column error means the column is already present (fresh</span>
+<a id="L317"></a><span class="ln"> 317</span>          <span class="hljs-comment">// DBs get every column from CREATE above); any OTHER error is a real</span>
+<a id="L318"></a><span class="ln"> 318</span>          <span class="hljs-comment">// failure and must surface, not be swallowed.</span>
+<a id="L319"></a><span class="ln"> 319</span>          <span class="hljs-keyword">let</span> addColumn tableName columnDef <span class="hljs-symbol">=</span>
+<a id="L320"></a><span class="ln"> 320</span>            <span class="hljs-keyword">try</span>
+<a id="L321"></a><span class="ln"> 321</span>              <span class="hljs-keyword">use</span> cmd <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L322"></a><span class="ln"> 322</span>              cmd.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> sprintf <span class="hljs-string">&quot;ALTER TABLE %s ADD COLUMN %s&quot;</span> tableName columnDef
+<a id="L323"></a><span class="ln"> 323</span>              cmd.<span class="hljs-title">ExecuteNonQuery</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L324"></a><span class="ln"> 324</span>            <span class="hljs-keyword">with</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">SqliteException</span> <span class="hljs-keyword">as</span> e <span class="hljs-keyword">when</span> e.<span class="hljs-title">Message</span>.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;duplicate column&quot;</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L325"></a><span class="ln"> 325</span>          <span class="hljs-keyword">let</span> setUserVersion version <span class="hljs-symbol">=</span>
+<a id="L326"></a><span class="ln"> 326</span>            <span class="hljs-keyword">use</span> cmd <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L327"></a><span class="ln"> 327</span>            cmd.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> sprintf <span class="hljs-string">&quot;PRAGMA user_version = %d&quot;</span> (version<span class="hljs-symbol">:</span> int)
+<a id="L328"></a><span class="ln"> 328</span>            cmd.<span class="hljs-title">ExecuteNonQuery</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L329"></a><span class="ln"> 329</span>          <span class="hljs-keyword">match</span> readUserVersion () <span class="hljs-symbol">&lt;</span> <span class="hljs-number">1L</span> <span class="hljs-keyword">with</span>
+<a id="L330"></a><span class="ln"> 330</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L331"></a><span class="ln"> 331</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L332"></a><span class="ln"> 332</span>            <span class="hljs-comment">// Migrate pre-versioning tables that lack the sagefs_version column.</span>
+<a id="L333"></a><span class="ln"> 333</span>            addColumn <span class="hljs-string">&quot;friction_events&quot;</span> <span class="hljs-string">&quot;sagefs_version TEXT NOT NULL DEFAULT &#39;&#39;&quot;</span>
+<a id="L334"></a><span class="ln"> 334</span>            addColumn <span class="hljs-string">&quot;explicit_feedback&quot;</span> <span class="hljs-string">&quot;sagefs_version TEXT NOT NULL DEFAULT &#39;&#39;&quot;</span>
+<a id="L335"></a><span class="ln"> 335</span>            setUserVersion <span class="hljs-number">1</span>
+<a id="L336"></a><span class="ln"> 336</span>          <span class="hljs-keyword">match</span> readUserVersion () <span class="hljs-symbol">&lt;</span> <span class="hljs-number">2L</span> <span class="hljs-keyword">with</span>
+<a id="L337"></a><span class="ln"> 337</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L338"></a><span class="ln"> 338</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L339"></a><span class="ln"> 339</span>            <span class="hljs-comment">// Brief B9 (observed-friction-plan.md &#167;B9): additive attribution +</span>
+<a id="L340"></a><span class="ln"> 340</span>            <span class="hljs-comment">// sanitized error-signature columns on friction_events only — an</span>
+<a id="L341"></a><span class="ln"> 341</span>            <span class="hljs-comment">// old-schema DB (columns absent) still decodes cleanly because</span>
+<a id="L342"></a><span class="ln"> 342</span>            <span class="hljs-comment">// ReadEvents below treats a missing column as &quot;&quot;.</span>
+<a id="L343"></a><span class="ln"> 343</span>            addColumn <span class="hljs-string">&quot;friction_events&quot;</span> <span class="hljs-string">&quot;agent_key TEXT NOT NULL DEFAULT &#39;&#39;&quot;</span>
+<a id="L344"></a><span class="ln"> 344</span>            addColumn <span class="hljs-string">&quot;friction_events&quot;</span> <span class="hljs-string">&quot;error_signature TEXT NOT NULL DEFAULT &#39;&#39;&quot;</span>
+<a id="L345"></a><span class="ln"> 345</span>            setUserVersion <span class="hljs-number">2</span>
+<a id="L346"></a><span class="ln"> 346</span>          <span class="hljs-title">Ok</span> ()
+<a id="L347"></a><span class="ln"> 347</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>
+<a id="L348"></a><span class="ln"> 348</span>  
+<a id="L349"></a><span class="ln"> 349</span>      <span class="hljs-keyword">let</span> appendEvent event <span class="hljs-symbol">=</span>
+<a id="L350"></a><span class="ln"> 350</span>        <span class="hljs-keyword">try</span>
+<a id="L351"></a><span class="ln"> 351</span>          <span class="hljs-keyword">use</span> connection <span class="hljs-symbol">=</span> openConnection ()
+<a id="L352"></a><span class="ln"> 352</span>          <span class="hljs-keyword">let</span> outcomeKind, blockerKind, resolutionKind, resolutionTool <span class="hljs-symbol">=</span> <span class="hljs-title">Encoding</span>.outcomeParts event.<span class="hljs-title">Outcome</span>
+<a id="L353"></a><span class="ln"> 353</span>          <span class="hljs-keyword">let</span> followUpKind, followUpTool <span class="hljs-symbol">=</span> <span class="hljs-title">Encoding</span>.followUpParts event.<span class="hljs-title">FollowUp</span>
+<a id="L354"></a><span class="ln"> 354</span>          <span class="hljs-keyword">let</span> dbNullObj <span class="hljs-symbol">=</span> box <span class="hljs-title">DBNull</span>.<span class="hljs-title">Value</span>
+<a id="L355"></a><span class="ln"> 355</span>          <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L356"></a><span class="ln"> 356</span>          command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;</span>
+<a id="L357"></a><span class="ln"> 357</span>  <span class="hljs-title">INSERT</span> <span class="hljs-title">INTO</span> friction_events (
+<a id="L358"></a><span class="ln"> 358</span>    occurred_at_utc, session_id, tool_name, intent_kind, outcome_kind, blocker_kind,
+<a id="L359"></a><span class="ln"> 359</span>    resolution_kind, resolution_tool_name, duration_ms, follow_up_kind, follow_up_tool_name, context_cost_kind, sagefs_version,
+<a id="L360"></a><span class="ln"> 360</span>    agent_key, error_signature)
+<a id="L361"></a><span class="ln"> 361</span>  <span class="hljs-title">VALUES</span> (<span class="hljs-symbol">$</span>occurred_at_utc, <span class="hljs-symbol">$</span>session_id, <span class="hljs-symbol">$</span>tool_name, <span class="hljs-symbol">$</span>intent_kind, <span class="hljs-symbol">$</span>outcome_kind, <span class="hljs-symbol">$</span>blocker_kind,
+<a id="L362"></a><span class="ln"> 362</span>    <span class="hljs-symbol">$</span>resolution_kind, <span class="hljs-symbol">$</span>resolution_tool_name, <span class="hljs-symbol">$</span>duration_ms, <span class="hljs-symbol">$</span>follow_up_kind, <span class="hljs-symbol">$</span>follow_up_tool_name, <span class="hljs-symbol">$</span>context_cost_kind, <span class="hljs-symbol">$</span>sagefs_version,
+<a id="L363"></a><span class="ln"> 363</span>    <span class="hljs-symbol">$</span>agent_key, <span class="hljs-symbol">$</span>error_signature);<span class="hljs-string">&quot;</span>
+<a id="L364"></a><span class="ln"> 364</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$occurred_at_utc&quot;</span>, event.<span class="hljs-title">OccurredAtUtc</span>.<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;O&quot;</span>)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L365"></a><span class="ln"> 365</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$session_id&quot;</span>, <span class="hljs-title">SessionRef</span>.value event.<span class="hljs-title">Session</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L366"></a><span class="ln"> 366</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$tool_name&quot;</span>, <span class="hljs-title">ToolName</span>.value event.<span class="hljs-title">Tool</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L367"></a><span class="ln"> 367</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$intent_kind&quot;</span>, string event.<span class="hljs-title">Intent</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L368"></a><span class="ln"> 368</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$outcome_kind&quot;</span>, outcomeKind) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L369"></a><span class="ln"> 369</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$blocker_kind&quot;</span>, blockerKind <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map box <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue dbNullObj) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L370"></a><span class="ln"> 370</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$resolution_kind&quot;</span>, resolutionKind <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map box <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue dbNullObj) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L371"></a><span class="ln"> 371</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$resolution_tool_name&quot;</span>, resolutionTool <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map box <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue dbNullObj) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L372"></a><span class="ln"> 372</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$duration_ms&quot;</span>, <span class="hljs-title">DurationMs</span>.value event.<span class="hljs-title">Duration</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L373"></a><span class="ln"> 373</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$follow_up_kind&quot;</span>, followUpKind) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L374"></a><span class="ln"> 374</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$follow_up_tool_name&quot;</span>, followUpTool <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map box <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue dbNullObj) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L375"></a><span class="ln"> 375</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$context_cost_kind&quot;</span>, <span class="hljs-title">Encoding</span>.contextCostText event.<span class="hljs-title">ContextCost</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L376"></a><span class="ln"> 376</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$sagefs_version&quot;</span>, event.<span class="hljs-title">SageFsVersion</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L377"></a><span class="ln"> 377</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$agent_key&quot;</span>, event.<span class="hljs-title">AgentKey</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L378"></a><span class="ln"> 378</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$error_signature&quot;</span>, event.<span class="hljs-title">ErrorSignature</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L379"></a><span class="ln"> 379</span>          command.<span class="hljs-title">ExecuteNonQuery</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L380"></a><span class="ln"> 380</span>          <span class="hljs-title">Ok</span> ()
+<a id="L381"></a><span class="ln"> 381</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>
+<a id="L382"></a><span class="ln"> 382</span>  
+<a id="L383"></a><span class="ln"> 383</span>      <span class="hljs-keyword">let</span> appendFeedback feedback <span class="hljs-symbol">=</span>
+<a id="L384"></a><span class="ln"> 384</span>        <span class="hljs-keyword">try</span>
+<a id="L385"></a><span class="ln"> 385</span>          <span class="hljs-keyword">use</span> connection <span class="hljs-symbol">=</span> openConnection ()
+<a id="L386"></a><span class="ln"> 386</span>          <span class="hljs-keyword">let</span> alternativeKind, alternativeTool <span class="hljs-symbol">=</span> <span class="hljs-title">Encoding</span>.alternativeParts feedback.<span class="hljs-title">AlternativeUsed</span>
+<a id="L387"></a><span class="ln"> 387</span>          <span class="hljs-keyword">let</span> dbNullObj <span class="hljs-symbol">=</span> box <span class="hljs-title">DBNull</span>.<span class="hljs-title">Value</span>
+<a id="L388"></a><span class="ln"> 388</span>          <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L389"></a><span class="ln"> 389</span>          command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;</span>
+<a id="L390"></a><span class="ln"> 390</span>  <span class="hljs-title">INSERT</span> <span class="hljs-title">INTO</span> explicit_feedback (
+<a id="L391"></a><span class="ln"> 391</span>    occurred_at_utc, session_id, tool_name, feedback_kind, short_reason, alternative_kind, alternative_tool_name, sagefs_version)
+<a id="L392"></a><span class="ln"> 392</span>  <span class="hljs-title">VALUES</span> (<span class="hljs-symbol">$</span>occurred_at_utc, <span class="hljs-symbol">$</span>session_id, <span class="hljs-symbol">$</span>tool_name, <span class="hljs-symbol">$</span>feedback_kind, <span class="hljs-symbol">$</span>short_reason, <span class="hljs-symbol">$</span>alternative_kind, <span class="hljs-symbol">$</span>alternative_tool_name, <span class="hljs-symbol">$</span>sagefs_version);<span class="hljs-string">&quot;</span>
+<a id="L393"></a><span class="ln"> 393</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$occurred_at_utc&quot;</span>, feedback.<span class="hljs-title">OccurredAtUtc</span>.<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;O&quot;</span>)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L394"></a><span class="ln"> 394</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$session_id&quot;</span>, <span class="hljs-title">SessionRef</span>.value feedback.<span class="hljs-title">Session</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L395"></a><span class="ln"> 395</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$tool_name&quot;</span>, <span class="hljs-title">ToolName</span>.value feedback.<span class="hljs-title">Tool</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L396"></a><span class="ln"> 396</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$feedback_kind&quot;</span>, <span class="hljs-title">Encoding</span>.explicitFeedbackKindText feedback.<span class="hljs-title">Kind</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L397"></a><span class="ln"> 397</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$short_reason&quot;</span>, feedback.<span class="hljs-title">ShortReason</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L398"></a><span class="ln"> 398</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$alternative_kind&quot;</span>, alternativeKind) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L399"></a><span class="ln"> 399</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$alternative_tool_name&quot;</span>, alternativeTool <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map box <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue dbNullObj) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L400"></a><span class="ln"> 400</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$sagefs_version&quot;</span>, feedback.<span class="hljs-title">SageFsVersion</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L401"></a><span class="ln"> 401</span>          command.<span class="hljs-title">ExecuteNonQuery</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L402"></a><span class="ln"> 402</span>          <span class="hljs-title">Ok</span> ()
+<a id="L403"></a><span class="ln"> 403</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>
+<a id="L404"></a><span class="ln"> 404</span>  
+<a id="L405"></a><span class="ln"> 405</span>      <span class="hljs-keyword">let</span> readEvents () <span class="hljs-symbol">=</span>
+<a id="L406"></a><span class="ln"> 406</span>        <span class="hljs-keyword">try</span>
+<a id="L407"></a><span class="ln"> 407</span>          <span class="hljs-keyword">use</span> connection <span class="hljs-symbol">=</span> openConnection ()
+<a id="L408"></a><span class="ln"> 408</span>          <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L409"></a><span class="ln"> 409</span>          command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;</span>
+<a id="L410"></a><span class="ln"> 410</span>  <span class="hljs-title">SELECT</span> occurred_at_utc, session_id, tool_name, intent_kind, outcome_kind, blocker_kind,
+<a id="L411"></a><span class="ln"> 411</span>         resolution_kind, resolution_tool_name, duration_ms, follow_up_kind, follow_up_tool_name, context_cost_kind, sagefs_version,
+<a id="L412"></a><span class="ln"> 412</span>         agent_key, error_signature
+<a id="L413"></a><span class="ln"> 413</span>  <span class="hljs-title">FROM</span> friction_events
+<a id="L414"></a><span class="ln"> 414</span>  <span class="hljs-title">ORDER</span> <span class="hljs-title">BY</span> id;<span class="hljs-string">&quot;</span>
+<a id="L415"></a><span class="ln"> 415</span>          <span class="hljs-keyword">use</span> reader <span class="hljs-symbol">=</span> command.<span class="hljs-title">ExecuteReader</span>()
+<a id="L416"></a><span class="ln"> 416</span>          <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> events <span class="hljs-symbol">=</span> []
+<a id="L417"></a><span class="ln"> 417</span>          <span class="hljs-keyword">while</span> reader.<span class="hljs-title">Read</span>() <span class="hljs-keyword">do</span>
+<a id="L418"></a><span class="ln"> 418</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">Decoding</span>.parseIntent (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">3</span>)) <span class="hljs-keyword">with</span>
+<a id="L419"></a><span class="ln"> 419</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> raise (<span class="hljs-title">InvalidOperationException</span> err)
+<a id="L420"></a><span class="ln"> 420</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> intent <span class="hljs-symbol">-&gt;</span>
+<a id="L421"></a><span class="ln"> 421</span>              <span class="hljs-keyword">let</span> sageFsVersion <span class="hljs-symbol">=</span> <span class="hljs-keyword">if</span> reader.<span class="hljs-title">IsDBNull</span>(<span class="hljs-number">12</span>) <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">else</span> reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">12</span>)
+<a id="L422"></a><span class="ln"> 422</span>              <span class="hljs-comment">// Additive B9 columns — a DB migrated up-front by Initialize()</span>
+<a id="L423"></a><span class="ln"> 423</span>              <span class="hljs-comment">// always has them, but IsDBNull guards a legitimately-NULL value</span>
+<a id="L424"></a><span class="ln"> 424</span>              <span class="hljs-comment">// the same way sagefs_version does above (belt-and-suspenders,</span>
+<a id="L425"></a><span class="ln"> 425</span>              <span class="hljs-comment">// matching the migration&#39;s back-compat contract).</span>
+<a id="L426"></a><span class="ln"> 426</span>              <span class="hljs-keyword">let</span> agentKey <span class="hljs-symbol">=</span> <span class="hljs-keyword">if</span> reader.<span class="hljs-title">IsDBNull</span>(<span class="hljs-number">13</span>) <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">else</span> reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">13</span>)
+<a id="L427"></a><span class="ln"> 427</span>              <span class="hljs-keyword">let</span> errorSignature <span class="hljs-symbol">=</span> <span class="hljs-keyword">if</span> reader.<span class="hljs-title">IsDBNull</span>(<span class="hljs-number">14</span>) <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">else</span> reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">14</span>)
+<a id="L428"></a><span class="ln"> 428</span>              <span class="hljs-keyword">let</span> decoded <span class="hljs-symbol">=</span>
+<a id="L429"></a><span class="ln"> 429</span>                <span class="hljs-title">Decoding</span>.decodeEvent
+<a id="L430"></a><span class="ln"> 430</span>                  (<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">Parse</span>(reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">0</span>)))
+<a id="L431"></a><span class="ln"> 431</span>                  (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">1</span>))
+<a id="L432"></a><span class="ln"> 432</span>                  (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">2</span>))
+<a id="L433"></a><span class="ln"> 433</span>                  intent
+<a id="L434"></a><span class="ln"> 434</span>                  (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">4</span>))
+<a id="L435"></a><span class="ln"> 435</span>                  (<span class="hljs-keyword">if</span> reader.<span class="hljs-title">IsDBNull</span>(<span class="hljs-number">5</span>) <span class="hljs-keyword">then</span> <span class="hljs-title">None</span> <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">5</span>)))
+<a id="L436"></a><span class="ln"> 436</span>                  (<span class="hljs-keyword">if</span> reader.<span class="hljs-title">IsDBNull</span>(<span class="hljs-number">6</span>) <span class="hljs-keyword">then</span> <span class="hljs-title">None</span> <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">6</span>)))
+<a id="L437"></a><span class="ln"> 437</span>                  (<span class="hljs-keyword">if</span> reader.<span class="hljs-title">IsDBNull</span>(<span class="hljs-number">7</span>) <span class="hljs-keyword">then</span> <span class="hljs-title">None</span> <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">7</span>)))
+<a id="L438"></a><span class="ln"> 438</span>                  (reader.<span class="hljs-title">GetInt32</span>(<span class="hljs-number">8</span>))
+<a id="L439"></a><span class="ln"> 439</span>                  (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">9</span>))
+<a id="L440"></a><span class="ln"> 440</span>                  (<span class="hljs-keyword">if</span> reader.<span class="hljs-title">IsDBNull</span>(<span class="hljs-number">10</span>) <span class="hljs-keyword">then</span> <span class="hljs-title">None</span> <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">10</span>)))
+<a id="L441"></a><span class="ln"> 441</span>                  (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">11</span>))
+<a id="L442"></a><span class="ln"> 442</span>                  sageFsVersion
+<a id="L443"></a><span class="ln"> 443</span>                  agentKey
+<a id="L444"></a><span class="ln"> 444</span>                  errorSignature
+<a id="L445"></a><span class="ln"> 445</span>              <span class="hljs-keyword">match</span> decoded <span class="hljs-keyword">with</span>
+<a id="L446"></a><span class="ln"> 446</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> event <span class="hljs-symbol">-&gt;</span> events <span class="hljs-symbol">&lt;-</span> event <span class="hljs-symbol">::</span> events
+<a id="L447"></a><span class="ln"> 447</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> raise (<span class="hljs-title">InvalidOperationException</span> err)
+<a id="L448"></a><span class="ln"> 448</span>          <span class="hljs-title">Ok</span> (<span class="hljs-title">List</span>.rev events)
+<a id="L449"></a><span class="ln"> 449</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>
+<a id="L450"></a><span class="ln"> 450</span>  
+<a id="L451"></a><span class="ln"> 451</span>      <span class="hljs-keyword">let</span> readFeedback () <span class="hljs-symbol">=</span>
+<a id="L452"></a><span class="ln"> 452</span>        <span class="hljs-keyword">try</span>
+<a id="L453"></a><span class="ln"> 453</span>          <span class="hljs-keyword">use</span> connection <span class="hljs-symbol">=</span> openConnection ()
+<a id="L454"></a><span class="ln"> 454</span>          <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L455"></a><span class="ln"> 455</span>          command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;</span>
+<a id="L456"></a><span class="ln"> 456</span>  <span class="hljs-title">SELECT</span> occurred_at_utc, session_id, tool_name, feedback_kind, short_reason, alternative_kind, alternative_tool_name, sagefs_version
+<a id="L457"></a><span class="ln"> 457</span>  <span class="hljs-title">FROM</span> explicit_feedback
+<a id="L458"></a><span class="ln"> 458</span>  <span class="hljs-title">ORDER</span> <span class="hljs-title">BY</span> id;<span class="hljs-string">&quot;</span>
+<a id="L459"></a><span class="ln"> 459</span>          <span class="hljs-keyword">use</span> reader <span class="hljs-symbol">=</span> command.<span class="hljs-title">ExecuteReader</span>()
+<a id="L460"></a><span class="ln"> 460</span>          <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> feedback <span class="hljs-symbol">=</span> []
+<a id="L461"></a><span class="ln"> 461</span>          <span class="hljs-keyword">while</span> reader.<span class="hljs-title">Read</span>() <span class="hljs-keyword">do</span>
+<a id="L462"></a><span class="ln"> 462</span>            <span class="hljs-keyword">let</span> sageFsVersion <span class="hljs-symbol">=</span> <span class="hljs-keyword">if</span> reader.<span class="hljs-title">IsDBNull</span>(<span class="hljs-number">7</span>) <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">else</span> reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">7</span>)
+<a id="L463"></a><span class="ln"> 463</span>            <span class="hljs-keyword">let</span> decoded <span class="hljs-symbol">=</span>
+<a id="L464"></a><span class="ln"> 464</span>              <span class="hljs-title">Decoding</span>.decodeFeedback
+<a id="L465"></a><span class="ln"> 465</span>                (<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">Parse</span>(reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">0</span>)))
+<a id="L466"></a><span class="ln"> 466</span>                (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">1</span>))
+<a id="L467"></a><span class="ln"> 467</span>                (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">2</span>))
+<a id="L468"></a><span class="ln"> 468</span>                (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">3</span>))
+<a id="L469"></a><span class="ln"> 469</span>                (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">4</span>))
+<a id="L470"></a><span class="ln"> 470</span>                (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">5</span>))
+<a id="L471"></a><span class="ln"> 471</span>                (<span class="hljs-keyword">if</span> reader.<span class="hljs-title">IsDBNull</span>(<span class="hljs-number">6</span>) <span class="hljs-keyword">then</span> <span class="hljs-title">None</span> <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> (reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">6</span>)))
+<a id="L472"></a><span class="ln"> 472</span>                sageFsVersion
+<a id="L473"></a><span class="ln"> 473</span>            <span class="hljs-keyword">match</span> decoded <span class="hljs-keyword">with</span>
+<a id="L474"></a><span class="ln"> 474</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> item <span class="hljs-symbol">-&gt;</span> feedback <span class="hljs-symbol">&lt;-</span> item <span class="hljs-symbol">::</span> feedback
+<a id="L475"></a><span class="ln"> 475</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> raise (<span class="hljs-title">InvalidOperationException</span> err)
+<a id="L476"></a><span class="ln"> 476</span>          <span class="hljs-title">Ok</span> (<span class="hljs-title">List</span>.rev feedback)
+<a id="L477"></a><span class="ln"> 477</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>
+<a id="L478"></a><span class="ln"> 478</span>  
+<a id="L479"></a><span class="ln"> 479</span>      <span class="hljs-keyword">let</span> recordSentReport report <span class="hljs-symbol">=</span>
+<a id="L480"></a><span class="ln"> 480</span>        <span class="hljs-keyword">try</span>
+<a id="L481"></a><span class="ln"> 481</span>          <span class="hljs-keyword">use</span> connection <span class="hljs-symbol">=</span> openConnection ()
+<a id="L482"></a><span class="ln"> 482</span>          <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L483"></a><span class="ln"> 483</span>          command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;</span>
+<a id="L484"></a><span class="ln"> 484</span>  <span class="hljs-title">INSERT</span> <span class="hljs-title">INTO</span> sent_reports (
+<a id="L485"></a><span class="ln"> 485</span>    report_id, sent_at_utc, sagefs_version, total_events, total_feedback_items,
+<a id="L486"></a><span class="ln"> 486</span>    destination_kind, destination_url_hash)
+<a id="L487"></a><span class="ln"> 487</span>  <span class="hljs-title">VALUES</span> (<span class="hljs-symbol">$</span>report_id, <span class="hljs-symbol">$</span>sent_at_utc, <span class="hljs-symbol">$</span>sagefs_version, <span class="hljs-symbol">$</span>total_events, <span class="hljs-symbol">$</span>total_feedback_items,
+<a id="L488"></a><span class="ln"> 488</span>    <span class="hljs-symbol">$</span>destination_kind, <span class="hljs-symbol">$</span>destination_url_hash);<span class="hljs-string">&quot;</span>
+<a id="L489"></a><span class="ln"> 489</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$report_id&quot;</span>, report.<span class="hljs-title">ReportId</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L490"></a><span class="ln"> 490</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$sent_at_utc&quot;</span>, report.<span class="hljs-title">SentAtUtc</span>.<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;O&quot;</span>)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L491"></a><span class="ln"> 491</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$sagefs_version&quot;</span>, report.<span class="hljs-title">SageFsVersion</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L492"></a><span class="ln"> 492</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$total_events&quot;</span>, report.<span class="hljs-title">TotalEvents</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L493"></a><span class="ln"> 493</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$total_feedback_items&quot;</span>, report.<span class="hljs-title">TotalFeedbackItems</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L494"></a><span class="ln"> 494</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$destination_kind&quot;</span>, report.<span class="hljs-title">DestinationKind</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L495"></a><span class="ln"> 495</span>          command.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$destination_url_hash&quot;</span>, report.<span class="hljs-title">DestinationUrlHash</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L496"></a><span class="ln"> 496</span>          command.<span class="hljs-title">ExecuteNonQuery</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L497"></a><span class="ln"> 497</span>          <span class="hljs-title">Ok</span> ()
+<a id="L498"></a><span class="ln"> 498</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>
+<a id="L499"></a><span class="ln"> 499</span>  
+<a id="L500"></a><span class="ln"> 500</span>      <span class="hljs-keyword">let</span> listSentReports () <span class="hljs-symbol">=</span>
+<a id="L501"></a><span class="ln"> 501</span>        <span class="hljs-keyword">try</span>
+<a id="L502"></a><span class="ln"> 502</span>          <span class="hljs-keyword">use</span> connection <span class="hljs-symbol">=</span> openConnection ()
+<a id="L503"></a><span class="ln"> 503</span>          <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L504"></a><span class="ln"> 504</span>          command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;</span>
+<a id="L505"></a><span class="ln"> 505</span>  <span class="hljs-title">SELECT</span> report_id, sent_at_utc, sagefs_version, total_events, total_feedback_items,
+<a id="L506"></a><span class="ln"> 506</span>         destination_kind, destination_url_hash
+<a id="L507"></a><span class="ln"> 507</span>  <span class="hljs-title">FROM</span> sent_reports
+<a id="L508"></a><span class="ln"> 508</span>  <span class="hljs-title">ORDER</span> <span class="hljs-title">BY</span> id <span class="hljs-title">DESC</span>;<span class="hljs-string">&quot;</span>
+<a id="L509"></a><span class="ln"> 509</span>          <span class="hljs-keyword">use</span> reader <span class="hljs-symbol">=</span> command.<span class="hljs-title">ExecuteReader</span>()
+<a id="L510"></a><span class="ln"> 510</span>          <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> reports <span class="hljs-symbol">=</span> []
+<a id="L511"></a><span class="ln"> 511</span>          <span class="hljs-keyword">while</span> reader.<span class="hljs-title">Read</span>() <span class="hljs-keyword">do</span>
+<a id="L512"></a><span class="ln"> 512</span>            reports <span class="hljs-symbol">&lt;-</span>
+<a id="L513"></a><span class="ln"> 513</span>              {
+<a id="L514"></a><span class="ln"> 514</span>                <span class="hljs-title">ReportId</span> <span class="hljs-symbol">=</span> reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">0</span>)
+<a id="L515"></a><span class="ln"> 515</span>                <span class="hljs-title">SentAtUtc</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">Parse</span>(reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">1</span>))
+<a id="L516"></a><span class="ln"> 516</span>                <span class="hljs-title">SageFsVersion</span> <span class="hljs-symbol">=</span> reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">2</span>)
+<a id="L517"></a><span class="ln"> 517</span>                <span class="hljs-title">TotalEvents</span> <span class="hljs-symbol">=</span> reader.<span class="hljs-title">GetInt32</span>(<span class="hljs-number">3</span>)
+<a id="L518"></a><span class="ln"> 518</span>                <span class="hljs-title">TotalFeedbackItems</span> <span class="hljs-symbol">=</span> reader.<span class="hljs-title">GetInt32</span>(<span class="hljs-number">4</span>)
+<a id="L519"></a><span class="ln"> 519</span>                <span class="hljs-title">DestinationKind</span> <span class="hljs-symbol">=</span> reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">5</span>)
+<a id="L520"></a><span class="ln"> 520</span>                <span class="hljs-title">DestinationUrlHash</span> <span class="hljs-symbol">=</span> reader.<span class="hljs-title">GetString</span>(<span class="hljs-number">6</span>)
+<a id="L521"></a><span class="ln"> 521</span>              } <span class="hljs-symbol">::</span> reports
+<a id="L522"></a><span class="ln"> 522</span>          <span class="hljs-title">Ok</span> (<span class="hljs-title">List</span>.rev reports)
+<a id="L523"></a><span class="ln"> 523</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>
+<a id="L524"></a><span class="ln"> 524</span>  
+<a id="L525"></a><span class="ln"> 525</span>      <span class="hljs-keyword">let</span> parseStamp (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L526"></a><span class="ln"> 526</span>        <span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">Parse</span>(text, <span class="hljs-title">Globalization</span>.<span class="hljs-title">CultureInfo</span>.<span class="hljs-title">InvariantCulture</span>, <span class="hljs-title">Globalization</span>.<span class="hljs-title">DateTimeStyles</span>.<span class="hljs-title">RoundtripKind</span>)
+<a id="L527"></a><span class="ln"> 527</span>  
+<a id="L528"></a><span class="ln"> 528</span>      <span class="hljs-keyword">let</span> stamp (at<span class="hljs-symbol">:</span> <span class="hljs-title">DateTimeOffset</span>) <span class="hljs-symbol">=</span> at.<span class="hljs-title">ToUniversalTime</span>().<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;O&quot;</span>)
+<a id="L529"></a><span class="ln"> 529</span>  
+<a id="L530"></a><span class="ln"> 530</span>      <span class="hljs-comment">/// The four columns retention looks at. `kindSql` is how the table&#39;s rows</span>
+<a id="L531"></a><span class="ln"> 531</span>      <span class="hljs-comment">/// get counted in the aggregate.</span>
+<a id="L532"></a><span class="ln"> 532</span>      <span class="hljs-keyword">let</span> readRetained (connection<span class="hljs-symbol">:</span> <span class="hljs-title">SqliteConnection</span>) (transaction<span class="hljs-symbol">:</span> <span class="hljs-title">SqliteTransaction</span>) (table<span class="hljs-symbol">:</span> string) (kindSql<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L533"></a><span class="ln"> 533</span>        <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L534"></a><span class="ln"> 534</span>        command.<span class="hljs-title">Transaction</span> <span class="hljs-symbol">&lt;-</span> transaction
+<a id="L535"></a><span class="ln"> 535</span>        command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> sprintf <span class="hljs-string">&quot;SELECT id, occurred_at_utc, sagefs_version, %s FROM %s;&quot;</span> kindSql table
+<a id="L536"></a><span class="ln"> 536</span>        <span class="hljs-keyword">use</span> reader <span class="hljs-symbol">=</span> command.<span class="hljs-title">ExecuteReader</span>()
+<a id="L537"></a><span class="ln"> 537</span>        <span class="hljs-keyword">let</span> rows <span class="hljs-symbol">=</span> <span class="hljs-title">ResizeArray</span>()
+<a id="L538"></a><span class="ln"> 538</span>        <span class="hljs-keyword">while</span> reader.<span class="hljs-title">Read</span>() <span class="hljs-keyword">do</span>
+<a id="L539"></a><span class="ln"> 539</span>          rows.<span class="hljs-title">Add</span>
+<a id="L540"></a><span class="ln"> 540</span>            ({ <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> reader.<span class="hljs-title">GetInt64</span> <span class="hljs-number">0</span>
+<a id="L541"></a><span class="ln"> 541</span>               <span class="hljs-title">OccurredAt</span> <span class="hljs-symbol">=</span> parseStamp (reader.<span class="hljs-title">GetString</span> <span class="hljs-number">1</span>)
+<a id="L542"></a><span class="ln"> 542</span>               <span class="hljs-title">Version</span> <span class="hljs-symbol">=</span> (<span class="hljs-keyword">if</span> reader.<span class="hljs-title">IsDBNull</span> <span class="hljs-number">2</span> <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">else</span> reader.<span class="hljs-title">GetString</span> <span class="hljs-number">2</span>)
+<a id="L543"></a><span class="ln"> 543</span>               <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> reader.<span class="hljs-title">GetString</span> <span class="hljs-number">3</span> } <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LocalDataRetention</span>.<span class="hljs-title">RetainedRow</span>)
+<a id="L544"></a><span class="ln"> 544</span>        <span class="hljs-title">List</span>.ofSeq rows
+<a id="L545"></a><span class="ln"> 545</span>  
+<a id="L546"></a><span class="ln"> 546</span>      <span class="hljs-keyword">let</span> applyDecision (connection<span class="hljs-symbol">:</span> <span class="hljs-title">SqliteConnection</span>) (transaction<span class="hljs-symbol">:</span> <span class="hljs-title">SqliteTransaction</span>) (table<span class="hljs-symbol">:</span> string) (decision<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LocalDataRetention</span>.<span class="hljs-title">FrictionDecision</span>) <span class="hljs-symbol">=</span>
+<a id="L547"></a><span class="ln"> 547</span>        <span class="hljs-keyword">for</span> <span class="hljs-title">KeyValue</span>(key, count) <span class="hljs-keyword">in</span> decision.<span class="hljs-title">Aggregated</span> <span class="hljs-keyword">do</span>
+<a id="L548"></a><span class="ln"> 548</span>          <span class="hljs-keyword">use</span> upsert <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L549"></a><span class="ln"> 549</span>          upsert.<span class="hljs-title">Transaction</span> <span class="hljs-symbol">&lt;-</span> transaction
+<a id="L550"></a><span class="ln"> 550</span>          upsert.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;</span>
+<a id="L551"></a><span class="ln"> 551</span>  <span class="hljs-title">INSERT</span> <span class="hljs-title">INTO</span> friction_version_aggregate (sagefs_version, kind, count, last_seen_utc)
+<a id="L552"></a><span class="ln"> 552</span>  <span class="hljs-title">VALUES</span> (<span class="hljs-symbol">$</span>version, <span class="hljs-symbol">$</span>kind, <span class="hljs-symbol">$</span>count, <span class="hljs-symbol">$</span>last_seen)
+<a id="L553"></a><span class="ln"> 553</span>  <span class="hljs-title">ON</span> <span class="hljs-title">CONFLICT</span> (sagefs_version, kind) <span class="hljs-title">DO</span> <span class="hljs-title">UPDATE</span> <span class="hljs-title">SET</span>
+<a id="L554"></a><span class="ln"> 554</span>    count <span class="hljs-symbol">=</span> count <span class="hljs-symbol">+</span> excluded.count,
+<a id="L555"></a><span class="ln"> 555</span>    last_seen_utc <span class="hljs-symbol">=</span> max(last_seen_utc, excluded.last_seen_utc);<span class="hljs-string">&quot;</span>
+<a id="L556"></a><span class="ln"> 556</span>          upsert.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$version&quot;</span>, key.<span class="hljs-title">Version</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L557"></a><span class="ln"> 557</span>          upsert.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$kind&quot;</span>, key.<span class="hljs-title">Kind</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L558"></a><span class="ln"> 558</span>          upsert.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$count&quot;</span>, count) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L559"></a><span class="ln"> 559</span>          upsert.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$last_seen&quot;</span>, stamp (<span class="hljs-title">Map</span>.find key.<span class="hljs-title">Version</span> decision.<span class="hljs-title">LastSeen</span>)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L560"></a><span class="ln"> 560</span>          upsert.<span class="hljs-title">ExecuteNonQuery</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L561"></a><span class="ln"> 561</span>        <span class="hljs-keyword">use</span> delete <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L562"></a><span class="ln"> 562</span>        delete.<span class="hljs-title">Transaction</span> <span class="hljs-symbol">&lt;-</span> transaction
+<a id="L563"></a><span class="ln"> 563</span>        delete.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> sprintf <span class="hljs-string">&quot;DELETE FROM %s WHERE id = $id;&quot;</span> table
+<a id="L564"></a><span class="ln"> 564</span>        <span class="hljs-keyword">let</span> idParam <span class="hljs-symbol">=</span> delete.<span class="hljs-title">Parameters</span>.<span class="hljs-title">Add</span>(<span class="hljs-string">&quot;$id&quot;</span>, <span class="hljs-title">SqliteType</span>.<span class="hljs-title">Integer</span>)
+<a id="L565"></a><span class="ln"> 565</span>        <span class="hljs-keyword">for</span> row, _ <span class="hljs-keyword">in</span> decision.<span class="hljs-title">Dropped</span> <span class="hljs-keyword">do</span>
+<a id="L566"></a><span class="ln"> 566</span>          idParam.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> row.<span class="hljs-title">Id</span>
+<a id="L567"></a><span class="ln"> 567</span>          delete.<span class="hljs-title">ExecuteNonQuery</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L568"></a><span class="ln"> 568</span>        decision.<span class="hljs-title">Dropped</span>.<span class="hljs-title">Length</span>
+<a id="L569"></a><span class="ln"> 569</span>  
+<a id="L570"></a><span class="ln"> 570</span>      <span class="hljs-keyword">let</span> vacuum (connection<span class="hljs-symbol">:</span> <span class="hljs-title">SqliteConnection</span>) <span class="hljs-symbol">=</span>
+<a id="L571"></a><span class="ln"> 571</span>        <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L572"></a><span class="ln"> 572</span>        command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;VACUUM;&quot;</span>
+<a id="L573"></a><span class="ln"> 573</span>        command.<span class="hljs-title">ExecuteNonQuery</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L574"></a><span class="ln"> 574</span>  
+<a id="L575"></a><span class="ln"> 575</span>      <span class="hljs-keyword">let</span> prune (policy<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LocalDataRetention</span>.<span class="hljs-title">FrictionPolicy</span>) (now<span class="hljs-symbol">:</span> <span class="hljs-title">DateTimeOffset</span>) (currentVersion<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L576"></a><span class="ln"> 576</span>        <span class="hljs-keyword">try</span>
+<a id="L577"></a><span class="ln"> 577</span>          <span class="hljs-keyword">use</span> connection <span class="hljs-symbol">=</span> openConnection ()
+<a id="L578"></a><span class="ln"> 578</span>          <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span>
+<a id="L579"></a><span class="ln"> 579</span>            <span class="hljs-keyword">use</span> transaction <span class="hljs-symbol">=</span> connection.<span class="hljs-title">BeginTransaction</span>()
+<a id="L580"></a><span class="ln"> 580</span>            <span class="hljs-keyword">let</span> decideFor table kindSql <span class="hljs-symbol">=</span>
+<a id="L581"></a><span class="ln"> 581</span>              readRetained connection transaction table kindSql
+<a id="L582"></a><span class="ln"> 582</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LocalDataRetention</span>.decide policy now currentVersion
+<a id="L583"></a><span class="ln"> 583</span>            <span class="hljs-keyword">let</span> eventsDropped <span class="hljs-symbol">=</span>
+<a id="L584"></a><span class="ln"> 584</span>              decideFor <span class="hljs-title">FrictionTables</span>.events <span class="hljs-string">&quot;tool_name || &#39;/&#39; || outcome_kind&quot;</span>
+<a id="L585"></a><span class="ln"> 585</span>              <span class="hljs-symbol">|&gt;</span> applyDecision connection transaction <span class="hljs-title">FrictionTables</span>.events
+<a id="L586"></a><span class="ln"> 586</span>            <span class="hljs-keyword">let</span> feedbackDropped <span class="hljs-symbol">=</span>
+<a id="L587"></a><span class="ln"> 587</span>              decideFor <span class="hljs-title">FrictionTables</span>.feedback <span class="hljs-string">&quot;&#39;feedback/&#39; || feedback_kind&quot;</span>
+<a id="L588"></a><span class="ln"> 588</span>              <span class="hljs-symbol">|&gt;</span> applyDecision connection transaction <span class="hljs-title">FrictionTables</span>.feedback
+<a id="L589"></a><span class="ln"> 589</span>            <span class="hljs-keyword">let</span> lastSeen <span class="hljs-symbol">=</span>
+<a id="L590"></a><span class="ln"> 590</span>              <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L591"></a><span class="ln"> 591</span>              command.<span class="hljs-title">Transaction</span> <span class="hljs-symbol">&lt;-</span> transaction
+<a id="L592"></a><span class="ln"> 592</span>              command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;SELECT sagefs_version, max(last_seen_utc) FROM friction_version_aggregate GROUP BY sagefs_version;&quot;</span>
+<a id="L593"></a><span class="ln"> 593</span>              <span class="hljs-keyword">use</span> reader <span class="hljs-symbol">=</span> command.<span class="hljs-title">ExecuteReader</span>()
+<a id="L594"></a><span class="ln"> 594</span>              <span class="hljs-keyword">let</span> seen <span class="hljs-symbol">=</span> <span class="hljs-title">ResizeArray</span>()
+<a id="L595"></a><span class="ln"> 595</span>              <span class="hljs-keyword">while</span> reader.<span class="hljs-title">Read</span>() <span class="hljs-keyword">do</span>
+<a id="L596"></a><span class="ln"> 596</span>                seen.<span class="hljs-title">Add</span>(reader.<span class="hljs-title">GetString</span> <span class="hljs-number">0</span>, parseStamp (reader.<span class="hljs-title">GetString</span> <span class="hljs-number">1</span>))
+<a id="L597"></a><span class="ln"> 597</span>              <span class="hljs-title">Map</span>.ofSeq seen
+<a id="L598"></a><span class="ln"> 598</span>            <span class="hljs-keyword">let</span> versionsDropped <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LocalDataRetention</span>.aggregateVersionsToDrop policy currentVersion lastSeen
+<a id="L599"></a><span class="ln"> 599</span>            <span class="hljs-keyword">for</span> version <span class="hljs-keyword">in</span> versionsDropped <span class="hljs-keyword">do</span>
+<a id="L600"></a><span class="ln"> 600</span>              <span class="hljs-keyword">use</span> delete <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L601"></a><span class="ln"> 601</span>              delete.<span class="hljs-title">Transaction</span> <span class="hljs-symbol">&lt;-</span> transaction
+<a id="L602"></a><span class="ln"> 602</span>              delete.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;DELETE FROM friction_version_aggregate WHERE sagefs_version = $version;&quot;</span>
+<a id="L603"></a><span class="ln"> 603</span>              delete.<span class="hljs-title">Parameters</span>.<span class="hljs-title">AddWithValue</span>(<span class="hljs-string">&quot;$version&quot;</span>, version) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L604"></a><span class="ln"> 604</span>              delete.<span class="hljs-title">ExecuteNonQuery</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L605"></a><span class="ln"> 605</span>            transaction.<span class="hljs-title">Commit</span>()
+<a id="L606"></a><span class="ln"> 606</span>            { <span class="hljs-title">EventsDropped</span> <span class="hljs-symbol">=</span> eventsDropped; <span class="hljs-title">FeedbackDropped</span> <span class="hljs-symbol">=</span> feedbackDropped; <span class="hljs-title">AggregateVersionsDropped</span> <span class="hljs-symbol">=</span> versionsDropped }
+<a id="L607"></a><span class="ln"> 607</span>          <span class="hljs-comment">// Deleting rows doesn&#39;t shrink the file; VACUUM does. Only worth it</span>
+<a id="L608"></a><span class="ln"> 608</span>          <span class="hljs-comment">// when something actually went.</span>
+<a id="L609"></a><span class="ln"> 609</span>          <span class="hljs-keyword">match</span> outcome.<span class="hljs-title">EventsDropped</span> <span class="hljs-symbol">+</span> outcome.<span class="hljs-title">FeedbackDropped</span> <span class="hljs-symbol">+</span> outcome.<span class="hljs-title">AggregateVersionsDropped</span>.<span class="hljs-title">Length</span> <span class="hljs-keyword">with</span>
+<a id="L610"></a><span class="ln"> 610</span>          <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L611"></a><span class="ln"> 611</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> vacuum connection
+<a id="L612"></a><span class="ln"> 612</span>          <span class="hljs-title">Ok</span> outcome
+<a id="L613"></a><span class="ln"> 613</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>
+<a id="L614"></a><span class="ln"> 614</span>  
+<a id="L615"></a><span class="ln"> 615</span>      <span class="hljs-keyword">let</span> usage () <span class="hljs-symbol">=</span>
+<a id="L616"></a><span class="ln"> 616</span>        <span class="hljs-keyword">try</span>
+<a id="L617"></a><span class="ln"> 617</span>          <span class="hljs-keyword">use</span> connection <span class="hljs-symbol">=</span> openConnection ()
+<a id="L618"></a><span class="ln"> 618</span>          <span class="hljs-keyword">let</span> scalar (sql<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L619"></a><span class="ln"> 619</span>            <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L620"></a><span class="ln"> 620</span>            command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> sql
+<a id="L621"></a><span class="ln"> 621</span>            command.<span class="hljs-title">ExecuteScalar</span>()
+<a id="L622"></a><span class="ln"> 622</span>          <span class="hljs-keyword">let</span> bytes <span class="hljs-symbol">=</span> <span class="hljs-title">Convert</span>.<span class="hljs-title">ToInt64</span>(scalar <span class="hljs-string">&quot;PRAGMA page_count;&quot;</span>) <span class="hljs-symbol">*</span> <span class="hljs-title">Convert</span>.<span class="hljs-title">ToInt64</span>(scalar <span class="hljs-string">&quot;PRAGMA page_size;&quot;</span>)
+<a id="L623"></a><span class="ln"> 623</span>          <span class="hljs-keyword">let</span> tables <span class="hljs-symbol">=</span>
+<a id="L624"></a><span class="ln"> 624</span>            [ <span class="hljs-keyword">for</span> table, stampColumn <span class="hljs-keyword">in</span> <span class="hljs-title">FrictionTables</span>.all <span class="hljs-symbol">-&gt;</span>
+<a id="L625"></a><span class="ln"> 625</span>                <span class="hljs-keyword">let</span> rows <span class="hljs-symbol">=</span> <span class="hljs-title">Convert</span>.<span class="hljs-title">ToInt64</span>(scalar (sprintf <span class="hljs-string">&quot;SELECT count(*) FROM %s;&quot;</span> table))
+<a id="L626"></a><span class="ln"> 626</span>                <span class="hljs-keyword">let</span> oldest <span class="hljs-symbol">=</span>
+<a id="L627"></a><span class="ln"> 627</span>                  <span class="hljs-keyword">match</span> scalar (sprintf <span class="hljs-string">&quot;SELECT min(%s) FROM %s;&quot;</span> stampColumn table) <span class="hljs-keyword">with</span>
+<a id="L628"></a><span class="ln"> 628</span>                  <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> string <span class="hljs-keyword">as</span> text <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">OldestRow</span>.<span class="hljs-title">WrittenAt</span> (parseStamp text)
+<a id="L629"></a><span class="ln"> 629</span>                  <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">OldestRow</span>.<span class="hljs-title">NoRows</span>
+<a id="L630"></a><span class="ln"> 630</span>                { <span class="hljs-title">Table</span> <span class="hljs-symbol">=</span> table; <span class="hljs-title">Rows</span> <span class="hljs-symbol">=</span> rows; <span class="hljs-title">Oldest</span> <span class="hljs-symbol">=</span> oldest } ]
+<a id="L631"></a><span class="ln"> 631</span>          <span class="hljs-title">Ok</span> { <span class="hljs-title">Bytes</span> <span class="hljs-symbol">=</span> bytes; <span class="hljs-title">Tables</span> <span class="hljs-symbol">=</span> tables }
+<a id="L632"></a><span class="ln"> 632</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>
+<a id="L633"></a><span class="ln"> 633</span>  
+<a id="L634"></a><span class="ln"> 634</span>      <span class="hljs-keyword">let</span> clear () <span class="hljs-symbol">=</span>
+<a id="L635"></a><span class="ln"> 635</span>        <span class="hljs-keyword">try</span>
+<a id="L636"></a><span class="ln"> 636</span>          <span class="hljs-keyword">use</span> connection <span class="hljs-symbol">=</span> openConnection ()
+<a id="L637"></a><span class="ln"> 637</span>          <span class="hljs-keyword">let</span> deleted <span class="hljs-symbol">=</span>
+<a id="L638"></a><span class="ln"> 638</span>            <span class="hljs-keyword">use</span> transaction <span class="hljs-symbol">=</span> connection.<span class="hljs-title">BeginTransaction</span>()
+<a id="L639"></a><span class="ln"> 639</span>            <span class="hljs-keyword">let</span> total <span class="hljs-symbol">=</span>
+<a id="L640"></a><span class="ln"> 640</span>              <span class="hljs-title">FrictionTables</span>.all
+<a id="L641"></a><span class="ln"> 641</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sumBy (<span class="hljs-keyword">fun</span> (table, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L642"></a><span class="ln"> 642</span>                <span class="hljs-keyword">use</span> command <span class="hljs-symbol">=</span> connection.<span class="hljs-title">CreateCommand</span>()
+<a id="L643"></a><span class="ln"> 643</span>                command.<span class="hljs-title">Transaction</span> <span class="hljs-symbol">&lt;-</span> transaction
+<a id="L644"></a><span class="ln"> 644</span>                command.<span class="hljs-title">CommandText</span> <span class="hljs-symbol">&lt;-</span> sprintf <span class="hljs-string">&quot;DELETE FROM %s;&quot;</span> table
+<a id="L645"></a><span class="ln"> 645</span>                int64 (command.<span class="hljs-title">ExecuteNonQuery</span>()))
+<a id="L646"></a><span class="ln"> 646</span>            transaction.<span class="hljs-title">Commit</span>()
+<a id="L647"></a><span class="ln"> 647</span>            total
+<a id="L648"></a><span class="ln"> 648</span>          vacuum connection
+<a id="L649"></a><span class="ln"> 649</span>          <span class="hljs-title">Ok</span> deleted
+<a id="L650"></a><span class="ln"> 650</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> ex.<span class="hljs-title">Message</span>
+<a id="L651"></a><span class="ln"> 651</span>  
+<a id="L652"></a><span class="ln"> 652</span>      { <span class="hljs-title">Initialize</span> <span class="hljs-symbol">=</span> initialize
+<a id="L653"></a><span class="ln"> 653</span>        <span class="hljs-title">Prune</span> <span class="hljs-symbol">=</span> prune
+<a id="L654"></a><span class="ln"> 654</span>        <span class="hljs-title">Usage</span> <span class="hljs-symbol">=</span> usage
+<a id="L655"></a><span class="ln"> 655</span>        <span class="hljs-title">Clear</span> <span class="hljs-symbol">=</span> clear
+<a id="L656"></a><span class="ln"> 656</span>        <span class="hljs-title">AppendEvent</span> <span class="hljs-symbol">=</span> appendEvent
+<a id="L657"></a><span class="ln"> 657</span>        <span class="hljs-title">AppendFeedback</span> <span class="hljs-symbol">=</span> appendFeedback
+<a id="L658"></a><span class="ln"> 658</span>        <span class="hljs-title">ReadEvents</span> <span class="hljs-symbol">=</span> readEvents
+<a id="L659"></a><span class="ln"> 659</span>        <span class="hljs-title">ReadFeedback</span> <span class="hljs-symbol">=</span> readFeedback
+<a id="L660"></a><span class="ln"> 660</span>        <span class="hljs-title">RecordSentReport</span> <span class="hljs-symbol">=</span> recordSentReport
+<a id="L661"></a><span class="ln"> 661</span>        <span class="hljs-title">ListSentReports</span> <span class="hljs-symbol">=</span> listSentReports }
+<a id="L662"></a><span class="ln"> 662</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parseIntent <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L663"></a><span class="ln"> 663</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;VerifyChangedBehavior&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">VerifyChangedBehavior</span>
+<a id="L664"></a><span class="ln"> 664</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;RunExactTest&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">RunExactTest</span>
+<a id="L665"></a><span class="ln"> 665</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;ExploreCode&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">ExploreCode</span>
+<a id="L666"></a><span class="ln"> 666</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;InspectFailure&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">InspectFailure</span>
+<a id="L667"></a><span class="ln"> 667</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;RecoverSession&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">RecoverSession</span>
+<a id="L668"></a><span class="ln"> 668</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;ManageSession&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">IntentKind</span>.<span class="hljs-title">ManageSession</span>
+<a id="L669"></a><span class="ln"> 669</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;Unknown intent kind &#39;%s&#39;.&quot;</span> other)
+<a id="L670"></a><span class="ln"> 670</span>  
+</pre></body></html>

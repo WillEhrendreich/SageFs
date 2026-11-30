@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="Two binary files each pass a version check and a whole-file CRC; a staged save keeps one backup and a corrupt primary is moved aside">
+  <title>Two binary files, a staged save, and readers that check version and CRC before trusting bytes</title>
+  <desc>On the left, daemon.sagefm holds the session registry and .sagetc holds test outcomes. Each file shows a header, a payload and a CRC that covers both with its own bytes zeroed. In the middle, a save writes a unique temp file, keeps one .bak and renames the temp over the primary. On the right, a reader checks the format version, then the whole-file CRC, then falls back to the backup. A permanent CorruptData primary goes to a quarantine bin with a timestamp, while a transient IoError stays in place. Grounded in SageFs.Core/Features/DaemonPersistence.fs lines 25, 37 and 54, SageFs.Core/Features/ManifestPersistence.fs lines 142, 155, 303, 316 and 347, SageFs.Core/Features/TestCachePersistence.fs line 388, and docs/architecture-decisions.md line 9.</desc>
+  <defs>
+    <pattern id="grit" width="46" height="46" patternUnits="userSpaceOnUse">
+      <circle cx="11" cy="13" r="2" fill="#1a120c" opacity="0.45"/>
+      <circle cx="33" cy="35" r="1.6" fill="#f0e6d2" opacity="0.07"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="900" fill="#2a1d14"/>
+  <rect width="1600" height="900" fill="url(#grit)"/>
+  <path d="M0 0 H1600 V88 L1420 104 L1210 84 L1000 106 L790 86 L580 108 L370 88 L160 106 L0 90 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+  <path d="M0 900 V824 L190 840 L380 814 L570 836 L760 810 L950 838 L1140 814 L1330 836 L1520 812 L1600 828 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+
+  <text x="800" y="152" fill="#f2a33a" font-family="sans-serif" font-size="53.65" font-weight="700" text-anchor="middle">two files, one shape of care</text>
+
+  <!-- two file cards -->
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
+    <path d="M70 236 L428 224 L440 464 L82 476 Z" fill="#1a120c" transform="translate(11 12)"/>
+    <path d="M70 236 L428 224 L440 464 L82 476 Z" fill="#f0e6d2"/>
+    <path d="M70 510 L428 498 L440 738 L82 750 Z" fill="#1a120c" transform="translate(11 12)"/>
+    <path d="M70 510 L428 498 L440 738 L82 750 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="250" y="286" fill="#1a120c" font-family="sans-serif" font-size="40.94" font-weight="700" text-anchor="middle">daemon.sagefm</text>
+  <text x="250" y="324" fill="#1a120c" font-family="sans-serif" font-size="31.06" text-anchor="middle">session registry</text>
+  <text x="250" y="382" fill="#1a120c" font-family="sans-serif" font-size="33.88" font-weight="700" text-anchor="middle">header | payload | CRC</text>
+  <text x="250" y="428" fill="#1a120c" font-family="sans-serif" font-size="29.65" text-anchor="middle">CRC bytes zeroed for the check</text>
+  <text x="250" y="560" fill="#1a120c" font-family="sans-serif" font-size="40.94" font-weight="700" text-anchor="middle">.sagetc</text>
+  <text x="250" y="598" fill="#1a120c" font-family="sans-serif" font-size="31.06" text-anchor="middle">tests, coverage, flaky history</text>
+  <text x="250" y="656" fill="#1a120c" font-family="sans-serif" font-size="33.88" font-weight="700" text-anchor="middle">STC1 | payload | CRC</text>
+  <text x="250" y="702" fill="#1a120c" font-family="sans-serif" font-size="29.65" text-anchor="middle">same version and checksum rules</text>
+
+  <!-- staged save -->
+  <path d="M444 350 L494 350" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
+  <path d="M494 350 L462 328 L462 372 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="5"/>
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M506 244 L890 232 L902 744 L518 756 Z" fill="#1a120c" transform="translate(12 12)"/>
+    <path d="M506 244 L890 232 L902 744 L518 756 Z" fill="#3d2c1e"/>
+  </g>
+  <text x="704" y="300" fill="#f2a33a" font-family="sans-serif" font-size="42.35" font-weight="700" text-anchor="middle">a staged save</text>
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M548 348 L860 340 L866 424 L554 432 Z" fill="#f0e6d2"/>
+    <path d="M548 452 L860 444 L866 528 L554 536 Z" fill="#9cc27f"/>
+    <path d="M548 556 L860 548 L866 632 L554 640 Z" fill="#f2a33a"/>
+  </g>
+  <text x="704" y="398" fill="#1a120c" font-family="sans-serif" font-size="33.88" font-weight="700" text-anchor="middle">write unique .tmp</text>
+  <text x="704" y="502" fill="#1a120c" font-family="sans-serif" font-size="33.88" font-weight="700" text-anchor="middle">keep one .bak</text>
+  <text x="704" y="606" fill="#1a120c" font-family="sans-serif" font-size="28.24" font-weight="700" text-anchor="middle">rename temp over primary</text>
+  <text x="704" y="704" fill="#f0e6d2" font-family="sans-serif" font-size="31.06" text-anchor="middle">one completed file at the primary path</text>
+
+  <!-- reader gates -->
+  <path d="M906 350 L950 350" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
+  <path d="M950 350 L918 328 L918 372 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="5"/>
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M962 220 L1546 208 L1558 454 L974 466 Z" fill="#1a120c" transform="translate(11 12)"/>
+    <path d="M962 220 L1546 208 L1558 454 L974 466 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="1260" y="272" fill="#1a120c" font-family="sans-serif" font-size="40.94" font-weight="700" text-anchor="middle">the reader asks in order</text>
+  <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
+    <path d="M1000 304 L1518 296 L1524 354 L1006 362 Z" fill="#9cc27f"/>
+    <path d="M1000 374 L1518 366 L1524 424 L1006 432 Z" fill="#9cc27f"/>
+  </g>
+  <text x="1262" y="340" fill="#1a120c" font-family="sans-serif" font-size="32.47" font-weight="700" text-anchor="middle">format version, then whole-file CRC</text>
+  <text x="1262" y="410" fill="#1a120c" font-family="sans-serif" font-size="32.47" font-weight="700" text-anchor="middle">then the backup when the primary fails</text>
+  <text x="1260" y="450" fill="#1a120c" font-family="sans-serif" font-size="24.00" text-anchor="middle">size, offset and count checks ride with them</text>
+
+  <!-- quarantine and the transient case -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M962 514 L1218 506 L1230 664 L974 672 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M962 514 L1218 506 L1230 664 L974 672 Z" fill="#ee7048"/>
+    <path d="M1266 514 L1546 506 L1558 664 L1278 672 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M1266 514 L1546 506 L1558 664 L1278 672 Z" fill="#8d7f68"/>
+  </g>
+  <text x="1096" y="566" fill="#1a120c" font-family="sans-serif" font-size="33.88" font-weight="700" text-anchor="middle">CorruptData</text>
+  <text x="1096" y="606" fill="#1a120c" font-family="sans-serif" font-size="25.41" text-anchor="middle">quarantine, timestamped</text>
+  <text x="1096" y="640" fill="#1a120c" font-family="sans-serif" font-size="26.82" text-anchor="middle">next load sees NotFound</text>
+  <text x="1412" y="566" fill="#1a120c" font-family="sans-serif" font-size="33.88" font-weight="700" text-anchor="middle">IoError</text>
+  <text x="1412" y="606" fill="#1a120c" font-family="sans-serif" font-size="29.65" text-anchor="middle">may recover</text>
+  <text x="1412" y="640" fill="#1a120c" font-family="sans-serif" font-size="26.82" text-anchor="middle">leave it in place</text>
+  <text x="800" y="778" fill="#9cc27f" font-family="sans-serif" font-size="35.29" font-weight="700" text-anchor="middle">CRC says the bytes match; it says nothing about who wrote them</text>
+</svg>

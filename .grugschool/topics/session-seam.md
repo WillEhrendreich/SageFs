@@ -3,14 +3,28 @@ tier: 4
 requires: shared-wire-boundary
 concepts: fcs-free-session-port, separate-host-lifetime, post-eval-snapshot, isolated-member-eval
 covers: SageFs.Core/FsiSession.fs, SageFs.Core/RemoteFsiSession.fs
+already: You know the wire contract the daemon and its host share, and that nothing above it touches a compiler-service type.
+learns: This page reads the worker-facing IFsiSession port, so you can trace an evaluation from the worker's session port to the isolated host that runs it and say who may interrupt it.
+tools: proof, grill, quiz-why, demon-watch, claim, fit-map
+breadth: component
+depth: mechanism
+competency: trace an evaluation from the worker's session port to the isolated host that runs it, and say who may interrupt it
+adr: docs/architecture-decisions.md
+tests: SageFs.Tests/FsiSessionContractTests.fs
+claims: session-port-fcs-free
 ---
 
 # the worker asks a session port, not a compiler service
 
+<figure class="thesis-diagram">
+  <img src="art/session-seam.svg" alt="A worker's IFsiSession port sends one evaluation and its cancel token through a rock seam to an isolated host while a thread interrupt stops at the seam.">
+  <figcaption>One seam carries the eval; the token reaches the host.</figcaption>
+</figure>
+
 ## why
 
 the worker needs eval, diagnostics, completions, values and agent calls. it does not need to know which process owns FSI. IFsiSession names that worker-facing contract in FCS-free terms, so InProcessFsiSession and RemoteFsiSession can both answer it (SageFs.Core/FsiSession.fs:51#inherit). nothing above the seam touches a compiler-service type (SageFs.Core/FsiSession.fs:5#Nothing).
-
+---
 the decisive line is SageFs.Core/FsiSession.fs:51#inherit.
 
 ```proof
@@ -35,6 +49,11 @@ type IFsiSession =
 
 ADR-7 prefers function signatures and module composition. its current exception list names ILogger and IFsiSession because they sit on process or SDK boundaries (docs/architecture-decisions.md:11#IFsiSession, docs/architecture-decisions.md:174#boundaries). IFsiSession therefore stays narrow: worker-facing eval, reads and agent calls, with no compiler-service type and no host implementation detail. widening the port would pull that boundary into every caller.
 
+<figure class="thesis-diagram">
+  <img src="art/wire-contract.svg" alt="One protocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
+  <figcaption>The protocol sheet crosses into both processes with one gate at the host door. The worker-facing session port stays narrow across that same boundary.</figcaption>
+</figure>
+
 HostLifetime says whether FSI shares the worker or lives in a separate process (SageFs.Core/FsiSession.fs:37#dies). that answer controls cancellation. an in-process eval runs on the worker thread, so an interrupt can free it. a remote eval runs in the host, so interrupting the waiting thread abandons the work (SageFs.Core/FsiSession.fs:143#interruptWorkerThread). RemoteFsiSession exposes the host's Ended task through SeparateHost (SageFs.Core/RemoteFsiSession.fs:92#host.Ended).
 
 the decisive line is SageFs.Core/FsiSession.fs:143#interruptWorkerThread.
@@ -52,6 +71,11 @@ let interruptWorkerThread (session: IFsiSession) (thread: System.Threading.Threa
   | SharesTheWorkerProcess -> thread.Interrupt()
   | SeparateHost _ -> ()
 ```
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-session-cancel.svg" alt="A worker interrupt reaches an in-process eval but stops at the seam for a remote host; the eval token reaches the host, and a value snapshot is pulled after the reply.">
+  <figcaption>The seam decides who may interrupt; the snapshot waits for the reply.</figcaption>
+</figure>
 
 the live-value walk is a separate read. captureLiveValueSnapshotJson increments a generation and reflects bound values when the caller asks (SageFs.Core/FsiSession.fs:157#AFTER). the walk used to sit between eval completion and the caller's result, so it moved after the reply (SageFs.Core/FsiSession.fs:157#Pulled). the remote implementation sends ReadLiveValues with that generation and serializes the returned snapshot (SageFs.Core/RemoteFsiSession.fs:131#_.LiveValuesJson).
 
@@ -90,6 +114,11 @@ these windows prove the worker boundary and the two implementations' answers. th
 leaking FsiEvaluationSession through the worker contract ties every caller to one SDK's compiler service. the remote host cannot satisfy that type, and a compiler upgrade becomes a worker-wide change. IFsiSession keeps the compiler type behind the implementation (SageFs.Core/FsiSession.fs:5#Nothing).
 
 attaching the value walk to EvalResult makes every eval pay for reflection over bindings. a slow getter or a large object graph then delays the eval reply. the snapshot call has its own generation and its own time (SageFs.Core/FsiSession.fs:175#LiveValueTree.buildSnapshotWith).
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-host-id.svg" alt="A cancel travels with the request's id through a grace check while the pending board still holds that id for its waiter.">
+  <figcaption>The cancel travels with the id through the grace check. The host owns the remote eval and sends the answer back through that id.</figcaption>
+</figure>
 
 cancelling a remote wait with thread.Interrupt leaves the eval running in the host. the session can read Ready and accept another eval that queues behind the orphan. HostLifetime sends that cancel through the eval token instead (SageFs.Core/FsiSession.fs:144#session.HostLifetime).
 

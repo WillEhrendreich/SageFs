@@ -2,6 +2,9 @@
 tier: 4
 concepts: one-message, effect-edge, bounded-summary, source-bound, cycle-by-session, primary-owner
 covers: SageFs/SageFsApp.fs, SageFs/SageFsEffectHandler.fs, SageFs.Tests/SessionIsolationTests.fs, SageFs.Tests/PendingRunSummaryTests.fs
+already: You know SageFs runs one daemon with a worker per session and a separate FSI host.
+learns: This page reads SageFsApp's update and effect handler, so you can say what enters as one message, where effects cross their edge, and which bounds keep a live run small.
+tools: proof, grill, quiz-why
 ---
 
 # one message changes state, and effects cross one edge
@@ -12,9 +15,19 @@ SageFs runs editors, file watchers, test cycles and workers in one daemon. Every
 
 Effects stay as data until the impure edge interprets them. `EffectDeps` carries the worker, session and watcher calls that `update` must not perform. The handler runs an effect against those injected dependencies and turns each worker answer back into a message (`SageFs/SageFsEffectHandler.fs:95#seam`). That seam lets a test replace a worker with a plain function.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="One SageFsMsg envelope enters a pure SageFsUpdate press that emits new state and an Effect parcel. The parcel reaches an EffectDeps plate with worker, session and watcher slots, and the answer loops back as a message. Below, a cycle rack keys state to the session that owns discovery, a sack bounds counts and reasons, and a tag hashes the exact buffer bytes.">
+  <figcaption>One message in, effects out at one edge, and state kept per session inside bounds.</figcaption>
+</figure>
+
 Live-testing state belongs to a session. A write to a named background session creates its own cycle when the map has no entry yet. A read falls back to an empty cycle and never borrows Primary (`SageFs/SageFsApp.fs:345#WRITE-path`). The active pointer can move while Primary still carries another session's discovery, so ownership reads the discovery map itself (`SageFs/SageFsApp.fs:374#cycleOwnedBySession`). Primary also refuses a second owner while it still carries discovery, run phases or a rebuild (`SageFs/SageFsApp.fs:317#SessionDiscovery.IsEmpty`).
 
 Streamed results need two bounds. `PendingRunSummary` keeps counts and a capped reason list because its only consumer is the final summary line. The old retained result array grew without bound when completion never arrived (`SageFs/SageFsApp.fs:68#GB`, `SageFs/SageFsApp.fs:87#retained`). The queue holds at most 400 raw results before the drain, and it never merges batches across sessions or a run start (`SageFs/SageFsApp.fs:404#400`).
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses stamps for identity, route, authority and state on its way to one worker; typed refusals fall into bins below.">
+  <figcaption>The route leads through SessionManager to one worker per session. The cycle rack keys state to the session that owns discovery.</figcaption>
+</figure>
 
 A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (`SageFs/SageFsEffectHandler.fs:54#computed`, `SageFs/SageFsEffectHandler.fs:62#chars`). Every source-binding path announces that same fact through `SourceBound`.
 
@@ -32,11 +45,16 @@ Hashing the file records text the session may never have evaluated. Hash the exa
 
 ## where it fits
 
-Read `sagefs-boot` first for the process and settings that exist before the first message. Then read `SageFs/SageFsApp.fs` from `SageFsMsg` through `SageFsUpdate`, followed by `SageFs/SageFsEffectHandler.fs` from `EffectDeps` through `execute`. `sagefs-dashboard-shell` reads the resulting model through per-session queries, and the browser runs Datastar rather than this loop. `sagefs-mcp` dispatches tool work into the same message path.
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-host-id.svg" alt="An admission gate caps waiting calls at 256; a silence ceiling reports HostSilent while its ticket stays on the pending board.">
+  <figcaption>The admission gate caps waiting calls and the ceiling leaves a ticket pending. The live sack caps counts and reasons so one run stays small.</figcaption>
+</figure>
+
+Read `sagefs-boot` first for the settings in place before the first message. Then read `SageFs/SageFsApp.fs` from `SageFsMsg` through `SageFsUpdate`, and `SageFs/SageFsEffectHandler.fs` from `EffectDeps` through `execute`. `sagefs-dashboard-shell` reads the model through per-session queries. `sagefs-mcp` joins the same message path.
 
 ## try it
 
-The first proof resolves a cycle by the session that owns discovery. It does not ask which session the pointer names.
+The first proof resolves a cycle by the session that owns discovery.
 
 the decisive line is SageFs/SageFsApp.fs:374#cycleOwnedBySession.
 

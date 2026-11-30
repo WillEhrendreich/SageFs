@@ -1,4 +1,3 @@
-# One row per page a topic has landed: the page path, and the topic that explains it.
 page	topic
 SageFs.Core/ActorCreation.fs	fsharp-core-rewrite
 SageFs.Core/Checkout.fs	worktree-session-roots
@@ -98,3 +97,6 @@ scripts/lemmings/LemScore/Types.fs	pure-outcome-scoring
 scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs	oracle-owns-the-verdict
 scripts/lemmings/oracles/RingBufferOracle/Program.fs	suite-proof-needs-a-summary
 scripts/sync-nvim-version.fsx	http-api-version-gate
+SageFs/SettingsPanel.fs	sagefs-dashboard-shell
+SageFs/DockPanes.fs	sagefs-dashboard-shell
+SageFs/TuiEvent.fs	sagefs-workflow-payload

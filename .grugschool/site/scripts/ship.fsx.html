@@ -1,371 +1,378 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/ship.fsx</title></head><body>
-<p><a href="../index.html">back to the school</a></p>
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>scripts/ship.fsx</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
 <h1>scripts/ship.fsx</h1>
-<pre>
-<a id="L1"></a>   1  // scripts/ship.fsx [&lt;commit&gt;] [--fresh]   run it as: dotnet fsi scripts/ship.fsx [-- &lt;commit&gt;] [--fresh]
-<a id="L2"></a>   2  //
-<a id="L3"></a>   3  // A rerun of a commit whose gate failed does not rerun the tiers that were green (pass records, see
-<a id="L4"></a>   4  // local-gate.fsx); `--fresh` runs every tier.
-<a id="L5"></a>   5  //
-<a id="L6"></a>   6  // A gate for a DIFFERENT commit that is already running is left alone: this ship stops with exit 65 and a message
-<a id="L7"></a>   7  // naming that gate&#39;s commit and pid. `--supersede` stops that gate and gates this commit instead.
-<a id="L8"></a>   8  //
-<a id="L9"></a>   9  // Bump the version, gate that commit on this machine, then push exactly it to master.
-<a id="L10"></a>  10  //
-<a id="L11"></a>  11  // Pushes the GATED sha, never a moving HEAD: other agents may commit while
-<a id="L12"></a>  12  // the gate runs, and their commits were not gated. Publish follows from the
-<a id="L13"></a>  13  // self-hosted &quot;main build&quot; job, which promotes this gate&#39;s release bundle.
-<a id="L14"></a>  14  //
-<a id="L15"></a>  15  // The bump lives here, not in a commit hook, so an ordinary commit never
-<a id="L16"></a>  16  // touches Directory.Build.props and parallel worktrees never collide on it.
-<a id="L17"></a>  17  // One push to master is one release, so one ship is one bump. A failed gate leaves its bump commit on master,
-<a id="L18"></a>  18  // and a plain rerun after the fix looks at the release commits in origin/master..HEAD first
-<a id="L19"></a>  19  // (ReleaseRules.planBump): none, it bumps; exactly one that raises the published version, it keeps that bump
-<a id="L20"></a>  20  // and gates HEAD; several, it stops before any gate and prints the commands that drop the extra ones.
-<a id="L21"></a>  21  // Pass a commit to gate and push something that already carries its bump (a commit made elsewhere); the bump
-<a id="L22"></a>  22  // is skipped then, and the pre-push hook still refuses anything that doesn&#39;t raise the version.
-<a id="L23"></a>  23  //
-<a id="L24"></a>  24  // Before it bumps anything or calls the gate it builds SageFs.Tests in Release and runs the ratchet lane
-<a id="L25"></a>  25  // (`SageFs.Tests.dll --ratchets`) on the working tree, which has to be exactly the commit being shipped.
-<a id="L26"></a>  26  
-<a id="L27"></a>  27  #load &quot;ReleaseRules.fs&quot;
-<a id="L28"></a>  28  
-<a id="L29"></a>  29  open System
-<a id="L30"></a>  30  open System.Diagnostics
-<a id="L31"></a>  31  open System.IO
-<a id="L32"></a>  32  open System.Text.RegularExpressions
-<a id="L33"></a>  33  
-<a id="L34"></a>  34  // Every build this script starts (the test build, the pack, the child fsi scripts) is one-shot, and MSBuild node reuse
-<a id="L35"></a>  35  // made them die with MSB4223 under load. Children inherit this, so recovery never depends on remembering a shell variable.
-<a id="L36"></a>  36  Environment.SetEnvironmentVariable(&quot;MSBUILDDISABLENODEREUSE&quot;, &quot;1&quot;)
-<a id="L37"></a>  37  
-<a id="L38"></a>  38  // ---- running things ------------------------------------------------------------------------------------
-<a id="L39"></a>  39  
-<a id="L40"></a>  40  /// What a finished process left behind.
-<a id="L41"></a>  41  type Outcome = { Code: int; Output: string }
-<a id="L42"></a>  42  
-<a id="L43"></a>  43  let private start (cwd: string) (exe: string) (args: string list) (capture: bool) : Outcome =
-<a id="L44"></a>  44    let psi = ProcessStartInfo(exe)
-<a id="L45"></a>  45    args |&gt; List.iter psi.ArgumentList.Add
-<a id="L46"></a>  46    psi.WorkingDirectory &lt;- cwd
-<a id="L47"></a>  47    psi.UseShellExecute &lt;- false
-<a id="L48"></a>  48    psi.RedirectStandardOutput &lt;- capture
-<a id="L49"></a>  49    psi.RedirectStandardError &lt;- capture
-<a id="L50"></a>  50    use p = Process.Start psi
-<a id="L51"></a>  51    match capture with
-<a id="L52"></a>  52    | false -&gt;
-<a id="L53"></a>  53      p.WaitForExit()
-<a id="L54"></a>  54      { Code = p.ExitCode; Output = &quot;&quot; }
-<a id="L55"></a>  55    | true -&gt;
-<a id="L56"></a>  56      let stdout = p.StandardOutput.ReadToEndAsync()
-<a id="L57"></a>  57      let stderr = p.StandardError.ReadToEndAsync()
-<a id="L58"></a>  58      p.WaitForExit()
-<a id="L59"></a>  59      { Code = p.ExitCode; Output = stdout.Result + stderr.Result }
-<a id="L60"></a>  60  
-<a id="L61"></a>  61  /// Stop the ship with a reason, the way `set -e` plus an echo to stderr did.
-<a id="L62"></a>  62  let private die (lines: string list) : &#39;a =
-<a id="L63"></a>  63    lines |&gt; List.iter (eprintfn &quot;%s&quot;)
-<a id="L64"></a>  64    exit 1
-<a id="L65"></a>  65  
-<a id="L66"></a>  66  // Locate the repo at RUNTIME, walking up from this script&#39;s own location until we
-<a id="L67"></a>  67  // find the solution file. A build-time constant would bake in the directory the
-<a id="L68"></a>  68  // script was COMPILED, which is not where it RUNS.
-<a id="L69"></a>  69  let repoRoot =
-<a id="L70"></a>  70    let rec walk (dir: string) (depth: int) : string =
-<a id="L71"></a>  71      if depth &gt; 24 then &quot;&quot; else
-<a id="L72"></a>  72      let full =
-<a id="L73"></a>  73        try
-<a id="L74"></a>  74          let f = Path.GetFullPath dir
-<a id="L75"></a>  75          let r = Path.GetPathRoot f
-<a id="L76"></a>  76          if f = r then f else Path.TrimEndingDirectorySeparator f
-<a id="L77"></a>  77        with _ -&gt; dir
-<a id="L78"></a>  78      if File.Exists(Path.Combine(full, &quot;SageFs.slnx&quot;)) then full
-<a id="L79"></a>  79      else
-<a id="L80"></a>  80        let parent = Path.GetDirectoryName full
-<a id="L81"></a>  81        if String.IsNullOrEmpty parent || parent = full then &quot;&quot;
-<a id="L82"></a>  82        else walk parent (depth + 1)
-<a id="L83"></a>  83    // Start from the directory this script lives in, so the walk up finds the repo root at run time
-<a id="L84"></a>  84    // rather than a build-time constant naming where it was compiled.
-<a id="L85"></a>  85    let start =
-<a id="L86"></a>  86      try Path.GetDirectoryName __SOURCE_DIRECTORY__ with _ -&gt; &quot;.&quot;
-<a id="L87"></a>  87    walk start 0
-<a id="L88"></a>  88  let repo =
-<a id="L89"></a>  89    if repoRoot = &quot;&quot; then die [ &quot;ship: could not locate the SageFs repository (no SageFs.slnx found walking up from this script).&quot; ]
-<a id="L90"></a>  90    else repoRoot
-<a id="L91"></a>  91  
-<a id="L92"></a>  92  /// The scripts directory, from the repo root, so the sibling scripts ship drives are found by name at
-<a id="L93"></a>  93  /// run time rather than at a directory baked in when this file was compiled.
-<a id="L94"></a>  94  let scriptsDir = Path.Combine(repo, &quot;scripts&quot;)
-<a id="L95"></a>  95  
-<a id="L96"></a>  96  /// A git command in the repo, output captured and trimmed. Fails the ship when git does.
-<a id="L97"></a>  97  let private git (args: string list) : string =
-<a id="L98"></a>  98    match start repo &quot;git&quot; (&quot;-C&quot; :: repo :: args) true with
-<a id="L99"></a>  99    | { Code = 0; Output = text } -&gt; text.Trim()
-<a id="L100"></a> 100    | { Output = text } -&gt; die [ sprintf &quot;ship: git %s failed: %s&quot; (String.Join(&quot; &quot;, args)) (text.Trim()) ]
-<a id="L101"></a> 101  
-<a id="L102"></a> 102  /// A command that talks to the terminal as it runs; a non-zero exit stops the ship.
-<a id="L103"></a> 103  let private mustRun (what: string) (cwd: string) (exe: string) (args: string list) : unit =
-<a id="L104"></a> 104    match (start cwd exe args false).Code with
-<a id="L105"></a> 105    | 0 -&gt; ()
-<a id="L106"></a> 106    | code -&gt; die [ sprintf &quot;ship: %s failed (exit %d).&quot; what code ]
-<a id="L107"></a> 107  
-<a id="L108"></a> 108  // ---- the ratchet lane ------------------------------------------------------------------------------------
-<a id="L109"></a> 109  
-<a id="L110"></a> 110  let private testDll = &quot;SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll&quot;
-<a id="L111"></a> 111  
-<a id="L112"></a> 112  /// The failures in a lane&#39;s output by name: each `[E]` line, then the message line under it.
-<a id="L113"></a> 113  let private failuresIn (output: string) : string list =
-<a id="L114"></a> 114    let lines = output.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Split(&#39;\n&#39;)
-<a id="L115"></a> 115    [ for i in 0 .. lines.Length - 1 do
-<a id="L116"></a> 116        match lines[i].StartsWith &quot;[E] &quot; with
-<a id="L117"></a> 117        | false -&gt; ()
-<a id="L118"></a> 118        | true -&gt;
-<a id="L119"></a> 119          yield lines[i]
-<a id="L120"></a> 120          if i + 1 &lt; lines.Length then yield &quot;    &quot; + lines[i + 1] ]
-<a id="L121"></a> 121  
-<a id="L122"></a> 122  /// The ratchets (line and blocking-call budgets, literal counts, a stale generated page, CI wiring) are pure
-<a id="L123"></a> 123  /// reads of the tree, so they run here, seconds after one Release build, instead of twenty minutes into the
-<a id="L124"></a> 124  /// gate. They read the WORKING TREE, so it has to be exactly the commit being shipped: a green run on some
-<a id="L125"></a> 125  /// other tree proves nothing about it.
-<a id="L126"></a> 126  let runRatchets (target: string) : unit =
-<a id="L127"></a> 127    let head = git [ &quot;rev-parse&quot;; &quot;HEAD&quot; ]
-<a id="L128"></a> 128    let tracked = git [ &quot;status&quot;; &quot;--porcelain&quot;; &quot;--untracked-files=no&quot; ]
-<a id="L129"></a> 129    match head = target &amp;&amp; tracked = &quot;&quot; with
-<a id="L130"></a> 130    | false -&gt;
-<a id="L131"></a> 131      die
-<a id="L132"></a> 132        [ sprintf &quot;ship: the ratchets read the working tree, which must be exactly %s (HEAD, no tracked changes).&quot; (target.Substring(0, 8))
-<a id="L133"></a> 133          &quot;      commit or stash the rest, or ship from a clean worktree of that commit.&quot; ]
-<a id="L134"></a> 134    | true -&gt; ()
-<a id="L135"></a> 135    // The ratchets that read only source text (file-size and blocking-call budgets) run first, in seconds, with
-<a id="L136"></a> 136    // nothing built: an over-budget file is reported before the Release build, not after it. The compiled lane below
-<a id="L137"></a> 137    // reads the same table, so this is the same check run earlier, not a different one.
-<a id="L138"></a> 138    printfn &quot;ship: source ratchets, before any build&quot;
-<a id="L139"></a> 139    mustRun &quot;the source-only ratchets&quot; repo &quot;dotnet&quot; [ &quot;fsi&quot;; Path.Combine(scriptsDir, &quot;ratchets-source.fsx&quot;); &quot;--&quot;; repo ]
-<a id="L140"></a> 140    printfn &quot;ship: building SageFs.Tests (Release), then the ratchets&quot;
-<a id="L141"></a> 141    mustRun &quot;the SageFs.Tests build&quot; repo &quot;dotnet&quot; [ &quot;build&quot;; Path.Combine(repo, &quot;SageFs.Tests&quot;); &quot;-c&quot;; &quot;Release&quot;; &quot;--nologo&quot;; &quot;-v&quot;; &quot;minimal&quot; ]
-<a id="L142"></a> 142    // From the repo root: three ratchets find the repo by walking up from the working directory.
-<a id="L143"></a> 143    // The output is kept so a red run can name the failing ratchets without the lane&#39;s other noise.
-<a id="L144"></a> 144    let lane = start repo &quot;dotnet&quot; [ testDll; &quot;--ratchets&quot; ] true
-<a id="L145"></a> 145    let trustLine = lane.Output.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Split(&#39;\n&#39;) |&gt; Array.tryFind (fun l -&gt; l.StartsWith &quot;TRUST&quot;)
-<a id="L146"></a> 146    match lane.Code with
-<a id="L147"></a> 147    | 0 -&gt; trustLine |&gt; Option.iter (printfn &quot;%s&quot;)
-<a id="L148"></a> 148    | _ -&gt;
-<a id="L149"></a> 149      let failures = failuresIn lane.Output
-<a id="L150"></a> 150      die
-<a id="L151"></a> 151        ([ &quot;ship: a ratchet is red; nothing was bumped or gated. The failing ratchets:&quot; ]
-<a id="L152"></a> 152         @ (match failures with
-<a id="L153"></a> 153            | [] -&gt; lane.Output.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Split(&#39;\n&#39;) |&gt; Array.rev |&gt; Array.truncate 40 |&gt; Array.rev |&gt; List.ofArray
-<a id="L154"></a> 154            | named -&gt; named)
-<a id="L155"></a> 155         @ (trustLine |&gt; Option.toList)
-<a id="L156"></a> 156         @ [ sprintf &quot;      reproduce: dotnet %s --ratchets&quot; testDll
-<a id="L157"></a> 157             &quot;      a budget that only went DOWN is fixed by adding --tighten to that command.&quot; ])
-<a id="L158"></a> 158  
-<a id="L159"></a> 159  // ---- the ship -------------------------------------------------------------------------------------------
-<a id="L160"></a> 160  
-<a id="L161"></a> 161  // `--fresh` runs every tier even if the gate has a green record for it from an earlier run of this commit.
-<a id="L162"></a> 162  let reuse, withSupersede =
-<a id="L163"></a> 163    fsi.CommandLineArgs |&gt; Array.skip 1 |&gt; Array.filter (fun a -&gt; a &lt;&gt; &quot;--&quot;) |&gt; List.ofArray |&gt; ReleaseRules.splitFresh
-<a id="L164"></a> 164  
-<a id="L165"></a> 165  // `--supersede` lets this ship stop a gate that is running a different commit. Without it the gate refuses (exit 65)
-<a id="L166"></a> 166  // and leaves the other gate alone.
-<a id="L167"></a> 167  let supersede, shipArguments = ReleaseRules.splitSupersede withSupersede
-<a id="L168"></a> 168  
-<a id="L169"></a> 169  let private given = shipArguments |&gt; List.tryHead
-<a id="L170"></a> 170  
-<a id="L171"></a> 171  match reuse with
-<a id="L172"></a> 172  | ReleaseRules.ForceFresh -&gt; Environment.SetEnvironmentVariable(&quot;SAGEFS_FRESH&quot;, &quot;1&quot;)
-<a id="L173"></a> 173  | ReleaseRules.AllowReuse -&gt; ()
-<a id="L174"></a> 174  
-<a id="L175"></a> 175  /// The arguments for `dotnet` to run one of the sibling scripts.
-<a id="L176"></a> 176  let private fsiScript (name: string) (args: string list) = &quot;fsi&quot; :: Path.Combine(scriptsDir, name) :: args
-<a id="L177"></a> 177  
-<a id="L178"></a> 178  /// Bump the version (scripts/bump-version.fsx prints it and stages nothing), then commit exactly the two files.
-<a id="L179"></a> 179  /// The version is the last line of what the script printed that reads as one: fsi may print its own notes
-<a id="L180"></a> 180  /// around the script&#39;s output, and a note must never become a commit message.
-<a id="L181"></a> 181  let private bumpAndCommit () : unit =
-<a id="L182"></a> 182    let isVersion (line: string) = Regex.IsMatch(line, @&quot;^\d+\.\d+\.\d+$&quot;)
-<a id="L183"></a> 183    let version =
-<a id="L184"></a> 184      match start repo &quot;dotnet&quot; (fsiScript &quot;bump-version.fsx&quot; []) true with
-<a id="L185"></a> 185      | { Code = 0; Output = text } -&gt;
-<a id="L186"></a> 186        match text.Replace(&quot;\r\n&quot;, &quot;\n&quot;).Split(&#39;\n&#39;) |&gt; Array.map (fun l -&gt; l.Trim()) |&gt; Array.filter isVersion |&gt; Array.tryLast with
-<a id="L187"></a> 187        | Some v -&gt; v
-<a id="L188"></a> 188        | None -&gt; die [ sprintf &quot;ship: bump-version printed no version: %s&quot; (text.Trim()) ]
-<a id="L189"></a> 189      | { Output = text } -&gt; die [ sprintf &quot;ship: bump-version failed: %s&quot; (text.Trim()) ]
-<a id="L190"></a> 190    git [ &quot;commit&quot;; &quot;--quiet&quot;; &quot;--no-verify&quot;; &quot;-m&quot;; ReleaseRules.releaseSubject version; &quot;--&quot;; &quot;Directory.Build.props&quot;; &quot;sagefs-vscode/package.json&quot; ] |&gt; ignore
-<a id="L191"></a> 191    printfn &quot;ship: bumped to %s&quot; version
-<a id="L192"></a> 192  
-<a id="L193"></a> 193  /// What a plain ship does about the version, from the release commits already waiting in origin/master..HEAD.
-<a id="L194"></a> 194  /// A failed gate leaves its bump commit there; the rule (ReleaseRules.planBump) reuses one and refuses several.
-<a id="L195"></a> 195  /// The fetch keeps a release somebody else pushed meanwhile out of the range.
-<a id="L196"></a> 196  let private planTheBump () : ReleaseRules.BumpPlan =
-<a id="L197"></a> 197    match (start repo &quot;git&quot; [ &quot;-C&quot;; repo; &quot;fetch&quot;; &quot;--quiet&quot;; &quot;origin&quot;; &quot;master&quot; ] true).Code with
-<a id="L198"></a> 198    | 0 -&gt; ()
-<a id="L199"></a> 199    | _ -&gt; eprintfn &quot;ship: could not fetch origin/master, so the unpushed range is read against the last fetch.&quot;
-<a id="L200"></a> 200    let versionAt (rev: string) : ReleaseRules.VersionRead =
-<a id="L201"></a> 201      match start repo &quot;git&quot; [ &quot;-C&quot;; repo; &quot;show&quot;; rev + &quot;:Directory.Build.props&quot; ] true with
-<a id="L202"></a> 202      | { Code = 0; Output = props } -&gt;
-<a id="L203"></a> 203        match ReleaseRules.versionIn props with
-<a id="L204"></a> 204        | Some version -&gt; ReleaseRules.Read version
-<a id="L205"></a> 205        | None -&gt; ReleaseRules.Unreadable
-<a id="L206"></a> 206      | _ -&gt; ReleaseRules.Unreadable
-<a id="L207"></a> 207    let waiting = git [ &quot;log&quot;; &quot;--reverse&quot;; &quot;--format=%H %s&quot;; &quot;origin/master..HEAD&quot; ] |&gt; ReleaseRules.releaseShasIn
-<a id="L208"></a> 208    ReleaseRules.planBump waiting versionAt (versionAt &quot;origin/master&quot;)
-<a id="L209"></a> 209  
-<a id="L210"></a> 210  let private sha : string =
-<a id="L211"></a> 211    match given with
-<a id="L212"></a> 212    | Some commit -&gt;
-<a id="L213"></a> 213      // STEP ratchets given
-<a id="L214"></a> 214      let resolved = git [ &quot;rev-parse&quot;; commit + &quot;^{commit}&quot; ]
-<a id="L215"></a> 215      runRatchets resolved
-<a id="L216"></a> 216      resolved
-<a id="L217"></a> 217    | None -&gt;
-<a id="L218"></a> 218      // STEP plan: before the roadmap refresh, the ratchets or any gate, so a stack is refused in seconds.
-<a id="L219"></a> 219      let plan = planTheBump ()
-<a id="L220"></a> 220      let said = ReleaseRules.bumpPlanMessages plan
-<a id="L221"></a> 221      match plan with
-<a id="L222"></a> 222      | ReleaseRules.BumpAnew
-<a id="L223"></a> 223      | ReleaseRules.ReuseBump _ -&gt; said |&gt; List.iter (printfn &quot;%s&quot;)
-<a id="L224"></a> 224      | ReleaseRules.RefuseStacked _
-<a id="L225"></a> 225      | ReleaseRules.RefuseNotRaised _
-<a id="L226"></a> 226      | ReleaseRules.RefuseUnreadable _ -&gt; die said
-<a id="L227"></a> 227      match git [ &quot;status&quot;; &quot;--porcelain&quot;; &quot;--&quot;; &quot;Directory.Build.props&quot;; &quot;sagefs-vscode/package.json&quot; ] with
-<a id="L228"></a> 228      | &quot;&quot; -&gt; ()
-<a id="L229"></a> 229      | _ -&gt;
-<a id="L230"></a> 230        die
-<a id="L231"></a> 231          [ &quot;ship: Directory.Build.props or sagefs-vscode/package.json has uncommitted changes.&quot;
-<a id="L232"></a> 232            &quot;      commit or revert them first, so the bump lands on a clean version.&quot; ]
-<a id="L233"></a> 233      // The roadmap page moves items to Built when their landmark is in the tree, so a ship refreshes it.
-<a id="L234"></a> 234      // RoadmapDocTests (a ratchet) fails on a stale page, which is why it is regenerated here and committed
-<a id="L235"></a> 235      // BEFORE the ratchets run: the page a ship refreshes is not a failure of the commit being shipped.
-<a id="L236"></a> 236      mustRun &quot;the roadmap refresh&quot; repo &quot;dotnet&quot; [ &quot;fsi&quot;; Path.Combine(scriptsDir, &quot;gen-roadmap.fsx&quot;) ]
-<a id="L237"></a> 237      match git [ &quot;status&quot;; &quot;--porcelain&quot;; &quot;--&quot;; &quot;docs/roadmap.md&quot; ] with
-<a id="L238"></a> 238      | &quot;&quot; -&gt; ()
-<a id="L239"></a> 239      | _ -&gt;
-<a id="L240"></a> 240        git [ &quot;commit&quot;; &quot;--quiet&quot;; &quot;--no-verify&quot;; &quot;-m&quot;; &quot;docs(roadmap): refresh the roadmap&quot;; &quot;--&quot;; &quot;docs/roadmap.md&quot; ] |&gt; ignore
-<a id="L241"></a> 241        printfn &quot;ship: roadmap refreshed&quot;
-<a id="L242"></a> 242      // STEP ratchets head
-<a id="L243"></a> 243      runRatchets (git [ &quot;rev-parse&quot;; &quot;HEAD&quot; ])
-<a id="L244"></a> 244      // STEP bump
-<a id="L245"></a> 245      match plan with
-<a id="L246"></a> 246      | ReleaseRules.BumpAnew -&gt; bumpAndCommit ()
-<a id="L247"></a> 247      | ReleaseRules.ReuseBump _ -&gt; ()
-<a id="L248"></a> 248      | ReleaseRules.RefuseStacked _
-<a id="L249"></a> 249      | ReleaseRules.RefuseNotRaised _
-<a id="L250"></a> 250      | ReleaseRules.RefuseUnreadable _ -&gt; die said
-<a id="L251"></a> 251      git [ &quot;rev-parse&quot;; &quot;HEAD&quot; ]
-<a id="L252"></a> 252  
-<a id="L253"></a> 253  // The plugin reaches users commit by commit, so a daemon change that moves the wire contract has to land
-<a id="L254"></a> 254  // with its plugin change first. This refuses a release the current sagefs.nvim cannot talk to.
-<a id="L255"></a> 255  mustRun &quot;the plugin compatibility check&quot; repo &quot;dotnet&quot; (fsiScript &quot;sync-nvim-version.fsx&quot; [ &quot;--&quot;; &quot;--compat&quot; ])
-<a id="L256"></a> 256  mustRun &quot;the plugin impact check&quot; repo &quot;dotnet&quot; (fsiScript &quot;sync-nvim-version.fsx&quot; [ &quot;--&quot;; &quot;--impact&quot;; sha ])
-<a id="L257"></a> 257  
-<a id="L258"></a> 258  // STEP gate
-<a id="L259"></a> 259  let gateFailureFile : string =
-<a id="L260"></a> 260    let home =
-<a id="L261"></a> 261      match Environment.GetEnvironmentVariable &quot;SAGEFS_GATE_HOME&quot; with
-<a id="L262"></a> 262      | null | &quot;&quot; -&gt; Path.Combine(Environment.GetFolderPath Environment.SpecialFolder.UserProfile, &quot;.local&quot;, &quot;share&quot;, &quot;sagefs-gate&quot;)
-<a id="L263"></a> 263      | path -&gt; path
-<a id="L264"></a> 264    Path.Combine(home, &quot;logs&quot;, sha.Substring(0, 8) + &quot;.failure.txt&quot;)
-<a id="L265"></a> 265  
-<a id="L266"></a> 266  let private gateArguments =
-<a id="L267"></a> 267    [ &quot;--&quot;; sha ]
-<a id="L268"></a> 268    @ (match supersede with
-<a id="L269"></a> 269       | ReleaseRules.StopOtherCommit -&gt; [ &quot;--supersede&quot; ]
-<a id="L270"></a> 270       | ReleaseRules.RefuseOtherCommit -&gt; [])
-<a id="L271"></a> 271  
-<a id="L272"></a> 272  match (start repo &quot;dotnet&quot; (fsiScript &quot;local-gate.fsx&quot; gateArguments) false).Code with
-<a id="L273"></a> 273  | 0 -&gt; ()
-<a id="L274"></a> 274  | 65 -&gt;
-<a id="L275"></a> 275    die
-<a id="L276"></a> 276      [ &quot;ship: another gate, for a different commit, is running, so this ship stopped before it gated anything; nothing was installed or pushed.&quot;
-<a id="L277"></a> 277        &quot;      the gate&#39;s message above names that gate&#39;s commit and pid. Wait for it, stop it yourself, or run ship again with --supersede.&quot; ]
-<a id="L278"></a> 278  | code -&gt;
-<a id="L279"></a> 279    die
-<a id="L280"></a> 280      [ sprintf &quot;ship: the local gate failed (exit %d); nothing was installed or pushed.&quot; code
-<a id="L281"></a> 281        (match File.Exists gateFailureFile with
-<a id="L282"></a> 282         | true -&gt; sprintf &quot;      the first failure is printed above and kept in %s&quot; gateFailureFile
-<a id="L283"></a> 283         | false -&gt; &quot;      no per-case failure was captured; the gate log named above has the reason&quot;) ]
-<a id="L284"></a> 284  
-<a id="L285"></a> 285  // The daemon this machine runs must be the build being shipped: install the nupkg the gate just built and
-<a id="L286"></a> 286  // restart the daemon on it, and prove the daemon reports that version, before anything is pushed. Open
-<a id="L287"></a> 287  // sessions on the daemon are dropped on purpose (Will: knocking other agents out so they get the upgraded
-<a id="L288"></a> 288  // SageFs is always the right call). A version-skewed daemon costs signal, so this is not optional.
-<a id="L289"></a> 289  mustRun &quot;the local install&quot; repo &quot;dotnet&quot; (fsiScript &quot;install-local.fsx&quot; [ &quot;--&quot;; sha; &quot;--force&quot; ])
-<a id="L290"></a> 290  
-<a id="L291"></a> 291  mustRun &quot;the push&quot; repo &quot;git&quot; [ &quot;-C&quot;; repo; &quot;push&quot;; &quot;origin&quot;; sprintf &quot;%s:refs/heads/master&quot; sha ]
-<a id="L292"></a> 292  let pushedAt = DateTimeOffset.UtcNow
-<a id="L293"></a> 293  printfn &quot;ship: pushed %s; the self-hosted runner promotes its bundle to publish&quot; (sha.Substring(0, 8))
-<a id="L294"></a> 294  
-<a id="L295"></a> 295  // sagefs.nvim is part of SageFs and its version always matches the release. This bumps, tests and
-<a id="L296"></a> 296  // pushes the plugin once the SageFs push has gone through. It never blocks a release: a plugin repo
-<a id="L297"></a> 297  // that is dirty, off master or red says so and is left alone (see scripts/sync-nvim-version.fsx).
-<a id="L298"></a> 298  let released =
-<a id="L299"></a> 299    match start repo &quot;git&quot; [ &quot;-C&quot;; repo; &quot;show&quot;; sprintf &quot;%s:Directory.Build.props&quot; sha ] true with
-<a id="L300"></a> 300    | { Code = 0; Output = props } -&gt;
-<a id="L301"></a> 301      let m = Regex.Match(props, &quot;&lt;Version&gt;([^&lt;]+)&lt;/Version&gt;&quot;)
-<a id="L302"></a> 302      match m.Success with
-<a id="L303"></a> 303      | true -&gt; m.Groups[1].Value
-<a id="L304"></a> 304      | false -&gt; &quot;&quot;
-<a id="L305"></a> 305    | _ -&gt; &quot;&quot;
-<a id="L306"></a> 306  
-<a id="L307"></a> 307  // The one wait after a green publish nobody had measured: push to the version being downloadable from nuget.org&#39;s
-<a id="L308"></a> 308  // flat container. A poller, detached and bounded (it gives up after 15 minutes), appends one line to
-<a id="L309"></a> 309  // &lt;gate home&gt;/nuget-lag.log. It does not hold the ship up and it changes nothing; it only records the number.
-<a id="L310"></a> 310  match released with
-<a id="L311"></a> 311  | &quot;&quot; -&gt; ()
-<a id="L312"></a> 312  | version -&gt;
-<a id="L313"></a> 313    let gateHome = Path.GetDirectoryName(Path.GetDirectoryName gateFailureFile)
-<a id="L314"></a> 314    let psi = ProcessStartInfo(&quot;dotnet&quot;)
-<a id="L315"></a> 315    for a in fsiScript &quot;nuget-visible.fsx&quot; [ &quot;SageFs&quot;; version; &quot;--since&quot;; pushedAt.ToString &quot;o&quot;; &quot;--log&quot;; Path.Combine(gateHome, &quot;nuget-lag.log&quot;) ] do
-<a id="L316"></a> 316      psi.ArgumentList.Add a
-<a id="L317"></a> 317    psi.WorkingDirectory &lt;- repo
-<a id="L318"></a> 318    psi.UseShellExecute &lt;- false
-<a id="L319"></a> 319    // Output is NOT redirected: a pipe closed by the ship&#39;s exit would kill the poller before it wrote its line.
-<a id="L320"></a> 320    try Process.Start psi |&gt; ignore with _ -&gt; ()
-<a id="L321"></a> 321  
-<a id="L322"></a> 322  match released with
-<a id="L323"></a> 323  | &quot;&quot; -&gt; ()
-<a id="L324"></a> 324  | version -&gt;
-<a id="L325"></a> 325    match (start repo &quot;dotnet&quot; (fsiScript &quot;sync-nvim-version.fsx&quot; [ &quot;--&quot;; version ]) false).Code with
-<a id="L326"></a> 326    | 0 -&gt; ()
-<a id="L327"></a> 327    | _ -&gt; eprintfn &quot;ship: the sagefs.nvim version sync failed; run dotnet fsi scripts/sync-nvim-version.fsx -- %s&quot; version
-<a id="L328"></a> 328  
-<a id="L329"></a> 329  // Last act: reap any fixture daemon orphaned by ANY stage. The gate sweeps at its own start and end, but the
-<a id="L330"></a> 330  // packaged-tool smoke and install stages run after it and can leave a `sagefs --no-resume` daemon reparented
-<a id="L331"></a> 331  // to systemd — one survived 0.6.949 at ~700% CPU for the next gate to inherit. Nothing in a finished ship
-<a id="L332"></a> 332  // depends on a live fixture daemon, so reaping here is always safe. The same tested predicate decides which
-<a id="L333"></a> 333  // processes are ours: a no-resume daemon whose parent is systemd or init.
-<a id="L334"></a> 334  let rec killTree pid =
-<a id="L335"></a> 335    match start repo &quot;pgrep&quot; [ &quot;-P&quot;; string pid ] true with
-<a id="L336"></a> 336    | { Code = 0; Output = out } -&gt;
-<a id="L337"></a> 337      for line in out.Split([| &#39;\n&#39;; &#39;\r&#39; |], StringSplitOptions.RemoveEmptyEntries) do
-<a id="L338"></a> 338        match Int32.TryParse(line.Trim()) with
-<a id="L339"></a> 339        | true, child -&gt; killTree child
-<a id="L340"></a> 340        | _ -&gt; ()
-<a id="L341"></a> 341    | _ -&gt; ()
-<a id="L342"></a> 342    start repo &quot;kill&quot; [ &quot;-TERM&quot;; string pid ] false |&gt; ignore
-<a id="L343"></a> 343  
-<a id="L344"></a> 344  match start repo &quot;pgrep&quot; [ &quot;-f&quot;; &quot;sagefs --no-resume&quot; ] true with
-<a id="L345"></a> 345  | { Code = 0; Output = out } -&gt;
-<a id="L346"></a> 346    for line in out.Split([| &#39;\n&#39;; &#39;\r&#39; |], StringSplitOptions.RemoveEmptyEntries) do
-<a id="L347"></a> 347      match Int32.TryParse(line.Trim()) with
-<a id="L348"></a> 348      | false, _ -&gt; ()
-<a id="L349"></a> 349      | true, pid -&gt;
-<a id="L350"></a> 350        let parentName =
-<a id="L351"></a> 351          match start repo &quot;ps&quot; [ &quot;-o&quot;; &quot;ppid=&quot;; &quot;-p&quot;; string pid ] true with
-<a id="L352"></a> 352          | { Code = 0; Output = ppid } -&gt;
-<a id="L353"></a> 353            match Int32.TryParse(ppid.Trim()) with
-<a id="L354"></a> 354            | true, parent -&gt;
-<a id="L355"></a> 355              (match start repo &quot;ps&quot; [ &quot;-o&quot;; &quot;comm=&quot;; &quot;-p&quot;; string parent ] true with
-<a id="L356"></a> 356               | { Code = 0; Output = name } -&gt; name.Trim()
-<a id="L357"></a> 357               | _ -&gt; &quot;&quot;)
-<a id="L358"></a> 358            | _ -&gt; &quot;&quot;
-<a id="L359"></a> 359          | _ -&gt; &quot;&quot;
-<a id="L360"></a> 360        match ReleaseRules.isOrphanFixtureDaemon &quot;sagefs --no-resume&quot; parentName with
-<a id="L361"></a> 361        | true -&gt;
-<a id="L362"></a> 362          printfn &quot;ship: reaped an orphaned fixture daemon (pid %d) left by a stage&quot; pid
-<a id="L363"></a> 363          killTree pid
-<a id="L364"></a> 364        | false -&gt; ()
-<a id="L365"></a> 365  | _ -&gt; ()
-<a id="L366"></a> 366  
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">// scripts/ship.fsx [&lt;commit&gt;] [--fresh]   run it as: dotnet fsi scripts/ship.fsx [-- &lt;commit&gt;] [--fresh]</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">//</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">// A rerun of a commit whose gate failed does not rerun the tiers that were green (pass records, see</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-comment">// local-gate.fsx); `--fresh` runs every tier.</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">//</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">// A gate for a DIFFERENT commit that is already running is left alone: this ship stops with exit 65 and a message</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">// naming that gate&#39;s commit and pid. `--supersede` stops that gate and gates this commit instead.</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">//</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">// Bump the version, gate that commit on this machine, then push exactly it to master.</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">//</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">// Pushes the GATED sha, never a moving HEAD: other agents may commit while</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">// the gate runs, and their commits were not gated. Publish follows from the</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">// self-hosted &quot;main build&quot; job, which promotes this gate&#39;s release bundle.</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">//</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">// The bump lives here, not in a commit hook, so an ordinary commit never</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">// touches Directory.Build.props and parallel worktrees never collide on it.</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">// One push to master is one release, so one ship is one bump. A failed gate leaves its bump commit on master,</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">// and a plain rerun after the fix looks at the release commits in origin/master..HEAD first</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">// (ReleaseRules.planBump): none, it bumps; exactly one that raises the published version, it keeps that bump</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-comment">// and gates HEAD; several, it stops before any gate and prints the commands that drop the extra ones.</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">// Pass a commit to gate and push something that already carries its bump (a commit made elsewhere); the bump</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">// is skipped then, and the pre-push hook still refuses anything that doesn&#39;t raise the version.</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-comment">//</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-comment">// Before it bumps anything or calls the gate it builds SageFs.Tests in Release and runs the ratchet lane</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-comment">// (`SageFs.Tests.dll --ratchets`) on the working tree, which has to be exactly the commit being shipped.</span>
+<a id="L26"></a><span class="ln">  26</span>  
+<a id="L27"></a><span class="ln">  27</span>  #load <span class="hljs-string">&quot;ReleaseRules.fs&quot;</span>
+<a id="L28"></a><span class="ln">  28</span>  
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>
+<a id="L33"></a><span class="ln">  33</span>  
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-comment">// Every build this script starts (the test build, the pack, the child fsi scripts) is one-shot, and MSBuild node reuse</span>
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-comment">// made them die with MSB4223 under load. Children inherit this, so recovery never depends on remembering a shell variable.</span>
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-title">Environment</span>.<span class="hljs-title">SetEnvironmentVariable</span>(<span class="hljs-string">&quot;MSBUILDDISABLENODEREUSE&quot;</span>, <span class="hljs-string">&quot;1&quot;</span>)
+<a id="L37"></a><span class="ln">  37</span>  
+<a id="L38"></a><span class="ln">  38</span>  <span class="hljs-comment">// ---- running things ------------------------------------------------------------------------------------</span>
+<a id="L39"></a><span class="ln">  39</span>  
+<a id="L40"></a><span class="ln">  40</span>  <span class="hljs-comment">/// What a finished process left behind.</span>
+<a id="L41"></a><span class="ln">  41</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Code</span><span class="hljs-symbol">:</span> int; <span class="hljs-title">Output</span><span class="hljs-symbol">:</span> string }
+<a id="L42"></a><span class="ln">  42</span>  
+<a id="L43"></a><span class="ln">  43</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> start (cwd<span class="hljs-symbol">:</span> string) (exe<span class="hljs-symbol">:</span> string) (args<span class="hljs-symbol">:</span> string list) (capture<span class="hljs-symbol">:</span> bool) <span class="hljs-symbol">:</span> <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span>
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-keyword">let</span> psi <span class="hljs-symbol">=</span> <span class="hljs-title">ProcessStartInfo</span>(exe)
+<a id="L45"></a><span class="ln">  45</span>    args <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter psi.<span class="hljs-title">ArgumentList</span>.<span class="hljs-title">Add</span>
+<a id="L46"></a><span class="ln">  46</span>    psi.<span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">&lt;-</span> cwd
+<a id="L47"></a><span class="ln">  47</span>    psi.<span class="hljs-title">UseShellExecute</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">false</span>
+<a id="L48"></a><span class="ln">  48</span>    psi.<span class="hljs-title">RedirectStandardOutput</span> <span class="hljs-symbol">&lt;-</span> capture
+<a id="L49"></a><span class="ln">  49</span>    psi.<span class="hljs-title">RedirectStandardError</span> <span class="hljs-symbol">&lt;-</span> capture
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-keyword">use</span> p <span class="hljs-symbol">=</span> <span class="hljs-title">Process</span>.<span class="hljs-title">Start</span> psi
+<a id="L51"></a><span class="ln">  51</span>    <span class="hljs-keyword">match</span> capture <span class="hljs-keyword">with</span>
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L53"></a><span class="ln">  53</span>      p.<span class="hljs-title">WaitForExit</span>()
+<a id="L54"></a><span class="ln">  54</span>      { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> p.<span class="hljs-title">ExitCode</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> }
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L56"></a><span class="ln">  56</span>      <span class="hljs-keyword">let</span> stdout <span class="hljs-symbol">=</span> p.<span class="hljs-title">StandardOutput</span>.<span class="hljs-title">ReadToEndAsync</span>()
+<a id="L57"></a><span class="ln">  57</span>      <span class="hljs-keyword">let</span> stderr <span class="hljs-symbol">=</span> p.<span class="hljs-title">StandardError</span>.<span class="hljs-title">ReadToEndAsync</span>()
+<a id="L58"></a><span class="ln">  58</span>      p.<span class="hljs-title">WaitForExit</span>()
+<a id="L59"></a><span class="ln">  59</span>      { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> p.<span class="hljs-title">ExitCode</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> stdout.<span class="hljs-title">Result</span> <span class="hljs-symbol">+</span> stderr.<span class="hljs-title">Result</span> }
+<a id="L60"></a><span class="ln">  60</span>  
+<a id="L61"></a><span class="ln">  61</span>  <span class="hljs-comment">/// Stop the ship with a reason, the way `set -e` plus an echo to stderr did.</span>
+<a id="L62"></a><span class="ln">  62</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> die (lines<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">:</span> &#39;a <span class="hljs-symbol">=</span>
+<a id="L63"></a><span class="ln">  63</span>    lines <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (eprintfn <span class="hljs-string">&quot;%s&quot;</span>)
+<a id="L64"></a><span class="ln">  64</span>    exit <span class="hljs-number">1</span>
+<a id="L65"></a><span class="ln">  65</span>  
+<a id="L66"></a><span class="ln">  66</span>  <span class="hljs-comment">// Locate the repo at RUNTIME, walking up from this script&#39;s own location until we</span>
+<a id="L67"></a><span class="ln">  67</span>  <span class="hljs-comment">// find the solution file. A build-time constant would bake in the directory the</span>
+<a id="L68"></a><span class="ln">  68</span>  <span class="hljs-comment">// script was COMPILED, which is not where it RUNS.</span>
+<a id="L69"></a><span class="ln">  69</span>  <span class="hljs-keyword">let</span> repoRoot <span class="hljs-symbol">=</span>
+<a id="L70"></a><span class="ln">  70</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> walk (dir<span class="hljs-symbol">:</span> string) (depth<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L71"></a><span class="ln">  71</span>      <span class="hljs-keyword">if</span> depth <span class="hljs-symbol">&gt;</span> <span class="hljs-number">24</span> <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">else</span>
+<a id="L72"></a><span class="ln">  72</span>      <span class="hljs-keyword">let</span> full <span class="hljs-symbol">=</span>
+<a id="L73"></a><span class="ln">  73</span>        <span class="hljs-keyword">try</span>
+<a id="L74"></a><span class="ln">  74</span>          <span class="hljs-keyword">let</span> f <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> dir
+<a id="L75"></a><span class="ln">  75</span>          <span class="hljs-keyword">let</span> r <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetPathRoot</span> f
+<a id="L76"></a><span class="ln">  76</span>          <span class="hljs-keyword">if</span> f <span class="hljs-symbol">=</span> r <span class="hljs-keyword">then</span> f <span class="hljs-keyword">else</span> <span class="hljs-title">Path</span>.<span class="hljs-title">TrimEndingDirectorySeparator</span> f
+<a id="L77"></a><span class="ln">  77</span>        <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> dir
+<a id="L78"></a><span class="ln">  78</span>      <span class="hljs-keyword">if</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(full, <span class="hljs-string">&quot;SageFs.slnx&quot;</span>)) <span class="hljs-keyword">then</span> full
+<a id="L79"></a><span class="ln">  79</span>      <span class="hljs-keyword">else</span>
+<a id="L80"></a><span class="ln">  80</span>        <span class="hljs-keyword">let</span> parent <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> full
+<a id="L81"></a><span class="ln">  81</span>        <span class="hljs-keyword">if</span> <span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrEmpty</span> parent <span class="hljs-symbol">||</span> parent <span class="hljs-symbol">=</span> full <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L82"></a><span class="ln">  82</span>        <span class="hljs-keyword">else</span> walk parent (depth <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>)
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-comment">// Start from the directory this script lives in, so the walk up finds the repo root at run time</span>
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-comment">// rather than a build-time constant naming where it was compiled.</span>
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-keyword">let</span> start <span class="hljs-symbol">=</span>
+<a id="L86"></a><span class="ln">  86</span>      <span class="hljs-keyword">try</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> __SOURCE_DIRECTORY__ <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;.&quot;</span>
+<a id="L87"></a><span class="ln">  87</span>    walk start <span class="hljs-number">0</span>
+<a id="L88"></a><span class="ln">  88</span>  <span class="hljs-keyword">let</span> repo <span class="hljs-symbol">=</span>
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-keyword">if</span> repoRoot <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">then</span> die [ <span class="hljs-string">&quot;ship: could not locate the SageFs repository (no SageFs.slnx found walking up from this script).&quot;</span> ]
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-keyword">else</span> repoRoot
+<a id="L91"></a><span class="ln">  91</span>  
+<a id="L92"></a><span class="ln">  92</span>  <span class="hljs-comment">/// The scripts directory, from the repo root, so the sibling scripts ship drives are found by name at</span>
+<a id="L93"></a><span class="ln">  93</span>  <span class="hljs-comment">/// run time rather than at a directory baked in when this file was compiled.</span>
+<a id="L94"></a><span class="ln">  94</span>  <span class="hljs-keyword">let</span> scriptsDir <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(repo, <span class="hljs-string">&quot;scripts&quot;</span>)
+<a id="L95"></a><span class="ln">  95</span>  
+<a id="L96"></a><span class="ln">  96</span>  <span class="hljs-comment">/// A git command in the repo, output captured and trimmed. Fails the ship when git does.</span>
+<a id="L97"></a><span class="ln">  97</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> git (args<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L98"></a><span class="ln">  98</span>    <span class="hljs-keyword">match</span> start repo <span class="hljs-string">&quot;git&quot;</span> (<span class="hljs-string">&quot;-C&quot;</span> <span class="hljs-symbol">::</span> repo <span class="hljs-symbol">::</span> args) <span class="hljs-literal">true</span> <span class="hljs-keyword">with</span>
+<a id="L99"></a><span class="ln">  99</span>    <span class="hljs-symbol">|</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> text } <span class="hljs-symbol">-&gt;</span> text.<span class="hljs-title">Trim</span>()
+<a id="L100"></a><span class="ln"> 100</span>    <span class="hljs-symbol">|</span> { <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> text } <span class="hljs-symbol">-&gt;</span> die [ sprintf <span class="hljs-string">&quot;ship: git %s failed: %s&quot;</span> (<span class="hljs-title">String</span>.<span class="hljs-title">Join</span>(<span class="hljs-string">&quot; &quot;</span>, args)) (text.<span class="hljs-title">Trim</span>()) ]
+<a id="L101"></a><span class="ln"> 101</span>  
+<a id="L102"></a><span class="ln"> 102</span>  <span class="hljs-comment">/// A command that talks to the terminal as it runs; a non-zero exit stops the ship.</span>
+<a id="L103"></a><span class="ln"> 103</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> mustRun (what<span class="hljs-symbol">:</span> string) (cwd<span class="hljs-symbol">:</span> string) (exe<span class="hljs-symbol">:</span> string) (args<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L104"></a><span class="ln"> 104</span>    <span class="hljs-keyword">match</span> (start cwd exe args <span class="hljs-literal">false</span>).<span class="hljs-title">Code</span> <span class="hljs-keyword">with</span>
+<a id="L105"></a><span class="ln"> 105</span>    <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L106"></a><span class="ln"> 106</span>    <span class="hljs-symbol">|</span> code <span class="hljs-symbol">-&gt;</span> die [ sprintf <span class="hljs-string">&quot;ship: %s failed (exit %d).&quot;</span> what code ]
+<a id="L107"></a><span class="ln"> 107</span>  
+<a id="L108"></a><span class="ln"> 108</span>  <span class="hljs-comment">// ---- the ratchet lane ------------------------------------------------------------------------------------</span>
+<a id="L109"></a><span class="ln"> 109</span>  
+<a id="L110"></a><span class="ln"> 110</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> testDll <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll&quot;</span>
+<a id="L111"></a><span class="ln"> 111</span>  
+<a id="L112"></a><span class="ln"> 112</span>  <span class="hljs-comment">/// The failures in a lane&#39;s output by name: each `[E]` line, then the message line under it.</span>
+<a id="L113"></a><span class="ln"> 113</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> failuresIn (output<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L114"></a><span class="ln"> 114</span>    <span class="hljs-keyword">let</span> lines <span class="hljs-symbol">=</span> output.<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;\r\n&quot;</span>, <span class="hljs-string">&quot;\n&quot;</span>).<span class="hljs-title">Split</span>(&#39;\n&#39;)
+<a id="L115"></a><span class="ln"> 115</span>    [ <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-number">0</span> .. lines.<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> <span class="hljs-number">1</span> <span class="hljs-keyword">do</span>
+<a id="L116"></a><span class="ln"> 116</span>        <span class="hljs-keyword">match</span> lines[i].<span class="hljs-title">StartsWith</span> <span class="hljs-string">&quot;[E] &quot;</span> <span class="hljs-keyword">with</span>
+<a id="L117"></a><span class="ln"> 117</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L118"></a><span class="ln"> 118</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L119"></a><span class="ln"> 119</span>          <span class="hljs-keyword">yield</span> lines[i]
+<a id="L120"></a><span class="ln"> 120</span>          <span class="hljs-keyword">if</span> i <span class="hljs-symbol">+</span> <span class="hljs-number">1</span> <span class="hljs-symbol">&lt;</span> lines.<span class="hljs-title">Length</span> <span class="hljs-keyword">then</span> <span class="hljs-keyword">yield</span> <span class="hljs-string">&quot;    &quot;</span> <span class="hljs-symbol">+</span> lines[i <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>] ]
+<a id="L121"></a><span class="ln"> 121</span>  
+<a id="L122"></a><span class="ln"> 122</span>  <span class="hljs-comment">/// The ratchets (line and blocking-call budgets, literal counts, a stale generated page, CI wiring) are pure</span>
+<a id="L123"></a><span class="ln"> 123</span>  <span class="hljs-comment">/// reads of the tree, so they run here, seconds after one Release build, instead of twenty minutes into the</span>
+<a id="L124"></a><span class="ln"> 124</span>  <span class="hljs-comment">/// gate. They read the WORKING TREE, so it has to be exactly the commit being shipped: a green run on some</span>
+<a id="L125"></a><span class="ln"> 125</span>  <span class="hljs-comment">/// other tree proves nothing about it.</span>
+<a id="L126"></a><span class="ln"> 126</span>  <span class="hljs-keyword">let</span> runRatchets (target<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L127"></a><span class="ln"> 127</span>    <span class="hljs-keyword">let</span> head <span class="hljs-symbol">=</span> git [ <span class="hljs-string">&quot;rev-parse&quot;</span>; <span class="hljs-string">&quot;HEAD&quot;</span> ]
+<a id="L128"></a><span class="ln"> 128</span>    <span class="hljs-keyword">let</span> tracked <span class="hljs-symbol">=</span> git [ <span class="hljs-string">&quot;status&quot;</span>; <span class="hljs-string">&quot;--porcelain&quot;</span>; <span class="hljs-string">&quot;--untracked-files=no&quot;</span> ]
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-keyword">match</span> head <span class="hljs-symbol">=</span> target <span class="hljs-symbol">&amp;&amp;</span> tracked <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L131"></a><span class="ln"> 131</span>      die
+<a id="L132"></a><span class="ln"> 132</span>        [ sprintf <span class="hljs-string">&quot;ship: the ratchets read the working tree, which must be exactly %s (HEAD, no tracked changes).&quot;</span> (target.<span class="hljs-title">Substring</span>(<span class="hljs-number">0</span>, <span class="hljs-number">8</span>))
+<a id="L133"></a><span class="ln"> 133</span>          <span class="hljs-string">&quot;      commit or stash the rest, or ship from a clean worktree of that commit.&quot;</span> ]
+<a id="L134"></a><span class="ln"> 134</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L135"></a><span class="ln"> 135</span>    <span class="hljs-comment">// The ratchets that read only source text (file-size and blocking-call budgets) run first, in seconds, with</span>
+<a id="L136"></a><span class="ln"> 136</span>    <span class="hljs-comment">// nothing built: an over-budget file is reported before the Release build, not after it. The compiled lane below</span>
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-comment">// reads the same table, so this is the same check run earlier, not a different one.</span>
+<a id="L138"></a><span class="ln"> 138</span>    printfn <span class="hljs-string">&quot;ship: source ratchets, before any build&quot;</span>
+<a id="L139"></a><span class="ln"> 139</span>    mustRun <span class="hljs-string">&quot;the source-only ratchets&quot;</span> repo <span class="hljs-string">&quot;dotnet&quot;</span> [ <span class="hljs-string">&quot;fsi&quot;</span>; <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(scriptsDir, <span class="hljs-string">&quot;ratchets-source.fsx&quot;</span>); <span class="hljs-string">&quot;--&quot;</span>; repo ]
+<a id="L140"></a><span class="ln"> 140</span>    printfn <span class="hljs-string">&quot;ship: building SageFs.Tests (Release), then the ratchets&quot;</span>
+<a id="L141"></a><span class="ln"> 141</span>    mustRun <span class="hljs-string">&quot;the SageFs.Tests build&quot;</span> repo <span class="hljs-string">&quot;dotnet&quot;</span> [ <span class="hljs-string">&quot;build&quot;</span>; <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(repo, <span class="hljs-string">&quot;SageFs.Tests&quot;</span>); <span class="hljs-string">&quot;-c&quot;</span>; <span class="hljs-string">&quot;Release&quot;</span>; <span class="hljs-string">&quot;--nologo&quot;</span>; <span class="hljs-string">&quot;-v&quot;</span>; <span class="hljs-string">&quot;minimal&quot;</span> ]
+<a id="L142"></a><span class="ln"> 142</span>    <span class="hljs-comment">// From the repo root: three ratchets find the repo by walking up from the working directory.</span>
+<a id="L143"></a><span class="ln"> 143</span>    <span class="hljs-comment">// The output is kept so a red run can name the failing ratchets without the lane&#39;s other noise.</span>
+<a id="L144"></a><span class="ln"> 144</span>    <span class="hljs-keyword">let</span> lane <span class="hljs-symbol">=</span> start repo <span class="hljs-string">&quot;dotnet&quot;</span> [ testDll; <span class="hljs-string">&quot;--ratchets&quot;</span> ] <span class="hljs-literal">true</span>
+<a id="L145"></a><span class="ln"> 145</span>    <span class="hljs-keyword">let</span> trustLine <span class="hljs-symbol">=</span> lane.<span class="hljs-title">Output</span>.<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;\r\n&quot;</span>, <span class="hljs-string">&quot;\n&quot;</span>).<span class="hljs-title">Split</span>(&#39;\n&#39;) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.tryFind (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span> l.<span class="hljs-title">StartsWith</span> <span class="hljs-string">&quot;TRUST&quot;</span>)
+<a id="L146"></a><span class="ln"> 146</span>    <span class="hljs-keyword">match</span> lane.<span class="hljs-title">Code</span> <span class="hljs-keyword">with</span>
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> trustLine <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.iter (printfn <span class="hljs-string">&quot;%s&quot;</span>)
+<a id="L148"></a><span class="ln"> 148</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L149"></a><span class="ln"> 149</span>      <span class="hljs-keyword">let</span> failures <span class="hljs-symbol">=</span> failuresIn lane.<span class="hljs-title">Output</span>
+<a id="L150"></a><span class="ln"> 150</span>      die
+<a id="L151"></a><span class="ln"> 151</span>        ([ <span class="hljs-string">&quot;ship: a ratchet is red; nothing was bumped or gated. The failing ratchets:&quot;</span> ]
+<a id="L152"></a><span class="ln"> 152</span>         <span class="hljs-symbol">@</span> (<span class="hljs-keyword">match</span> failures <span class="hljs-keyword">with</span>
+<a id="L153"></a><span class="ln"> 153</span>            <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> lane.<span class="hljs-title">Output</span>.<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;\r\n&quot;</span>, <span class="hljs-string">&quot;\n&quot;</span>).<span class="hljs-title">Split</span>(&#39;\n&#39;) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.rev <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.truncate <span class="hljs-number">40</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.rev <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofArray
+<a id="L154"></a><span class="ln"> 154</span>            <span class="hljs-symbol">|</span> named <span class="hljs-symbol">-&gt;</span> named)
+<a id="L155"></a><span class="ln"> 155</span>         <span class="hljs-symbol">@</span> (trustLine <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.toList)
+<a id="L156"></a><span class="ln"> 156</span>         <span class="hljs-symbol">@</span> [ sprintf <span class="hljs-string">&quot;      reproduce: dotnet %s --ratchets&quot;</span> testDll
+<a id="L157"></a><span class="ln"> 157</span>             <span class="hljs-string">&quot;      a budget that only went DOWN is fixed by adding --tighten to that command.&quot;</span> ])
+<a id="L158"></a><span class="ln"> 158</span>  
+<a id="L159"></a><span class="ln"> 159</span>  <span class="hljs-comment">// ---- the ship -------------------------------------------------------------------------------------------</span>
+<a id="L160"></a><span class="ln"> 160</span>  
+<a id="L161"></a><span class="ln"> 161</span>  <span class="hljs-comment">// `--fresh` runs every tier even if the gate has a green record for it from an earlier run of this commit.</span>
+<a id="L162"></a><span class="ln"> 162</span>  <span class="hljs-keyword">let</span> reuse, withSupersede <span class="hljs-symbol">=</span>
+<a id="L163"></a><span class="ln"> 163</span>    fsi.<span class="hljs-title">CommandLineArgs</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.skip <span class="hljs-number">1</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> a <span class="hljs-symbol">-&gt;</span> a <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-string">&quot;--&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofArray <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">ReleaseRules</span>.splitFresh
+<a id="L164"></a><span class="ln"> 164</span>  
+<a id="L165"></a><span class="ln"> 165</span>  <span class="hljs-comment">// `--supersede` lets this ship stop a gate that is running a different commit. Without it the gate refuses (exit 65)</span>
+<a id="L166"></a><span class="ln"> 166</span>  <span class="hljs-comment">// and leaves the other gate alone.</span>
+<a id="L167"></a><span class="ln"> 167</span>  <span class="hljs-keyword">let</span> supersede, shipArguments <span class="hljs-symbol">=</span> <span class="hljs-title">ReleaseRules</span>.splitSupersede withSupersede
+<a id="L168"></a><span class="ln"> 168</span>  
+<a id="L169"></a><span class="ln"> 169</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> given <span class="hljs-symbol">=</span> shipArguments <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryHead
+<a id="L170"></a><span class="ln"> 170</span>  
+<a id="L171"></a><span class="ln"> 171</span>  <span class="hljs-keyword">match</span> reuse <span class="hljs-keyword">with</span>
+<a id="L172"></a><span class="ln"> 172</span>  <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">ForceFresh</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">SetEnvironmentVariable</span>(<span class="hljs-string">&quot;SAGEFS_FRESH&quot;</span>, <span class="hljs-string">&quot;1&quot;</span>)
+<a id="L173"></a><span class="ln"> 173</span>  <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">AllowReuse</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L174"></a><span class="ln"> 174</span>  
+<a id="L175"></a><span class="ln"> 175</span>  <span class="hljs-comment">/// The arguments for `dotnet` to run one of the sibling scripts.</span>
+<a id="L176"></a><span class="ln"> 176</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> fsiScript (name<span class="hljs-symbol">:</span> string) (args<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;fsi&quot;</span> <span class="hljs-symbol">::</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(scriptsDir, name) <span class="hljs-symbol">::</span> args
+<a id="L177"></a><span class="ln"> 177</span>  
+<a id="L178"></a><span class="ln"> 178</span>  <span class="hljs-comment">/// Bump the version (scripts/bump-version.fsx prints it and stages nothing), then commit exactly the two files.</span>
+<a id="L179"></a><span class="ln"> 179</span>  <span class="hljs-comment">/// The version is the last line of what the script printed that reads as one: fsi may print its own notes</span>
+<a id="L180"></a><span class="ln"> 180</span>  <span class="hljs-comment">/// around the script&#39;s output, and a note must never become a commit message.</span>
+<a id="L181"></a><span class="ln"> 181</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> bumpAndCommit () <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L182"></a><span class="ln"> 182</span>    <span class="hljs-keyword">let</span> isVersion (line<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> <span class="hljs-title">Regex</span>.<span class="hljs-title">IsMatch</span>(line, <span class="hljs-string">@&quot;^\d+\.\d+\.\d+$&quot;</span>)
+<a id="L183"></a><span class="ln"> 183</span>    <span class="hljs-keyword">let</span> version <span class="hljs-symbol">=</span>
+<a id="L184"></a><span class="ln"> 184</span>      <span class="hljs-keyword">match</span> start repo <span class="hljs-string">&quot;dotnet&quot;</span> (fsiScript <span class="hljs-string">&quot;bump-version.fsx&quot;</span> []) <span class="hljs-literal">true</span> <span class="hljs-keyword">with</span>
+<a id="L185"></a><span class="ln"> 185</span>      <span class="hljs-symbol">|</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> text } <span class="hljs-symbol">-&gt;</span>
+<a id="L186"></a><span class="ln"> 186</span>        <span class="hljs-keyword">match</span> text.<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;\r\n&quot;</span>, <span class="hljs-string">&quot;\n&quot;</span>).<span class="hljs-title">Split</span>(&#39;\n&#39;) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span> l.<span class="hljs-title">Trim</span>()) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter isVersion <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.tryLast <span class="hljs-keyword">with</span>
+<a id="L187"></a><span class="ln"> 187</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> v <span class="hljs-symbol">-&gt;</span> v
+<a id="L188"></a><span class="ln"> 188</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> die [ sprintf <span class="hljs-string">&quot;ship: bump-version printed no version: %s&quot;</span> (text.<span class="hljs-title">Trim</span>()) ]
+<a id="L189"></a><span class="ln"> 189</span>      <span class="hljs-symbol">|</span> { <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> text } <span class="hljs-symbol">-&gt;</span> die [ sprintf <span class="hljs-string">&quot;ship: bump-version failed: %s&quot;</span> (text.<span class="hljs-title">Trim</span>()) ]
+<a id="L190"></a><span class="ln"> 190</span>    git [ <span class="hljs-string">&quot;commit&quot;</span>; <span class="hljs-string">&quot;--quiet&quot;</span>; <span class="hljs-string">&quot;--no-verify&quot;</span>; <span class="hljs-string">&quot;-m&quot;</span>; <span class="hljs-title">ReleaseRules</span>.releaseSubject version; <span class="hljs-string">&quot;--&quot;</span>; <span class="hljs-string">&quot;Directory.Build.props&quot;</span>; <span class="hljs-string">&quot;sagefs-vscode/package.json&quot;</span> ] <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L191"></a><span class="ln"> 191</span>    printfn <span class="hljs-string">&quot;ship: bumped to %s&quot;</span> version
+<a id="L192"></a><span class="ln"> 192</span>  
+<a id="L193"></a><span class="ln"> 193</span>  <span class="hljs-comment">/// What a plain ship does about the version, from the release commits already waiting in origin/master..HEAD.</span>
+<a id="L194"></a><span class="ln"> 194</span>  <span class="hljs-comment">/// A failed gate leaves its bump commit there; the rule (ReleaseRules.planBump) reuses one and refuses several.</span>
+<a id="L195"></a><span class="ln"> 195</span>  <span class="hljs-comment">/// The fetch keeps a release somebody else pushed meanwhile out of the range.</span>
+<a id="L196"></a><span class="ln"> 196</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> planTheBump () <span class="hljs-symbol">:</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">BumpPlan</span> <span class="hljs-symbol">=</span>
+<a id="L197"></a><span class="ln"> 197</span>    <span class="hljs-keyword">match</span> (start repo <span class="hljs-string">&quot;git&quot;</span> [ <span class="hljs-string">&quot;-C&quot;</span>; repo; <span class="hljs-string">&quot;fetch&quot;</span>; <span class="hljs-string">&quot;--quiet&quot;</span>; <span class="hljs-string">&quot;origin&quot;</span>; <span class="hljs-string">&quot;master&quot;</span> ] <span class="hljs-literal">true</span>).<span class="hljs-title">Code</span> <span class="hljs-keyword">with</span>
+<a id="L198"></a><span class="ln"> 198</span>    <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L199"></a><span class="ln"> 199</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> eprintfn <span class="hljs-string">&quot;ship: could not fetch origin/master, so the unpushed range is read against the last fetch.&quot;</span>
+<a id="L200"></a><span class="ln"> 200</span>    <span class="hljs-keyword">let</span> versionAt (rev<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">VersionRead</span> <span class="hljs-symbol">=</span>
+<a id="L201"></a><span class="ln"> 201</span>      <span class="hljs-keyword">match</span> start repo <span class="hljs-string">&quot;git&quot;</span> [ <span class="hljs-string">&quot;-C&quot;</span>; repo; <span class="hljs-string">&quot;show&quot;</span>; rev <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;:Directory.Build.props&quot;</span> ] <span class="hljs-literal">true</span> <span class="hljs-keyword">with</span>
+<a id="L202"></a><span class="ln"> 202</span>      <span class="hljs-symbol">|</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> props } <span class="hljs-symbol">-&gt;</span>
+<a id="L203"></a><span class="ln"> 203</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">ReleaseRules</span>.versionIn props <span class="hljs-keyword">with</span>
+<a id="L204"></a><span class="ln"> 204</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> version <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">Read</span> version
+<a id="L205"></a><span class="ln"> 205</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">Unreadable</span>
+<a id="L206"></a><span class="ln"> 206</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">Unreadable</span>
+<a id="L207"></a><span class="ln"> 207</span>    <span class="hljs-keyword">let</span> waiting <span class="hljs-symbol">=</span> git [ <span class="hljs-string">&quot;log&quot;</span>; <span class="hljs-string">&quot;--reverse&quot;</span>; <span class="hljs-string">&quot;--format=%H %s&quot;</span>; <span class="hljs-string">&quot;origin/master..HEAD&quot;</span> ] <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">ReleaseRules</span>.releaseShasIn
+<a id="L208"></a><span class="ln"> 208</span>    <span class="hljs-title">ReleaseRules</span>.planBump waiting versionAt (versionAt <span class="hljs-string">&quot;origin/master&quot;</span>)
+<a id="L209"></a><span class="ln"> 209</span>  
+<a id="L210"></a><span class="ln"> 210</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> sha <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L211"></a><span class="ln"> 211</span>    <span class="hljs-keyword">match</span> given <span class="hljs-keyword">with</span>
+<a id="L212"></a><span class="ln"> 212</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> commit <span class="hljs-symbol">-&gt;</span>
+<a id="L213"></a><span class="ln"> 213</span>      <span class="hljs-comment">// STEP ratchets given</span>
+<a id="L214"></a><span class="ln"> 214</span>      <span class="hljs-keyword">let</span> resolved <span class="hljs-symbol">=</span> git [ <span class="hljs-string">&quot;rev-parse&quot;</span>; commit <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;^{commit}&quot;</span> ]
+<a id="L215"></a><span class="ln"> 215</span>      runRatchets resolved
+<a id="L216"></a><span class="ln"> 216</span>      resolved
+<a id="L217"></a><span class="ln"> 217</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L218"></a><span class="ln"> 218</span>      <span class="hljs-comment">// STEP plan: before the roadmap refresh, the ratchets or any gate, so a stack is refused in seconds.</span>
+<a id="L219"></a><span class="ln"> 219</span>      <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planTheBump ()
+<a id="L220"></a><span class="ln"> 220</span>      <span class="hljs-keyword">let</span> said <span class="hljs-symbol">=</span> <span class="hljs-title">ReleaseRules</span>.bumpPlanMessages plan
+<a id="L221"></a><span class="ln"> 221</span>      <span class="hljs-keyword">match</span> plan <span class="hljs-keyword">with</span>
+<a id="L222"></a><span class="ln"> 222</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">BumpAnew</span>
+<a id="L223"></a><span class="ln"> 223</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">ReuseBump</span> _ <span class="hljs-symbol">-&gt;</span> said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (printfn <span class="hljs-string">&quot;%s&quot;</span>)
+<a id="L224"></a><span class="ln"> 224</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">RefuseStacked</span> _
+<a id="L225"></a><span class="ln"> 225</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">RefuseNotRaised</span> _
+<a id="L226"></a><span class="ln"> 226</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">RefuseUnreadable</span> _ <span class="hljs-symbol">-&gt;</span> die said
+<a id="L227"></a><span class="ln"> 227</span>      <span class="hljs-keyword">match</span> git [ <span class="hljs-string">&quot;status&quot;</span>; <span class="hljs-string">&quot;--porcelain&quot;</span>; <span class="hljs-string">&quot;--&quot;</span>; <span class="hljs-string">&quot;Directory.Build.props&quot;</span>; <span class="hljs-string">&quot;sagefs-vscode/package.json&quot;</span> ] <span class="hljs-keyword">with</span>
+<a id="L228"></a><span class="ln"> 228</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L229"></a><span class="ln"> 229</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L230"></a><span class="ln"> 230</span>        die
+<a id="L231"></a><span class="ln"> 231</span>          [ <span class="hljs-string">&quot;ship: Directory.Build.props or sagefs-vscode/package.json has uncommitted changes.&quot;</span>
+<a id="L232"></a><span class="ln"> 232</span>            <span class="hljs-string">&quot;      commit or revert them first, so the bump lands on a clean version.&quot;</span> ]
+<a id="L233"></a><span class="ln"> 233</span>      <span class="hljs-comment">// The roadmap page moves items to Built when their landmark is in the tree, so a ship refreshes it.</span>
+<a id="L234"></a><span class="ln"> 234</span>      <span class="hljs-comment">// RoadmapDocTests (a ratchet) fails on a stale page, which is why it is regenerated here and committed</span>
+<a id="L235"></a><span class="ln"> 235</span>      <span class="hljs-comment">// BEFORE the ratchets run: the page a ship refreshes is not a failure of the commit being shipped.</span>
+<a id="L236"></a><span class="ln"> 236</span>      mustRun <span class="hljs-string">&quot;the roadmap refresh&quot;</span> repo <span class="hljs-string">&quot;dotnet&quot;</span> [ <span class="hljs-string">&quot;fsi&quot;</span>; <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(scriptsDir, <span class="hljs-string">&quot;gen-roadmap.fsx&quot;</span>) ]
+<a id="L237"></a><span class="ln"> 237</span>      <span class="hljs-keyword">match</span> git [ <span class="hljs-string">&quot;status&quot;</span>; <span class="hljs-string">&quot;--porcelain&quot;</span>; <span class="hljs-string">&quot;--&quot;</span>; <span class="hljs-string">&quot;docs/roadmap.md&quot;</span> ] <span class="hljs-keyword">with</span>
+<a id="L238"></a><span class="ln"> 238</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L239"></a><span class="ln"> 239</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L240"></a><span class="ln"> 240</span>        git [ <span class="hljs-string">&quot;commit&quot;</span>; <span class="hljs-string">&quot;--quiet&quot;</span>; <span class="hljs-string">&quot;--no-verify&quot;</span>; <span class="hljs-string">&quot;-m&quot;</span>; <span class="hljs-string">&quot;docs(roadmap): refresh the roadmap&quot;</span>; <span class="hljs-string">&quot;--&quot;</span>; <span class="hljs-string">&quot;docs/roadmap.md&quot;</span> ] <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L241"></a><span class="ln"> 241</span>        printfn <span class="hljs-string">&quot;ship: roadmap refreshed&quot;</span>
+<a id="L242"></a><span class="ln"> 242</span>      <span class="hljs-comment">// STEP ratchets head</span>
+<a id="L243"></a><span class="ln"> 243</span>      runRatchets (git [ <span class="hljs-string">&quot;rev-parse&quot;</span>; <span class="hljs-string">&quot;HEAD&quot;</span> ])
+<a id="L244"></a><span class="ln"> 244</span>      <span class="hljs-comment">// STEP bump</span>
+<a id="L245"></a><span class="ln"> 245</span>      <span class="hljs-keyword">match</span> plan <span class="hljs-keyword">with</span>
+<a id="L246"></a><span class="ln"> 246</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">BumpAnew</span> <span class="hljs-symbol">-&gt;</span> bumpAndCommit ()
+<a id="L247"></a><span class="ln"> 247</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">ReuseBump</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L248"></a><span class="ln"> 248</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">RefuseStacked</span> _
+<a id="L249"></a><span class="ln"> 249</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">RefuseNotRaised</span> _
+<a id="L250"></a><span class="ln"> 250</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">RefuseUnreadable</span> _ <span class="hljs-symbol">-&gt;</span> die said
+<a id="L251"></a><span class="ln"> 251</span>      git [ <span class="hljs-string">&quot;rev-parse&quot;</span>; <span class="hljs-string">&quot;HEAD&quot;</span> ]
+<a id="L252"></a><span class="ln"> 252</span>  
+<a id="L253"></a><span class="ln"> 253</span>  <span class="hljs-comment">// The plugin reaches users commit by commit, so a daemon change that moves the wire contract has to land</span>
+<a id="L254"></a><span class="ln"> 254</span>  <span class="hljs-comment">// with its plugin change first. This refuses a release the current sagefs.nvim cannot talk to.</span>
+<a id="L255"></a><span class="ln"> 255</span>  mustRun <span class="hljs-string">&quot;the plugin compatibility check&quot;</span> repo <span class="hljs-string">&quot;dotnet&quot;</span> (fsiScript <span class="hljs-string">&quot;sync-nvim-version.fsx&quot;</span> [ <span class="hljs-string">&quot;--&quot;</span>; <span class="hljs-string">&quot;--compat&quot;</span> ])
+<a id="L256"></a><span class="ln"> 256</span>  mustRun <span class="hljs-string">&quot;the plugin impact check&quot;</span> repo <span class="hljs-string">&quot;dotnet&quot;</span> (fsiScript <span class="hljs-string">&quot;sync-nvim-version.fsx&quot;</span> [ <span class="hljs-string">&quot;--&quot;</span>; <span class="hljs-string">&quot;--impact&quot;</span>; sha ])
+<a id="L257"></a><span class="ln"> 257</span>  
+<a id="L258"></a><span class="ln"> 258</span>  <span class="hljs-comment">// STEP gate</span>
+<a id="L259"></a><span class="ln"> 259</span>  <span class="hljs-keyword">let</span> gateFailureFile <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L260"></a><span class="ln"> 260</span>    <span class="hljs-keyword">let</span> home <span class="hljs-symbol">=</span>
+<a id="L261"></a><span class="ln"> 261</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">GetEnvironmentVariable</span> <span class="hljs-string">&quot;SAGEFS_GATE_HOME&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L262"></a><span class="ln"> 262</span>      <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Environment</span>.<span class="hljs-title">GetFolderPath</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">SpecialFolder</span>.<span class="hljs-title">UserProfile</span>, <span class="hljs-string">&quot;.local&quot;</span>, <span class="hljs-string">&quot;share&quot;</span>, <span class="hljs-string">&quot;sagefs-gate&quot;</span>)
+<a id="L263"></a><span class="ln"> 263</span>      <span class="hljs-symbol">|</span> path <span class="hljs-symbol">-&gt;</span> path
+<a id="L264"></a><span class="ln"> 264</span>    <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(home, <span class="hljs-string">&quot;logs&quot;</span>, sha.<span class="hljs-title">Substring</span>(<span class="hljs-number">0</span>, <span class="hljs-number">8</span>) <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;.failure.txt&quot;</span>)
+<a id="L265"></a><span class="ln"> 265</span>  
+<a id="L266"></a><span class="ln"> 266</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> gateArguments <span class="hljs-symbol">=</span>
+<a id="L267"></a><span class="ln"> 267</span>    [ <span class="hljs-string">&quot;--&quot;</span>; sha ]
+<a id="L268"></a><span class="ln"> 268</span>    <span class="hljs-symbol">@</span> (<span class="hljs-keyword">match</span> supersede <span class="hljs-keyword">with</span>
+<a id="L269"></a><span class="ln"> 269</span>       <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">StopOtherCommit</span> <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-string">&quot;--supersede&quot;</span> ]
+<a id="L270"></a><span class="ln"> 270</span>       <span class="hljs-symbol">|</span> <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">RefuseOtherCommit</span> <span class="hljs-symbol">-&gt;</span> [])
+<a id="L271"></a><span class="ln"> 271</span>  
+<a id="L272"></a><span class="ln"> 272</span>  <span class="hljs-keyword">match</span> (start repo <span class="hljs-string">&quot;dotnet&quot;</span> (fsiScript <span class="hljs-string">&quot;local-gate.fsx&quot;</span> gateArguments) <span class="hljs-literal">false</span>).<span class="hljs-title">Code</span> <span class="hljs-keyword">with</span>
+<a id="L273"></a><span class="ln"> 273</span>  <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L274"></a><span class="ln"> 274</span>  <span class="hljs-symbol">|</span> <span class="hljs-number">65</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L275"></a><span class="ln"> 275</span>    die
+<a id="L276"></a><span class="ln"> 276</span>      [ <span class="hljs-string">&quot;ship: another gate, for a different commit, is running, so this ship stopped before it gated anything; nothing was installed or pushed.&quot;</span>
+<a id="L277"></a><span class="ln"> 277</span>        <span class="hljs-string">&quot;      the gate&#39;s message above names that gate&#39;s commit and pid. Wait for it, stop it yourself, or run ship again with --supersede.&quot;</span> ]
+<a id="L278"></a><span class="ln"> 278</span>  <span class="hljs-symbol">|</span> code <span class="hljs-symbol">-&gt;</span>
+<a id="L279"></a><span class="ln"> 279</span>    die
+<a id="L280"></a><span class="ln"> 280</span>      [ sprintf <span class="hljs-string">&quot;ship: the local gate failed (exit %d); nothing was installed or pushed.&quot;</span> code
+<a id="L281"></a><span class="ln"> 281</span>        (<span class="hljs-keyword">match</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> gateFailureFile <span class="hljs-keyword">with</span>
+<a id="L282"></a><span class="ln"> 282</span>         <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;      the first failure is printed above and kept in %s&quot;</span> gateFailureFile
+<a id="L283"></a><span class="ln"> 283</span>         <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;      no per-case failure was captured; the gate log named above has the reason&quot;</span>) ]
+<a id="L284"></a><span class="ln"> 284</span>  
+<a id="L285"></a><span class="ln"> 285</span>  <span class="hljs-comment">// The daemon this machine runs must be the build being shipped: install the nupkg the gate just built and</span>
+<a id="L286"></a><span class="ln"> 286</span>  <span class="hljs-comment">// restart the daemon on it, and prove the daemon reports that version, before anything is pushed. Open</span>
+<a id="L287"></a><span class="ln"> 287</span>  <span class="hljs-comment">// sessions on the daemon are dropped on purpose (Will: knocking other agents out so they get the upgraded</span>
+<a id="L288"></a><span class="ln"> 288</span>  <span class="hljs-comment">// SageFs is always the right call). A version-skewed daemon costs signal, so this is not optional.</span>
+<a id="L289"></a><span class="ln"> 289</span>  mustRun <span class="hljs-string">&quot;the local install&quot;</span> repo <span class="hljs-string">&quot;dotnet&quot;</span> (fsiScript <span class="hljs-string">&quot;install-local.fsx&quot;</span> [ <span class="hljs-string">&quot;--&quot;</span>; sha; <span class="hljs-string">&quot;--force&quot;</span> ])
+<a id="L290"></a><span class="ln"> 290</span>  
+<a id="L291"></a><span class="ln"> 291</span>  mustRun <span class="hljs-string">&quot;the push&quot;</span> repo <span class="hljs-string">&quot;git&quot;</span> [ <span class="hljs-string">&quot;-C&quot;</span>; repo; <span class="hljs-string">&quot;push&quot;</span>; <span class="hljs-string">&quot;origin&quot;</span>; sprintf <span class="hljs-string">&quot;%s:refs/heads/master&quot;</span> sha ]
+<a id="L292"></a><span class="ln"> 292</span>  <span class="hljs-keyword">let</span> pushedAt <span class="hljs-symbol">=</span> <span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>
+<a id="L293"></a><span class="ln"> 293</span>  printfn <span class="hljs-string">&quot;ship: pushed %s; the self-hosted runner promotes its bundle to publish&quot;</span> (sha.<span class="hljs-title">Substring</span>(<span class="hljs-number">0</span>, <span class="hljs-number">8</span>))
+<a id="L294"></a><span class="ln"> 294</span>  
+<a id="L295"></a><span class="ln"> 295</span>  <span class="hljs-comment">// sagefs.nvim is part of SageFs and its version always matches the release. This bumps, tests and</span>
+<a id="L296"></a><span class="ln"> 296</span>  <span class="hljs-comment">// pushes the plugin once the SageFs push has gone through. It never blocks a release: a plugin repo</span>
+<a id="L297"></a><span class="ln"> 297</span>  <span class="hljs-comment">// that is dirty, off master or red says so and is left alone (see scripts/sync-nvim-version.fsx).</span>
+<a id="L298"></a><span class="ln"> 298</span>  <span class="hljs-keyword">let</span> released <span class="hljs-symbol">=</span>
+<a id="L299"></a><span class="ln"> 299</span>    <span class="hljs-keyword">match</span> start repo <span class="hljs-string">&quot;git&quot;</span> [ <span class="hljs-string">&quot;-C&quot;</span>; repo; <span class="hljs-string">&quot;show&quot;</span>; sprintf <span class="hljs-string">&quot;%s:Directory.Build.props&quot;</span> sha ] <span class="hljs-literal">true</span> <span class="hljs-keyword">with</span>
+<a id="L300"></a><span class="ln"> 300</span>    <span class="hljs-symbol">|</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> props } <span class="hljs-symbol">-&gt;</span>
+<a id="L301"></a><span class="ln"> 301</span>      <span class="hljs-keyword">let</span> m <span class="hljs-symbol">=</span> <span class="hljs-title">Regex</span>.<span class="hljs-title">Match</span>(props, <span class="hljs-string">&quot;&lt;Version&gt;([^&lt;]+)&lt;/Version&gt;&quot;</span>)
+<a id="L302"></a><span class="ln"> 302</span>      <span class="hljs-keyword">match</span> m.<span class="hljs-title">Success</span> <span class="hljs-keyword">with</span>
+<a id="L303"></a><span class="ln"> 303</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Groups</span>[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>
+<a id="L304"></a><span class="ln"> 304</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L305"></a><span class="ln"> 305</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L306"></a><span class="ln"> 306</span>  
+<a id="L307"></a><span class="ln"> 307</span>  <span class="hljs-comment">// The one wait after a green publish nobody had measured: push to the version being downloadable from nuget.org&#39;s</span>
+<a id="L308"></a><span class="ln"> 308</span>  <span class="hljs-comment">// flat container. A poller, detached and bounded (it gives up after 15 minutes), appends one line to</span>
+<a id="L309"></a><span class="ln"> 309</span>  <span class="hljs-comment">// &lt;gate home&gt;/nuget-lag.log. It does not hold the ship up and it changes nothing; it only records the number.</span>
+<a id="L310"></a><span class="ln"> 310</span>  <span class="hljs-keyword">match</span> released <span class="hljs-keyword">with</span>
+<a id="L311"></a><span class="ln"> 311</span>  <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L312"></a><span class="ln"> 312</span>  <span class="hljs-symbol">|</span> version <span class="hljs-symbol">-&gt;</span>
+<a id="L313"></a><span class="ln"> 313</span>    <span class="hljs-keyword">let</span> gateHome <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> gateFailureFile)
+<a id="L314"></a><span class="ln"> 314</span>    <span class="hljs-keyword">let</span> psi <span class="hljs-symbol">=</span> <span class="hljs-title">ProcessStartInfo</span>(<span class="hljs-string">&quot;dotnet&quot;</span>)
+<a id="L315"></a><span class="ln"> 315</span>    <span class="hljs-keyword">for</span> a <span class="hljs-keyword">in</span> fsiScript <span class="hljs-string">&quot;nuget-visible.fsx&quot;</span> [ <span class="hljs-string">&quot;SageFs&quot;</span>; version; <span class="hljs-string">&quot;--since&quot;</span>; pushedAt.<span class="hljs-title">ToString</span> <span class="hljs-string">&quot;o&quot;</span>; <span class="hljs-string">&quot;--log&quot;</span>; <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(gateHome, <span class="hljs-string">&quot;nuget-lag.log&quot;</span>) ] <span class="hljs-keyword">do</span>
+<a id="L316"></a><span class="ln"> 316</span>      psi.<span class="hljs-title">ArgumentList</span>.<span class="hljs-title">Add</span> a
+<a id="L317"></a><span class="ln"> 317</span>    psi.<span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">&lt;-</span> repo
+<a id="L318"></a><span class="ln"> 318</span>    psi.<span class="hljs-title">UseShellExecute</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">false</span>
+<a id="L319"></a><span class="ln"> 319</span>    <span class="hljs-comment">// Output is NOT redirected: a pipe closed by the ship&#39;s exit would kill the poller before it wrote its line.</span>
+<a id="L320"></a><span class="ln"> 320</span>    <span class="hljs-keyword">try</span> <span class="hljs-title">Process</span>.<span class="hljs-title">Start</span> psi <span class="hljs-symbol">|&gt;</span> ignore <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L321"></a><span class="ln"> 321</span>  
+<a id="L322"></a><span class="ln"> 322</span>  <span class="hljs-keyword">match</span> released <span class="hljs-keyword">with</span>
+<a id="L323"></a><span class="ln"> 323</span>  <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L324"></a><span class="ln"> 324</span>  <span class="hljs-symbol">|</span> version <span class="hljs-symbol">-&gt;</span>
+<a id="L325"></a><span class="ln"> 325</span>    <span class="hljs-keyword">match</span> (start repo <span class="hljs-string">&quot;dotnet&quot;</span> (fsiScript <span class="hljs-string">&quot;sync-nvim-version.fsx&quot;</span> [ <span class="hljs-string">&quot;--&quot;</span>; version ]) <span class="hljs-literal">false</span>).<span class="hljs-title">Code</span> <span class="hljs-keyword">with</span>
+<a id="L326"></a><span class="ln"> 326</span>    <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L327"></a><span class="ln"> 327</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> eprintfn <span class="hljs-string">&quot;ship: the sagefs.nvim version sync failed; run dotnet fsi scripts/sync-nvim-version.fsx -- %s&quot;</span> version
+<a id="L328"></a><span class="ln"> 328</span>  
+<a id="L329"></a><span class="ln"> 329</span>  <span class="hljs-comment">// Last act: reap any fixture daemon orphaned by ANY stage. The gate sweeps at its own start and end, but the</span>
+<a id="L330"></a><span class="ln"> 330</span>  <span class="hljs-comment">// packaged-tool smoke and install stages run after it and can leave a `sagefs --no-resume` daemon reparented</span>
+<a id="L331"></a><span class="ln"> 331</span>  <span class="hljs-comment">// to systemd — one survived 0.6.949 at ~700% CPU for the next gate to inherit. Nothing in a finished ship</span>
+<a id="L332"></a><span class="ln"> 332</span>  <span class="hljs-comment">// depends on a live fixture daemon, so reaping here is always safe. The same tested predicate decides which</span>
+<a id="L333"></a><span class="ln"> 333</span>  <span class="hljs-comment">// processes are ours: a no-resume daemon whose parent is systemd or init.</span>
+<a id="L334"></a><span class="ln"> 334</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> killTree pid <span class="hljs-symbol">=</span>
+<a id="L335"></a><span class="ln"> 335</span>    <span class="hljs-keyword">match</span> start repo <span class="hljs-string">&quot;pgrep&quot;</span> [ <span class="hljs-string">&quot;-P&quot;</span>; string pid ] <span class="hljs-literal">true</span> <span class="hljs-keyword">with</span>
+<a id="L336"></a><span class="ln"> 336</span>    <span class="hljs-symbol">|</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> out } <span class="hljs-symbol">-&gt;</span>
+<a id="L337"></a><span class="ln"> 337</span>      <span class="hljs-keyword">for</span> line <span class="hljs-keyword">in</span> out.<span class="hljs-title">Split</span>([<span class="hljs-symbol">|</span> &#39;\n&#39;; &#39;\r&#39; <span class="hljs-symbol">|</span>], <span class="hljs-title">StringSplitOptions</span>.<span class="hljs-title">RemoveEmptyEntries</span>) <span class="hljs-keyword">do</span>
+<a id="L338"></a><span class="ln"> 338</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Int32</span>.<span class="hljs-title">TryParse</span>(line.<span class="hljs-title">Trim</span>()) <span class="hljs-keyword">with</span>
+<a id="L339"></a><span class="ln"> 339</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, child <span class="hljs-symbol">-&gt;</span> killTree child
+<a id="L340"></a><span class="ln"> 340</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L341"></a><span class="ln"> 341</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L342"></a><span class="ln"> 342</span>    start repo <span class="hljs-string">&quot;kill&quot;</span> [ <span class="hljs-string">&quot;-TERM&quot;</span>; string pid ] <span class="hljs-literal">false</span> <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L343"></a><span class="ln"> 343</span>  
+<a id="L344"></a><span class="ln"> 344</span>  <span class="hljs-keyword">match</span> start repo <span class="hljs-string">&quot;pgrep&quot;</span> [ <span class="hljs-string">&quot;-f&quot;</span>; <span class="hljs-string">&quot;sagefs --no-resume&quot;</span> ] <span class="hljs-literal">true</span> <span class="hljs-keyword">with</span>
+<a id="L345"></a><span class="ln"> 345</span>  <span class="hljs-symbol">|</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> out } <span class="hljs-symbol">-&gt;</span>
+<a id="L346"></a><span class="ln"> 346</span>    <span class="hljs-keyword">for</span> line <span class="hljs-keyword">in</span> out.<span class="hljs-title">Split</span>([<span class="hljs-symbol">|</span> &#39;\n&#39;; &#39;\r&#39; <span class="hljs-symbol">|</span>], <span class="hljs-title">StringSplitOptions</span>.<span class="hljs-title">RemoveEmptyEntries</span>) <span class="hljs-keyword">do</span>
+<a id="L347"></a><span class="ln"> 347</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Int32</span>.<span class="hljs-title">TryParse</span>(line.<span class="hljs-title">Trim</span>()) <span class="hljs-keyword">with</span>
+<a id="L348"></a><span class="ln"> 348</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L349"></a><span class="ln"> 349</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, pid <span class="hljs-symbol">-&gt;</span>
+<a id="L350"></a><span class="ln"> 350</span>        <span class="hljs-keyword">let</span> parentName <span class="hljs-symbol">=</span>
+<a id="L351"></a><span class="ln"> 351</span>          <span class="hljs-keyword">match</span> start repo <span class="hljs-string">&quot;ps&quot;</span> [ <span class="hljs-string">&quot;-o&quot;</span>; <span class="hljs-string">&quot;ppid=&quot;</span>; <span class="hljs-string">&quot;-p&quot;</span>; string pid ] <span class="hljs-literal">true</span> <span class="hljs-keyword">with</span>
+<a id="L352"></a><span class="ln"> 352</span>          <span class="hljs-symbol">|</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> ppid } <span class="hljs-symbol">-&gt;</span>
+<a id="L353"></a><span class="ln"> 353</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">Int32</span>.<span class="hljs-title">TryParse</span>(ppid.<span class="hljs-title">Trim</span>()) <span class="hljs-keyword">with</span>
+<a id="L354"></a><span class="ln"> 354</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, parent <span class="hljs-symbol">-&gt;</span>
+<a id="L355"></a><span class="ln"> 355</span>              (<span class="hljs-keyword">match</span> start repo <span class="hljs-string">&quot;ps&quot;</span> [ <span class="hljs-string">&quot;-o&quot;</span>; <span class="hljs-string">&quot;comm=&quot;</span>; <span class="hljs-string">&quot;-p&quot;</span>; string parent ] <span class="hljs-literal">true</span> <span class="hljs-keyword">with</span>
+<a id="L356"></a><span class="ln"> 356</span>               <span class="hljs-symbol">|</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> name } <span class="hljs-symbol">-&gt;</span> name.<span class="hljs-title">Trim</span>()
+<a id="L357"></a><span class="ln"> 357</span>               <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L358"></a><span class="ln"> 358</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L359"></a><span class="ln"> 359</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L360"></a><span class="ln"> 360</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">ReleaseRules</span>.isOrphanFixtureDaemon <span class="hljs-string">&quot;sagefs --no-resume&quot;</span> parentName <span class="hljs-keyword">with</span>
+<a id="L361"></a><span class="ln"> 361</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L362"></a><span class="ln"> 362</span>          printfn <span class="hljs-string">&quot;ship: reaped an orphaned fixture daemon (pid %d) left by a stage&quot;</span> pid
+<a id="L363"></a><span class="ln"> 363</span>          killTree pid
+<a id="L364"></a><span class="ln"> 364</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L365"></a><span class="ln"> 365</span>  <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L366"></a><span class="ln"> 366</span>  
 </pre></body></html>

@@ -2,14 +2,22 @@
 tier: 4
 concepts: standing-before-risk, pure-plan-confirm, recheck-before-effects, guarded-reclamation
 covers: SageFs.Core/WorkspaceHygiene.fs
+already: You know workspace cleanup touches directories other processes may still be using.
+learns: This page reads WorkspaceHygiene's standing and risk rules, so you can say how a decision is made from gathered facts and why effects re-check before they run.
+tools: proof, grill, quiz-why
 ---
 
 # hygiene decides before it touches a disk
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="Edge facts feed a pure standing press that sorts into three doors: Reclaimable, NeedsReview and Untouchable. A plan ticket holds a plan id, an afterLook gate rechecks identity and standing, and a Guard arch admits only a path inside a managed root before operations run.">
+  <figcaption>Facts become a named standing, then a plan, then a recheck before any effect.</figcaption>
+</figure>
+
 ## why
 
 deleting a leftover needs evidence. workspace hygiene gathers git state, process facts, sizes and ownership at the edge, then decides from those facts (SageFs.Core/WorkspaceHygiene.fs:4#pure, SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather.fs). Standing says why a thing is in use, merged, dirty, orphaned, retained or unknown (SageFs.Core/WorkspaceHygiene.fs:8#WHY). Risk turns that standing into an execution rule (SageFs.Core/WorkspaceHygiene.fs:262#tell).
-
+---
 the decisive line is SageFs.Core/WorkspaceHygiene.fs:674#subject.Uses.
 
 ```proof
@@ -44,6 +52,11 @@ module Confirmation =
     | false -> Result.Error(ConfirmError.PlanChanged(shown, current.Id))
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-host-id.svg" alt="A dispatch desk stamps an id onto a waiter; a cancel follows that id through a grace check while the pending board keeps the ticket.">
+  <figcaption>The desk stamps one id on the waiter and the cancel carries that id. The plan binds its confirmation clip to the id the reader saw.</figcaption>
+</figure>
+
 the world can change after the plan. afterLook checks the target's identity again, reads its fresh standing, and refuses operations when that standing needs review or stays untouchable (SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged, SageFs.Core/WorkspaceHygiene.fs:1123#Standing.reclaimability). Guard.accept then requires the lexical path and its resolved path to stay strictly inside a managed root (SageFs.Core/WorkspaceHygiene.fs:777#following, SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes).
 
 the decisive line is SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes.
@@ -67,6 +80,11 @@ sed -n '788,801p' SageFs.Core/WorkspaceHygiene.fs
           | false -> Result.Error(Refusal.SymlinkEscapes(normalized, real))
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-wire-plan.svg" alt="Three reply sheets reach one plan for Response; malformed replies land in MissingField and NotJson trays.">
+  <figcaption>Three reply shapes reach one plan and bad shapes land in typed trays. Edge facts reach one standing press and sort into three doors.</figcaption>
+</figure>
+
 these windows prove the decision pipeline and the path gate. the effect interpreters own the actual git, process and file operations.
 
 ## what breaks
@@ -78,6 +96,11 @@ treating Unknown as reclaimable deletes something whose git or owner facts could
 a confirmation for an old plan can name a path that now holds another branch. afterLook compares Leftover.identity before it builds operations, so the step skips with IdentityChanged (SageFs.Core/WorkspaceHygiene.fs:1120#SkipReason.IdentityChanged).
 
 a managed-root prefix is not containment. Guard.accept refuses the root itself, a sibling with the same prefix and a symlink whose resolved path leaves the root (SageFs.Core/WorkspaceHygiene.fs:789#Refusal.IsARoot, SageFs.Core/WorkspaceHygiene.fs:801#Refusal.SymlinkEscapes).
+
+<figure class="thesis-diagram">
+  <img src="art/wire-contract.svg" alt="A NotRepresentable seal stops at the host door at the shape gate, and the protocol sheet names the checkSupported stamp.">
+  <figcaption>The shape gate stops an unsupported shape at the door. The Guard arch stops a path that resolves outside the managed root.</figcaption>
+</figure>
 
 a recycled pid can name a different process. RunningProcess carries start ticks beside the pid, and the executor carries both into Terminate (SageFs.Core/WorkspaceHygiene.fs:1094#Operation.Terminate). the test pins the start time in the emitted operation (SageFs.Tests/WorkspaceHygieneTests.fs:490#recycled).
 

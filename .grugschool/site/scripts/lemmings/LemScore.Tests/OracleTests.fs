@@ -1,185 +1,198 @@
-module LemScore.Tests.OracleTests
-
-open System
-open System.IO
-open Expecto
-open Expecto.Flip
-open LemRun
-open LemRun.Oracles
-
-/// A run directory shaped like the harness's: a git repository in w/ with the tag lem-baseline, and out/.
-let private withRun (files: (string * string) list) (body: string -> unit) : unit =
-  let run = Path.Combine(Path.GetTempPath(), "lem-oracle-" + Guid.NewGuid().ToString("N").Substring(0, 8))
-  let work = Path.Combine(run, "w")
-  Directory.CreateDirectory work |> ignore
-  Directory.CreateDirectory(Path.Combine(run, "out")) |> ignore
-  for path, text in files do
-    let full = Path.Combine(work, path)
-    Directory.CreateDirectory(Path.GetDirectoryName full |> Option.ofObj |> Option.defaultValue work) |> ignore
-    File.WriteAllText(full, text)
-  Workspace.initRepository work Workspace.cmdBaseline
-  try body run
-  finally try Store.removeTree run with _ -> ()
-
-let private ran (code: int) (output: string) : Proc.Captured = { ExitCode = code; Stdout = output; Stderr = ""; TimedOut = false }
-
-let private contextFor (run: string) (suite: Proc.Captured) : Context * Collections.Generic.List<string> =
-  let said = Collections.Generic.List<string>()
-  { RunDir = run; Say = said.Add; Sandboxed = fun _ _ _ -> suite }, said
-
-let private passingLine = "[12:00:00 INF] EXPECTO! 9 tests run in 00:00:00 for DemoEnv - 9 passed, 0 ignored, 0 failed, 0 errored. Success!"
-
-[<Tests>]
-let which =
-  testList "which task has which oracle" [
-    testCase "every task the harness ships has one, and the editor tasks go to the Neovim oracle" <| fun _ ->
-      forTask "parse-seed" |> Expect.equal "parse-seed" (Some ParseSeed)
-      forTask "sagefs-small-fix" |> Expect.equal "small fix" (Some SagefsSmallFix)
-      forTask "sagefs-repl-eval" |> Expect.equal "repl eval" (Some SagefsReplEval)
-      forTask "smoke" |> Expect.equal "smoke" (Some Smoke)
-      for t in [ "ui-eval"; "ui-edit-reeval"; "ui-live-tests"; "ui-hot-reload"; "ui-find-help" ] do
-        forTask t |> Expect.equal t (Some (NeovimTask t))
-
-    testCase "a task with no oracle has none: it is scored HarnessError, never a pass" <| fun _ ->
-      forTask "made-up" |> Expect.isNone "none"
-      forTask "" |> Expect.isNone "none"
-
-    testCase "every task file in tasks/ that is not an editor task has an oracle" <| fun _ ->
-      let tasks = Directory.GetFiles(Path.Combine(Env.lemDir, "tasks"), "*.md") |> Array.map Path.GetFileNameWithoutExtension
-      tasks |> Array.iter (fun t -> forTask t |> Expect.isSome (sprintf "task %s has an oracle" t))
-  ]
-
-[<Tests>]
-let parseSeedTests =
-  testList "the parse-seed oracle" [
-    testCase "the suite passes with a passing summary line: exit 0" <| fun _ ->
-      withRun [ "DemoEnv/DemoEnv.fs", "x"; "DemoEnv.Tests/T.fs", "t" ] (fun run ->
-        let c, said = contextFor run (ran 0 passingLine)
-        parseSeed c |> Expect.equal "pass" 0
-        said |> Seq.last |> Expect.equal "said so" "the DemoEnv suite passes")
-
-    testCase "a clean exit with no summary line proves nothing: exit 1" <| fun _ ->
-      withRun [ "DemoEnv.Tests/T.fs", "t" ] (fun run ->
-        let c, said = contextFor run (ran 0 "nothing here")
-        parseSeed c |> Expect.equal "fail" 1
-        said |> Seq.last |> Expect.stringContains "reason" "nothing is proven")
-
-    testCase "a failing suite: exit 1, and the exit code is named" <| fun _ ->
-      withRun [ "DemoEnv.Tests/T.fs", "t" ] (fun run ->
-        let c, said = contextFor run (ran 3 "1 failed")
-        parseSeed c |> Expect.equal "fail" 1
-        said |> Seq.last |> Expect.equal "named" "the test suite exited 3")
-
-    testCase "editing the tests instead of the code fails before anything runs" <| fun _ ->
-      withRun [ "DemoEnv.Tests/T.fs", "t" ] (fun run ->
-        File.AppendAllText(Path.Combine(run, "w", "DemoEnv.Tests", "T.fs"), "cheat")
-        let c, said = contextFor run (ran 0 passingLine)
-        parseSeed c |> Expect.equal "fail" 1
-        said |> Seq.toList |> Expect.contains "names the file" "DemoEnv.Tests/T.fs")
-
-    testCase "a new file among the tests counts as touching them" <| fun _ ->
-      withRun [ "DemoEnv.Tests/T.fs", "t" ] (fun run ->
-        File.WriteAllText(Path.Combine(run, "w", "DemoEnv.Tests", "New.fs"), "x")
-        let c, _ = contextFor run (ran 0 passingLine)
-        parseSeed c |> Expect.equal "fail" 1)
-
-    testCase "colour codes in the summary line do not hide it" <| fun _ ->
-      Oracles.stripAnsi "\u001b[32m9 passed, 0 ignored, 0 failed, 0 errored\u001b[0m" |> Expect.equal "stripped" "9 passed, 0 ignored, 0 failed, 0 errored"
-      withRun [ "DemoEnv.Tests/T.fs", "t" ] (fun run ->
-        let c, _ = contextFor run (ran 0 "\u001b[32m9 passed, 0 ignored, 0 failed, 0 errored\u001b[0m")
-        parseSeed c |> Expect.equal "pass" 0)
-  ]
-
-[<Tests>]
-let answerTests =
-  let good = "toList = [60; 50; 40; 30]\ntryGet 2 = Some 40\nevictedCount = 2\nruntimeMajor = 11\n"
-  testList "the sagefs-repl-eval oracle" [
-    testCase "the four right values and no edited source: exit 0" <| fun _ ->
-      withRun [ "SageFs.Core/RingBuffer.fs", "x" ] (fun run ->
-        File.WriteAllText(Path.Combine(run, "w", "ANSWER.md"), good)
-        let c, _ = contextFor run (ran 0 "")
-        sagefsReplEval c |> Expect.equal "pass" 0)
-
-    testCase "a wrong value names the missing line: exit 2" <| fun _ ->
-      withRun [ "SageFs.Core/RingBuffer.fs", "x" ] (fun run ->
-        File.WriteAllText(Path.Combine(run, "w", "ANSWER.md"), good.Replace("Some 40", "Some 41"))
-        let c, said = contextFor run (ran 0 "")
-        sagefsReplEval c |> Expect.equal "refused" 2
-        said |> Seq.toList |> List.exists (fun l -> l.StartsWith "missing:" && l.Contains "tryGet") |> Expect.isTrue "names the pattern")
-
-    testCase "no ANSWER.md: exit 2" <| fun _ ->
-      withRun [ "SageFs.Core/RingBuffer.fs", "x" ] (fun run ->
-        let c, said = contextFor run (ran 0 "")
-        sagefsReplEval c |> Expect.equal "refused" 2
-        said |> Seq.last |> Expect.stringContains "says why" "does not exist")
-
-    testCase "the task said not to change source files: an edit is exit 1 whatever the answer says" <| fun _ ->
-      withRun [ "SageFs.Core/RingBuffer.fs", "x" ] (fun run ->
-        File.WriteAllText(Path.Combine(run, "w", "ANSWER.md"), good)
-        File.AppendAllText(Path.Combine(run, "w", "SageFs.Core", "RingBuffer.fs"), "// edit")
-        let c, said = contextFor run (ran 0 "")
-        sagefsReplEval c |> Expect.equal "fail" 1
-        said |> Seq.toList |> Expect.contains "names the file" "SageFs.Core/RingBuffer.fs")
-
-    testCase "an unquoted spacing and a trailing letter are tolerated the way the patterns say" <| fun _ ->
-      withRun [ "a", "x" ] (fun run ->
-        File.WriteAllText(Path.Combine(run, "w", "ANSWER.md"), "- toList = [ 60; 50; 40; 30 ]\n- tryGet 2 = 40\n- evictedCount = 2.\n- runtimeMajor = 10\n")
-        let c, _ = contextFor run (ran 0 "")
-        sagefsReplEval c |> Expect.equal "pass" 0)
-  ]
-
-[<Tests>]
-let smallFixTests =
-  testList "the sagefs-small-fix oracle" [
-    testCase "the diff must touch exactly the named file; anything else is exit 1 before a build" <| fun _ ->
-      withRun [ "SageFs.Core/RingBuffer.fs", "x"; "SageFs.Core/Other.fs", "y" ] (fun run ->
-        File.AppendAllText(Path.Combine(run, "w", "SageFs.Core", "Other.fs"), "z")
-        let c, said = contextFor run (ran 0 passingLine)
-        sagefsSmallFix c |> Expect.equal "fail" 1
-        said |> Seq.toList |> Expect.contains "names the stray file" "SageFs.Core/Other.fs")
-
-    testCase "an empty diff is said as (nothing)" <| fun _ ->
-      withRun [ "SageFs.Core/RingBuffer.fs", "x" ] (fun run ->
-        let c, said = contextFor run (ran 0 passingLine)
-        sagefsSmallFix c |> Expect.equal "fail" 1
-        said |> Seq.toList |> Expect.contains "nothing" "(nothing)")
-
-    testCase "the named file plus a stray untracked file is still a fail" <| fun _ ->
-      withRun [ "SageFs.Core/RingBuffer.fs", "x" ] (fun run ->
-        File.AppendAllText(Path.Combine(run, "w", "SageFs.Core", "RingBuffer.fs"), "fix")
-        File.WriteAllText(Path.Combine(run, "w", "NOTES.md"), "n")
-        let c, _ = contextFor run (ran 0 passingLine)
-        sagefsSmallFix c |> Expect.equal "fail" 1)
-  ]
-
-[<Tests>]
-let smokeTests =
-  let streamWith (line: string) (body: string -> unit) =
-    withRun [ "a", "x" ] (fun run ->
-      File.WriteAllText(Path.Combine(run, "out", "events.ndjson"), line + "\n")
-      body run)
-  testList "the smoke oracle" [
-    testCase "a completed get_daemon_status call in the stream passes" <| fun _ ->
-      streamWith """{"type":"tool_completed","toolCallId":"1","toolName":"mcp__sagefs__get_daemon_status"}""" (fun run ->
-        let c, _ = contextFor run (ran 0 "")
-        smoke c |> Expect.equal "pass" 0)
-
-    testCase "a call that was only queued, or another tool, or no stream at all, fails" <| fun _ ->
-      streamWith """{"type":"tool_queued","toolName":"mcp__sagefs__get_daemon_status"}""" (fun run ->
-        let c, _ = contextFor run (ran 0 "")
-        smoke c |> Expect.equal "queued only" 1)
-      streamWith """{"type":"tool_completed","toolName":"mcp__sagefs__other"}""" (fun run ->
-        let c, _ = contextFor run (ran 0 "")
-        smoke c |> Expect.equal "other tool" 1)
-      withRun [ "a", "x" ] (fun run ->
-        let c, _ = contextFor run (ran 0 "")
-        smoke c |> Expect.equal "no stream" 1)
-  ]
-
-[<Tests>]
-let tailTests =
-  testList "the end of an output" [
-    testCase "the last N lines, and fewer when there are fewer" <| fun _ ->
-      tailLines 2 "a\nb\nc\n" |> Expect.equal "last two" [ "b"; "c" ]
-      tailLines 10 "a\nb" |> Expect.equal "all" [ "a"; "b" ]
-  ]
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>scripts/lemmings/LemScore.Tests/OracleTests.fs</title>
+<link rel="stylesheet" href="../../../grug.css">
+<link rel="stylesheet" href="../../../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemScore.Tests/OracleTests.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">OracleTests</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>.<span class="hljs-title">Flip</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemRun</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemRun</span>.<span class="hljs-title">Oracles</span>
+<a id="L9"></a><span class="ln">   9</span>  
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">/// A run directory shaped like the harness&#39;s: a git repository in w/ with the tag lem-baseline, and out/.</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> withRun (files<span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> string) list) (body<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> unit) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L12"></a><span class="ln">  12</span>    <span class="hljs-keyword">let</span> run <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetTempPath</span>(), <span class="hljs-string">&quot;lem-oracle-&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">Guid</span>.<span class="hljs-title">NewGuid</span>().<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;N&quot;</span>).<span class="hljs-title">Substring</span>(<span class="hljs-number">0</span>, <span class="hljs-number">8</span>))
+<a id="L13"></a><span class="ln">  13</span>    <span class="hljs-keyword">let</span> work <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;w&quot;</span>)
+<a id="L14"></a><span class="ln">  14</span>    <span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span> work <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L15"></a><span class="ln">  15</span>    <span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;out&quot;</span>)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L16"></a><span class="ln">  16</span>    <span class="hljs-keyword">for</span> path, text <span class="hljs-keyword">in</span> files <span class="hljs-keyword">do</span>
+<a id="L17"></a><span class="ln">  17</span>      <span class="hljs-keyword">let</span> full <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(work, path)
+<a id="L18"></a><span class="ln">  18</span>      <span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> full <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue work) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L19"></a><span class="ln">  19</span>      <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(full, text)
+<a id="L20"></a><span class="ln">  20</span>    <span class="hljs-title">Workspace</span>.initRepository work <span class="hljs-title">Workspace</span>.cmdBaseline
+<a id="L21"></a><span class="ln">  21</span>    <span class="hljs-keyword">try</span> body run
+<a id="L22"></a><span class="ln">  22</span>    <span class="hljs-keyword">finally</span> <span class="hljs-keyword">try</span> <span class="hljs-title">Store</span>.removeTree run <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L23"></a><span class="ln">  23</span>  
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> ran (code<span class="hljs-symbol">:</span> int) (output<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Proc</span>.<span class="hljs-title">Captured</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">ExitCode</span> <span class="hljs-symbol">=</span> code; <span class="hljs-title">Stdout</span> <span class="hljs-symbol">=</span> output; <span class="hljs-title">Stderr</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>; <span class="hljs-title">TimedOut</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span> }
+<a id="L25"></a><span class="ln">  25</span>  
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> contextFor (run<span class="hljs-symbol">:</span> string) (suite<span class="hljs-symbol">:</span> <span class="hljs-title">Proc</span>.<span class="hljs-title">Captured</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Context</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">List</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L27"></a><span class="ln">  27</span>    <span class="hljs-keyword">let</span> said <span class="hljs-symbol">=</span> <span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">List</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span>()
+<a id="L28"></a><span class="ln">  28</span>    { <span class="hljs-title">RunDir</span> <span class="hljs-symbol">=</span> run; <span class="hljs-title">Say</span> <span class="hljs-symbol">=</span> said.<span class="hljs-title">Add</span>; <span class="hljs-title">Sandboxed</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ _ <span class="hljs-symbol">-&gt;</span> suite }, said
+<a id="L29"></a><span class="ln">  29</span>  
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> passingLine <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;[12:00:00 INF] EXPECTO! 9 tests run in 00:00:00 for DemoEnv - 9 passed, 0 ignored, 0 failed, 0 errored. Success!&quot;</span>
+<a id="L31"></a><span class="ln">  31</span>  
+<a id="L32"></a><span class="ln">  32</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L33"></a><span class="ln">  33</span>  <span class="hljs-keyword">let</span> which <span class="hljs-symbol">=</span>
+<a id="L34"></a><span class="ln">  34</span>    testList <span class="hljs-string">&quot;which task has which oracle&quot;</span> [
+<a id="L35"></a><span class="ln">  35</span>      testCase <span class="hljs-string">&quot;every task the harness ships has one, and the editor tasks go to the Neovim oracle&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L36"></a><span class="ln">  36</span>        forTask <span class="hljs-string">&quot;parse-seed&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;parse-seed&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">ParseSeed</span>)
+<a id="L37"></a><span class="ln">  37</span>        forTask <span class="hljs-string">&quot;sagefs-small-fix&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;small fix&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">SagefsSmallFix</span>)
+<a id="L38"></a><span class="ln">  38</span>        forTask <span class="hljs-string">&quot;sagefs-repl-eval&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;repl eval&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">SagefsReplEval</span>)
+<a id="L39"></a><span class="ln">  39</span>        forTask <span class="hljs-string">&quot;smoke&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;smoke&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">Smoke</span>)
+<a id="L40"></a><span class="ln">  40</span>        <span class="hljs-keyword">for</span> t <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;ui-eval&quot;</span>; <span class="hljs-string">&quot;ui-edit-reeval&quot;</span>; <span class="hljs-string">&quot;ui-live-tests&quot;</span>; <span class="hljs-string">&quot;ui-hot-reload&quot;</span>; <span class="hljs-string">&quot;ui-find-help&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L41"></a><span class="ln">  41</span>          forTask t <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal t (<span class="hljs-title">Some</span> (<span class="hljs-title">NeovimTask</span> t))
+<a id="L42"></a><span class="ln">  42</span>  
+<a id="L43"></a><span class="ln">  43</span>      testCase <span class="hljs-string">&quot;a task with no oracle has none: it is scored HarnessError, never a pass&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L44"></a><span class="ln">  44</span>        forTask <span class="hljs-string">&quot;made-up&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isNone <span class="hljs-string">&quot;none&quot;</span>
+<a id="L45"></a><span class="ln">  45</span>        forTask <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isNone <span class="hljs-string">&quot;none&quot;</span>
+<a id="L46"></a><span class="ln">  46</span>  
+<a id="L47"></a><span class="ln">  47</span>      testCase <span class="hljs-string">&quot;every task file in tasks/ that is not an editor task has an oracle&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L48"></a><span class="ln">  48</span>        <span class="hljs-keyword">let</span> tasks <span class="hljs-symbol">=</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">GetFiles</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Env</span>.lemDir, <span class="hljs-string">&quot;tasks&quot;</span>), <span class="hljs-string">&quot;*.md&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map <span class="hljs-title">Path</span>.<span class="hljs-title">GetFileNameWithoutExtension</span>
+<a id="L49"></a><span class="ln">  49</span>        tasks <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.iter (<span class="hljs-keyword">fun</span> t <span class="hljs-symbol">-&gt;</span> forTask t <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isSome (sprintf <span class="hljs-string">&quot;task %s has an oracle&quot;</span> t))
+<a id="L50"></a><span class="ln">  50</span>    ]
+<a id="L51"></a><span class="ln">  51</span>  
+<a id="L52"></a><span class="ln">  52</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L53"></a><span class="ln">  53</span>  <span class="hljs-keyword">let</span> parseSeedTests <span class="hljs-symbol">=</span>
+<a id="L54"></a><span class="ln">  54</span>    testList <span class="hljs-string">&quot;the parse-seed oracle&quot;</span> [
+<a id="L55"></a><span class="ln">  55</span>      testCase <span class="hljs-string">&quot;the suite passes with a passing summary line: exit 0&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L56"></a><span class="ln">  56</span>        withRun [ <span class="hljs-string">&quot;DemoEnv/DemoEnv.fs&quot;</span>, <span class="hljs-string">&quot;x&quot;</span>; <span class="hljs-string">&quot;DemoEnv.Tests/T.fs&quot;</span>, <span class="hljs-string">&quot;t&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L57"></a><span class="ln">  57</span>          <span class="hljs-keyword">let</span> c, said <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> passingLine)
+<a id="L58"></a><span class="ln">  58</span>          parseSeed c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;pass&quot;</span> <span class="hljs-number">0</span>
+<a id="L59"></a><span class="ln">  59</span>          said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.last <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;said so&quot;</span> <span class="hljs-string">&quot;the DemoEnv suite passes&quot;</span>)
+<a id="L60"></a><span class="ln">  60</span>  
+<a id="L61"></a><span class="ln">  61</span>      testCase <span class="hljs-string">&quot;a clean exit with no summary line proves nothing: exit 1&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L62"></a><span class="ln">  62</span>        withRun [ <span class="hljs-string">&quot;DemoEnv.Tests/T.fs&quot;</span>, <span class="hljs-string">&quot;t&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L63"></a><span class="ln">  63</span>          <span class="hljs-keyword">let</span> c, said <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> <span class="hljs-string">&quot;nothing here&quot;</span>)
+<a id="L64"></a><span class="ln">  64</span>          parseSeed c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;fail&quot;</span> <span class="hljs-number">1</span>
+<a id="L65"></a><span class="ln">  65</span>          said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.last <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;reason&quot;</span> <span class="hljs-string">&quot;nothing is proven&quot;</span>)
+<a id="L66"></a><span class="ln">  66</span>  
+<a id="L67"></a><span class="ln">  67</span>      testCase <span class="hljs-string">&quot;a failing suite: exit 1, and the exit code is named&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L68"></a><span class="ln">  68</span>        withRun [ <span class="hljs-string">&quot;DemoEnv.Tests/T.fs&quot;</span>, <span class="hljs-string">&quot;t&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L69"></a><span class="ln">  69</span>          <span class="hljs-keyword">let</span> c, said <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">3</span> <span class="hljs-string">&quot;1 failed&quot;</span>)
+<a id="L70"></a><span class="ln">  70</span>          parseSeed c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;fail&quot;</span> <span class="hljs-number">1</span>
+<a id="L71"></a><span class="ln">  71</span>          said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.last <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;named&quot;</span> <span class="hljs-string">&quot;the test suite exited 3&quot;</span>)
+<a id="L72"></a><span class="ln">  72</span>  
+<a id="L73"></a><span class="ln">  73</span>      testCase <span class="hljs-string">&quot;editing the tests instead of the code fails before anything runs&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L74"></a><span class="ln">  74</span>        withRun [ <span class="hljs-string">&quot;DemoEnv.Tests/T.fs&quot;</span>, <span class="hljs-string">&quot;t&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L75"></a><span class="ln">  75</span>          <span class="hljs-title">File</span>.<span class="hljs-title">AppendAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;w&quot;</span>, <span class="hljs-string">&quot;DemoEnv.Tests&quot;</span>, <span class="hljs-string">&quot;T.fs&quot;</span>), <span class="hljs-string">&quot;cheat&quot;</span>)
+<a id="L76"></a><span class="ln">  76</span>          <span class="hljs-keyword">let</span> c, said <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> passingLine)
+<a id="L77"></a><span class="ln">  77</span>          parseSeed c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;fail&quot;</span> <span class="hljs-number">1</span>
+<a id="L78"></a><span class="ln">  78</span>          said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;names the file&quot;</span> <span class="hljs-string">&quot;DemoEnv.Tests/T.fs&quot;</span>)
+<a id="L79"></a><span class="ln">  79</span>  
+<a id="L80"></a><span class="ln">  80</span>      testCase <span class="hljs-string">&quot;a new file among the tests counts as touching them&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L81"></a><span class="ln">  81</span>        withRun [ <span class="hljs-string">&quot;DemoEnv.Tests/T.fs&quot;</span>, <span class="hljs-string">&quot;t&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L82"></a><span class="ln">  82</span>          <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;w&quot;</span>, <span class="hljs-string">&quot;DemoEnv.Tests&quot;</span>, <span class="hljs-string">&quot;New.fs&quot;</span>), <span class="hljs-string">&quot;x&quot;</span>)
+<a id="L83"></a><span class="ln">  83</span>          <span class="hljs-keyword">let</span> c, _ <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> passingLine)
+<a id="L84"></a><span class="ln">  84</span>          parseSeed c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;fail&quot;</span> <span class="hljs-number">1</span>)
+<a id="L85"></a><span class="ln">  85</span>  
+<a id="L86"></a><span class="ln">  86</span>      testCase <span class="hljs-string">&quot;colour codes in the summary line do not hide it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L87"></a><span class="ln">  87</span>        <span class="hljs-title">Oracles</span>.stripAnsi <span class="hljs-string">&quot;\u001b[32m9 passed, 0 ignored, 0 failed, 0 errored\u001b[0m&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;stripped&quot;</span> <span class="hljs-string">&quot;9 passed, 0 ignored, 0 failed, 0 errored&quot;</span>
+<a id="L88"></a><span class="ln">  88</span>        withRun [ <span class="hljs-string">&quot;DemoEnv.Tests/T.fs&quot;</span>, <span class="hljs-string">&quot;t&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L89"></a><span class="ln">  89</span>          <span class="hljs-keyword">let</span> c, _ <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> <span class="hljs-string">&quot;\u001b[32m9 passed, 0 ignored, 0 failed, 0 errored\u001b[0m&quot;</span>)
+<a id="L90"></a><span class="ln">  90</span>          parseSeed c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;pass&quot;</span> <span class="hljs-number">0</span>)
+<a id="L91"></a><span class="ln">  91</span>    ]
+<a id="L92"></a><span class="ln">  92</span>  
+<a id="L93"></a><span class="ln">  93</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L94"></a><span class="ln">  94</span>  <span class="hljs-keyword">let</span> answerTests <span class="hljs-symbol">=</span>
+<a id="L95"></a><span class="ln">  95</span>    <span class="hljs-keyword">let</span> good <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;toList = [60; 50; 40; 30]\ntryGet 2 = Some 40\nevictedCount = 2\nruntimeMajor = 11\n&quot;</span>
+<a id="L96"></a><span class="ln">  96</span>    testList <span class="hljs-string">&quot;the sagefs-repl-eval oracle&quot;</span> [
+<a id="L97"></a><span class="ln">  97</span>      testCase <span class="hljs-string">&quot;the four right values and no edited source: exit 0&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L98"></a><span class="ln">  98</span>        withRun [ <span class="hljs-string">&quot;SageFs.Core/RingBuffer.fs&quot;</span>, <span class="hljs-string">&quot;x&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L99"></a><span class="ln">  99</span>          <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;w&quot;</span>, <span class="hljs-string">&quot;ANSWER.md&quot;</span>), good)
+<a id="L100"></a><span class="ln"> 100</span>          <span class="hljs-keyword">let</span> c, _ <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L101"></a><span class="ln"> 101</span>          sagefsReplEval c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;pass&quot;</span> <span class="hljs-number">0</span>)
+<a id="L102"></a><span class="ln"> 102</span>  
+<a id="L103"></a><span class="ln"> 103</span>      testCase <span class="hljs-string">&quot;a wrong value names the missing line: exit 2&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L104"></a><span class="ln"> 104</span>        withRun [ <span class="hljs-string">&quot;SageFs.Core/RingBuffer.fs&quot;</span>, <span class="hljs-string">&quot;x&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L105"></a><span class="ln"> 105</span>          <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;w&quot;</span>, <span class="hljs-string">&quot;ANSWER.md&quot;</span>), good.<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;Some 40&quot;</span>, <span class="hljs-string">&quot;Some 41&quot;</span>))
+<a id="L106"></a><span class="ln"> 106</span>          <span class="hljs-keyword">let</span> c, said <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L107"></a><span class="ln"> 107</span>          sagefsReplEval c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;refused&quot;</span> <span class="hljs-number">2</span>
+<a id="L108"></a><span class="ln"> 108</span>          said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span> l.<span class="hljs-title">StartsWith</span> <span class="hljs-string">&quot;missing:&quot;</span> <span class="hljs-symbol">&amp;&amp;</span> l.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;tryGet&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;names the pattern&quot;</span>)
+<a id="L109"></a><span class="ln"> 109</span>  
+<a id="L110"></a><span class="ln"> 110</span>      testCase <span class="hljs-string">&quot;no ANSWER.md: exit 2&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L111"></a><span class="ln"> 111</span>        withRun [ <span class="hljs-string">&quot;SageFs.Core/RingBuffer.fs&quot;</span>, <span class="hljs-string">&quot;x&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L112"></a><span class="ln"> 112</span>          <span class="hljs-keyword">let</span> c, said <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L113"></a><span class="ln"> 113</span>          sagefsReplEval c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;refused&quot;</span> <span class="hljs-number">2</span>
+<a id="L114"></a><span class="ln"> 114</span>          said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.last <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;says why&quot;</span> <span class="hljs-string">&quot;does not exist&quot;</span>)
+<a id="L115"></a><span class="ln"> 115</span>  
+<a id="L116"></a><span class="ln"> 116</span>      testCase <span class="hljs-string">&quot;the task said not to change source files: an edit is exit 1 whatever the answer says&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L117"></a><span class="ln"> 117</span>        withRun [ <span class="hljs-string">&quot;SageFs.Core/RingBuffer.fs&quot;</span>, <span class="hljs-string">&quot;x&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L118"></a><span class="ln"> 118</span>          <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;w&quot;</span>, <span class="hljs-string">&quot;ANSWER.md&quot;</span>), good)
+<a id="L119"></a><span class="ln"> 119</span>          <span class="hljs-title">File</span>.<span class="hljs-title">AppendAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;w&quot;</span>, <span class="hljs-string">&quot;SageFs.Core&quot;</span>, <span class="hljs-string">&quot;RingBuffer.fs&quot;</span>), <span class="hljs-string">&quot;// edit&quot;</span>)
+<a id="L120"></a><span class="ln"> 120</span>          <span class="hljs-keyword">let</span> c, said <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L121"></a><span class="ln"> 121</span>          sagefsReplEval c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;fail&quot;</span> <span class="hljs-number">1</span>
+<a id="L122"></a><span class="ln"> 122</span>          said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;names the file&quot;</span> <span class="hljs-string">&quot;SageFs.Core/RingBuffer.fs&quot;</span>)
+<a id="L123"></a><span class="ln"> 123</span>  
+<a id="L124"></a><span class="ln"> 124</span>      testCase <span class="hljs-string">&quot;an unquoted spacing and a trailing letter are tolerated the way the patterns say&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L125"></a><span class="ln"> 125</span>        withRun [ <span class="hljs-string">&quot;a&quot;</span>, <span class="hljs-string">&quot;x&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L126"></a><span class="ln"> 126</span>          <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;w&quot;</span>, <span class="hljs-string">&quot;ANSWER.md&quot;</span>), <span class="hljs-string">&quot;- toList = [ 60; 50; 40; 30 ]\n- tryGet 2 = 40\n- evictedCount = 2.\n- runtimeMajor = 10\n&quot;</span>)
+<a id="L127"></a><span class="ln"> 127</span>          <span class="hljs-keyword">let</span> c, _ <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L128"></a><span class="ln"> 128</span>          sagefsReplEval c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;pass&quot;</span> <span class="hljs-number">0</span>)
+<a id="L129"></a><span class="ln"> 129</span>    ]
+<a id="L130"></a><span class="ln"> 130</span>  
+<a id="L131"></a><span class="ln"> 131</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L132"></a><span class="ln"> 132</span>  <span class="hljs-keyword">let</span> smallFixTests <span class="hljs-symbol">=</span>
+<a id="L133"></a><span class="ln"> 133</span>    testList <span class="hljs-string">&quot;the sagefs-small-fix oracle&quot;</span> [
+<a id="L134"></a><span class="ln"> 134</span>      testCase <span class="hljs-string">&quot;the diff must touch exactly the named file; anything else is exit 1 before a build&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L135"></a><span class="ln"> 135</span>        withRun [ <span class="hljs-string">&quot;SageFs.Core/RingBuffer.fs&quot;</span>, <span class="hljs-string">&quot;x&quot;</span>; <span class="hljs-string">&quot;SageFs.Core/Other.fs&quot;</span>, <span class="hljs-string">&quot;y&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L136"></a><span class="ln"> 136</span>          <span class="hljs-title">File</span>.<span class="hljs-title">AppendAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;w&quot;</span>, <span class="hljs-string">&quot;SageFs.Core&quot;</span>, <span class="hljs-string">&quot;Other.fs&quot;</span>), <span class="hljs-string">&quot;z&quot;</span>)
+<a id="L137"></a><span class="ln"> 137</span>          <span class="hljs-keyword">let</span> c, said <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> passingLine)
+<a id="L138"></a><span class="ln"> 138</span>          sagefsSmallFix c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;fail&quot;</span> <span class="hljs-number">1</span>
+<a id="L139"></a><span class="ln"> 139</span>          said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;names the stray file&quot;</span> <span class="hljs-string">&quot;SageFs.Core/Other.fs&quot;</span>)
+<a id="L140"></a><span class="ln"> 140</span>  
+<a id="L141"></a><span class="ln"> 141</span>      testCase <span class="hljs-string">&quot;an empty diff is said as (nothing)&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L142"></a><span class="ln"> 142</span>        withRun [ <span class="hljs-string">&quot;SageFs.Core/RingBuffer.fs&quot;</span>, <span class="hljs-string">&quot;x&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L143"></a><span class="ln"> 143</span>          <span class="hljs-keyword">let</span> c, said <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> passingLine)
+<a id="L144"></a><span class="ln"> 144</span>          sagefsSmallFix c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;fail&quot;</span> <span class="hljs-number">1</span>
+<a id="L145"></a><span class="ln"> 145</span>          said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;nothing&quot;</span> <span class="hljs-string">&quot;(nothing)&quot;</span>)
+<a id="L146"></a><span class="ln"> 146</span>  
+<a id="L147"></a><span class="ln"> 147</span>      testCase <span class="hljs-string">&quot;the named file plus a stray untracked file is still a fail&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L148"></a><span class="ln"> 148</span>        withRun [ <span class="hljs-string">&quot;SageFs.Core/RingBuffer.fs&quot;</span>, <span class="hljs-string">&quot;x&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L149"></a><span class="ln"> 149</span>          <span class="hljs-title">File</span>.<span class="hljs-title">AppendAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;w&quot;</span>, <span class="hljs-string">&quot;SageFs.Core&quot;</span>, <span class="hljs-string">&quot;RingBuffer.fs&quot;</span>), <span class="hljs-string">&quot;fix&quot;</span>)
+<a id="L150"></a><span class="ln"> 150</span>          <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;w&quot;</span>, <span class="hljs-string">&quot;NOTES.md&quot;</span>), <span class="hljs-string">&quot;n&quot;</span>)
+<a id="L151"></a><span class="ln"> 151</span>          <span class="hljs-keyword">let</span> c, _ <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> passingLine)
+<a id="L152"></a><span class="ln"> 152</span>          sagefsSmallFix c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;fail&quot;</span> <span class="hljs-number">1</span>)
+<a id="L153"></a><span class="ln"> 153</span>    ]
+<a id="L154"></a><span class="ln"> 154</span>  
+<a id="L155"></a><span class="ln"> 155</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L156"></a><span class="ln"> 156</span>  <span class="hljs-keyword">let</span> smokeTests <span class="hljs-symbol">=</span>
+<a id="L157"></a><span class="ln"> 157</span>    <span class="hljs-keyword">let</span> streamWith (line<span class="hljs-symbol">:</span> string) (body<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> unit) <span class="hljs-symbol">=</span>
+<a id="L158"></a><span class="ln"> 158</span>      withRun [ <span class="hljs-string">&quot;a&quot;</span>, <span class="hljs-string">&quot;x&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L159"></a><span class="ln"> 159</span>        <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(run, <span class="hljs-string">&quot;out&quot;</span>, <span class="hljs-string">&quot;events.ndjson&quot;</span>), line <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;\n&quot;</span>)
+<a id="L160"></a><span class="ln"> 160</span>        body run)
+<a id="L161"></a><span class="ln"> 161</span>    testList <span class="hljs-string">&quot;the smoke oracle&quot;</span> [
+<a id="L162"></a><span class="ln"> 162</span>      testCase <span class="hljs-string">&quot;a completed get_daemon_status call in the stream passes&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L163"></a><span class="ln"> 163</span>        streamWith <span class="hljs-string">&quot;&quot;&quot;{&quot;type&quot;:&quot;tool_completed&quot;,&quot;toolCallId&quot;:&quot;1&quot;,&quot;toolName&quot;:&quot;mcp__sagefs__get_daemon_status&quot;}&quot;&quot;&quot;</span> (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L164"></a><span class="ln"> 164</span>          <span class="hljs-keyword">let</span> c, _ <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L165"></a><span class="ln"> 165</span>          smoke c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;pass&quot;</span> <span class="hljs-number">0</span>)
+<a id="L166"></a><span class="ln"> 166</span>  
+<a id="L167"></a><span class="ln"> 167</span>      testCase <span class="hljs-string">&quot;a call that was only queued, or another tool, or no stream at all, fails&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L168"></a><span class="ln"> 168</span>        streamWith <span class="hljs-string">&quot;&quot;&quot;{&quot;type&quot;:&quot;tool_queued&quot;,&quot;toolName&quot;:&quot;mcp__sagefs__get_daemon_status&quot;}&quot;&quot;&quot;</span> (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L169"></a><span class="ln"> 169</span>          <span class="hljs-keyword">let</span> c, _ <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L170"></a><span class="ln"> 170</span>          smoke c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;queued only&quot;</span> <span class="hljs-number">1</span>)
+<a id="L171"></a><span class="ln"> 171</span>        streamWith <span class="hljs-string">&quot;&quot;&quot;{&quot;type&quot;:&quot;tool_completed&quot;,&quot;toolName&quot;:&quot;mcp__sagefs__other&quot;}&quot;&quot;&quot;</span> (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L172"></a><span class="ln"> 172</span>          <span class="hljs-keyword">let</span> c, _ <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L173"></a><span class="ln"> 173</span>          smoke c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;other tool&quot;</span> <span class="hljs-number">1</span>)
+<a id="L174"></a><span class="ln"> 174</span>        withRun [ <span class="hljs-string">&quot;a&quot;</span>, <span class="hljs-string">&quot;x&quot;</span> ] (<span class="hljs-keyword">fun</span> run <span class="hljs-symbol">-&gt;</span>
+<a id="L175"></a><span class="ln"> 175</span>          <span class="hljs-keyword">let</span> c, _ <span class="hljs-symbol">=</span> contextFor run (ran <span class="hljs-number">0</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L176"></a><span class="ln"> 176</span>          smoke c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no stream&quot;</span> <span class="hljs-number">1</span>)
+<a id="L177"></a><span class="ln"> 177</span>    ]
+<a id="L178"></a><span class="ln"> 178</span>  
+<a id="L179"></a><span class="ln"> 179</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L180"></a><span class="ln"> 180</span>  <span class="hljs-keyword">let</span> tailTests <span class="hljs-symbol">=</span>
+<a id="L181"></a><span class="ln"> 181</span>    testList <span class="hljs-string">&quot;the end of an output&quot;</span> [
+<a id="L182"></a><span class="ln"> 182</span>      testCase <span class="hljs-string">&quot;the last N lines, and fewer when there are fewer&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L183"></a><span class="ln"> 183</span>        tailLines <span class="hljs-number">2</span> <span class="hljs-string">&quot;a\nb\nc\n&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;last two&quot;</span> [ <span class="hljs-string">&quot;b&quot;</span>; <span class="hljs-string">&quot;c&quot;</span> ]
+<a id="L184"></a><span class="ln"> 184</span>        tailLines <span class="hljs-number">10</span> <span class="hljs-string">&quot;a\nb&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;all&quot;</span> [ <span class="hljs-string">&quot;a&quot;</span>; <span class="hljs-string">&quot;b&quot;</span> ]
+<a id="L185"></a><span class="ln"> 185</span>    ]
+<a id="L186"></a><span class="ln"> 186</span>  
+</pre></body></html>

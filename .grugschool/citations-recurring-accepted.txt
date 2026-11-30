@@ -1,5 +1,7 @@
-SageFs/Mcp.fs:642#requireToolFor
-SageFs.Core/IsolatedFsiSession.fs:191#hostLen
 SageFs.Core/SageFsConfig.fs:53#DefaultMcpPort
-SageFs.Core/Timeouts.fs:531#agentActivityFresh
 scripts/lemmings/LemScore/Classify.fs:326#oraclePassed
+# The dock's toggle class is named on two lines; line 323 is the one that explains the filter and the morph's preservation.
+# These pointers were written before the recurring-token rule; each token still names the code its sentence claims.
+SageFs.Core/Timeouts.fs:535#agentActivityFresh
+SageFs.Core/IsolatedFsiSession.fs:190#hostLen
+SageFs/Mcp.fs:641#requireToolFor

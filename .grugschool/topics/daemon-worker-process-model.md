@@ -1,10 +1,30 @@
 ---
 tier: 1
+class: architectural-interpretation
 concepts: daemon-worker-model, worker-per-session, http-sse-client-edge, separate-fsi-host
 covers: SageFs/Program.fs, SageFs.Core/SessionManager.fs, SageFs.Host/Program.fs
+already: You have run or used SageFs and know the difference between one long-running process and a child process it spawns.
+learns: This page traces one session from the daemon through the per-session worker to the isolated FSI host, so you can say which process evaluates user code.
+tools: proof, grill, quiz-why, demon-watch, claim, oracle, mutation
+diagram: art/diagram-daemon-worker.svg
+breadth: subsystem
+depth: mechanism
+competency: trace one session from the daemon through the worker to the isolated host, and say which process evaluates user code
+tests: SageFs.Tests/SessionManagerMailboxSupervisionTests.fs, SageFs.Tests/SessionManagerCqrsTests.fs, SageFs.Tests/IsolatedFsiSessionTests.fs
+claims: daemon-entry, daemon-worker-split
 ---
 
 # the daemon owns sessions and workers do the work
+
+The process hierarchy before the detail:
+
+<pre class="mermaid">
+flowchart LR
+  client[editor, dashboard and MCP clients] --> daemon[daemon: session registry and endpoints]
+  daemon --> worker[worker: one per session]
+  worker --> host[isolated FSI host: user code and state]
+  daemon -. HTTP and SSE snapshots .-> client
+</pre>
 
 ## why
 
@@ -12,19 +32,34 @@ SageFs starts one long-running daemon by default. `runDaemon` resolves the conne
 
 Each session gets a worker subprocess. `SessionManager` supervises those workers through one mailbox, and each managed session carries a spawned worker, a process, a proxy and a worker URL (SageFs.Core/SessionManager.fs:11#ROLE, SageFs.Core/SessionManager.fs:24#WorkerSpawn.SpawnedWorker, SageFs.Core/SessionManager.fs:30#endpoint). When the worker reports its port, the manager installs an HTTP proxy for that session (SageFs.Core/SessionManager.fs:309#HttpWorkerClient.httpProxy).
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-host-id.svg" alt="Dispatch stamps an id onto a pending board; the read loop routes replies by that id and the first HostEnd sweeps the waiting callers.">
+  <figcaption>One id routes a reply without making dashboard reads wait behind a worker write.</figcaption>
+</figure>
+
 Clients read through HTTP and SSE without waiting behind every worker mutation. The manager publishes a query snapshot after each command so dashboard and SSE reads stay off the slow write path (SageFs.Core/SessionManager.fs:16#SSE). A slow build belongs to one session worker.
 
 The FSI host is a separate process again. `SageFs.Host.Program` calls itself the minimal FSI host, and the daemon's supervisor spawns it with a session id and HTTP port (SageFs.Host/Program.fs:3#minimal, SageFs.Host/Program.fs:5#Spawned). Its entry point waits for `WorkerMain.run` (SageFs.Host/Program.fs:63#SageFs.Server.WorkerMain.run). User code and interactive state stay isolated from the daemon and from other sessions.
 
-Inside the worker, `IsolatedFsiSession` builds the host start options and starts the host, then attaches the session agent to it (SageFs.Core/IsolatedFsiSession.fs:820#ProcessId, SageFs.Core/IsolatedFsiSession.fs:821#attach). The start it calls is `FsiHostClient.start`, and that start launches the host DLL as a child process of the worker, with the muxer options for the project's libraries in front of it (SageFs.Core/FsiHostClient.fs:624#ProcessStartInfo). The worker supervises and relays; the isolated host is the process that runs FSI. The literal trace is `daemon` → `SageFs.Host` worker → isolated `FsiHost`.
+<figure class="thesis-diagram">
+  <img src="art/session-seam.svg" alt="One IFsiSession port connects a worker to an isolated host; thread.Interrupt is barred and the host ends generation on its own side of the seam.">
+  <figcaption>The worker holds the port; the host owns the eval and says when it ends.</figcaption>
+</figure>
+
+Inside the worker, `IsolatedFsiSession` builds the host start options and starts the host, then attaches the session agent to it (SageFs.Core/IsolatedFsiSession.fs:816#ProcessId, SageFs.Core/IsolatedFsiSession.fs:817#attach). The start it calls is `FsiHostClient.start`, and that start launches the host DLL as a child process of the worker, with the muxer options for the project's libraries in front of it (SageFs.Core/FsiHostClient.fs:634#ProcessStartInfo). The worker supervises and relays; the isolated host is the process that runs FSI. The literal trace is `daemon` → `SageFs.Host` worker → isolated `FsiHost`.
 
 ## what breaks
 
 Running every FSI session inside the daemon couples unrelated projects. One broken eval or slow build can disturb the process that serves every client.
 
-Putting session reads inside the supervisor mailbox makes a dashboard wait behind a build. The snapshot exists so reads keep moving while writes serialize.
+Putting session reads inside the supervisor mailbox makes a dashboard wait behind a build. The snapshot exists so reads keep moving while writes serialize. {{design:session-manager-snapshot-bypass}}
 
 Treating the daemon as the FSI host removes the process boundary that lets a worker restart without replacing the daemon. It also weakens isolation between sessions.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="One SageFsMsg enters SageFsUpdate, an Effect parcel reaches EffectDeps, and the cycle stays owned by one session.">
+  <figcaption>The update loop keeps one session's message cycle inside its own boundary.</figcaption>
+</figure>
 
 ## where it fits
 
@@ -44,22 +79,22 @@ grep -n "let main args" SageFs.Host/Program.fs
 
 The build widens the entry point to its argument contract. The first argument names the session. The second names the worker's HTTP port. The worker supervises a separate isolated FSI host; user code and interactive state run in that host, one process further out than the worker.
 
-The decisive line for the spawn is SageFs.Core/FsiHostClient.fs:624#ProcessStartInfo.
+The decisive line for the spawn is SageFs.Core/FsiHostClient.fs:634#ProcessStartInfo.
 
 ```proof
 grep -n "let psi = ProcessStartInfo" SageFs.Core/FsiHostClient.fs
 ---
-624:    let psi = ProcessStartInfo(options.Dotnet)
+634:    let psi = ProcessStartInfo(options.Dotnet)
 ```
 
 The build widens that line to the launch: the host client runs `dotnet` with the host DLL as its last argument, after the muxer options for the project's libraries. The host is a child process of the worker, and the worker never evaluates user code itself.
 
-The decisive line for the attach is SageFs.Core/IsolatedFsiSession.fs:820#ProcessId.
+The decisive line for the attach is SageFs.Core/IsolatedFsiSession.fs:816#ProcessId.
 
 ```proof
 grep -n "Isolated FSI host started" SageFs.Core/IsolatedFsiSession.fs
 ---
-820:            logger.LogInfo(sprintf "  Isolated FSI host started: %s, FSharp.Core %s (pid %d)" host.Runtime host.FSharpCoreVersion host.ProcessId)
+816:            logger.LogInfo(sprintf "  Isolated FSI host started: %s, FSharp.Core %s (pid %d)" host.Runtime host.FSharpCoreVersion host.ProcessId)
 ```
 
 The build widens that line to the hand-off: the isolated host reports its pid and FSharp.Core version, and `IsolatedFsiSession` attaches the session agent to it. Trace one session end to end: the daemon spawns the `SageFs.Host` worker, the worker launches the isolated host, and the host answers for that one session until it is replaced.

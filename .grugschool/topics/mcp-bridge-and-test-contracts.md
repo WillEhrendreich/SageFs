@@ -2,6 +2,9 @@
 tier: 4
 concepts: session-invalid-heal, single-heal-owner, run-tests-receipt, structured-verdict-tokens, absent-tool-contract, trust-over-exit-zero
 covers: SageFs/McpStdioBridge.fs, SageFs/McpRunTests.fs, SageFs/McpTools.fs, SageFs.Core/Features/TestRunReceipt.fs, SageFs.Tests/ToolDescriptionTests.fs, SageFs.Tests/LiveTestingDiscoveryStateTests.fs, SageFs.Tests/TestInfrastructure.fs
+already: You know MCP tools reach the daemon through a stdio bridge and a daemon restart breaks an in-memory session id.
+learns: This page reads the stdio bridge and the run_tests receipt, so you can say when one heal is legal, what a receipt's verdict tokens carry, and why a green exit is not trusted alone.
+tools: proof, grill, quiz-why, demon-watch
 ---
 
 # mcp must answer once and mean what it says
@@ -17,6 +20,11 @@ The receipt uses closed verdict tokens. `RunVerdict.token` spells each case, and
 Some absences are contracts too. The description tests refuse a redirect to `get_live_test_status`, and the discovery tests refuse text that advertises it as a registered MCP tool (SageFs.Tests/ToolDescriptionTests.fs:237#get_live_test_status, SageFs.Tests/LiveTestingDiscoveryStateTests.fs:205#daemon). Live-testing status stays on HTTP and SSE.
 
 A green process exit can still hide an empty test run. `TrustSignal` reads Expecto's summary, prints registered and ran counts, and gives `NothingRan` a failing exit (SageFs.Tests/TestInfrastructure.fs:972#outranks, SageFs.Tests/TestInfrastructure.fs:1007#Print).
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses four stamps: a bound connection identity, a route through SessionManager to a worker, a call-time gate that probes live state, and a state check that waits for Ready; refusals fall into typed bins below.">
+  <figcaption>A call crosses a bound identity and a live-state gate, and refusals leave in typed bins. A phantom tool has no bin to leave in.</figcaption>
+</figure>
 
 ## what breaks
 

@@ -26,7 +26,7 @@ The loop:
 
 ## 1. Install the skill
 
-The skill is a folder, [`skills/sagefs/`](../skills/sagefs.html). The agent loads
+The skill is a folder, [`skills/sagefs/`](../skills/sagefs/SKILL.html). The agent loads
 [`SKILL.html`](../skills/sagefs/SKILL.html) on every F# task. It is short: the
 first-minute checklist, the loop, the rules that bite before a first edit, and
 a few lines for an agent that spawns other agents (see
@@ -253,7 +253,7 @@ pull it back, from least to most enforced:
 - **Use the prompt.** SageFs ships an MCP prompt, `back_to_the_repl`. In Claude
   Code that's the slash command `/mcp__sagefs__back_to_the_repl`. It puts the
   loop back in front of the agent in one keystroke.
-- **Make drift impossible to miss.** [`tools/agent-hooks/`](../tools/agent-hooks.html)
+- **Make drift impossible to miss.** [`tools/agent-hooks/`](../tools/agent-hooks/README.html)
   has a Claude Code `PreToolUse` hook, `sagefs-repl-guard`. It stops `dotnet
   build`, `dotnet test`, `dotnet run` and `dotnet fsi` mid-task in an F# repo
   while SageFs is running, and tells the agent why. The final gate goes through

@@ -12,10 +12,17 @@
   </head>
   <body data-page="buffer-vs-disk-freshness">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="buffer-vs-disk-freshness.html" data-page="buffer-vs-disk-freshness" aria-current="page">buffer text and disk freshness answer different questions</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="buffer-text-and-disk-freshness-answer-different-questions">buffer text and disk freshness answer different questions</h1>
+<p class="meta"><strong class="tag">staff grug (level 4 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: unsaved-buffer-evaluation, disk-staleness-reading, last-good-buffer-state</strong><strong class="tag">needs: daemon-worker-model, watcher-single-owner</strong></p>
+<section class="lesson-context">
+<p class="already"><strong class="context-label">already</strong>You know each session has its own worker and that one mailbox owns the file watcher.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the buffer and source-state paths, so you can say what an unsaved buffer evaluation uses, what the disk verdict reads, and what a failed eval leaves untouched.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> buffer text and disk freshness answer different questions</p>
           <p><b>Job:</b> explanation</p>
@@ -23,34 +30,43 @@
           <p><b>Source lines:</b></p><ul>
             <li><a href="SageFs.Core/WorkerProtocol.fs.html#L391"><code>SageFs.Core/WorkerProtocol.fs:391#EvalMode.File</code></a></li>
             <li><a href="SageFs.Core/WorkerProtocol.fs.html#L396"><code>SageFs.Core/WorkerProtocol.fs:396#identity</code></a></li>
-            <li><a href="SageFs/SourceStateProbe.fs.html#L63"><code>SageFs/SourceStateProbe.fs:63#runs</code></a></li>
+            <li><a href="SageFs/SourceStateProbe.fs.html#L93"><code>SageFs/SourceStateProbe.fs:93#runs</code></a></li>
             <li><a href="SageFs.Core/Features/SourceState.fs.html#L149"><code>SageFs.Core/Features/SourceState.fs:149#decide</code></a></li>
             <li><a href="SageFs.Host/WorkerMain.fs.html#L376"><code>SageFs.Host/WorkerMain.fs:376#FAIL</code></a></li>
             <li><a href="SageFs.Host/WorkerMain.fs.html#L427"><code>SageFs.Host/WorkerMain.fs:427#slots</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="buffer-text-and-disk-freshness-answer-different-questions">buffer text and disk freshness answer different questions</h1>
-<p class="meta"><span class="tag">staff grug (level 4 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: unsaved-buffer-evaluation, disk-staleness-reading, last-good-buffer-state</span><span class="tag">needs: daemon-worker-model, watcher-single-owner</span></p>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<details class="tool-notes">
+          <summary>why grug give these 4 tool notes</summary>
+<a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
+        </details>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
 <p>Editor text and disk state answer separate questions. <code>EvalLiveTestFile</code> carries the editor's content through the same file transform as an on-disk reload (<a href="SageFs.Core/WorkerProtocol.fs.html#L391"><code>SageFs.Core/WorkerProtocol.fs:391#EvalMode.File</code></a>). It keeps the path for identity and leaves the disk untouched (<a href="SageFs.Core/WorkerProtocol.fs.html#L396"><code>SageFs.Core/WorkerProtocol.fs:396#identity</code></a>). The worker can test code that the person has not saved yet.</p>
-<p><code>SourceStateProbe.probe</code> reads source and output write times to judge whether the disk is ahead of the loaded build (<a href="SageFs/SourceStateProbe.fs.html#L63"><code>SageFs/SourceStateProbe.fs:63#runs</code></a>). <code>SourceState.decide</code> turns that evidence into <code>InSync</code>, <code>Stale</code>, <code>Rebuilding</code> or <code>Unknown</code> (<a href="SageFs.Core/Features/SourceState.fs.html#L149"><code>SageFs.Core/Features/SourceState.fs:149#decide</code></a>). A run can use fresh buffer text while its source verdict says the build is stale.</p>
+<p><code>SourceStateProbe.probe</code> reads source and output write times to judge whether the disk is ahead of the loaded build (<a href="SageFs/SourceStateProbe.fs.html#L93"><code>SageFs/SourceStateProbe.fs:93#runs</code></a>). <code>SourceState.decide</code> turns that evidence into <code>InSync</code>, <code>Stale</code>, <code>Rebuilding</code> or <code>Unknown</code> (<a href="SageFs.Core/Features/SourceState.fs.html#L149"><code>SageFs.Core/Features/SourceState.fs:149#decide</code></a>). A run can use fresh buffer text while its source verdict says the build is stale.</p>
 <p>A failed buffer eval keeps the last good view. The worker leaves both dynamic slots and the compilation cache untouched when parsing or evaluation fails (<a href="SageFs.Host/WorkerMain.fs.html#L376"><code>SageFs.Host/WorkerMain.fs:376#FAIL</code></a>, <a href="SageFs.Host/WorkerMain.fs.html#L427"><code>SageFs.Host/WorkerMain.fs:427#slots</code></a>). A broken intermediate keystroke cannot erase a useful test result.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="A message enters a pure update press; a side path carries browser signals, and a bounded summary sack keeps counts while a source-bound tag hashes the exact buffer bytes.">
+  <figcaption>One path binds the exact buffer bytes; the disk probe reads write times.</figcaption>
+</figure>
 <h2 id="what-breaks">what breaks</h2>
 <p>Reading the disk inside <code>EvalLiveTestFile</code> throws away unsaved text. The worker then tests the saved file instead of the buffer the editor sent.</p>
 <p>Treating buffer success as disk freshness calls a stale build green. The test result and the source verdict can disagree because they measure different inputs.</p>
 <p>Committing discovery after a failed eval replaces a good test view with half a compile. The next run can call a disposed dynamic slot or lose a test that still works.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row maps one state to Shown, Hidden or Quiet, and its write compares the saved text with the file now on disk before refusing a stale address.">
+  <figcaption>A write that compares saved text with the file refuses a stale address.</figcaption>
+</figure>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read SageFs.Core/WorkerProtocol.fs first, then the worker handler in SageFs.Host/WorkerMain.fs and the disk probe in SageFs/SourceStateProbe.fs. Grug reads <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a> for the event path that supplies on-disk content. <a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a> shows how <code>run_tests</code> carries the separate source verdict in its receipt.</p>
 <h2 id="try-it">try it</h2>
 <p>Open a test file and change one assertion without saving. Send the buffer to <code>EvalLiveTestFile</code>. The worker evaluates the supplied text and keeps the file on disk unchanged. Ask for the session source state next. The probe reads disk timestamps and can still report that the build is behind the saved files.</p>
 <p>The decisive line is <a href="SageFs.Host/WorkerMain.fs.html#L408"><code>SageFs.Host/WorkerMain.fs:408#cacheState.FileCache.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;408,419p&#39; SageFs.Host/WorkerMain.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;408,419p&#39; SageFs.Host/WorkerMain.fs</code></p>
 <p>It prints:</p><pre><code>          Middleware.CompilationContext.parseFileStructureCached filePath content cacheState.FileCache
           |&gt; Async.AwaitTask
         let preprocessed, updatedModules =
@@ -69,7 +85,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a>, <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a>, <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a></p><pre class="mermaid">
 flowchart LR
   A0["the daemon owns sessions and workers do the work"]
   A1["one mailbox owns every live-test file watch"]
@@ -81,37 +97,35 @@ flowchart LR
         </details>
         </div>
         <p class="rung" data-rung></p>
-<h2 id="grill">grill: say it out loud, then tap</h2>
+        <p class="rung-note">this badge records quiz answers with a difficulty from 1 to 6. it does not measure independence or responsibility.</p>
+<h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="buffer-vs-disk-freshness" data-total="3"><p class="grill-score"></p>
-          <div class="q" id="q-buffer-eval" data-q="buffer-vs-disk-freshness/q-buffer-eval" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q1 · </b>What does EvalLiveTestFile use the editor content for?</div>
+          <div class="q" id="q-buffer-eval" data-q="buffer-vs-disk-freshness/q-buffer-eval" data-level="4" data-kind="choice" data-answer-hash="340ca71c" data-why="The editor owns unsaved bytes, and the worker preserves test identity by applying the normal file transform to those bytes." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>What does EvalLiveTestFile use the editor content for?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">It evaluates that text without reading or writing the disk file.</button></li><li><button type="button" class="opt" data-i="2">It writes the buffer to disk before discovery so the worker sees one source.</button></li><li><button type="button" class="opt" data-i="3">It compares the buffer with the newest build on disk.</button></li><li><button type="button" class="opt" data-i="4">It updates the source stamp used by the session list.</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. It evaluates that text without reading or writing the disk file.</p><div class="why-answer"><b>why</b><p>The editor owns unsaved bytes, and the worker preserves test identity by applying the normal file transform to those bytes.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-disk-staleness" data-q="buffer-vs-disk-freshness/q-disk-staleness" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q2 · </b>What does SourceState compare that buffer evaluation does not?</div>
+          <div class="q" id="q-disk-staleness" data-q="buffer-vs-disk-freshness/q-disk-staleness" data-level="4" data-kind="choice" data-answer-hash="340ca71c" data-why="Write times answer whether the loaded assembly predates its inputs, which is independent of what the editor last sent." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>What does SourceState compare that buffer evaluation does not?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">It compares source and output write times with the loaded build.</button></li><li><button type="button" class="opt" data-i="2">It compares the editor cursor position with the test result and the watcher claim.</button></li><li><button type="button" class="opt" data-i="3">It compares two watcher claims for the same directory.</button></li><li><button type="button" class="opt" data-i="4">It compares the MCP request id with the run receipt.</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. It compares source and output write times with the loaded build.</p><div class="why-answer"><b>why</b><p>Write times answer whether the loaded assembly predates its inputs, which is independent of what the editor last sent.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-last-good-buffer" data-q="buffer-vs-disk-freshness/q-last-good-buffer" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv4">level 4 of 6</span><b>Q3 · </b>Why does a failed buffer eval leave dynamic discovery and run-test slots untouched?</div>
+          <div class="q" id="q-last-good-buffer" data-q="buffer-vs-disk-freshness/q-last-good-buffer" data-level="4" data-kind="choice" data-answer-hash="340ca71c" data-why="Publishing partial discovery after a compile error would replace working dynamic tests with state the host never accepted." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q3 · </b>Why does a failed buffer eval leave dynamic discovery and run-test slots untouched?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The previous good live view remains usable until a good eval replaces it.</button></li><li><button type="button" class="opt" data-i="2">The daemon retries the same buffer until compilation succeeds.</button></li><li><button type="button" class="opt" data-i="3">The source stamp already proves the old results are current.</button></li><li><button type="button" class="opt" data-i="4">The watcher owns those slots and rejects all buffer writes.</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. The previous good live view remains usable until a good eval replaces it.</p><div class="why-answer"><b>why</b><p>Publishing partial discovery after a compile error would replace working dynamic tests with state the host never accepted.</p>
 </div></div></details>
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="buffer-vs-disk-freshness"><span class="path-position">step 17 of 44</span> <span class="foot-before">before this: <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a></span> <span class="foot-next">next in the cave: <a href="repo-root-resolution.html">find the checkout from the run, then follow a worktree home</a></span></div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="buffer-vs-disk-freshness"><span class="path-position">step 17 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

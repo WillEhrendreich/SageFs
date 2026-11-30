@@ -1,496 +1,509 @@
-module SageFs.Tests.WorkspaceHygieneTests
-
-open System
-open Expecto
-open Expecto.Flip
-open FsCheck
-open FsCheck.FSharp
-open SageFs.WorkspaceHygiene
-open SageFs.Tests.HygieneFixtures
-
-let private standing (s: Subject) = standingOf now s
-
-type ArbHolder =
-  static member Subject() = arbSubject
-
-let private cfg = { FsCheckConfig.defaultConfig with maxTest = 300; arbitrary = [ typeof<ArbHolder> ] }
-
-let private leftoverOf (s: Subject) = classify now s
-
-let private isReclaimable (s: Standing) = Standing.reclaimability s = Reclaimability.Reclaimable
-
-[<Tests>]
-let standingTests =
-  testList "Workspace hygiene: standing" [
-
-    testCase "a worktree whose branch is an ancestor of the base is Merged, however it was merged" <| fun _ ->
-      for how in [ MergeHow.Ancestor; MergeHow.PatchEquivalent; MergeHow.TreeEqual ] do
-        worktree "a" |> mergedWith how [] |> standing
-        |> Expect.equal (sprintf "merged by %A" how) (Standing.Merged how)
-
-    testCase "a merged worktree whose only changes are build output is DirtyGenerated, and lists them" <| fun _ ->
-      let files = [ generatedFile "packages.lock.json"; generatedFile "obj/x.json" ]
-      match worktree "a" |> mergedWith MergeHow.Ancestor files |> standing with
-      | Standing.DirtyGenerated(listed, MergeHow.Ancestor) ->
-        NonEmpty.toList listed |> Expect.equal "the generated files are named" files
-      | other -> failtestf "expected DirtyGenerated, got %A" other
-
-    testCase "any real change makes a merged worktree DirtyReal, and names only the real files" <| fun _ ->
-      let files = [ generatedFile "packages.lock.json"; realFile "src/b.fs" ]
-      match worktree "a" |> mergedWith MergeHow.Ancestor files |> standing with
-      | Standing.DirtyReal listed ->
-        NonEmpty.toList listed |> Expect.equal "just the real file is named" [ realFile "src/b.fs" ]
-      | other -> failtestf "expected DirtyReal, got %A" other
-
-    testCase "a worktree with commits the base lacks is CleanButUnmerged, even with generated dirt" <| fun _ ->
-      match worktree "a" |> unmergedWith [ generatedFile "obj/y.json" ] |> standing with
-      | Standing.CleanButUnmerged commits -> NonEmpty.length commits |> Expect.equal "both commits are listed" 2
-      | other -> failtestf "expected CleanButUnmerged, got %A" other
-
-    testCase "real uncommitted work outranks unmerged commits: the work is what a removal loses first" <| fun _ ->
-      match worktree "a" |> unmergedWith [ realFile "src/b.fs" ] |> standing with
-      | Standing.DirtyReal _ -> ()
-      | other -> failtestf "expected DirtyReal, got %A" other
-
-    testCase "anything using it is InUse and keeps every reason, whatever git says" <| fun _ ->
-      let s =
-        worktree "a"
-        |> unmergedWith [ realFile "src/b.fs" ]
-        |> withUse (InUseReason.LiveSession "s1")
-        |> withUse (InUseReason.ProcessWorkingDirectory(12, "SageFs.Host"))
-      match standing s with
-      | Standing.InUse(first, more) -> (first :: more) |> List.length |> Expect.equal "both reasons are kept" 2
-      | other -> failtestf "expected InUse, got %A" other
-
-    testCase "a git that will not answer is Unknown, not guessed" <| fun _ ->
-      let why = UnknownReason.GitUnavailable "git is not installed"
-      worktree "a" |> withGit (GitEvidence.GitUnreadable why) |> standing
-      |> Expect.equal "unknown carries why" (Standing.Unknown why)
-
-    testCase "a merge that cannot be decided is Unknown" <| fun _ ->
-      let why = UnknownReason.MergeUndecidable "no base branch"
-      worktree "a" |> withGit (GitEvidence.Worktree(MergeEvidence.MergeNotDecidable why, [])) |> standing
-      |> Expect.equal "unknown carries why" (Standing.Unknown why)
-
-    testCase "a cache whose owner is gone is Orphaned since then" <| fun _ ->
-      let s = { cache LeftoverKind.GateCheckout (gateRoot + "/checkout-1") HygieneAges.gateRetention with Lineage = Lineage.OwnerGone(77, aWeekAgo) }
-      standing s |> Expect.equal "orphaned" (Standing.Orphaned aWeekAgo)
-
-    testCase "a cache nobody owns is WithinRetention while young and Expired once old" <| fun _ ->
-      let young = cache LeftoverKind.HostCacheEntry (hostRoot + "/sdk-1") (HygieneAges.longerThanAWeek)
-      match standing young with
-      | Standing.WithinRetention until -> until |> Expect.equal "kept until last use + retention" (aWeekAgo + HygieneAges.longerThanAWeek)
-      | other -> failtestf "expected WithinRetention, got %A" other
-      let old = cache LeftoverKind.HostCacheEntry (hostRoot + "/sdk-1") (HygieneAges.shorterThanAWeek)
-      standing old |> Expect.equal "expired" (Standing.Expired(aWeekAgo, HygieneAges.shorterThanAWeek))
-
-    testCase "the newest few records of a kind are kept and the older ones are superseded and reclaimable" <| fun _ ->
-      let record rank =
-        { cache LeftoverKind.GatePassRecord (gateRoot + "/passed/abc") HygieneAges.oneDay with Retention = Retention.KeepNewest(rank, 3) }
-      standing (record 2) |> Expect.equal "the third of three is kept" (Standing.Newest(2, 3))
-      standing (record 3) |> Expect.equal "the fourth is superseded" (Standing.Superseded 3)
-      Standing.reclaimability (Standing.Newest(0, 3)) |> Expect.equal "kept is untouchable" Reclaimability.Untouchable
-      Standing.reclaimability (Standing.Superseded 3) |> Expect.equal "superseded is reclaimable" Reclaimability.Reclaimable
-
-    testCase "a cache whose owner is alive is InUse, and one whose owner cannot be told is Unknown" <| fun _ ->
-      let alive = { cache LeftoverKind.TempRunDir (tempRoot + "/sagefs-hr/1") HygieneAges.oneDay with Lineage = Lineage.OwnerAlive 99 }
-      match standing alive with
-      | Standing.InUse(InUseReason.OwnerAlive 99, []) -> ()
-      | other -> failtestf "expected InUse OwnerAlive, got %A" other
-      let undecided = { alive with Lineage = Lineage.LineageUndecidable "no /proc" }
-      match standing undecided with
-      | Standing.Unknown(UnknownReason.OwnerLivenessUndecidable _) -> ()
-      | other -> failtestf "expected Unknown, got %A" other
-
-    testCase "classify puts a subject in the leftover case of its kind and keeps path, size and age" <| fun _ ->
-      match leftoverOf (worktree "a") with
-      | Leftover.AgentWorktree(entry, detail) ->
-        entry.SizeBytes |> Expect.equal "size" aSmallTreeBytes
-        entry.Age |> Expect.equal "age is now minus last touched" HygieneAges.aWeek
-        detail.Repo |> Expect.equal "repo" (RepoLink.InRepo repoPath)
-        detail.Branch |> Expect.equal "branch" (BranchLabel.OnBranch "worktree-a")
-      | other -> failtestf "expected AgentWorktree, got %A" other
-
-    testCase "build output is told from real work by path" <| fun _ ->
-      for path in [ "packages.lock.json"; "SageFs.Core/obj/project.assets.json"; "bin/Debug/net11.0/x.dll"; "SageFs.Tests/Foo.received.txt" ] do
-        Generated.ruleFor path |> Option.isSome |> Expect.isTrue (sprintf "%s is regenerated" path)
-      for path in [ "SageFs.Core/Checkout.fs"; "docs/mcp-tools.md"; "scripts/local-gate.fsx" ] do
-        Generated.ruleFor path |> Option.isNone |> Expect.isTrue (sprintf "%s is somebody's work" path)
-
-    testCase "every kind describes itself in its own words" <| fun _ ->
-      let all = Kind.all
-      all |> List.map Kind.describe |> List.distinct |> List.length |> Expect.equal "no two kinds share a name" all.Length
-      all |> List.length |> Expect.equal "every kind the type has is listed" (Microsoft.FSharp.Reflection.FSharpType.GetUnionCases(typeof<LeftoverKind>).Length)
-
-    testPropertyWithConfig cfg "PROPERTY: anything InUse is never reclaimable" <| fun (s: Subject) ->
-      match s.Uses with
-      | [] -> true
-      | _ -> Standing.reclaimability (standing s) = Reclaimability.Untouchable
-
-    testPropertyWithConfig cfg "PROPERTY: DirtyReal and CleanButUnmerged are never reclaimable, only reviewable" <| fun (s: Subject) ->
-      match standing s with
-      | Standing.DirtyReal _
-      | Standing.CleanButUnmerged _ -> Standing.reclaimability (standing s) = Reclaimability.NeedsReview
-      | _ -> true
-
-    testPropertyWithConfig cfg "PROPERTY: real uncommitted work is never classified as reclaimable" <| fun (s: Subject) ->
-      let hasReal =
-        match s.Git with
-        | GitEvidence.Worktree(_, files) -> files |> List.exists (fun f -> f.Origin = ChangeOrigin.Real)
-        | _ -> false
-      match hasReal with
-      | false -> true
-      | true -> not (isReclaimable (standing s))
-
-    testPropertyWithConfig cfg "PROPERTY: Unknown is never reclaimable" <| fun (s: Subject) ->
-      match standing s with
-      | Standing.Unknown _ -> Standing.reclaimability (standing s) = Reclaimability.Untouchable
-      | _ -> true
-
-    testPropertyWithConfig cfg "PROPERTY: classification is total and deterministic" <| fun (s: Subject) ->
-      leftoverOf s = leftoverOf s && (Leftover.kind (leftoverOf s) = s.Kind)
-  ]
-
-[<Tests>]
-let guardTests =
-  testList "Workspace hygiene: the one path gate" [
-
-    let accept path = Guard.accept roots identityResolve path
-
-    testCase "a path inside a known root is accepted and remembers which root" <| fun _ ->
-      match accept (worktreeRoot + "/agent-1") with
-      | Result.Ok accepted ->
-        Guard.root accepted |> Expect.equal "root" RootKind.AgentWorktrees
-        Guard.path accepted |> Expect.equal "path" (worktreeRoot + "/agent-1")
-      | Result.Error refusal -> failtestf "refused: %A" refusal
-
-    testCase "a path outside every root is refused" <| fun _ ->
-      match accept "~/Documents" with
-      | Result.Error(Refusal.OutsideKnownRoots _) -> ()
-      | other -> failtestf "expected OutsideKnownRoots, got %A" other
-
-    testCase "a shared root like the temp dir only owns entries that carry SageFs's prefix" <| fun _ ->
-      match accept (tempRoot + "/somebody-elses-build") with
-      | Result.Error(Refusal.OutsideKnownRoots _) -> ()
-      | other -> failtestf "expected OutsideKnownRoots, got %A" other
-      match accept (tempRoot + "/sagefs-hr/abc") with
-      | Result.Ok _ -> ()
-      | Result.Error refusal -> failtestf "refused: %A" refusal
-
-    testCase "a root itself is refused: only what is inside it can go" <| fun _ ->
-      for root in roots.Entries |> List.map snd do
-        match accept root with
-        | Result.Error(Refusal.IsARoot _) -> ()
-        | other -> failtestf "expected IsARoot for %s, got %A" root other
-
-    testCase "a sibling that only shares the root's prefix is outside it" <| fun _ ->
-      match accept (gateRoot + "-evil/checkout") with
-      | Result.Error(Refusal.OutsideKnownRoots _) -> ()
-      | other -> failtestf "expected OutsideKnownRoots, got %A" other
-
-    testCase "dot-dot segments cannot walk out of a root" <| fun _ ->
-      match accept (worktreeRoot + "/agent-1/../../../../etc") with
-      | Result.Error(Refusal.OutsideKnownRoots _) -> ()
-      | other -> failtestf "expected OutsideKnownRoots, got %A" other
-
-    testCase "a path that resolves outside its root through a symlink is refused" <| fun _ ->
-      let resolve (p: string) = Result.Ok(if p.EndsWith "link" then "/etc" else p)
-      match Guard.accept roots resolve (worktreeRoot + "/link") with
-      | Result.Error(Refusal.SymlinkEscapes(_, resolved)) -> resolved |> Expect.equal "where it really goes" "/etc"
-      | other -> failtestf "expected SymlinkEscapes, got %A" other
-
-    testCase "a path that cannot be resolved is refused, not assumed fine" <| fun _ ->
-      let denied (path: string) = Result.Error(ResolveFailure.Unreadable(path, "permission denied"))
-      match Guard.accept roots denied (worktreeRoot + "/agent-1") with
-      | Result.Error(Refusal.CannotResolve(_, ResolveFailure.Unreadable(_, why))) -> why |> Expect.equal "why" "permission denied"
-      | other -> failtestf "expected CannotResolve, got %A" other
-
-    testPropertyWithConfig cfg "PROPERTY: whatever the path, an accepted one is strictly inside a known root" <| fun (segments: string list) ->
-      let path = "/" + String.Join("/", segments |> List.map (fun s -> if isNull s then "x" else s.Replace("\000", "")))
-      match accept path with
-      | Result.Error _ -> true
-      | Result.Ok accepted ->
-        let p = Guard.path accepted
-        roots.Entries |> List.exists (fun (_, root) -> p.StartsWith(root + "/", StringComparison.Ordinal))
-  ]
-
-// ─── Plans ─────────────────────────────────────────────────────────────
-
-let private planOf (subjects: Subject list) : Plan = subjects |> List.map leftoverOf |> Planner.plan
-
-let private stepFor (subject: Subject) : Step =
-  (planOf [ subject ]).Steps |> List.exactlyOne
-
-[<Tests>]
-let planTests =
-  testList "Workspace hygiene: the plan" [
-
-    testCase "a merged worktree is a Safe Remove that names the exact command and the bytes it gives back" <| fun _ ->
-      let step = worktree "agent-1" |> mergedWith MergeHow.Ancestor [] |> stepFor
-      step.Risk |> Expect.equal "risk" Risk.Safe
-      step.ReclaimsBytes |> Expect.equal "bytes" aSmallTreeBytes
-      step.Command |> Expect.stringContains "uses git worktree remove" "worktree remove"
-      step.Command |> Expect.stringContains "names the worktree" (worktreeRoot + "/agent-1")
-      Planner.execution step.Risk |> Expect.equal "runs on confirm" Execution.RunsOnConfirm
-
-    testCase "a merged worktree and its merged branch become one step that removes both" <| fun _ ->
-      let wt = worktree "agent-1" |> mergedWith MergeHow.PatchEquivalent []
-      let br = branch "worktree-agent-1" (MergeEvidence.MergedInto MergeHow.PatchEquivalent)
-      let plan = planOf [ wt; br ]
-      plan.Steps |> List.length |> Expect.equal "one step, not two" 1
-      plan.Steps.Head.Action |> Expect.equal "removes the branch too" (Action.RemoveBranchToo "worktree-agent-1")
-
-    testCase "a merged branch whose worktree is in use is not offered for removal on its own" <| fun _ ->
-      let wt = worktree "agent-1" |> withUse (InUseReason.LiveSession "abc")
-      let br = branch "worktree-agent-1" (MergeEvidence.MergedInto MergeHow.Ancestor)
-      let plan = planOf [ wt; br ]
-      plan.Steps |> List.length |> Expect.equal "both are listed" 2
-      plan.Steps |> List.forall (fun s -> s.Risk <> Risk.Safe) |> Expect.isTrue "neither is safe to run"
-
-    testCase "a merged branch with no worktree is a Safe branch removal" <| fun _ ->
-      let step = branch "worktree-agent-9" (MergeEvidence.MergedInto MergeHow.Ancestor) |> stepFor
-      step.Risk |> Expect.equal "safe" Risk.Safe
-      step.Command |> Expect.stringContains "deletes the branch" "branch"
-
-    testCase "real uncommitted work is never a Safe step: it saves a patch first and is only presented" <| fun _ ->
-      let step = worktree "agent-1" |> mergedWith MergeHow.Ancestor [ realFile "src/b.fs" ] |> stepFor
-      step.Risk |> Expect.equal "risk" Risk.UncommittedWork
-      Planner.execution step.Risk |> Expect.equal "never run by tidy" Execution.PresentedOnly
-      match step.Action with
-      | Action.SaveDiffThenRemove patch -> step.Command |> Expect.stringContains "saves the diff to the patch" patch
-      | other -> failtestf "expected SaveDiffThenRemove, got %A" other
-
-    testCase "unmerged commits are only presented, with the command that keeps them on a branch" <| fun _ ->
-      let step = worktree "agent-1" |> unmergedWith [] |> stepFor
-      step.Risk |> Expect.equal "risk" Risk.UnmergedCommits
-      step.Action |> Expect.equal "review" Action.KeepAndReview
-      Planner.execution step.Risk |> Expect.equal "never run by tidy" Execution.PresentedOnly
-      step.Command |> Expect.stringContains "names the branch that keeps the commits" "worktree-agent-1"
-
-    testCase "a worktree on a detached head with unmerged commits gets a branch made for them first" <| fun _ ->
-      let s = { worktree "agent-1" with Branch = BranchLabel.DetachedAt "abc1234" } |> unmergedWith []
-      (stepFor s).Command |> Expect.stringContains "makes a branch before removing" "branch rescue/agent-1 abc1234"
-
-    testCase "something in use is a Nothing step that says what is using it" <| fun _ ->
-      let step = worktree "agent-1" |> withUse (InUseReason.LiveSession "abc") |> stepFor
-      step.Action |> Expect.equal "nothing" Action.Nothing
-      step.Risk |> Expect.equal "busy" Risk.Busy
-      step.Reason |> Expect.stringContains "names the session" "abc"
-
-    testCase "an Unknown is a Nothing step that says why" <| fun _ ->
-      let step = worktree "agent-1" |> withGit (GitEvidence.GitUnreadable(UnknownReason.GitUnavailable "no git")) |> stepFor
-      step.Action |> Expect.equal "nothing" Action.Nothing
-      step.Risk |> Expect.equal "unverifiable" Risk.Unverifiable
-      step.Reason |> Expect.stringContains "says why" "no git"
-
-    testCase "an orphaned process is a Safe StopProcess, and an expired cache entry a Safe prune" <| fun _ ->
-      (stepFor (orphanProcess 4321)).Action |> Expect.equal "stop it" (Action.StopProcess 4321)
-      let host = cache LeftoverKind.HostCacheEntry (hostRoot + "/sdk-1") (HygieneAges.shorterThanAWeek)
-      match (stepFor host).Action with
-      | Action.PruneOlderThan age -> age |> Expect.equal "named retention" (HygieneAges.shorterThanAWeek)
-      | other -> failtestf "expected PruneOlderThan, got %A" other
-
-    testCase "the same facts in any order make the same plan with the same id" <| fun _ ->
-      let subjects = [ worktree "a"; worktree "b" |> unmergedWith []; cache LeftoverKind.TempRunDir (tempRoot + "/sagefs-hr/1") HygieneAges.oneDay ]
-      (planOf subjects).Id |> Expect.equal "order does not matter" (planOf (List.rev subjects)).Id
-
-    testCase "a different set of facts makes a different plan id" <| fun _ ->
-      (planOf [ worktree "a" ]).Id |> Expect.notEqual "changed" (planOf [ worktree "a"; worktree "b" ]).Id
-
-    testCase "safe steps come first, biggest first, and the totals add up" <| fun _ ->
-      let small = { worktree "small" with SizeBytes = 10L }
-      let big = { worktree "big" with SizeBytes = 900L }
-      let review = worktree "review" |> unmergedWith []
-      let plan = planOf [ review; small; big ]
-      plan.Steps |> List.map (fun s -> s.Risk) |> Expect.equal "safe before review" [ Risk.Safe; Risk.Safe; Risk.UnmergedCommits ]
-      plan.Steps.Head.ReclaimsBytes |> Expect.equal "biggest first" 900L
-      plan.SafeBytes |> Expect.equal "safe total" 910L
-      plan.ReviewBytes |> Expect.equal "review total" aSmallTreeBytes
-
-    testPropertyWithConfig cfg "PROPERTY: only a Safe step runs on confirm, and a Safe step only comes from a reclaimable standing" <| fun (subjects: Subject list) ->
-      let leftovers = subjects |> List.map leftoverOf
-      let plan = Planner.plan leftovers
-      let standings = leftovers |> List.map (fun l -> (Leftover.entry l).Standing)
-      plan.Steps
-      |> List.forall (fun step ->
-        let runs = Planner.execution step.Risk = Execution.RunsOnConfirm
-        let safe = step.Risk = Risk.Safe
-        let fromReclaimable =
-          match step.Risk with
-          | Risk.Safe -> (Leftover.entry step.Target).Standing |> isReclaimable
-          | _ -> true
-        runs = safe && fromReclaimable)
-      && (standings |> List.length) >= (plan.Steps |> List.length)
-
-    testPropertyWithConfig cfg "PROPERTY: nothing in use, unknown, unmerged or really dirty ever gets a step that removes it" <| fun (subjects: Subject list) ->
-      Planner.plan (subjects |> List.map leftoverOf)
-      |> fun plan ->
-        plan.Steps
-        |> List.forall (fun step ->
-          match step.Action, (Leftover.entry step.Target).Standing with
-          | (Action.Remove | Action.RemoveBranchToo _ | Action.PruneOlderThan _ | Action.StopProcess _), Standing.InUse _ -> false
-          | (Action.Remove | Action.RemoveBranchToo _ | Action.PruneOlderThan _ | Action.StopProcess _), Standing.Unknown _ -> false
-          | (Action.Remove | Action.RemoveBranchToo _ | Action.PruneOlderThan _ | Action.StopProcess _), Standing.DirtyReal _ -> false
-          | (Action.Remove | Action.RemoveBranchToo _ | Action.PruneOlderThan _ | Action.StopProcess _), Standing.CleanButUnmerged _ -> false
-          | _ -> true)
-
-    testPropertyWithConfig cfg "PROPERTY: planning is deterministic and does not depend on input order" <| fun (subjects: Subject list) ->
-      let leftovers = subjects |> List.map leftoverOf
-      (Planner.plan leftovers).Id = (Planner.plan (List.rev leftovers)).Id
-  ]
-
-// ─── Running a plan ────────────────────────────────────────────────────
-
-/// A world of leftovers keyed by target, with a log of what was performed.
-type private World(initial: Subject list) =
-  let mutable subjects = initial |> List.map (fun s -> s.Target, s) |> Map.ofList
-  let performed = ResizeArray<Operation>()
-  member _.Performed = performed |> Seq.toList
-  member _.Mutate(target: Target, f: Subject -> Subject) = subjects <- subjects |> Map.change target (Option.map f)
-  member _.Replace(target: Target, subject: Subject) = subjects <- Map.add target subject subjects
-  member _.Effects : Effects =
-    { Recheck =
-        fun target ->
-          match Map.tryFind target subjects with
-          | None -> Rechecked.Gone
-          | Some s -> Rechecked.Fresh(classify now s)
-      Resolve = identityResolve
-      Perform =
-        fun op ->
-          performed.Add op
-          match op with
-          | Operation.RemoveWorktree(a, _, _)
-          | Operation.RemoveTree a -> subjects <- subjects |> Map.remove (Target.Directory(Guard.path a)); Outcome.Done 1L
-          | Operation.RemoveFile a -> subjects <- subjects |> Map.remove (Target.File(Guard.path a)); Outcome.Done 1L
-          | Operation.DeleteBranch(repo, name, _) -> subjects <- subjects |> Map.remove (Target.GitBranch(repo, name)); Outcome.Done 0L
-          | Operation.Terminate(pid, ticks) -> subjects <- subjects |> Map.remove (Target.RunningProcess(pid, ticks)); Outcome.Done 0L }
-
-let private confirmed (plan: Plan) : Confirmation =
-  match Confirmation.safeOnly plan plan.Id with
-  | Result.Ok c -> c
-  | Result.Error e -> failtestf "could not confirm the plan it just made: %A" e
-
-[<Tests>]
-let executorTests =
-  testList "Workspace hygiene: running a plan" [
-
-    testCase "a confirmation is only given for the plan the caller was shown" <| fun _ ->
-      let shown = planOf [ worktree "a" ]
-      let now' = planOf [ worktree "a"; worktree "b" ]
-      match Confirmation.safeOnly now' shown.Id with
-      | Result.Error(ConfirmError.PlanChanged(s, c)) ->
-        s |> Expect.equal "shown" shown.Id
-        c |> Expect.equal "current" now'.Id
-      | Result.Ok _ -> failtest "confirmed a plan that changed"
-
-    testCase "running a Safe step performs the operation and counts what it gave back" <| fun _ ->
-      let s = worktree "agent-1"
-      let world = World [ s ]
-      let plan = planOf [ s ]
-      let report = Executor.run world.Effects roots (confirmed plan) plan
-      world.Performed |> List.length |> Expect.equal "one operation" 1
-      report.Executed |> List.map (fun e -> e.Result) |> Expect.equal "ran" [ StepResult.Ran(Outcome.Done 1L) ]
-      report.ReclaimedBytes |> Expect.equal "sum of what ran" 1L
-
-    testCase "steps that need a look are presented and never performed" <| fun _ ->
-      let subjects = [ worktree "a" |> unmergedWith []; worktree "b" |> mergedWith MergeHow.Ancestor [ realFile "src/x.fs" ]; worktree "c" |> withUse (InUseReason.LiveSession "s") ]
-      let world = World subjects
-      let plan = planOf subjects
-      let report = Executor.run world.Effects roots (confirmed plan) plan
-      world.Performed |> Expect.isEmpty "nothing was performed"
-      report.Executed |> List.forall (fun e -> e.Result = StepResult.Presented) |> Expect.isTrue "every step was only presented"
-
-    testCase "a worktree that became busy between the plan and the run is skipped and says so" <| fun _ ->
-      let s = worktree "agent-1"
-      let world = World [ s ]
-      let plan = planOf [ s ]
-      world.Mutate(s.Target, withUse (InUseReason.LiveSession "late"))
-      let report = Executor.run world.Effects roots (confirmed plan) plan
-      world.Performed |> Expect.isEmpty "nothing was performed"
-      match report.Executed |> List.exactlyOne |> fun e -> e.Result with
-      | StepResult.Skipped(SkipReason.StandingChanged(Standing.InUse _)) -> ()
-      | other -> failtestf "expected a skip for the new standing, got %A" other
-
-    testCase "a worktree that gained real work between the plan and the run is skipped" <| fun _ ->
-      let s = worktree "agent-1"
-      let world = World [ s ]
-      let plan = planOf [ s ]
-      world.Mutate(s.Target, mergedWith MergeHow.Ancestor [ realFile "src/new.fs" ])
-      let report = Executor.run world.Effects roots (confirmed plan) plan
-      world.Performed |> Expect.isEmpty "nothing was performed"
-      match (List.exactlyOne report.Executed).Result with
-      | StepResult.Skipped(SkipReason.StandingChanged(Standing.DirtyReal _)) -> ()
-      | other -> failtestf "expected a skip, got %A" other
-
-    testCase "a path that now holds a different branch is not the thing that was planned" <| fun _ ->
-      let s = worktree "agent-1"
-      let world = World [ s ]
-      let plan = planOf [ s ]
-      world.Replace(s.Target, { s with Branch = BranchLabel.OnBranch "somebody-elses-branch" })
-      let report = Executor.run world.Effects roots (confirmed plan) plan
-      world.Performed |> Expect.isEmpty "nothing was performed"
-      (List.exactlyOne report.Executed).Result |> Expect.equal "identity changed" (StepResult.Skipped SkipReason.IdentityChanged)
-
-    testCase "a target that is already gone counts as done, not as a failure" <| fun _ ->
-      let s = worktree "agent-1"
-      let world = World []
-      let plan = planOf [ s ]
-      let report = Executor.run world.Effects roots (confirmed plan) plan
-      (List.exactlyOne report.Executed).Result |> Expect.equal "already gone" StepResult.AlreadyGone
-
-    testCase "running the same plan twice is the same as running it once" <| fun _ ->
-      let subjects = [ worktree "a"; worktree "b"; orphanProcess 4321; cache LeftoverKind.TempRunDir (tempRoot + "/sagefs-hr/1") HygieneAges.oneDay ]
-      let world = World subjects
-      let plan = planOf subjects
-      let c = confirmed plan
-      let first = Executor.run world.Effects roots c plan
-      let second = Executor.run world.Effects roots c plan
-      second.ReclaimedBytes |> Expect.equal "nothing more reclaimed" 0L
-      second.Executed |> List.forall (fun e -> e.Result = StepResult.AlreadyGone || e.Result = StepResult.Presented) |> Expect.isTrue "no second removal"
-      (first.ReclaimedBytes > 0L) |> Expect.isTrue "the first run did reclaim"
-
-    testCase "a path outside the known roots is refused at the gate and never performed" <| fun _ ->
-      let outside = { worktree "x" with Target = Target.Directory "~/Documents/x" }
-      let world = World [ outside ]
-      let plan = planOf [ outside ]
-      let report = Executor.run world.Effects roots (confirmed plan) plan
-      world.Performed |> Expect.isEmpty "nothing was performed"
-      match (List.exactlyOne report.Executed).Result with
-      | StepResult.Skipped(SkipReason.Refused _) -> ()
-      | other -> failtestf "expected a refusal, got %A" other
-
-    testCase "a worktree that differs only by build output is removed with the force that allows it, and no more" <| fun _ ->
-      let s = worktree "agent-1" |> mergedWith MergeHow.Ancestor [ generatedFile "packages.lock.json" ]
-      let world = World [ s ]
-      let plan = planOf [ s ]
-      Executor.run world.Effects roots (confirmed plan) plan |> ignore
-      match world.Performed with
-      | [ Operation.RemoveWorktree(_, _, ForceNeed.OnlyGeneratedFilesDiffer) ] -> ()
-      | other -> failtestf "expected one forced-for-generated removal, got %A" other
-
-    testCase "a clean merged worktree is removed with no force at all" <| fun _ ->
-      let s = worktree "agent-1"
-      let world = World [ s ]
-      let plan = planOf [ s ]
-      Executor.run world.Effects roots (confirmed plan) plan |> ignore
-      match world.Performed with
-      | [ Operation.RemoveWorktree(_, _, ForceNeed.NoForce) ] -> ()
-      | other -> failtestf "expected an unforced removal, got %A" other
-
-    testCase "removing a worktree and its branch deletes the branch only on the merge evidence it still has" <| fun _ ->
-      let wt = worktree "agent-1" |> mergedWith MergeHow.PatchEquivalent []
-      let br = branch "worktree-agent-1" (MergeEvidence.MergedInto MergeHow.PatchEquivalent)
-      let world = World [ wt; br ]
-      let plan = planOf [ wt; br ]
-      Executor.run world.Effects roots (confirmed plan) plan |> ignore
-      match world.Performed with
-      | [ Operation.RemoveWorktree _; Operation.DeleteBranch(_, "worktree-agent-1", BranchDeletion.BecauseMergedBy MergeHow.PatchEquivalent) ] -> ()
-      | other -> failtestf "expected the worktree then the branch, got %A" other
-
-    testCase "an orphan process is stopped by pid and start time, so a recycled pid is never hit" <| fun _ ->
-      let s = orphanProcess 4321
-      let world = World [ s ]
-      let plan = planOf [ s ]
-      Executor.run world.Effects roots (confirmed plan) plan |> ignore
-      world.Performed |> Expect.equal "terminated with its start time" [ Operation.Terminate(4321, 4242L) ]
-  ]
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Tests/WorkspaceHygieneTests.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/WorkspaceHygieneTests.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">WorkspaceHygieneTests</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>.<span class="hljs-title">Flip</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">FsCheck</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">FsCheck</span>.<span class="hljs-title">FSharp</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkspaceHygiene</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">HygieneFixtures</span>
+<a id="L10"></a><span class="ln">  10</span>  
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> standing (s<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">=</span> standingOf now s
+<a id="L12"></a><span class="ln">  12</span>  
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ArbHolder</span> <span class="hljs-symbol">=</span>
+<a id="L14"></a><span class="ln">  14</span>    <span class="hljs-keyword">static</span> <span class="hljs-keyword">member</span> <span class="hljs-title">Subject</span>() <span class="hljs-symbol">=</span> arbSubject
+<a id="L15"></a><span class="ln">  15</span>  
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> cfg <span class="hljs-symbol">=</span> { <span class="hljs-title">FsCheckConfig</span>.defaultConfig <span class="hljs-keyword">with</span> maxTest <span class="hljs-symbol">=</span> <span class="hljs-number">300</span>; arbitrary <span class="hljs-symbol">=</span> [ typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">ArbHolder</span><span class="hljs-symbol">&gt;</span> ] }
+<a id="L17"></a><span class="ln">  17</span>  
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> leftoverOf (s<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">=</span> classify now s
+<a id="L19"></a><span class="ln">  19</span>  
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> isReclaimable (s<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>) <span class="hljs-symbol">=</span> <span class="hljs-title">Standing</span>.reclaimability s <span class="hljs-symbol">=</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">Reclaimable</span>
+<a id="L21"></a><span class="ln">  21</span>  
+<a id="L22"></a><span class="ln">  22</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-keyword">let</span> standingTests <span class="hljs-symbol">=</span>
+<a id="L24"></a><span class="ln">  24</span>    testList <span class="hljs-string">&quot;Workspace hygiene: standing&quot;</span> [
+<a id="L25"></a><span class="ln">  25</span>  
+<a id="L26"></a><span class="ln">  26</span>      testCase <span class="hljs-string">&quot;a worktree whose branch is an ancestor of the base is Merged, however it was merged&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L27"></a><span class="ln">  27</span>        <span class="hljs-keyword">for</span> how <span class="hljs-keyword">in</span> [ <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span>; <span class="hljs-title">MergeHow</span>.<span class="hljs-title">PatchEquivalent</span>; <span class="hljs-title">MergeHow</span>.<span class="hljs-title">TreeEqual</span> ] <span class="hljs-keyword">do</span>
+<a id="L28"></a><span class="ln">  28</span>          worktree <span class="hljs-string">&quot;a&quot;</span> <span class="hljs-symbol">|&gt;</span> mergedWith how [] <span class="hljs-symbol">|&gt;</span> standing
+<a id="L29"></a><span class="ln">  29</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal (sprintf <span class="hljs-string">&quot;merged by %A&quot;</span> how) (<span class="hljs-title">Standing</span>.<span class="hljs-title">Merged</span> how)
+<a id="L30"></a><span class="ln">  30</span>  
+<a id="L31"></a><span class="ln">  31</span>      testCase <span class="hljs-string">&quot;a merged worktree whose only changes are build output is DirtyGenerated, and lists them&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L32"></a><span class="ln">  32</span>        <span class="hljs-keyword">let</span> files <span class="hljs-symbol">=</span> [ generatedFile <span class="hljs-string">&quot;packages.lock.json&quot;</span>; generatedFile <span class="hljs-string">&quot;obj/x.json&quot;</span> ]
+<a id="L33"></a><span class="ln">  33</span>        <span class="hljs-keyword">match</span> worktree <span class="hljs-string">&quot;a&quot;</span> <span class="hljs-symbol">|&gt;</span> mergedWith <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span> files <span class="hljs-symbol">|&gt;</span> standing <span class="hljs-keyword">with</span>
+<a id="L34"></a><span class="ln">  34</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span>(listed, <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L35"></a><span class="ln">  35</span>          <span class="hljs-title">NonEmpty</span>.toList listed <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the generated files are named&quot;</span> files
+<a id="L36"></a><span class="ln">  36</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected DirtyGenerated, got %A&quot;</span> other
+<a id="L37"></a><span class="ln">  37</span>  
+<a id="L38"></a><span class="ln">  38</span>      testCase <span class="hljs-string">&quot;any real change makes a merged worktree DirtyReal, and names only the real files&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L39"></a><span class="ln">  39</span>        <span class="hljs-keyword">let</span> files <span class="hljs-symbol">=</span> [ generatedFile <span class="hljs-string">&quot;packages.lock.json&quot;</span>; realFile <span class="hljs-string">&quot;src/b.fs&quot;</span> ]
+<a id="L40"></a><span class="ln">  40</span>        <span class="hljs-keyword">match</span> worktree <span class="hljs-string">&quot;a&quot;</span> <span class="hljs-symbol">|&gt;</span> mergedWith <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span> files <span class="hljs-symbol">|&gt;</span> standing <span class="hljs-keyword">with</span>
+<a id="L41"></a><span class="ln">  41</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> listed <span class="hljs-symbol">-&gt;</span>
+<a id="L42"></a><span class="ln">  42</span>          <span class="hljs-title">NonEmpty</span>.toList listed <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;just the real file is named&quot;</span> [ realFile <span class="hljs-string">&quot;src/b.fs&quot;</span> ]
+<a id="L43"></a><span class="ln">  43</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected DirtyReal, got %A&quot;</span> other
+<a id="L44"></a><span class="ln">  44</span>  
+<a id="L45"></a><span class="ln">  45</span>      testCase <span class="hljs-string">&quot;a worktree with commits the base lacks is CleanButUnmerged, even with generated dirt&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L46"></a><span class="ln">  46</span>        <span class="hljs-keyword">match</span> worktree <span class="hljs-string">&quot;a&quot;</span> <span class="hljs-symbol">|&gt;</span> unmergedWith [ generatedFile <span class="hljs-string">&quot;obj/y.json&quot;</span> ] <span class="hljs-symbol">|&gt;</span> standing <span class="hljs-keyword">with</span>
+<a id="L47"></a><span class="ln">  47</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">CleanButUnmerged</span> commits <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">NonEmpty</span>.length commits <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;both commits are listed&quot;</span> <span class="hljs-number">2</span>
+<a id="L48"></a><span class="ln">  48</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected CleanButUnmerged, got %A&quot;</span> other
+<a id="L49"></a><span class="ln">  49</span>  
+<a id="L50"></a><span class="ln">  50</span>      testCase <span class="hljs-string">&quot;real uncommitted work outranks unmerged commits: the work is what a removal loses first&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L51"></a><span class="ln">  51</span>        <span class="hljs-keyword">match</span> worktree <span class="hljs-string">&quot;a&quot;</span> <span class="hljs-symbol">|&gt;</span> unmergedWith [ realFile <span class="hljs-string">&quot;src/b.fs&quot;</span> ] <span class="hljs-symbol">|&gt;</span> standing <span class="hljs-keyword">with</span>
+<a id="L52"></a><span class="ln">  52</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L53"></a><span class="ln">  53</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected DirtyReal, got %A&quot;</span> other
+<a id="L54"></a><span class="ln">  54</span>  
+<a id="L55"></a><span class="ln">  55</span>      testCase <span class="hljs-string">&quot;anything using it is InUse and keeps every reason, whatever git says&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L56"></a><span class="ln">  56</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span>
+<a id="L57"></a><span class="ln">  57</span>          worktree <span class="hljs-string">&quot;a&quot;</span>
+<a id="L58"></a><span class="ln">  58</span>          <span class="hljs-symbol">|&gt;</span> unmergedWith [ realFile <span class="hljs-string">&quot;src/b.fs&quot;</span> ]
+<a id="L59"></a><span class="ln">  59</span>          <span class="hljs-symbol">|&gt;</span> withUse (<span class="hljs-title">InUseReason</span>.<span class="hljs-title">LiveSession</span> <span class="hljs-string">&quot;s1&quot;</span>)
+<a id="L60"></a><span class="ln">  60</span>          <span class="hljs-symbol">|&gt;</span> withUse (<span class="hljs-title">InUseReason</span>.<span class="hljs-title">ProcessWorkingDirectory</span>(<span class="hljs-number">12</span>, <span class="hljs-string">&quot;SageFs.Host&quot;</span>))
+<a id="L61"></a><span class="ln">  61</span>        <span class="hljs-keyword">match</span> standing s <span class="hljs-keyword">with</span>
+<a id="L62"></a><span class="ln">  62</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span>(first, more) <span class="hljs-symbol">-&gt;</span> (first <span class="hljs-symbol">::</span> more) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;both reasons are kept&quot;</span> <span class="hljs-number">2</span>
+<a id="L63"></a><span class="ln">  63</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected InUse, got %A&quot;</span> other
+<a id="L64"></a><span class="ln">  64</span>  
+<a id="L65"></a><span class="ln">  65</span>      testCase <span class="hljs-string">&quot;a git that will not answer is Unknown, not guessed&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L66"></a><span class="ln">  66</span>        <span class="hljs-keyword">let</span> why <span class="hljs-symbol">=</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">GitUnavailable</span> <span class="hljs-string">&quot;git is not installed&quot;</span>
+<a id="L67"></a><span class="ln">  67</span>        worktree <span class="hljs-string">&quot;a&quot;</span> <span class="hljs-symbol">|&gt;</span> withGit (<span class="hljs-title">GitEvidence</span>.<span class="hljs-title">GitUnreadable</span> why) <span class="hljs-symbol">|&gt;</span> standing
+<a id="L68"></a><span class="ln">  68</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;unknown carries why&quot;</span> (<span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> why)
+<a id="L69"></a><span class="ln">  69</span>  
+<a id="L70"></a><span class="ln">  70</span>      testCase <span class="hljs-string">&quot;a merge that cannot be decided is Unknown&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L71"></a><span class="ln">  71</span>        <span class="hljs-keyword">let</span> why <span class="hljs-symbol">=</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">MergeUndecidable</span> <span class="hljs-string">&quot;no base branch&quot;</span>
+<a id="L72"></a><span class="ln">  72</span>        worktree <span class="hljs-string">&quot;a&quot;</span> <span class="hljs-symbol">|&gt;</span> withGit (<span class="hljs-title">GitEvidence</span>.<span class="hljs-title">Worktree</span>(<span class="hljs-title">MergeEvidence</span>.<span class="hljs-title">MergeNotDecidable</span> why, [])) <span class="hljs-symbol">|&gt;</span> standing
+<a id="L73"></a><span class="ln">  73</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;unknown carries why&quot;</span> (<span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> why)
+<a id="L74"></a><span class="ln">  74</span>  
+<a id="L75"></a><span class="ln">  75</span>      testCase <span class="hljs-string">&quot;a cache whose owner is gone is Orphaned since then&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L76"></a><span class="ln">  76</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> { cache <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GateCheckout</span> (gateRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/checkout-1&quot;</span>) <span class="hljs-title">HygieneAges</span>.gateRetention <span class="hljs-keyword">with</span> <span class="hljs-title">Lineage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Lineage</span>.<span class="hljs-title">OwnerGone</span>(<span class="hljs-number">77</span>, aWeekAgo) }
+<a id="L77"></a><span class="ln">  77</span>        standing s <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;orphaned&quot;</span> (<span class="hljs-title">Standing</span>.<span class="hljs-title">Orphaned</span> aWeekAgo)
+<a id="L78"></a><span class="ln">  78</span>  
+<a id="L79"></a><span class="ln">  79</span>      testCase <span class="hljs-string">&quot;a cache nobody owns is WithinRetention while young and Expired once old&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L80"></a><span class="ln">  80</span>        <span class="hljs-keyword">let</span> young <span class="hljs-symbol">=</span> cache <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">HostCacheEntry</span> (hostRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/sdk-1&quot;</span>) (<span class="hljs-title">HygieneAges</span>.longerThanAWeek)
+<a id="L81"></a><span class="ln">  81</span>        <span class="hljs-keyword">match</span> standing young <span class="hljs-keyword">with</span>
+<a id="L82"></a><span class="ln">  82</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">WithinRetention</span> until <span class="hljs-symbol">-&gt;</span> until <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;kept until last use + retention&quot;</span> (aWeekAgo <span class="hljs-symbol">+</span> <span class="hljs-title">HygieneAges</span>.longerThanAWeek)
+<a id="L83"></a><span class="ln">  83</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected WithinRetention, got %A&quot;</span> other
+<a id="L84"></a><span class="ln">  84</span>        <span class="hljs-keyword">let</span> old <span class="hljs-symbol">=</span> cache <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">HostCacheEntry</span> (hostRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/sdk-1&quot;</span>) (<span class="hljs-title">HygieneAges</span>.shorterThanAWeek)
+<a id="L85"></a><span class="ln">  85</span>        standing old <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;expired&quot;</span> (<span class="hljs-title">Standing</span>.<span class="hljs-title">Expired</span>(aWeekAgo, <span class="hljs-title">HygieneAges</span>.shorterThanAWeek))
+<a id="L86"></a><span class="ln">  86</span>  
+<a id="L87"></a><span class="ln">  87</span>      testCase <span class="hljs-string">&quot;the newest few records of a kind are kept and the older ones are superseded and reclaimable&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L88"></a><span class="ln">  88</span>        <span class="hljs-keyword">let</span> record rank <span class="hljs-symbol">=</span>
+<a id="L89"></a><span class="ln">  89</span>          { cache <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GatePassRecord</span> (gateRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/passed/abc&quot;</span>) <span class="hljs-title">HygieneAges</span>.oneDay <span class="hljs-keyword">with</span> <span class="hljs-title">Retention</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Retention</span>.<span class="hljs-title">KeepNewest</span>(rank, <span class="hljs-number">3</span>) }
+<a id="L90"></a><span class="ln">  90</span>        standing (record <span class="hljs-number">2</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the third of three is kept&quot;</span> (<span class="hljs-title">Standing</span>.<span class="hljs-title">Newest</span>(<span class="hljs-number">2</span>, <span class="hljs-number">3</span>))
+<a id="L91"></a><span class="ln">  91</span>        standing (record <span class="hljs-number">3</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the fourth is superseded&quot;</span> (<span class="hljs-title">Standing</span>.<span class="hljs-title">Superseded</span> <span class="hljs-number">3</span>)
+<a id="L92"></a><span class="ln">  92</span>        <span class="hljs-title">Standing</span>.reclaimability (<span class="hljs-title">Standing</span>.<span class="hljs-title">Newest</span>(<span class="hljs-number">0</span>, <span class="hljs-number">3</span>)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;kept is untouchable&quot;</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">Untouchable</span>
+<a id="L93"></a><span class="ln">  93</span>        <span class="hljs-title">Standing</span>.reclaimability (<span class="hljs-title">Standing</span>.<span class="hljs-title">Superseded</span> <span class="hljs-number">3</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;superseded is reclaimable&quot;</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">Reclaimable</span>
+<a id="L94"></a><span class="ln">  94</span>  
+<a id="L95"></a><span class="ln">  95</span>      testCase <span class="hljs-string">&quot;a cache whose owner is alive is InUse, and one whose owner cannot be told is Unknown&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L96"></a><span class="ln">  96</span>        <span class="hljs-keyword">let</span> alive <span class="hljs-symbol">=</span> { cache <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">TempRunDir</span> (tempRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/sagefs-hr/1&quot;</span>) <span class="hljs-title">HygieneAges</span>.oneDay <span class="hljs-keyword">with</span> <span class="hljs-title">Lineage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Lineage</span>.<span class="hljs-title">OwnerAlive</span> <span class="hljs-number">99</span> }
+<a id="L97"></a><span class="ln">  97</span>        <span class="hljs-keyword">match</span> standing alive <span class="hljs-keyword">with</span>
+<a id="L98"></a><span class="ln">  98</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span>(<span class="hljs-title">InUseReason</span>.<span class="hljs-title">OwnerAlive</span> <span class="hljs-number">99</span>, []) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L99"></a><span class="ln">  99</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected InUse OwnerAlive, got %A&quot;</span> other
+<a id="L100"></a><span class="ln"> 100</span>        <span class="hljs-keyword">let</span> undecided <span class="hljs-symbol">=</span> { alive <span class="hljs-keyword">with</span> <span class="hljs-title">Lineage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Lineage</span>.<span class="hljs-title">LineageUndecidable</span> <span class="hljs-string">&quot;no /proc&quot;</span> }
+<a id="L101"></a><span class="ln"> 101</span>        <span class="hljs-keyword">match</span> standing undecided <span class="hljs-keyword">with</span>
+<a id="L102"></a><span class="ln"> 102</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span>(<span class="hljs-title">UnknownReason</span>.<span class="hljs-title">OwnerLivenessUndecidable</span> _) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L103"></a><span class="ln"> 103</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected Unknown, got %A&quot;</span> other
+<a id="L104"></a><span class="ln"> 104</span>  
+<a id="L105"></a><span class="ln"> 105</span>      testCase <span class="hljs-string">&quot;classify puts a subject in the leftover case of its kind and keeps path, size and age&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L106"></a><span class="ln"> 106</span>        <span class="hljs-keyword">match</span> leftoverOf (worktree <span class="hljs-string">&quot;a&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L107"></a><span class="ln"> 107</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span>(entry, detail) <span class="hljs-symbol">-&gt;</span>
+<a id="L108"></a><span class="ln"> 108</span>          entry.<span class="hljs-title">SizeBytes</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;size&quot;</span> aSmallTreeBytes
+<a id="L109"></a><span class="ln"> 109</span>          entry.<span class="hljs-title">Age</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;age is now minus last touched&quot;</span> <span class="hljs-title">HygieneAges</span>.aWeek
+<a id="L110"></a><span class="ln"> 110</span>          detail.<span class="hljs-title">Repo</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;repo&quot;</span> (<span class="hljs-title">RepoLink</span>.<span class="hljs-title">InRepo</span> repoPath)
+<a id="L111"></a><span class="ln"> 111</span>          detail.<span class="hljs-title">Branch</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;branch&quot;</span> (<span class="hljs-title">BranchLabel</span>.<span class="hljs-title">OnBranch</span> <span class="hljs-string">&quot;worktree-a&quot;</span>)
+<a id="L112"></a><span class="ln"> 112</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected AgentWorktree, got %A&quot;</span> other
+<a id="L113"></a><span class="ln"> 113</span>  
+<a id="L114"></a><span class="ln"> 114</span>      testCase <span class="hljs-string">&quot;build output is told from real work by path&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L115"></a><span class="ln"> 115</span>        <span class="hljs-keyword">for</span> path <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;packages.lock.json&quot;</span>; <span class="hljs-string">&quot;SageFs.Core/obj/project.assets.json&quot;</span>; <span class="hljs-string">&quot;bin/Debug/net11.0/x.dll&quot;</span>; <span class="hljs-string">&quot;SageFs.Tests/Foo.received.txt&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L116"></a><span class="ln"> 116</span>          <span class="hljs-title">Generated</span>.ruleFor path <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.isSome <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue (sprintf <span class="hljs-string">&quot;%s is regenerated&quot;</span> path)
+<a id="L117"></a><span class="ln"> 117</span>        <span class="hljs-keyword">for</span> path <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;SageFs.Core/Checkout.fs&quot;</span>; <span class="hljs-string">&quot;docs/mcp-tools.md&quot;</span>; <span class="hljs-string">&quot;scripts/local-gate.fsx&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L118"></a><span class="ln"> 118</span>          <span class="hljs-title">Generated</span>.ruleFor path <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.isNone <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue (sprintf <span class="hljs-string">&quot;%s is somebody&#39;s work&quot;</span> path)
+<a id="L119"></a><span class="ln"> 119</span>  
+<a id="L120"></a><span class="ln"> 120</span>      testCase <span class="hljs-string">&quot;every kind describes itself in its own words&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L121"></a><span class="ln"> 121</span>        <span class="hljs-keyword">let</span> all <span class="hljs-symbol">=</span> <span class="hljs-title">Kind</span>.all
+<a id="L122"></a><span class="ln"> 122</span>        all <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map <span class="hljs-title">Kind</span>.describe <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinct <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no two kinds share a name&quot;</span> all.<span class="hljs-title">Length</span>
+<a id="L123"></a><span class="ln"> 123</span>        all <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;every kind the type has is listed&quot;</span> (<span class="hljs-title">Microsoft</span>.<span class="hljs-title">FSharp</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span>(typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">LeftoverKind</span><span class="hljs-symbol">&gt;</span>).<span class="hljs-title">Length</span>)
+<a id="L124"></a><span class="ln"> 124</span>  
+<a id="L125"></a><span class="ln"> 125</span>      testPropertyWithConfig cfg <span class="hljs-string">&quot;PROPERTY: anything InUse is never reclaimable&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (s<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L126"></a><span class="ln"> 126</span>        <span class="hljs-keyword">match</span> s.<span class="hljs-title">Uses</span> <span class="hljs-keyword">with</span>
+<a id="L127"></a><span class="ln"> 127</span>        <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L128"></a><span class="ln"> 128</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.reclaimability (standing s) <span class="hljs-symbol">=</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">Untouchable</span>
+<a id="L129"></a><span class="ln"> 129</span>  
+<a id="L130"></a><span class="ln"> 130</span>      testPropertyWithConfig cfg <span class="hljs-string">&quot;PROPERTY: DirtyReal and CleanButUnmerged are never reclaimable, only reviewable&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (s<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L131"></a><span class="ln"> 131</span>        <span class="hljs-keyword">match</span> standing s <span class="hljs-keyword">with</span>
+<a id="L132"></a><span class="ln"> 132</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> _
+<a id="L133"></a><span class="ln"> 133</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">CleanButUnmerged</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.reclaimability (standing s) <span class="hljs-symbol">=</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">NeedsReview</span>
+<a id="L134"></a><span class="ln"> 134</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L135"></a><span class="ln"> 135</span>  
+<a id="L136"></a><span class="ln"> 136</span>      testPropertyWithConfig cfg <span class="hljs-string">&quot;PROPERTY: real uncommitted work is never classified as reclaimable&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (s<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L137"></a><span class="ln"> 137</span>        <span class="hljs-keyword">let</span> hasReal <span class="hljs-symbol">=</span>
+<a id="L138"></a><span class="ln"> 138</span>          <span class="hljs-keyword">match</span> s.<span class="hljs-title">Git</span> <span class="hljs-keyword">with</span>
+<a id="L139"></a><span class="ln"> 139</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">GitEvidence</span>.<span class="hljs-title">Worktree</span>(_, files) <span class="hljs-symbol">-&gt;</span> files <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">Origin</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ChangeOrigin</span>.<span class="hljs-title">Real</span>)
+<a id="L140"></a><span class="ln"> 140</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L141"></a><span class="ln"> 141</span>        <span class="hljs-keyword">match</span> hasReal <span class="hljs-keyword">with</span>
+<a id="L142"></a><span class="ln"> 142</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L143"></a><span class="ln"> 143</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">not</span> (isReclaimable (standing s))
+<a id="L144"></a><span class="ln"> 144</span>  
+<a id="L145"></a><span class="ln"> 145</span>      testPropertyWithConfig cfg <span class="hljs-string">&quot;PROPERTY: Unknown is never reclaimable&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (s<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L146"></a><span class="ln"> 146</span>        <span class="hljs-keyword">match</span> standing s <span class="hljs-keyword">with</span>
+<a id="L147"></a><span class="ln"> 147</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.reclaimability (standing s) <span class="hljs-symbol">=</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">Untouchable</span>
+<a id="L148"></a><span class="ln"> 148</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L149"></a><span class="ln"> 149</span>  
+<a id="L150"></a><span class="ln"> 150</span>      testPropertyWithConfig cfg <span class="hljs-string">&quot;PROPERTY: classification is total and deterministic&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (s<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L151"></a><span class="ln"> 151</span>        leftoverOf s <span class="hljs-symbol">=</span> leftoverOf s <span class="hljs-symbol">&amp;&amp;</span> (<span class="hljs-title">Leftover</span>.kind (leftoverOf s) <span class="hljs-symbol">=</span> s.<span class="hljs-title">Kind</span>)
+<a id="L152"></a><span class="ln"> 152</span>    ]
+<a id="L153"></a><span class="ln"> 153</span>  
+<a id="L154"></a><span class="ln"> 154</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L155"></a><span class="ln"> 155</span>  <span class="hljs-keyword">let</span> guardTests <span class="hljs-symbol">=</span>
+<a id="L156"></a><span class="ln"> 156</span>    testList <span class="hljs-string">&quot;Workspace hygiene: the one path gate&quot;</span> [
+<a id="L157"></a><span class="ln"> 157</span>  
+<a id="L158"></a><span class="ln"> 158</span>      <span class="hljs-keyword">let</span> accept path <span class="hljs-symbol">=</span> <span class="hljs-title">Guard</span>.accept roots identityResolve path
+<a id="L159"></a><span class="ln"> 159</span>  
+<a id="L160"></a><span class="ln"> 160</span>      testCase <span class="hljs-string">&quot;a path inside a known root is accepted and remembers which root&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L161"></a><span class="ln"> 161</span>        <span class="hljs-keyword">match</span> accept (worktreeRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/agent-1&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L162"></a><span class="ln"> 162</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> accepted <span class="hljs-symbol">-&gt;</span>
+<a id="L163"></a><span class="ln"> 163</span>          <span class="hljs-title">Guard</span>.root accepted <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;root&quot;</span> <span class="hljs-title">RootKind</span>.<span class="hljs-title">AgentWorktrees</span>
+<a id="L164"></a><span class="ln"> 164</span>          <span class="hljs-title">Guard</span>.path accepted <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;path&quot;</span> (worktreeRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/agent-1&quot;</span>)
+<a id="L165"></a><span class="ln"> 165</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;refused: %A&quot;</span> refusal
+<a id="L166"></a><span class="ln"> 166</span>  
+<a id="L167"></a><span class="ln"> 167</span>      testCase <span class="hljs-string">&quot;a path outside every root is refused&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L168"></a><span class="ln"> 168</span>        <span class="hljs-keyword">match</span> accept <span class="hljs-string">&quot;~/Documents&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L169"></a><span class="ln"> 169</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">OutsideKnownRoots</span> _) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L170"></a><span class="ln"> 170</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected OutsideKnownRoots, got %A&quot;</span> other
+<a id="L171"></a><span class="ln"> 171</span>  
+<a id="L172"></a><span class="ln"> 172</span>      testCase <span class="hljs-string">&quot;a shared root like the temp dir only owns entries that carry SageFs&#39;s prefix&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L173"></a><span class="ln"> 173</span>        <span class="hljs-keyword">match</span> accept (tempRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/somebody-elses-build&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L174"></a><span class="ln"> 174</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">OutsideKnownRoots</span> _) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L175"></a><span class="ln"> 175</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected OutsideKnownRoots, got %A&quot;</span> other
+<a id="L176"></a><span class="ln"> 176</span>        <span class="hljs-keyword">match</span> accept (tempRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/sagefs-hr/abc&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L177"></a><span class="ln"> 177</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L178"></a><span class="ln"> 178</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;refused: %A&quot;</span> refusal
+<a id="L179"></a><span class="ln"> 179</span>  
+<a id="L180"></a><span class="ln"> 180</span>      testCase <span class="hljs-string">&quot;a root itself is refused: only what is inside it can go&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L181"></a><span class="ln"> 181</span>        <span class="hljs-keyword">for</span> root <span class="hljs-keyword">in</span> roots.<span class="hljs-title">Entries</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map snd <span class="hljs-keyword">do</span>
+<a id="L182"></a><span class="ln"> 182</span>          <span class="hljs-keyword">match</span> accept root <span class="hljs-keyword">with</span>
+<a id="L183"></a><span class="ln"> 183</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">IsARoot</span> _) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L184"></a><span class="ln"> 184</span>          <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected IsARoot for %s, got %A&quot;</span> root other
+<a id="L185"></a><span class="ln"> 185</span>  
+<a id="L186"></a><span class="ln"> 186</span>      testCase <span class="hljs-string">&quot;a sibling that only shares the root&#39;s prefix is outside it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L187"></a><span class="ln"> 187</span>        <span class="hljs-keyword">match</span> accept (gateRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;-evil/checkout&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L188"></a><span class="ln"> 188</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">OutsideKnownRoots</span> _) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L189"></a><span class="ln"> 189</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected OutsideKnownRoots, got %A&quot;</span> other
+<a id="L190"></a><span class="ln"> 190</span>  
+<a id="L191"></a><span class="ln"> 191</span>      testCase <span class="hljs-string">&quot;dot-dot segments cannot walk out of a root&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L192"></a><span class="ln"> 192</span>        <span class="hljs-keyword">match</span> accept (worktreeRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/agent-1/../../../../etc&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L193"></a><span class="ln"> 193</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">OutsideKnownRoots</span> _) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L194"></a><span class="ln"> 194</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected OutsideKnownRoots, got %A&quot;</span> other
+<a id="L195"></a><span class="ln"> 195</span>  
+<a id="L196"></a><span class="ln"> 196</span>      testCase <span class="hljs-string">&quot;a path that resolves outside its root through a symlink is refused&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L197"></a><span class="ln"> 197</span>        <span class="hljs-keyword">let</span> resolve (p<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-keyword">if</span> p.<span class="hljs-title">EndsWith</span> <span class="hljs-string">&quot;link&quot;</span> <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;/etc&quot;</span> <span class="hljs-keyword">else</span> p)
+<a id="L198"></a><span class="ln"> 198</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Guard</span>.accept roots resolve (worktreeRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/link&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L199"></a><span class="ln"> 199</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">SymlinkEscapes</span>(_, resolved)) <span class="hljs-symbol">-&gt;</span> resolved <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;where it really goes&quot;</span> <span class="hljs-string">&quot;/etc&quot;</span>
+<a id="L200"></a><span class="ln"> 200</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected SymlinkEscapes, got %A&quot;</span> other
+<a id="L201"></a><span class="ln"> 201</span>  
+<a id="L202"></a><span class="ln"> 202</span>      testCase <span class="hljs-string">&quot;a path that cannot be resolved is refused, not assumed fine&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L203"></a><span class="ln"> 203</span>        <span class="hljs-keyword">let</span> denied (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">ResolveFailure</span>.<span class="hljs-title">Unreadable</span>(path, <span class="hljs-string">&quot;permission denied&quot;</span>))
+<a id="L204"></a><span class="ln"> 204</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Guard</span>.accept roots denied (worktreeRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/agent-1&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L205"></a><span class="ln"> 205</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">CannotResolve</span>(_, <span class="hljs-title">ResolveFailure</span>.<span class="hljs-title">Unreadable</span>(_, why))) <span class="hljs-symbol">-&gt;</span> why <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;why&quot;</span> <span class="hljs-string">&quot;permission denied&quot;</span>
+<a id="L206"></a><span class="ln"> 206</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected CannotResolve, got %A&quot;</span> other
+<a id="L207"></a><span class="ln"> 207</span>  
+<a id="L208"></a><span class="ln"> 208</span>      testPropertyWithConfig cfg <span class="hljs-string">&quot;PROPERTY: whatever the path, an accepted one is strictly inside a known root&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (segments<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">-&gt;</span>
+<a id="L209"></a><span class="ln"> 209</span>        <span class="hljs-keyword">let</span> path <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">String</span>.<span class="hljs-title">Join</span>(<span class="hljs-string">&quot;/&quot;</span>, segments <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">if</span> isNull s <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;x&quot;</span> <span class="hljs-keyword">else</span> s.<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;\000&quot;</span>, <span class="hljs-string">&quot;&quot;</span>)))
+<a id="L210"></a><span class="ln"> 210</span>        <span class="hljs-keyword">match</span> accept path <span class="hljs-keyword">with</span>
+<a id="L211"></a><span class="ln"> 211</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L212"></a><span class="ln"> 212</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> accepted <span class="hljs-symbol">-&gt;</span>
+<a id="L213"></a><span class="ln"> 213</span>          <span class="hljs-keyword">let</span> p <span class="hljs-symbol">=</span> <span class="hljs-title">Guard</span>.path accepted
+<a id="L214"></a><span class="ln"> 214</span>          roots.<span class="hljs-title">Entries</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> (_, root) <span class="hljs-symbol">-&gt;</span> p.<span class="hljs-title">StartsWith</span>(root <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/&quot;</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>))
+<a id="L215"></a><span class="ln"> 215</span>    ]
+<a id="L216"></a><span class="ln"> 216</span>  
+<a id="L217"></a><span class="ln"> 217</span>  <span class="hljs-comment">// ─── Plans ─────────────────────────────────────────────────────────────</span>
+<a id="L218"></a><span class="ln"> 218</span>  
+<a id="L219"></a><span class="ln"> 219</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> planOf (subjects<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">Plan</span> <span class="hljs-symbol">=</span> subjects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map leftoverOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Planner</span>.plan
+<a id="L220"></a><span class="ln"> 220</span>  
+<a id="L221"></a><span class="ln"> 221</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> stepFor (subject<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Step</span> <span class="hljs-symbol">=</span>
+<a id="L222"></a><span class="ln"> 222</span>    (planOf [ subject ]).<span class="hljs-title">Steps</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exactlyOne
+<a id="L223"></a><span class="ln"> 223</span>  
+<a id="L224"></a><span class="ln"> 224</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L225"></a><span class="ln"> 225</span>  <span class="hljs-keyword">let</span> planTests <span class="hljs-symbol">=</span>
+<a id="L226"></a><span class="ln"> 226</span>    testList <span class="hljs-string">&quot;Workspace hygiene: the plan&quot;</span> [
+<a id="L227"></a><span class="ln"> 227</span>  
+<a id="L228"></a><span class="ln"> 228</span>      testCase <span class="hljs-string">&quot;a merged worktree is a Safe Remove that names the exact command and the bytes it gives back&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L229"></a><span class="ln"> 229</span>        <span class="hljs-keyword">let</span> step <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span> <span class="hljs-symbol">|&gt;</span> mergedWith <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span> [] <span class="hljs-symbol">|&gt;</span> stepFor
+<a id="L230"></a><span class="ln"> 230</span>        step.<span class="hljs-title">Risk</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;risk&quot;</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Safe</span>
+<a id="L231"></a><span class="ln"> 231</span>        step.<span class="hljs-title">ReclaimsBytes</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;bytes&quot;</span> aSmallTreeBytes
+<a id="L232"></a><span class="ln"> 232</span>        step.<span class="hljs-title">Command</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;uses git worktree remove&quot;</span> <span class="hljs-string">&quot;worktree remove&quot;</span>
+<a id="L233"></a><span class="ln"> 233</span>        step.<span class="hljs-title">Command</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;names the worktree&quot;</span> (worktreeRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/agent-1&quot;</span>)
+<a id="L234"></a><span class="ln"> 234</span>        <span class="hljs-title">Planner</span>.execution step.<span class="hljs-title">Risk</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;runs on confirm&quot;</span> <span class="hljs-title">Execution</span>.<span class="hljs-title">RunsOnConfirm</span>
+<a id="L235"></a><span class="ln"> 235</span>  
+<a id="L236"></a><span class="ln"> 236</span>      testCase <span class="hljs-string">&quot;a merged worktree and its merged branch become one step that removes both&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L237"></a><span class="ln"> 237</span>        <span class="hljs-keyword">let</span> wt <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span> <span class="hljs-symbol">|&gt;</span> mergedWith <span class="hljs-title">MergeHow</span>.<span class="hljs-title">PatchEquivalent</span> []
+<a id="L238"></a><span class="ln"> 238</span>        <span class="hljs-keyword">let</span> br <span class="hljs-symbol">=</span> branch <span class="hljs-string">&quot;worktree-agent-1&quot;</span> (<span class="hljs-title">MergeEvidence</span>.<span class="hljs-title">MergedInto</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">PatchEquivalent</span>)
+<a id="L239"></a><span class="ln"> 239</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ wt; br ]
+<a id="L240"></a><span class="ln"> 240</span>        plan.<span class="hljs-title">Steps</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;one step, not two&quot;</span> <span class="hljs-number">1</span>
+<a id="L241"></a><span class="ln"> 241</span>        plan.<span class="hljs-title">Steps</span>.<span class="hljs-title">Head</span>.<span class="hljs-title">Action</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;removes the branch too&quot;</span> (<span class="hljs-title">Action</span>.<span class="hljs-title">RemoveBranchToo</span> <span class="hljs-string">&quot;worktree-agent-1&quot;</span>)
+<a id="L242"></a><span class="ln"> 242</span>  
+<a id="L243"></a><span class="ln"> 243</span>      testCase <span class="hljs-string">&quot;a merged branch whose worktree is in use is not offered for removal on its own&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L244"></a><span class="ln"> 244</span>        <span class="hljs-keyword">let</span> wt <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span> <span class="hljs-symbol">|&gt;</span> withUse (<span class="hljs-title">InUseReason</span>.<span class="hljs-title">LiveSession</span> <span class="hljs-string">&quot;abc&quot;</span>)
+<a id="L245"></a><span class="ln"> 245</span>        <span class="hljs-keyword">let</span> br <span class="hljs-symbol">=</span> branch <span class="hljs-string">&quot;worktree-agent-1&quot;</span> (<span class="hljs-title">MergeEvidence</span>.<span class="hljs-title">MergedInto</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span>)
+<a id="L246"></a><span class="ln"> 246</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ wt; br ]
+<a id="L247"></a><span class="ln"> 247</span>        plan.<span class="hljs-title">Steps</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;both are listed&quot;</span> <span class="hljs-number">2</span>
+<a id="L248"></a><span class="ln"> 248</span>        plan.<span class="hljs-title">Steps</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Risk</span> <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Safe</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;neither is safe to run&quot;</span>
+<a id="L249"></a><span class="ln"> 249</span>  
+<a id="L250"></a><span class="ln"> 250</span>      testCase <span class="hljs-string">&quot;a merged branch with no worktree is a Safe branch removal&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L251"></a><span class="ln"> 251</span>        <span class="hljs-keyword">let</span> step <span class="hljs-symbol">=</span> branch <span class="hljs-string">&quot;worktree-agent-9&quot;</span> (<span class="hljs-title">MergeEvidence</span>.<span class="hljs-title">MergedInto</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span>) <span class="hljs-symbol">|&gt;</span> stepFor
+<a id="L252"></a><span class="ln"> 252</span>        step.<span class="hljs-title">Risk</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;safe&quot;</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Safe</span>
+<a id="L253"></a><span class="ln"> 253</span>        step.<span class="hljs-title">Command</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;deletes the branch&quot;</span> <span class="hljs-string">&quot;branch&quot;</span>
+<a id="L254"></a><span class="ln"> 254</span>  
+<a id="L255"></a><span class="ln"> 255</span>      testCase <span class="hljs-string">&quot;real uncommitted work is never a Safe step: it saves a patch first and is only presented&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L256"></a><span class="ln"> 256</span>        <span class="hljs-keyword">let</span> step <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span> <span class="hljs-symbol">|&gt;</span> mergedWith <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span> [ realFile <span class="hljs-string">&quot;src/b.fs&quot;</span> ] <span class="hljs-symbol">|&gt;</span> stepFor
+<a id="L257"></a><span class="ln"> 257</span>        step.<span class="hljs-title">Risk</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;risk&quot;</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">UncommittedWork</span>
+<a id="L258"></a><span class="ln"> 258</span>        <span class="hljs-title">Planner</span>.execution step.<span class="hljs-title">Risk</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;never run by tidy&quot;</span> <span class="hljs-title">Execution</span>.<span class="hljs-title">PresentedOnly</span>
+<a id="L259"></a><span class="ln"> 259</span>        <span class="hljs-keyword">match</span> step.<span class="hljs-title">Action</span> <span class="hljs-keyword">with</span>
+<a id="L260"></a><span class="ln"> 260</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">SaveDiffThenRemove</span> patch <span class="hljs-symbol">-&gt;</span> step.<span class="hljs-title">Command</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;saves the diff to the patch&quot;</span> patch
+<a id="L261"></a><span class="ln"> 261</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected SaveDiffThenRemove, got %A&quot;</span> other
+<a id="L262"></a><span class="ln"> 262</span>  
+<a id="L263"></a><span class="ln"> 263</span>      testCase <span class="hljs-string">&quot;unmerged commits are only presented, with the command that keeps them on a branch&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L264"></a><span class="ln"> 264</span>        <span class="hljs-keyword">let</span> step <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span> <span class="hljs-symbol">|&gt;</span> unmergedWith [] <span class="hljs-symbol">|&gt;</span> stepFor
+<a id="L265"></a><span class="ln"> 265</span>        step.<span class="hljs-title">Risk</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;risk&quot;</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">UnmergedCommits</span>
+<a id="L266"></a><span class="ln"> 266</span>        step.<span class="hljs-title">Action</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;review&quot;</span> <span class="hljs-title">Action</span>.<span class="hljs-title">KeepAndReview</span>
+<a id="L267"></a><span class="ln"> 267</span>        <span class="hljs-title">Planner</span>.execution step.<span class="hljs-title">Risk</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;never run by tidy&quot;</span> <span class="hljs-title">Execution</span>.<span class="hljs-title">PresentedOnly</span>
+<a id="L268"></a><span class="ln"> 268</span>        step.<span class="hljs-title">Command</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;names the branch that keeps the commits&quot;</span> <span class="hljs-string">&quot;worktree-agent-1&quot;</span>
+<a id="L269"></a><span class="ln"> 269</span>  
+<a id="L270"></a><span class="ln"> 270</span>      testCase <span class="hljs-string">&quot;a worktree on a detached head with unmerged commits gets a branch made for them first&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L271"></a><span class="ln"> 271</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> { worktree <span class="hljs-string">&quot;agent-1&quot;</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Branch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">BranchLabel</span>.<span class="hljs-title">DetachedAt</span> <span class="hljs-string">&quot;abc1234&quot;</span> } <span class="hljs-symbol">|&gt;</span> unmergedWith []
+<a id="L272"></a><span class="ln"> 272</span>        (stepFor s).<span class="hljs-title">Command</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;makes a branch before removing&quot;</span> <span class="hljs-string">&quot;branch rescue/agent-1 abc1234&quot;</span>
+<a id="L273"></a><span class="ln"> 273</span>  
+<a id="L274"></a><span class="ln"> 274</span>      testCase <span class="hljs-string">&quot;something in use is a Nothing step that says what is using it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L275"></a><span class="ln"> 275</span>        <span class="hljs-keyword">let</span> step <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span> <span class="hljs-symbol">|&gt;</span> withUse (<span class="hljs-title">InUseReason</span>.<span class="hljs-title">LiveSession</span> <span class="hljs-string">&quot;abc&quot;</span>) <span class="hljs-symbol">|&gt;</span> stepFor
+<a id="L276"></a><span class="ln"> 276</span>        step.<span class="hljs-title">Action</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;nothing&quot;</span> <span class="hljs-title">Action</span>.<span class="hljs-title">Nothing</span>
+<a id="L277"></a><span class="ln"> 277</span>        step.<span class="hljs-title">Risk</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;busy&quot;</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Busy</span>
+<a id="L278"></a><span class="ln"> 278</span>        step.<span class="hljs-title">Reason</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;names the session&quot;</span> <span class="hljs-string">&quot;abc&quot;</span>
+<a id="L279"></a><span class="ln"> 279</span>  
+<a id="L280"></a><span class="ln"> 280</span>      testCase <span class="hljs-string">&quot;an Unknown is a Nothing step that says why&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L281"></a><span class="ln"> 281</span>        <span class="hljs-keyword">let</span> step <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span> <span class="hljs-symbol">|&gt;</span> withGit (<span class="hljs-title">GitEvidence</span>.<span class="hljs-title">GitUnreadable</span>(<span class="hljs-title">UnknownReason</span>.<span class="hljs-title">GitUnavailable</span> <span class="hljs-string">&quot;no git&quot;</span>)) <span class="hljs-symbol">|&gt;</span> stepFor
+<a id="L282"></a><span class="ln"> 282</span>        step.<span class="hljs-title">Action</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;nothing&quot;</span> <span class="hljs-title">Action</span>.<span class="hljs-title">Nothing</span>
+<a id="L283"></a><span class="ln"> 283</span>        step.<span class="hljs-title">Risk</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;unverifiable&quot;</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Unverifiable</span>
+<a id="L284"></a><span class="ln"> 284</span>        step.<span class="hljs-title">Reason</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;says why&quot;</span> <span class="hljs-string">&quot;no git&quot;</span>
+<a id="L285"></a><span class="ln"> 285</span>  
+<a id="L286"></a><span class="ln"> 286</span>      testCase <span class="hljs-string">&quot;an orphaned process is a Safe StopProcess, and an expired cache entry a Safe prune&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L287"></a><span class="ln"> 287</span>        (stepFor (orphanProcess <span class="hljs-number">4321</span>)).<span class="hljs-title">Action</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;stop it&quot;</span> (<span class="hljs-title">Action</span>.<span class="hljs-title">StopProcess</span> <span class="hljs-number">4321</span>)
+<a id="L288"></a><span class="ln"> 288</span>        <span class="hljs-keyword">let</span> host <span class="hljs-symbol">=</span> cache <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">HostCacheEntry</span> (hostRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/sdk-1&quot;</span>) (<span class="hljs-title">HygieneAges</span>.shorterThanAWeek)
+<a id="L289"></a><span class="ln"> 289</span>        <span class="hljs-keyword">match</span> (stepFor host).<span class="hljs-title">Action</span> <span class="hljs-keyword">with</span>
+<a id="L290"></a><span class="ln"> 290</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">PruneOlderThan</span> age <span class="hljs-symbol">-&gt;</span> age <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;named retention&quot;</span> (<span class="hljs-title">HygieneAges</span>.shorterThanAWeek)
+<a id="L291"></a><span class="ln"> 291</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected PruneOlderThan, got %A&quot;</span> other
+<a id="L292"></a><span class="ln"> 292</span>  
+<a id="L293"></a><span class="ln"> 293</span>      testCase <span class="hljs-string">&quot;the same facts in any order make the same plan with the same id&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L294"></a><span class="ln"> 294</span>        <span class="hljs-keyword">let</span> subjects <span class="hljs-symbol">=</span> [ worktree <span class="hljs-string">&quot;a&quot;</span>; worktree <span class="hljs-string">&quot;b&quot;</span> <span class="hljs-symbol">|&gt;</span> unmergedWith []; cache <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">TempRunDir</span> (tempRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/sagefs-hr/1&quot;</span>) <span class="hljs-title">HygieneAges</span>.oneDay ]
+<a id="L295"></a><span class="ln"> 295</span>        (planOf subjects).<span class="hljs-title">Id</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;order does not matter&quot;</span> (planOf (<span class="hljs-title">List</span>.rev subjects)).<span class="hljs-title">Id</span>
+<a id="L296"></a><span class="ln"> 296</span>  
+<a id="L297"></a><span class="ln"> 297</span>      testCase <span class="hljs-string">&quot;a different set of facts makes a different plan id&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L298"></a><span class="ln"> 298</span>        (planOf [ worktree <span class="hljs-string">&quot;a&quot;</span> ]).<span class="hljs-title">Id</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.notEqual <span class="hljs-string">&quot;changed&quot;</span> (planOf [ worktree <span class="hljs-string">&quot;a&quot;</span>; worktree <span class="hljs-string">&quot;b&quot;</span> ]).<span class="hljs-title">Id</span>
+<a id="L299"></a><span class="ln"> 299</span>  
+<a id="L300"></a><span class="ln"> 300</span>      testCase <span class="hljs-string">&quot;safe steps come first, biggest first, and the totals add up&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L301"></a><span class="ln"> 301</span>        <span class="hljs-keyword">let</span> small <span class="hljs-symbol">=</span> { worktree <span class="hljs-string">&quot;small&quot;</span> <span class="hljs-keyword">with</span> <span class="hljs-title">SizeBytes</span> <span class="hljs-symbol">=</span> <span class="hljs-number">10L</span> }
+<a id="L302"></a><span class="ln"> 302</span>        <span class="hljs-keyword">let</span> big <span class="hljs-symbol">=</span> { worktree <span class="hljs-string">&quot;big&quot;</span> <span class="hljs-keyword">with</span> <span class="hljs-title">SizeBytes</span> <span class="hljs-symbol">=</span> <span class="hljs-number">900L</span> }
+<a id="L303"></a><span class="ln"> 303</span>        <span class="hljs-keyword">let</span> review <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;review&quot;</span> <span class="hljs-symbol">|&gt;</span> unmergedWith []
+<a id="L304"></a><span class="ln"> 304</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ review; small; big ]
+<a id="L305"></a><span class="ln"> 305</span>        plan.<span class="hljs-title">Steps</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Risk</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;safe before review&quot;</span> [ <span class="hljs-title">Risk</span>.<span class="hljs-title">Safe</span>; <span class="hljs-title">Risk</span>.<span class="hljs-title">Safe</span>; <span class="hljs-title">Risk</span>.<span class="hljs-title">UnmergedCommits</span> ]
+<a id="L306"></a><span class="ln"> 306</span>        plan.<span class="hljs-title">Steps</span>.<span class="hljs-title">Head</span>.<span class="hljs-title">ReclaimsBytes</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;biggest first&quot;</span> <span class="hljs-number">900L</span>
+<a id="L307"></a><span class="ln"> 307</span>        plan.<span class="hljs-title">SafeBytes</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;safe total&quot;</span> <span class="hljs-number">910L</span>
+<a id="L308"></a><span class="ln"> 308</span>        plan.<span class="hljs-title">ReviewBytes</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;review total&quot;</span> aSmallTreeBytes
+<a id="L309"></a><span class="ln"> 309</span>  
+<a id="L310"></a><span class="ln"> 310</span>      testPropertyWithConfig cfg <span class="hljs-string">&quot;PROPERTY: only a Safe step runs on confirm, and a Safe step only comes from a reclaimable standing&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (subjects<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span> list) <span class="hljs-symbol">-&gt;</span>
+<a id="L311"></a><span class="ln"> 311</span>        <span class="hljs-keyword">let</span> leftovers <span class="hljs-symbol">=</span> subjects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map leftoverOf
+<a id="L312"></a><span class="ln"> 312</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> <span class="hljs-title">Planner</span>.plan leftovers
+<a id="L313"></a><span class="ln"> 313</span>        <span class="hljs-keyword">let</span> standings <span class="hljs-symbol">=</span> leftovers <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span> (<span class="hljs-title">Leftover</span>.entry l).<span class="hljs-title">Standing</span>)
+<a id="L314"></a><span class="ln"> 314</span>        plan.<span class="hljs-title">Steps</span>
+<a id="L315"></a><span class="ln"> 315</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> step <span class="hljs-symbol">-&gt;</span>
+<a id="L316"></a><span class="ln"> 316</span>          <span class="hljs-keyword">let</span> runs <span class="hljs-symbol">=</span> <span class="hljs-title">Planner</span>.execution step.<span class="hljs-title">Risk</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Execution</span>.<span class="hljs-title">RunsOnConfirm</span>
+<a id="L317"></a><span class="ln"> 317</span>          <span class="hljs-keyword">let</span> safe <span class="hljs-symbol">=</span> step.<span class="hljs-title">Risk</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Safe</span>
+<a id="L318"></a><span class="ln"> 318</span>          <span class="hljs-keyword">let</span> fromReclaimable <span class="hljs-symbol">=</span>
+<a id="L319"></a><span class="ln"> 319</span>            <span class="hljs-keyword">match</span> step.<span class="hljs-title">Risk</span> <span class="hljs-keyword">with</span>
+<a id="L320"></a><span class="ln"> 320</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Safe</span> <span class="hljs-symbol">-&gt;</span> (<span class="hljs-title">Leftover</span>.entry step.<span class="hljs-title">Target</span>).<span class="hljs-title">Standing</span> <span class="hljs-symbol">|&gt;</span> isReclaimable
+<a id="L321"></a><span class="ln"> 321</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L322"></a><span class="ln"> 322</span>          runs <span class="hljs-symbol">=</span> safe <span class="hljs-symbol">&amp;&amp;</span> fromReclaimable)
+<a id="L323"></a><span class="ln"> 323</span>        <span class="hljs-symbol">&amp;&amp;</span> (standings <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length) <span class="hljs-symbol">&gt;=</span> (plan.<span class="hljs-title">Steps</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length)
+<a id="L324"></a><span class="ln"> 324</span>  
+<a id="L325"></a><span class="ln"> 325</span>      testPropertyWithConfig cfg <span class="hljs-string">&quot;PROPERTY: nothing in use, unknown, unmerged or really dirty ever gets a step that removes it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (subjects<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span> list) <span class="hljs-symbol">-&gt;</span>
+<a id="L326"></a><span class="ln"> 326</span>        <span class="hljs-title">Planner</span>.plan (subjects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map leftoverOf)
+<a id="L327"></a><span class="ln"> 327</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">fun</span> plan <span class="hljs-symbol">-&gt;</span>
+<a id="L328"></a><span class="ln"> 328</span>          plan.<span class="hljs-title">Steps</span>
+<a id="L329"></a><span class="ln"> 329</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> step <span class="hljs-symbol">-&gt;</span>
+<a id="L330"></a><span class="ln"> 330</span>            <span class="hljs-keyword">match</span> step.<span class="hljs-title">Action</span>, (<span class="hljs-title">Leftover</span>.entry step.<span class="hljs-title">Target</span>).<span class="hljs-title">Standing</span> <span class="hljs-keyword">with</span>
+<a id="L331"></a><span class="ln"> 331</span>            <span class="hljs-symbol">|</span> (<span class="hljs-title">Action</span>.<span class="hljs-title">Remove</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">RemoveBranchToo</span> _ <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">PruneOlderThan</span> _ <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">StopProcess</span> _), <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L332"></a><span class="ln"> 332</span>            <span class="hljs-symbol">|</span> (<span class="hljs-title">Action</span>.<span class="hljs-title">Remove</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">RemoveBranchToo</span> _ <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">PruneOlderThan</span> _ <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">StopProcess</span> _), <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L333"></a><span class="ln"> 333</span>            <span class="hljs-symbol">|</span> (<span class="hljs-title">Action</span>.<span class="hljs-title">Remove</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">RemoveBranchToo</span> _ <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">PruneOlderThan</span> _ <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">StopProcess</span> _), <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L334"></a><span class="ln"> 334</span>            <span class="hljs-symbol">|</span> (<span class="hljs-title">Action</span>.<span class="hljs-title">Remove</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">RemoveBranchToo</span> _ <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">PruneOlderThan</span> _ <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">StopProcess</span> _), <span class="hljs-title">Standing</span>.<span class="hljs-title">CleanButUnmerged</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L335"></a><span class="ln"> 335</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>)
+<a id="L336"></a><span class="ln"> 336</span>  
+<a id="L337"></a><span class="ln"> 337</span>      testPropertyWithConfig cfg <span class="hljs-string">&quot;PROPERTY: planning is deterministic and does not depend on input order&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (subjects<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span> list) <span class="hljs-symbol">-&gt;</span>
+<a id="L338"></a><span class="ln"> 338</span>        <span class="hljs-keyword">let</span> leftovers <span class="hljs-symbol">=</span> subjects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map leftoverOf
+<a id="L339"></a><span class="ln"> 339</span>        (<span class="hljs-title">Planner</span>.plan leftovers).<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> (<span class="hljs-title">Planner</span>.plan (<span class="hljs-title">List</span>.rev leftovers)).<span class="hljs-title">Id</span>
+<a id="L340"></a><span class="ln"> 340</span>    ]
+<a id="L341"></a><span class="ln"> 341</span>  
+<a id="L342"></a><span class="ln"> 342</span>  <span class="hljs-comment">// ─── Running a plan ────────────────────────────────────────────────────</span>
+<a id="L343"></a><span class="ln"> 343</span>  
+<a id="L344"></a><span class="ln"> 344</span>  <span class="hljs-comment">/// A world of leftovers keyed by target, with a log of what was performed.</span>
+<a id="L345"></a><span class="ln"> 345</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">World</span>(initial<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span> list) <span class="hljs-symbol">=</span>
+<a id="L346"></a><span class="ln"> 346</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> subjects <span class="hljs-symbol">=</span> initial <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Target</span>, s) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.ofList
+<a id="L347"></a><span class="ln"> 347</span>    <span class="hljs-keyword">let</span> performed <span class="hljs-symbol">=</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Operation</span><span class="hljs-symbol">&gt;</span>()
+<a id="L348"></a><span class="ln"> 348</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Performed</span> <span class="hljs-symbol">=</span> performed <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L349"></a><span class="ln"> 349</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Mutate</span>(target<span class="hljs-symbol">:</span> <span class="hljs-title">Target</span>, f<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">=</span> subjects <span class="hljs-symbol">&lt;-</span> subjects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.change target (<span class="hljs-title">Option</span>.map f)
+<a id="L350"></a><span class="ln"> 350</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Replace</span>(target<span class="hljs-symbol">:</span> <span class="hljs-title">Target</span>, subject<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">=</span> subjects <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Map</span>.add target subject subjects
+<a id="L351"></a><span class="ln"> 351</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Effects</span> <span class="hljs-symbol">:</span> <span class="hljs-title">Effects</span> <span class="hljs-symbol">=</span>
+<a id="L352"></a><span class="ln"> 352</span>      { <span class="hljs-title">Recheck</span> <span class="hljs-symbol">=</span>
+<a id="L353"></a><span class="ln"> 353</span>          <span class="hljs-keyword">fun</span> target <span class="hljs-symbol">-&gt;</span>
+<a id="L354"></a><span class="ln"> 354</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind target subjects <span class="hljs-keyword">with</span>
+<a id="L355"></a><span class="ln"> 355</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Rechecked</span>.<span class="hljs-title">Gone</span>
+<a id="L356"></a><span class="ln"> 356</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Rechecked</span>.<span class="hljs-title">Fresh</span>(classify now s)
+<a id="L357"></a><span class="ln"> 357</span>        <span class="hljs-title">Resolve</span> <span class="hljs-symbol">=</span> identityResolve
+<a id="L358"></a><span class="ln"> 358</span>        <span class="hljs-title">Perform</span> <span class="hljs-symbol">=</span>
+<a id="L359"></a><span class="ln"> 359</span>          <span class="hljs-keyword">fun</span> op <span class="hljs-symbol">-&gt;</span>
+<a id="L360"></a><span class="ln"> 360</span>            performed.<span class="hljs-title">Add</span> op
+<a id="L361"></a><span class="ln"> 361</span>            <span class="hljs-keyword">match</span> op <span class="hljs-keyword">with</span>
+<a id="L362"></a><span class="ln"> 362</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Operation</span>.<span class="hljs-title">RemoveWorktree</span>(a, _, _)
+<a id="L363"></a><span class="ln"> 363</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Operation</span>.<span class="hljs-title">RemoveTree</span> a <span class="hljs-symbol">-&gt;</span> subjects <span class="hljs-symbol">&lt;-</span> subjects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.remove (<span class="hljs-title">Target</span>.<span class="hljs-title">Directory</span>(<span class="hljs-title">Guard</span>.path a)); <span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span> <span class="hljs-number">1L</span>
+<a id="L364"></a><span class="ln"> 364</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Operation</span>.<span class="hljs-title">RemoveFile</span> a <span class="hljs-symbol">-&gt;</span> subjects <span class="hljs-symbol">&lt;-</span> subjects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.remove (<span class="hljs-title">Target</span>.<span class="hljs-title">File</span>(<span class="hljs-title">Guard</span>.path a)); <span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span> <span class="hljs-number">1L</span>
+<a id="L365"></a><span class="ln"> 365</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Operation</span>.<span class="hljs-title">DeleteBranch</span>(repo, name, _) <span class="hljs-symbol">-&gt;</span> subjects <span class="hljs-symbol">&lt;-</span> subjects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.remove (<span class="hljs-title">Target</span>.<span class="hljs-title">GitBranch</span>(repo, name)); <span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span> <span class="hljs-number">0L</span>
+<a id="L366"></a><span class="ln"> 366</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Operation</span>.<span class="hljs-title">Terminate</span>(pid, ticks) <span class="hljs-symbol">-&gt;</span> subjects <span class="hljs-symbol">&lt;-</span> subjects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.remove (<span class="hljs-title">Target</span>.<span class="hljs-title">RunningProcess</span>(pid, ticks)); <span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span> <span class="hljs-number">0L</span> }
+<a id="L367"></a><span class="ln"> 367</span>  
+<a id="L368"></a><span class="ln"> 368</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> confirmed (plan<span class="hljs-symbol">:</span> <span class="hljs-title">Plan</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Confirmation</span> <span class="hljs-symbol">=</span>
+<a id="L369"></a><span class="ln"> 369</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">Confirmation</span>.safeOnly plan plan.<span class="hljs-title">Id</span> <span class="hljs-keyword">with</span>
+<a id="L370"></a><span class="ln"> 370</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> c <span class="hljs-symbol">-&gt;</span> c
+<a id="L371"></a><span class="ln"> 371</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;could not confirm the plan it just made: %A&quot;</span> e
+<a id="L372"></a><span class="ln"> 372</span>  
+<a id="L373"></a><span class="ln"> 373</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L374"></a><span class="ln"> 374</span>  <span class="hljs-keyword">let</span> executorTests <span class="hljs-symbol">=</span>
+<a id="L375"></a><span class="ln"> 375</span>    testList <span class="hljs-string">&quot;Workspace hygiene: running a plan&quot;</span> [
+<a id="L376"></a><span class="ln"> 376</span>  
+<a id="L377"></a><span class="ln"> 377</span>      testCase <span class="hljs-string">&quot;a confirmation is only given for the plan the caller was shown&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L378"></a><span class="ln"> 378</span>        <span class="hljs-keyword">let</span> shown <span class="hljs-symbol">=</span> planOf [ worktree <span class="hljs-string">&quot;a&quot;</span> ]
+<a id="L379"></a><span class="ln"> 379</span>        <span class="hljs-keyword">let</span> now&#39; <span class="hljs-symbol">=</span> planOf [ worktree <span class="hljs-string">&quot;a&quot;</span>; worktree <span class="hljs-string">&quot;b&quot;</span> ]
+<a id="L380"></a><span class="ln"> 380</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Confirmation</span>.safeOnly now&#39; shown.<span class="hljs-title">Id</span> <span class="hljs-keyword">with</span>
+<a id="L381"></a><span class="ln"> 381</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">ConfirmError</span>.<span class="hljs-title">PlanChanged</span>(s, c)) <span class="hljs-symbol">-&gt;</span>
+<a id="L382"></a><span class="ln"> 382</span>          s <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;shown&quot;</span> shown.<span class="hljs-title">Id</span>
+<a id="L383"></a><span class="ln"> 383</span>          c <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;current&quot;</span> now&#39;.<span class="hljs-title">Id</span>
+<a id="L384"></a><span class="ln"> 384</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span> failtest <span class="hljs-string">&quot;confirmed a plan that changed&quot;</span>
+<a id="L385"></a><span class="ln"> 385</span>  
+<a id="L386"></a><span class="ln"> 386</span>      testCase <span class="hljs-string">&quot;running a Safe step performs the operation and counts what it gave back&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L387"></a><span class="ln"> 387</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span>
+<a id="L388"></a><span class="ln"> 388</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> [ s ]
+<a id="L389"></a><span class="ln"> 389</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ s ]
+<a id="L390"></a><span class="ln"> 390</span>        <span class="hljs-keyword">let</span> report <span class="hljs-symbol">=</span> <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots (confirmed plan) plan
+<a id="L391"></a><span class="ln"> 391</span>        world.<span class="hljs-title">Performed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;one operation&quot;</span> <span class="hljs-number">1</span>
+<a id="L392"></a><span class="ln"> 392</span>        report.<span class="hljs-title">Executed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> e <span class="hljs-symbol">-&gt;</span> e.<span class="hljs-title">Result</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;ran&quot;</span> [ <span class="hljs-title">StepResult</span>.<span class="hljs-title">Ran</span>(<span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span> <span class="hljs-number">1L</span>) ]
+<a id="L393"></a><span class="ln"> 393</span>        report.<span class="hljs-title">ReclaimedBytes</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;sum of what ran&quot;</span> <span class="hljs-number">1L</span>
+<a id="L394"></a><span class="ln"> 394</span>  
+<a id="L395"></a><span class="ln"> 395</span>      testCase <span class="hljs-string">&quot;steps that need a look are presented and never performed&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L396"></a><span class="ln"> 396</span>        <span class="hljs-keyword">let</span> subjects <span class="hljs-symbol">=</span> [ worktree <span class="hljs-string">&quot;a&quot;</span> <span class="hljs-symbol">|&gt;</span> unmergedWith []; worktree <span class="hljs-string">&quot;b&quot;</span> <span class="hljs-symbol">|&gt;</span> mergedWith <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span> [ realFile <span class="hljs-string">&quot;src/x.fs&quot;</span> ]; worktree <span class="hljs-string">&quot;c&quot;</span> <span class="hljs-symbol">|&gt;</span> withUse (<span class="hljs-title">InUseReason</span>.<span class="hljs-title">LiveSession</span> <span class="hljs-string">&quot;s&quot;</span>) ]
+<a id="L397"></a><span class="ln"> 397</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> subjects
+<a id="L398"></a><span class="ln"> 398</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf subjects
+<a id="L399"></a><span class="ln"> 399</span>        <span class="hljs-keyword">let</span> report <span class="hljs-symbol">=</span> <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots (confirmed plan) plan
+<a id="L400"></a><span class="ln"> 400</span>        world.<span class="hljs-title">Performed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;nothing was performed&quot;</span>
+<a id="L401"></a><span class="ln"> 401</span>        report.<span class="hljs-title">Executed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> e <span class="hljs-symbol">-&gt;</span> e.<span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Presented</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;every step was only presented&quot;</span>
+<a id="L402"></a><span class="ln"> 402</span>  
+<a id="L403"></a><span class="ln"> 403</span>      testCase <span class="hljs-string">&quot;a worktree that became busy between the plan and the run is skipped and says so&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L404"></a><span class="ln"> 404</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span>
+<a id="L405"></a><span class="ln"> 405</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> [ s ]
+<a id="L406"></a><span class="ln"> 406</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ s ]
+<a id="L407"></a><span class="ln"> 407</span>        world.<span class="hljs-title">Mutate</span>(s.<span class="hljs-title">Target</span>, withUse (<span class="hljs-title">InUseReason</span>.<span class="hljs-title">LiveSession</span> <span class="hljs-string">&quot;late&quot;</span>))
+<a id="L408"></a><span class="ln"> 408</span>        <span class="hljs-keyword">let</span> report <span class="hljs-symbol">=</span> <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots (confirmed plan) plan
+<a id="L409"></a><span class="ln"> 409</span>        world.<span class="hljs-title">Performed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;nothing was performed&quot;</span>
+<a id="L410"></a><span class="ln"> 410</span>        <span class="hljs-keyword">match</span> report.<span class="hljs-title">Executed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exactlyOne <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">fun</span> e <span class="hljs-symbol">-&gt;</span> e.<span class="hljs-title">Result</span> <span class="hljs-keyword">with</span>
+<a id="L411"></a><span class="ln"> 411</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Skipped</span>(<span class="hljs-title">SkipReason</span>.<span class="hljs-title">StandingChanged</span>(<span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span> _)) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L412"></a><span class="ln"> 412</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected a skip for the new standing, got %A&quot;</span> other
+<a id="L413"></a><span class="ln"> 413</span>  
+<a id="L414"></a><span class="ln"> 414</span>      testCase <span class="hljs-string">&quot;a worktree that gained real work between the plan and the run is skipped&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L415"></a><span class="ln"> 415</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span>
+<a id="L416"></a><span class="ln"> 416</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> [ s ]
+<a id="L417"></a><span class="ln"> 417</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ s ]
+<a id="L418"></a><span class="ln"> 418</span>        world.<span class="hljs-title">Mutate</span>(s.<span class="hljs-title">Target</span>, mergedWith <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span> [ realFile <span class="hljs-string">&quot;src/new.fs&quot;</span> ])
+<a id="L419"></a><span class="ln"> 419</span>        <span class="hljs-keyword">let</span> report <span class="hljs-symbol">=</span> <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots (confirmed plan) plan
+<a id="L420"></a><span class="ln"> 420</span>        world.<span class="hljs-title">Performed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;nothing was performed&quot;</span>
+<a id="L421"></a><span class="ln"> 421</span>        <span class="hljs-keyword">match</span> (<span class="hljs-title">List</span>.exactlyOne report.<span class="hljs-title">Executed</span>).<span class="hljs-title">Result</span> <span class="hljs-keyword">with</span>
+<a id="L422"></a><span class="ln"> 422</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Skipped</span>(<span class="hljs-title">SkipReason</span>.<span class="hljs-title">StandingChanged</span>(<span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> _)) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L423"></a><span class="ln"> 423</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected a skip, got %A&quot;</span> other
+<a id="L424"></a><span class="ln"> 424</span>  
+<a id="L425"></a><span class="ln"> 425</span>      testCase <span class="hljs-string">&quot;a path that now holds a different branch is not the thing that was planned&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L426"></a><span class="ln"> 426</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span>
+<a id="L427"></a><span class="ln"> 427</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> [ s ]
+<a id="L428"></a><span class="ln"> 428</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ s ]
+<a id="L429"></a><span class="ln"> 429</span>        world.<span class="hljs-title">Replace</span>(s.<span class="hljs-title">Target</span>, { s <span class="hljs-keyword">with</span> <span class="hljs-title">Branch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">BranchLabel</span>.<span class="hljs-title">OnBranch</span> <span class="hljs-string">&quot;somebody-elses-branch&quot;</span> })
+<a id="L430"></a><span class="ln"> 430</span>        <span class="hljs-keyword">let</span> report <span class="hljs-symbol">=</span> <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots (confirmed plan) plan
+<a id="L431"></a><span class="ln"> 431</span>        world.<span class="hljs-title">Performed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;nothing was performed&quot;</span>
+<a id="L432"></a><span class="ln"> 432</span>        (<span class="hljs-title">List</span>.exactlyOne report.<span class="hljs-title">Executed</span>).<span class="hljs-title">Result</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;identity changed&quot;</span> (<span class="hljs-title">StepResult</span>.<span class="hljs-title">Skipped</span> <span class="hljs-title">SkipReason</span>.<span class="hljs-title">IdentityChanged</span>)
+<a id="L433"></a><span class="ln"> 433</span>  
+<a id="L434"></a><span class="ln"> 434</span>      testCase <span class="hljs-string">&quot;a target that is already gone counts as done, not as a failure&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L435"></a><span class="ln"> 435</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span>
+<a id="L436"></a><span class="ln"> 436</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> []
+<a id="L437"></a><span class="ln"> 437</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ s ]
+<a id="L438"></a><span class="ln"> 438</span>        <span class="hljs-keyword">let</span> report <span class="hljs-symbol">=</span> <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots (confirmed plan) plan
+<a id="L439"></a><span class="ln"> 439</span>        (<span class="hljs-title">List</span>.exactlyOne report.<span class="hljs-title">Executed</span>).<span class="hljs-title">Result</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;already gone&quot;</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">AlreadyGone</span>
+<a id="L440"></a><span class="ln"> 440</span>  
+<a id="L441"></a><span class="ln"> 441</span>      testCase <span class="hljs-string">&quot;running the same plan twice is the same as running it once&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L442"></a><span class="ln"> 442</span>        <span class="hljs-keyword">let</span> subjects <span class="hljs-symbol">=</span> [ worktree <span class="hljs-string">&quot;a&quot;</span>; worktree <span class="hljs-string">&quot;b&quot;</span>; orphanProcess <span class="hljs-number">4321</span>; cache <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">TempRunDir</span> (tempRoot <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/sagefs-hr/1&quot;</span>) <span class="hljs-title">HygieneAges</span>.oneDay ]
+<a id="L443"></a><span class="ln"> 443</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> subjects
+<a id="L444"></a><span class="ln"> 444</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf subjects
+<a id="L445"></a><span class="ln"> 445</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> confirmed plan
+<a id="L446"></a><span class="ln"> 446</span>        <span class="hljs-keyword">let</span> first <span class="hljs-symbol">=</span> <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots c plan
+<a id="L447"></a><span class="ln"> 447</span>        <span class="hljs-keyword">let</span> second <span class="hljs-symbol">=</span> <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots c plan
+<a id="L448"></a><span class="ln"> 448</span>        second.<span class="hljs-title">ReclaimedBytes</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;nothing more reclaimed&quot;</span> <span class="hljs-number">0L</span>
+<a id="L449"></a><span class="ln"> 449</span>        second.<span class="hljs-title">Executed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> e <span class="hljs-symbol">-&gt;</span> e.<span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">AlreadyGone</span> <span class="hljs-symbol">||</span> e.<span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Presented</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;no second removal&quot;</span>
+<a id="L450"></a><span class="ln"> 450</span>        (first.<span class="hljs-title">ReclaimedBytes</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0L</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;the first run did reclaim&quot;</span>
+<a id="L451"></a><span class="ln"> 451</span>  
+<a id="L452"></a><span class="ln"> 452</span>      testCase <span class="hljs-string">&quot;a path outside the known roots is refused at the gate and never performed&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L453"></a><span class="ln"> 453</span>        <span class="hljs-keyword">let</span> outside <span class="hljs-symbol">=</span> { worktree <span class="hljs-string">&quot;x&quot;</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Target</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Target</span>.<span class="hljs-title">Directory</span> <span class="hljs-string">&quot;~/Documents/x&quot;</span> }
+<a id="L454"></a><span class="ln"> 454</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> [ outside ]
+<a id="L455"></a><span class="ln"> 455</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ outside ]
+<a id="L456"></a><span class="ln"> 456</span>        <span class="hljs-keyword">let</span> report <span class="hljs-symbol">=</span> <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots (confirmed plan) plan
+<a id="L457"></a><span class="ln"> 457</span>        world.<span class="hljs-title">Performed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;nothing was performed&quot;</span>
+<a id="L458"></a><span class="ln"> 458</span>        <span class="hljs-keyword">match</span> (<span class="hljs-title">List</span>.exactlyOne report.<span class="hljs-title">Executed</span>).<span class="hljs-title">Result</span> <span class="hljs-keyword">with</span>
+<a id="L459"></a><span class="ln"> 459</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Skipped</span>(<span class="hljs-title">SkipReason</span>.<span class="hljs-title">Refused</span> _) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L460"></a><span class="ln"> 460</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected a refusal, got %A&quot;</span> other
+<a id="L461"></a><span class="ln"> 461</span>  
+<a id="L462"></a><span class="ln"> 462</span>      testCase <span class="hljs-string">&quot;a worktree that differs only by build output is removed with the force that allows it, and no more&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L463"></a><span class="ln"> 463</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span> <span class="hljs-symbol">|&gt;</span> mergedWith <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span> [ generatedFile <span class="hljs-string">&quot;packages.lock.json&quot;</span> ]
+<a id="L464"></a><span class="ln"> 464</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> [ s ]
+<a id="L465"></a><span class="ln"> 465</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ s ]
+<a id="L466"></a><span class="ln"> 466</span>        <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots (confirmed plan) plan <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L467"></a><span class="ln"> 467</span>        <span class="hljs-keyword">match</span> world.<span class="hljs-title">Performed</span> <span class="hljs-keyword">with</span>
+<a id="L468"></a><span class="ln"> 468</span>        <span class="hljs-symbol">|</span> [ <span class="hljs-title">Operation</span>.<span class="hljs-title">RemoveWorktree</span>(_, _, <span class="hljs-title">ForceNeed</span>.<span class="hljs-title">OnlyGeneratedFilesDiffer</span>) ] <span class="hljs-symbol">-&gt;</span> ()
+<a id="L469"></a><span class="ln"> 469</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected one forced-for-generated removal, got %A&quot;</span> other
+<a id="L470"></a><span class="ln"> 470</span>  
+<a id="L471"></a><span class="ln"> 471</span>      testCase <span class="hljs-string">&quot;a clean merged worktree is removed with no force at all&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L472"></a><span class="ln"> 472</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span>
+<a id="L473"></a><span class="ln"> 473</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> [ s ]
+<a id="L474"></a><span class="ln"> 474</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ s ]
+<a id="L475"></a><span class="ln"> 475</span>        <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots (confirmed plan) plan <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L476"></a><span class="ln"> 476</span>        <span class="hljs-keyword">match</span> world.<span class="hljs-title">Performed</span> <span class="hljs-keyword">with</span>
+<a id="L477"></a><span class="ln"> 477</span>        <span class="hljs-symbol">|</span> [ <span class="hljs-title">Operation</span>.<span class="hljs-title">RemoveWorktree</span>(_, _, <span class="hljs-title">ForceNeed</span>.<span class="hljs-title">NoForce</span>) ] <span class="hljs-symbol">-&gt;</span> ()
+<a id="L478"></a><span class="ln"> 478</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected an unforced removal, got %A&quot;</span> other
+<a id="L479"></a><span class="ln"> 479</span>  
+<a id="L480"></a><span class="ln"> 480</span>      testCase <span class="hljs-string">&quot;removing a worktree and its branch deletes the branch only on the merge evidence it still has&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L481"></a><span class="ln"> 481</span>        <span class="hljs-keyword">let</span> wt <span class="hljs-symbol">=</span> worktree <span class="hljs-string">&quot;agent-1&quot;</span> <span class="hljs-symbol">|&gt;</span> mergedWith <span class="hljs-title">MergeHow</span>.<span class="hljs-title">PatchEquivalent</span> []
+<a id="L482"></a><span class="ln"> 482</span>        <span class="hljs-keyword">let</span> br <span class="hljs-symbol">=</span> branch <span class="hljs-string">&quot;worktree-agent-1&quot;</span> (<span class="hljs-title">MergeEvidence</span>.<span class="hljs-title">MergedInto</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">PatchEquivalent</span>)
+<a id="L483"></a><span class="ln"> 483</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> [ wt; br ]
+<a id="L484"></a><span class="ln"> 484</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ wt; br ]
+<a id="L485"></a><span class="ln"> 485</span>        <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots (confirmed plan) plan <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L486"></a><span class="ln"> 486</span>        <span class="hljs-keyword">match</span> world.<span class="hljs-title">Performed</span> <span class="hljs-keyword">with</span>
+<a id="L487"></a><span class="ln"> 487</span>        <span class="hljs-symbol">|</span> [ <span class="hljs-title">Operation</span>.<span class="hljs-title">RemoveWorktree</span> _; <span class="hljs-title">Operation</span>.<span class="hljs-title">DeleteBranch</span>(_, <span class="hljs-string">&quot;worktree-agent-1&quot;</span>, <span class="hljs-title">BranchDeletion</span>.<span class="hljs-title">BecauseMergedBy</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">PatchEquivalent</span>) ] <span class="hljs-symbol">-&gt;</span> ()
+<a id="L488"></a><span class="ln"> 488</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected the worktree then the branch, got %A&quot;</span> other
+<a id="L489"></a><span class="ln"> 489</span>  
+<a id="L490"></a><span class="ln"> 490</span>      testCase <span class="hljs-string">&quot;an orphan process is stopped by pid and start time, so a recycled pid is never hit&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L491"></a><span class="ln"> 491</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> orphanProcess <span class="hljs-number">4321</span>
+<a id="L492"></a><span class="ln"> 492</span>        <span class="hljs-keyword">let</span> world <span class="hljs-symbol">=</span> <span class="hljs-title">World</span> [ s ]
+<a id="L493"></a><span class="ln"> 493</span>        <span class="hljs-keyword">let</span> plan <span class="hljs-symbol">=</span> planOf [ s ]
+<a id="L494"></a><span class="ln"> 494</span>        <span class="hljs-title">Executor</span>.run world.<span class="hljs-title">Effects</span> roots (confirmed plan) plan <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L495"></a><span class="ln"> 495</span>        world.<span class="hljs-title">Performed</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;terminated with its start time&quot;</span> [ <span class="hljs-title">Operation</span>.<span class="hljs-title">Terminate</span>(<span class="hljs-number">4321</span>, <span class="hljs-number">4242L</span>) ]
+<a id="L496"></a><span class="ln"> 496</span>    ]
+<a id="L497"></a><span class="ln"> 497</span>  
+</pre></body></html>

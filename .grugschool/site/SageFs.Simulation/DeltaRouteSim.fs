@@ -1,434 +1,447 @@
-namespace SageFs.Simulation
-
-open System
-open System.Collections.Generic
-open SageFs.Features
-open SageFs.Features.MetadataDelta
-open SageFs.Features.PatchConfirmation
-open SageFs.Features.ReloadOutcome
-open SageFs.Middleware.EntryProbes
-
-/// Deterministic Simulation Testing for a run_app app patched by metadata delta.
-///
-/// What goes wrong with this route is order, not arithmetic. A delta is computed against the module a process
-/// loaded and every delta after it against the one before; the runtime cannot take one back; a process can be
-/// replaced under a chain; a second save can arrive while one is being applied; someone can build between two
-/// saves; and "the patch is live" is only worth saying once a call has entered the NEW body. A real run shows one
-/// interleaving. This folds the REAL decisions through every one of them, thousands a second:
-///
-///   * the REAL rule for what a save does (`DeltaSession.start`, `precheck`, `decide`, `settle`, `landingOf`), the same
-///     functions `RunAppDelta.Save` calls;
-///   * the REAL confirmation (`ProbeRegistry`, `PatchConfirmation.start` and `settle`), the same ones the worker's
-///     announcer folds.
-///
-/// What it fakes is the world around them: a program that is one method whose body is a version number, a build that
-/// produces the version the source has, a chain that remembers which build the process runs, a runtime that takes a delta
-/// or refuses it. Ground truth is kept separately and never reads what the route believes: the process runs what the last
-/// delta that landed made it run, a delta computed against anything else corrupts it, a delta the runtime refused leaves
-/// it in a state nobody knows, and a body has run only when a call entered it after it landed. Chaos is data: the op
-/// order IS the scheduler, a seed picks the ops. Same seed, same trace.
-///
-/// Twins put back the naive rules the invariants exist to catch (see `Policy`).
-module DeltaRouteSim =
-
-  /// What can happen, in any order.
-  [<RequireQualifiedAccess>]
-  type Op =
-    /// The source file changes: the next build makes the next version.
-    | Edit
-    /// A save is picked up: the project is built, a delta is prepared against the chain and the route decides.
-    | Prepare of save: int
-    /// A prepared delta is handed to the runtime.
-    | Apply of save: int
-    /// The runtime will refuse the next delta it is given.
-    | ArmFault
-    /// The worker is replaced by something that was not a restart the route asked for. `told` says whether the route
-    /// learns of it (a new process starts a new route) or keeps what it had.
-    | ReplaceProcess of told: bool
-    /// The daemon brings the app back after a restart verdict.
-    | Respawn
-    | AttachDebugger
-    | DetachDebugger
-    /// A request enters the patched method, on whichever body runs now.
-    | RequestStarts of request: int
-    /// A request leaves it.
-    | RequestEnds of request: int
-    /// The confirmation wait for a landed save runs out.
-    | BoundElapses of save: int
-
-  /// `Rude` is the set of source versions the emitter cannot carry.
-  type Scenario = { Seed: int; Rude: Set<int>; Ops: Op list }
-
-  /// What the route told the user at a step.
-  [<RequireQualifiedAccess>]
-  type Said =
-    | Nothing
-    | Unchanged
-    /// The runtime took the delta, and the process now runs this version.
-    | Patched of save: int * target: int
-    | Restarted of why: string
-    /// The new body of this save, which took the process to `target`, was seen running.
-    | Confirmed of save: int * target: int
-    /// The bound passed and it was not.
-    | NotConfirmed of save: int * target: int
-
-  /// One delta handed to the runtime and taken, as ground truth saw it.
-  type Application =
-    { Epoch: int
-      Save: int
-      /// The build the delta was computed against.
-      Basis: int
-      /// What the process ran at that moment.
-      ProcessRan: int
-      Target: int
-      /// The module the chain the delta came from was started for, and the one running when it was applied.
-      PreparedFor: int
-      RanIn: int
-      /// Whether a delta had already failed in this process.
-      ProcessWasBroken: bool }
-
-  /// What ground truth says is so after a step.
-  type Truth =
-    { Source: int
-      Disk: int
-      Epoch: int
-      Module: int
-      Running: int
-      Applied: int
-      Broken: bool
-      FaultArmed: bool
-      Debugger: bool
-      PendingRestart: bool
-      /// Versions a request has entered since they landed in this process.
-      Ran: Set<int> }
-
-  type Observed =
-    { Standing: Standing
-      /// The generation the route's chain is at.
-      /// The module the route's chain was started for, as the route remembers it.
-      Tracks: int
-      ChainGeneration: int }
-
-  type StepRecord =
-    { Index: int
-      Op: Op
-      Said: Said
-      /// A delta the runtime refused at this step.
-      RuntimeRefused: bool
-      Truth: Truth
-      Observed: Observed }
-
-  type Trace =
-    { Scenario: Scenario
-      Steps: StepRecord list
-      Applications: Application list
-      /// The version each landed save took the process to.
-      Landed: Map<int, int>
-      Reducer: string }
-
-  [<RequireQualifiedAccess>]
-  type private Policy =
-    /// The real behaviour.
-    | Real
-    /// TWIN: the decision is given the module the chain remembers, not the one that is running.
-    | IgnoresTheRunningModule
-    /// TWIN: a delta the runtime refused leaves the route tracking, so the next save is applied to a process that
-    /// may hold part of one.
-    | ForgetsAFailure
-    /// TWIN: a delta is checked against the chain only when it is prepared, not again when it is applied.
-    | ChecksOnlyWhenPrepared
-    /// TWIN: the delta is computed against the last build, not the one the process runs.
-    | DiffsAgainstTheLastBuild
-    /// TWIN: the chain advances before the runtime has answered, so a refusal leaves it ahead of the process.
-    | AdvancesBeforeTheAnswer
-    /// TWIN: a request finishing after the apply is taken as the new body running.
-    | ConfirmsOnAnyCompletion
-
-  /// What the route holds: the real standing, and a chain that is a build number and a generation.
-  type private Route =
-    { Standing: Standing
-      /// The module the standing tracks, as the route remembers it.
-      Remembered: int
-      Previous: int
-      Generation: int }
-
-  type private Candidate = { From: int; Basis: int; Target: int; PreparedFor: int }
-
-  type private Slot =
-    { Decision: SaveDecision
-      Candidate: Candidate }
-
-  type private Watch =
-    { Probe: EntryProbe
-      Target: int
-      Watching: PatchWatch
-      Settled: bool }
-
-  type private World =
-    { Truth: Truth
-      Route: Route
-      Slots: Map<int, Slot>
-      Watches: Map<int, Watch>
-      /// Per request: the body it entered on, and whether it has finished.
-      Requests: Map<int, int * bool>
-      Registry: ProbeRegistry
-      Landed: Map<int, int>
-      Applications: Application list }
-
-  let private rudeCause = RudeCause.FieldsChanged "Handlers+clo@25"
-
-  let private gapsOf (truth: Truth) : CapabilityGap list =
-    match truth.Debugger with
-    | true -> [ CapabilityGap.DebuggerAttached ]
-    | false -> []
-
-  /// A module is a number, and the runtime's Mvid is a Guid made from it.
-  let mvid (n: int) : Guid = Guid(n, 0s, 0s, Array.zeroCreate<byte> 8)
-
-  let private startRoute (truth: Truth) : Route =
-    { Standing = DeltaSession.start (mvid truth.Module) (gapsOf truth)
-      Remembered = truth.Module
-      Previous = truth.Running
-      Generation = 0 }
-
-  let private freshProcess (truth: Truth) : Truth =
-    { truth with
-        Epoch = truth.Epoch + 1
-        Module = truth.Module + 1
-        // The daemon rebuilds, then starts the process from the build.
-        Disk = truth.Source
-        Running = truth.Source
-        Applied = 0
-        Broken = false
-        FaultArmed = false
-        PendingRestart = false
-        Ran = Set.empty }
-
-  /// A world of its own: the probe registry is mutable, so a run never shares one.
-  let private initial () : World =
-    let truth =
-      { Source = 0
-        Disk = 0
-        Epoch = 0
-        Module = 1
-        Running = 0
-        Applied = 0
-        Broken = false
-        FaultArmed = false
-        Debugger = false
-        PendingRestart = false
-        Ran = Set.empty }
-    { Truth = truth
-      Route = startRoute truth
-      Slots = Map.empty
-      Watches = Map.empty
-      Requests = Map.empty
-      Registry = ProbeRegistry()
-      Landed = Map.empty
-      Applications = [] }
-
-  let private modulo (n: int) (size: int) : int = ((n % size) + size) % size
-
-  /// Saves, requests and the like are numbered in a small range so ops land on one another.
-  [<Literal>]
-  let slotCount = 3
-
-  let private restarted (why: string) (world: World) : World * Said =
-    { world with Truth = { world.Truth with PendingRestart = true } }, Said.Restarted why
-
-  let private whyOf (refusal: Refusal) : string = DeltaSession.describeRefusal refusal
-
-  let private step (policy: Policy) (scenario: Scenario) (world: World) (op: Op) : World * Said * bool =
-    let truth = world.Truth
-    let route = world.Route
-    let running = match policy with | Policy.IgnoresTheRunningModule -> mvid route.Remembered | _ -> mvid truth.Module
-    let gaps = gapsOf truth
-    match op with
-    | Op.Edit -> { world with Truth = { truth with Source = truth.Source + 1 } }, Said.Nothing, false
-    | Op.Prepare save ->
-      let save = modulo save slotCount
-      // The save builds the project: the disk has what the source says.
-      let target = truth.Source
-      let basis = match policy with | Policy.DiffsAgainstTheLastBuild -> truth.Disk | _ -> route.Previous
-      let preparation =
-        match target = basis, Set.contains target scenario.Rude with
-        | true, _ -> Preparation.NothingChanged
-        | false, true -> Preparation.Refused [ rudeCause ]
-        | false, false -> Preparation.Ready route.Generation
-      let decision = DeltaSession.decide route.Standing running gaps preparation
-      let built = { world with Truth = { truth with Disk = target } }
-      let candidate = { From = route.Generation; Basis = basis; Target = target; PreparedFor = route.Remembered }
-      let withSlot = { built with Slots = Map.add save { Decision = decision; Candidate = candidate } built.Slots }
-      match decision with
-      | SaveDecision.Unchanged -> withSlot, Said.Unchanged, false
-      | SaveDecision.Apply -> withSlot, Said.Nothing, false
-      | SaveDecision.Restart(first, _) ->
-        let after, said = restarted (whyOf first) withSlot
-        after, said, false
-    | Op.Apply save ->
-      let save = modulo save slotCount
-      match Map.tryFind save world.Slots with
-      | Some { Decision = SaveDecision.Apply; Candidate = candidate } ->
-        let consumed = { world with Slots = Map.remove save world.Slots }
-        // The delta is looked at again now, against the chain as it is NOW: a save prepared while another was being
-        // applied was prepared from a generation that is not the process's any more.
-        let again =
-          match policy with
-          | Policy.ChecksOnlyWhenPrepared -> SaveDecision.Apply
-          | _ -> DeltaSession.decide route.Standing running gaps (Preparation.Ready candidate.From)
-        match again with
-        | SaveDecision.Unchanged -> consumed, Said.Nothing, false
-        | SaveDecision.Restart(first, _) ->
-          let after, said = restarted (whyOf first) consumed
-          after, said, false
-        | SaveDecision.Apply ->
-          let refused = truth.FaultArmed
-          let outcome = match refused with | true -> ApplyOutcome.Rejected "injected fault" | false -> ApplyOutcome.Applied
-          let landing = DeltaSession.landingOf outcome
-          let standing =
-            match policy, landing with
-            | Policy.ForgetsAFailure, Landing.DidNotLand _ -> route.Standing
-            | _ -> DeltaSession.settle route.Standing landing
-          let landed = (match landing with | Landing.DidNotLand _ -> false | _ -> true)
-          let advanced = landed || policy = Policy.AdvancesBeforeTheAnswer
-          let route' =
-            { route with
-                Standing = standing
-                Previous = (match advanced with | true -> candidate.Target | false -> route.Previous)
-                Generation = (match advanced with | true -> route.Generation + 1 | false -> route.Generation) }
-          let truth' =
-            match landed with
-            | true ->
-              { truth with
-                  Running = candidate.Target
-                  Applied = truth.Applied + 1
-                  FaultArmed = false }
-            | false -> { truth with Broken = true; FaultArmed = false }
-          let applications =
-            match landed with
-            | true ->
-              { Epoch = truth.Epoch
-                Save = save
-                Basis = candidate.Basis
-                ProcessRan = truth.Running
-                Target = candidate.Target
-                PreparedFor = candidate.PreparedFor
-                RanIn = truth.Module
-                ProcessWasBroken = truth.Broken }
-              :: world.Applications
-            | false -> world.Applications
-          let withTruth = { consumed with Truth = truth'; Route = route'; Applications = applications }
-          match landed with
-          | false ->
-            let after, said = restarted "the runtime did not take the delta" withTruth
-            after, said, true
-          | true ->
-            // This save's body is the one that runs now: it gets a probe, which an earlier one of the method never entered
-            // is superseded by.
-            let probe = world.Registry.Allocate "m"
-            world.Registry.Commit probe
-            let outcome' : SageFs.Features.ReloadOutcome.ReloadOutcome =
-              SageFs.Features.ReloadOutcome.ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Pending(1, 1, [ "m" ]))
-            let begun = PatchConfirmation.start [ { Declaration = "m"; Probes = [ probe.Id ] } ] outcome'
-            let watches =
-              match begun with
-              | Begun.Watching(_, watching) ->
-                Map.add save { Probe = probe; Target = candidate.Target; Watching = watching; Settled = false } withTruth.Watches
-              | Begun.NothingToWatch _ -> withTruth.Watches
-            { withTruth with Watches = watches; Landed = Map.add save candidate.Target withTruth.Landed },
-            Said.Patched(save, candidate.Target),
-            false
-      | Some _
-      | None -> world, Said.Nothing, false
-    | Op.ArmFault -> { world with Truth = { truth with FaultArmed = true } }, Said.Nothing, false
-    | Op.ReplaceProcess told ->
-      let fresh = freshProcess truth
-      let replaced = { world with Truth = fresh; Slots = Map.empty; Watches = Map.empty; Requests = Map.empty; Registry = ProbeRegistry() }
-      match told with
-      | true -> { replaced with Route = startRoute fresh }, Said.Nothing, false
-      | false -> replaced, Said.Nothing, false
-    | Op.Respawn ->
-      match truth.PendingRestart with
-      | false -> world, Said.Nothing, false
-      | true ->
-        let fresh = freshProcess truth
-        { world with Truth = fresh; Route = startRoute fresh; Slots = Map.empty; Watches = Map.empty; Requests = Map.empty; Registry = ProbeRegistry() },
-        Said.Nothing,
-        false
-    | Op.AttachDebugger -> { world with Truth = { truth with Debugger = true } }, Said.Nothing, false
-    | Op.DetachDebugger -> { world with Truth = { truth with Debugger = false } }, Said.Nothing, false
-    | Op.RequestStarts request ->
-      let request = modulo request slotCount
-      match Map.containsKey request world.Requests with
-      | true -> world, Said.Nothing, false
-      | false ->
-        // The first instruction of a patched body records its probe.
-        let entered =
-          world.Watches
-          |> Map.toList
-          |> List.filter (fun (_, w) -> w.Target = truth.Running)
-        for _, w in entered do
-          world.Registry.Enter w.Probe.Id
-        let ran =
-          match entered with
-          | [] -> truth.Ran
-          | _ -> Set.add truth.Running truth.Ran
-        { world with Requests = Map.add request (truth.Running, false) world.Requests; Truth = { truth with Ran = ran } }, Said.Nothing, false
-    | Op.RequestEnds request ->
-      let request = modulo request slotCount
-      match Map.tryFind request world.Requests with
-      | Some (body, false) ->
-        match policy with
-        | Policy.ConfirmsOnAnyCompletion ->
-          // A call returning proves nothing about which body it ran. This twin says it does.
-          for _, w in Map.toList world.Watches do
-            world.Registry.Enter w.Probe.Id
-        | _ -> ()
-        { world with Requests = Map.add request (body, true) world.Requests }, Said.Nothing, false
-      | Some _
-      | None -> world, Said.Nothing, false
-    | Op.BoundElapses save ->
-      let save = modulo save slotCount
-      match Map.tryFind save world.Watches with
-      | Some watch when not watch.Settled ->
-        let reading = world.Registry.Read [ watch.Probe.Id ]
-        let said =
-          match PatchConfirmation.settle reading watch.Watching with
-          | WatchStep.Settled(ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Patched _)) -> Said.Confirmed(save, watch.Target)
-          | WatchStep.Settled(ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.NeverEntered _)) -> Said.NotConfirmed(save, watch.Target)
-          | WatchStep.Settled _
-          | WatchStep.StillWaiting _
-          | WatchStep.Abandoned -> Said.Nothing
-        { world with Watches = Map.add save { watch with Settled = true } world.Watches }, said, false
-      | Some _
-      | None -> world, Said.Nothing, false
-
-  let private fold (policy: Policy) (reducer: string) (scenario: Scenario) : Trace =
-    let mutable world = initial ()
-    let steps = List<StepRecord>()
-    scenario.Ops
-    |> List.iteri (fun index op ->
-      let next, said, refused = step policy scenario world op
-      world <- next
-      steps.Add
-        { Index = index
-          Op = op
-          Said = said
-          RuntimeRefused = refused
-          Truth = world.Truth
-          Observed = { Standing = world.Route.Standing; Tracks = world.Route.Remembered; ChainGeneration = world.Route.Generation } })
-    { Scenario = scenario
-      Steps = List.ofSeq steps
-      Applications = List.rev world.Applications
-      Landed = world.Landed
-      Reducer = reducer }
-
-  /// The real decisions, folded through the scenario.
-  let run (scenario: Scenario) : Trace = fold Policy.Real "real" scenario
-
-  let runIgnoresTheRunningModule (scenario: Scenario) : Trace = fold Policy.IgnoresTheRunningModule "ignores-the-running-module" scenario
-  let runForgetsAFailure (scenario: Scenario) : Trace = fold Policy.ForgetsAFailure "forgets-a-failure" scenario
-  let runChecksOnlyWhenPrepared (scenario: Scenario) : Trace = fold Policy.ChecksOnlyWhenPrepared "checks-only-when-prepared" scenario
-  let runDiffsAgainstTheLastBuild (scenario: Scenario) : Trace = fold Policy.DiffsAgainstTheLastBuild "diffs-against-the-last-build" scenario
-  let runAdvancesBeforeTheAnswer (scenario: Scenario) : Trace = fold Policy.AdvancesBeforeTheAnswer "advances-before-the-answer" scenario
-  let runConfirmsOnAnyCompletion (scenario: Scenario) : Trace = fold Policy.ConfirmsOnAnyCompletion "confirms-on-any-completion" scenario
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Simulation/DeltaRouteSim.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Simulation/DeltaRouteSim.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Simulation</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">PatchConfirmation</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">EntryProbes</span>
+<a id="L10"></a><span class="ln">  10</span>  
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">/// Deterministic Simulation Testing for a run_app app patched by metadata delta.</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">///</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">/// What goes wrong with this route is order, not arithmetic. A delta is computed against the module a process</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">/// loaded and every delta after it against the one before; the runtime cannot take one back; a process can be</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// replaced under a chain; a second save can arrive while one is being applied; someone can build between two</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">/// saves; and &quot;the patch is live&quot; is only worth saying once a call has entered the NEW body. A real run shows one</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">/// interleaving. This folds the REAL decisions through every one of them, thousands a second:</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">///</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">///   * the REAL rule for what a save does (`DeltaSession.start`, `precheck`, `decide`, `settle`, `landingOf`), the same</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-comment">///     functions `RunAppDelta.Save` calls;</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">///   * the REAL confirmation (`ProbeRegistry`, `PatchConfirmation.start` and `settle`), the same ones the worker&#39;s</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">///     announcer folds.</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-comment">///</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-comment">/// What it fakes is the world around them: a program that is one method whose body is a version number, a build that</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-comment">/// produces the version the source has, a chain that remembers which build the process runs, a runtime that takes a delta</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-comment">/// or refuses it. Ground truth is kept separately and never reads what the route believes: the process runs what the last</span>
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">/// delta that landed made it run, a delta computed against anything else corrupts it, a delta the runtime refused leaves</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-comment">/// it in a state nobody knows, and a body has run only when a call entered it after it landed. Chaos is data: the op</span>
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-comment">/// order IS the scheduler, a seed picks the ops. Same seed, same trace.</span>
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-comment">///</span>
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-comment">/// Twins put back the naive rules the invariants exist to catch (see `Policy`).</span>
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">DeltaRouteSim</span> <span class="hljs-symbol">=</span>
+<a id="L33"></a><span class="ln">  33</span>  
+<a id="L34"></a><span class="ln">  34</span>    <span class="hljs-comment">/// What can happen, in any order.</span>
+<a id="L35"></a><span class="ln">  35</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Op</span> <span class="hljs-symbol">=</span>
+<a id="L37"></a><span class="ln">  37</span>      <span class="hljs-comment">/// The source file changes: the next build makes the next version.</span>
+<a id="L38"></a><span class="ln">  38</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Edit</span>
+<a id="L39"></a><span class="ln">  39</span>      <span class="hljs-comment">/// A save is picked up: the project is built, a delta is prepared against the chain and the route decides.</span>
+<a id="L40"></a><span class="ln">  40</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Prepare</span> <span class="hljs-keyword">of</span> save<span class="hljs-symbol">:</span> int
+<a id="L41"></a><span class="ln">  41</span>      <span class="hljs-comment">/// A prepared delta is handed to the runtime.</span>
+<a id="L42"></a><span class="ln">  42</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Apply</span> <span class="hljs-keyword">of</span> save<span class="hljs-symbol">:</span> int
+<a id="L43"></a><span class="ln">  43</span>      <span class="hljs-comment">/// The runtime will refuse the next delta it is given.</span>
+<a id="L44"></a><span class="ln">  44</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ArmFault</span>
+<a id="L45"></a><span class="ln">  45</span>      <span class="hljs-comment">/// The worker is replaced by something that was not a restart the route asked for. `told` says whether the route</span>
+<a id="L46"></a><span class="ln">  46</span>      <span class="hljs-comment">/// learns of it (a new process starts a new route) or keeps what it had.</span>
+<a id="L47"></a><span class="ln">  47</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReplaceProcess</span> <span class="hljs-keyword">of</span> told<span class="hljs-symbol">:</span> bool
+<a id="L48"></a><span class="ln">  48</span>      <span class="hljs-comment">/// The daemon brings the app back after a restart verdict.</span>
+<a id="L49"></a><span class="ln">  49</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Respawn</span>
+<a id="L50"></a><span class="ln">  50</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AttachDebugger</span>
+<a id="L51"></a><span class="ln">  51</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">DetachDebugger</span>
+<a id="L52"></a><span class="ln">  52</span>      <span class="hljs-comment">/// A request enters the patched method, on whichever body runs now.</span>
+<a id="L53"></a><span class="ln">  53</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RequestStarts</span> <span class="hljs-keyword">of</span> request<span class="hljs-symbol">:</span> int
+<a id="L54"></a><span class="ln">  54</span>      <span class="hljs-comment">/// A request leaves it.</span>
+<a id="L55"></a><span class="ln">  55</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RequestEnds</span> <span class="hljs-keyword">of</span> request<span class="hljs-symbol">:</span> int
+<a id="L56"></a><span class="ln">  56</span>      <span class="hljs-comment">/// The confirmation wait for a landed save runs out.</span>
+<a id="L57"></a><span class="ln">  57</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">BoundElapses</span> <span class="hljs-keyword">of</span> save<span class="hljs-symbol">:</span> int
+<a id="L58"></a><span class="ln">  58</span>  
+<a id="L59"></a><span class="ln">  59</span>    <span class="hljs-comment">/// `Rude` is the set of source versions the emitter cannot carry.</span>
+<a id="L60"></a><span class="ln">  60</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Scenario</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Seed</span><span class="hljs-symbol">:</span> int; <span class="hljs-title">Rude</span><span class="hljs-symbol">:</span> <span class="hljs-title">Set</span><span class="hljs-symbol">&lt;</span>int<span class="hljs-symbol">&gt;</span>; <span class="hljs-title">Ops</span><span class="hljs-symbol">:</span> <span class="hljs-title">Op</span> list }
+<a id="L61"></a><span class="ln">  61</span>  
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-comment">/// What the route told the user at a step.</span>
+<a id="L63"></a><span class="ln">  63</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L64"></a><span class="ln">  64</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Said</span> <span class="hljs-symbol">=</span>
+<a id="L65"></a><span class="ln">  65</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Nothing</span>
+<a id="L66"></a><span class="ln">  66</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Unchanged</span>
+<a id="L67"></a><span class="ln">  67</span>      <span class="hljs-comment">/// The runtime took the delta, and the process now runs this version.</span>
+<a id="L68"></a><span class="ln">  68</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Patched</span> <span class="hljs-keyword">of</span> save<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> target<span class="hljs-symbol">:</span> int
+<a id="L69"></a><span class="ln">  69</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Restarted</span> <span class="hljs-keyword">of</span> why<span class="hljs-symbol">:</span> string
+<a id="L70"></a><span class="ln">  70</span>      <span class="hljs-comment">/// The new body of this save, which took the process to `target`, was seen running.</span>
+<a id="L71"></a><span class="ln">  71</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Confirmed</span> <span class="hljs-keyword">of</span> save<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> target<span class="hljs-symbol">:</span> int
+<a id="L72"></a><span class="ln">  72</span>      <span class="hljs-comment">/// The bound passed and it was not.</span>
+<a id="L73"></a><span class="ln">  73</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NotConfirmed</span> <span class="hljs-keyword">of</span> save<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> target<span class="hljs-symbol">:</span> int
+<a id="L74"></a><span class="ln">  74</span>  
+<a id="L75"></a><span class="ln">  75</span>    <span class="hljs-comment">/// One delta handed to the runtime and taken, as ground truth saw it.</span>
+<a id="L76"></a><span class="ln">  76</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Application</span> <span class="hljs-symbol">=</span>
+<a id="L77"></a><span class="ln">  77</span>      { <span class="hljs-title">Epoch</span><span class="hljs-symbol">:</span> int
+<a id="L78"></a><span class="ln">  78</span>        <span class="hljs-title">Save</span><span class="hljs-symbol">:</span> int
+<a id="L79"></a><span class="ln">  79</span>        <span class="hljs-comment">/// The build the delta was computed against.</span>
+<a id="L80"></a><span class="ln">  80</span>        <span class="hljs-title">Basis</span><span class="hljs-symbol">:</span> int
+<a id="L81"></a><span class="ln">  81</span>        <span class="hljs-comment">/// What the process ran at that moment.</span>
+<a id="L82"></a><span class="ln">  82</span>        <span class="hljs-title">ProcessRan</span><span class="hljs-symbol">:</span> int
+<a id="L83"></a><span class="ln">  83</span>        <span class="hljs-title">Target</span><span class="hljs-symbol">:</span> int
+<a id="L84"></a><span class="ln">  84</span>        <span class="hljs-comment">/// The module the chain the delta came from was started for, and the one running when it was applied.</span>
+<a id="L85"></a><span class="ln">  85</span>        <span class="hljs-title">PreparedFor</span><span class="hljs-symbol">:</span> int
+<a id="L86"></a><span class="ln">  86</span>        <span class="hljs-title">RanIn</span><span class="hljs-symbol">:</span> int
+<a id="L87"></a><span class="ln">  87</span>        <span class="hljs-comment">/// Whether a delta had already failed in this process.</span>
+<a id="L88"></a><span class="ln">  88</span>        <span class="hljs-title">ProcessWasBroken</span><span class="hljs-symbol">:</span> bool }
+<a id="L89"></a><span class="ln">  89</span>  
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-comment">/// What ground truth says is so after a step.</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span>
+<a id="L92"></a><span class="ln">  92</span>      { <span class="hljs-title">Source</span><span class="hljs-symbol">:</span> int
+<a id="L93"></a><span class="ln">  93</span>        <span class="hljs-title">Disk</span><span class="hljs-symbol">:</span> int
+<a id="L94"></a><span class="ln">  94</span>        <span class="hljs-title">Epoch</span><span class="hljs-symbol">:</span> int
+<a id="L95"></a><span class="ln">  95</span>        <span class="hljs-title">Module</span><span class="hljs-symbol">:</span> int
+<a id="L96"></a><span class="ln">  96</span>        <span class="hljs-title">Running</span><span class="hljs-symbol">:</span> int
+<a id="L97"></a><span class="ln">  97</span>        <span class="hljs-title">Applied</span><span class="hljs-symbol">:</span> int
+<a id="L98"></a><span class="ln">  98</span>        <span class="hljs-title">Broken</span><span class="hljs-symbol">:</span> bool
+<a id="L99"></a><span class="ln">  99</span>        <span class="hljs-title">FaultArmed</span><span class="hljs-symbol">:</span> bool
+<a id="L100"></a><span class="ln"> 100</span>        <span class="hljs-title">Debugger</span><span class="hljs-symbol">:</span> bool
+<a id="L101"></a><span class="ln"> 101</span>        <span class="hljs-title">PendingRestart</span><span class="hljs-symbol">:</span> bool
+<a id="L102"></a><span class="ln"> 102</span>        <span class="hljs-comment">/// Versions a request has entered since they landed in this process.</span>
+<a id="L103"></a><span class="ln"> 103</span>        <span class="hljs-title">Ran</span><span class="hljs-symbol">:</span> <span class="hljs-title">Set</span><span class="hljs-symbol">&lt;</span>int<span class="hljs-symbol">&gt;</span> }
+<a id="L104"></a><span class="ln"> 104</span>  
+<a id="L105"></a><span class="ln"> 105</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Observed</span> <span class="hljs-symbol">=</span>
+<a id="L106"></a><span class="ln"> 106</span>      { <span class="hljs-title">Standing</span><span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>
+<a id="L107"></a><span class="ln"> 107</span>        <span class="hljs-comment">/// The generation the route&#39;s chain is at.</span>
+<a id="L108"></a><span class="ln"> 108</span>        <span class="hljs-comment">/// The module the route&#39;s chain was started for, as the route remembers it.</span>
+<a id="L109"></a><span class="ln"> 109</span>        <span class="hljs-title">Tracks</span><span class="hljs-symbol">:</span> int
+<a id="L110"></a><span class="ln"> 110</span>        <span class="hljs-title">ChainGeneration</span><span class="hljs-symbol">:</span> int }
+<a id="L111"></a><span class="ln"> 111</span>  
+<a id="L112"></a><span class="ln"> 112</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">StepRecord</span> <span class="hljs-symbol">=</span>
+<a id="L113"></a><span class="ln"> 113</span>      { <span class="hljs-title">Index</span><span class="hljs-symbol">:</span> int
+<a id="L114"></a><span class="ln"> 114</span>        <span class="hljs-title">Op</span><span class="hljs-symbol">:</span> <span class="hljs-title">Op</span>
+<a id="L115"></a><span class="ln"> 115</span>        <span class="hljs-title">Said</span><span class="hljs-symbol">:</span> <span class="hljs-title">Said</span>
+<a id="L116"></a><span class="ln"> 116</span>        <span class="hljs-comment">/// A delta the runtime refused at this step.</span>
+<a id="L117"></a><span class="ln"> 117</span>        <span class="hljs-title">RuntimeRefused</span><span class="hljs-symbol">:</span> bool
+<a id="L118"></a><span class="ln"> 118</span>        <span class="hljs-title">Truth</span><span class="hljs-symbol">:</span> <span class="hljs-title">Truth</span>
+<a id="L119"></a><span class="ln"> 119</span>        <span class="hljs-title">Observed</span><span class="hljs-symbol">:</span> <span class="hljs-title">Observed</span> }
+<a id="L120"></a><span class="ln"> 120</span>  
+<a id="L121"></a><span class="ln"> 121</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Trace</span> <span class="hljs-symbol">=</span>
+<a id="L122"></a><span class="ln"> 122</span>      { <span class="hljs-title">Scenario</span><span class="hljs-symbol">:</span> <span class="hljs-title">Scenario</span>
+<a id="L123"></a><span class="ln"> 123</span>        <span class="hljs-title">Steps</span><span class="hljs-symbol">:</span> <span class="hljs-title">StepRecord</span> list
+<a id="L124"></a><span class="ln"> 124</span>        <span class="hljs-title">Applications</span><span class="hljs-symbol">:</span> <span class="hljs-title">Application</span> list
+<a id="L125"></a><span class="ln"> 125</span>        <span class="hljs-comment">/// The version each landed save took the process to.</span>
+<a id="L126"></a><span class="ln"> 126</span>        <span class="hljs-title">Landed</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>int, int<span class="hljs-symbol">&gt;</span>
+<a id="L127"></a><span class="ln"> 127</span>        <span class="hljs-title">Reducer</span><span class="hljs-symbol">:</span> string }
+<a id="L128"></a><span class="ln"> 128</span>  
+<a id="L129"></a><span class="ln"> 129</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Policy</span> <span class="hljs-symbol">=</span>
+<a id="L131"></a><span class="ln"> 131</span>      <span class="hljs-comment">/// The real behaviour.</span>
+<a id="L132"></a><span class="ln"> 132</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Real</span>
+<a id="L133"></a><span class="ln"> 133</span>      <span class="hljs-comment">/// TWIN: the decision is given the module the chain remembers, not the one that is running.</span>
+<a id="L134"></a><span class="ln"> 134</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">IgnoresTheRunningModule</span>
+<a id="L135"></a><span class="ln"> 135</span>      <span class="hljs-comment">/// TWIN: a delta the runtime refused leaves the route tracking, so the next save is applied to a process that</span>
+<a id="L136"></a><span class="ln"> 136</span>      <span class="hljs-comment">/// may hold part of one.</span>
+<a id="L137"></a><span class="ln"> 137</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ForgetsAFailure</span>
+<a id="L138"></a><span class="ln"> 138</span>      <span class="hljs-comment">/// TWIN: a delta is checked against the chain only when it is prepared, not again when it is applied.</span>
+<a id="L139"></a><span class="ln"> 139</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ChecksOnlyWhenPrepared</span>
+<a id="L140"></a><span class="ln"> 140</span>      <span class="hljs-comment">/// TWIN: the delta is computed against the last build, not the one the process runs.</span>
+<a id="L141"></a><span class="ln"> 141</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">DiffsAgainstTheLastBuild</span>
+<a id="L142"></a><span class="ln"> 142</span>      <span class="hljs-comment">/// TWIN: the chain advances before the runtime has answered, so a refusal leaves it ahead of the process.</span>
+<a id="L143"></a><span class="ln"> 143</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AdvancesBeforeTheAnswer</span>
+<a id="L144"></a><span class="ln"> 144</span>      <span class="hljs-comment">/// TWIN: a request finishing after the apply is taken as the new body running.</span>
+<a id="L145"></a><span class="ln"> 145</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConfirmsOnAnyCompletion</span>
+<a id="L146"></a><span class="ln"> 146</span>  
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-comment">/// What the route holds: the real standing, and a chain that is a build number and a generation.</span>
+<a id="L148"></a><span class="ln"> 148</span>    <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Route</span> <span class="hljs-symbol">=</span>
+<a id="L149"></a><span class="ln"> 149</span>      { <span class="hljs-title">Standing</span><span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>
+<a id="L150"></a><span class="ln"> 150</span>        <span class="hljs-comment">/// The module the standing tracks, as the route remembers it.</span>
+<a id="L151"></a><span class="ln"> 151</span>        <span class="hljs-title">Remembered</span><span class="hljs-symbol">:</span> int
+<a id="L152"></a><span class="ln"> 152</span>        <span class="hljs-title">Previous</span><span class="hljs-symbol">:</span> int
+<a id="L153"></a><span class="ln"> 153</span>        <span class="hljs-title">Generation</span><span class="hljs-symbol">:</span> int }
+<a id="L154"></a><span class="ln"> 154</span>  
+<a id="L155"></a><span class="ln"> 155</span>    <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Candidate</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">From</span><span class="hljs-symbol">:</span> int; <span class="hljs-title">Basis</span><span class="hljs-symbol">:</span> int; <span class="hljs-title">Target</span><span class="hljs-symbol">:</span> int; <span class="hljs-title">PreparedFor</span><span class="hljs-symbol">:</span> int }
+<a id="L156"></a><span class="ln"> 156</span>  
+<a id="L157"></a><span class="ln"> 157</span>    <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Slot</span> <span class="hljs-symbol">=</span>
+<a id="L158"></a><span class="ln"> 158</span>      { <span class="hljs-title">Decision</span><span class="hljs-symbol">:</span> <span class="hljs-title">SaveDecision</span>
+<a id="L159"></a><span class="ln"> 159</span>        <span class="hljs-title">Candidate</span><span class="hljs-symbol">:</span> <span class="hljs-title">Candidate</span> }
+<a id="L160"></a><span class="ln"> 160</span>  
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Watch</span> <span class="hljs-symbol">=</span>
+<a id="L162"></a><span class="ln"> 162</span>      { <span class="hljs-title">Probe</span><span class="hljs-symbol">:</span> <span class="hljs-title">EntryProbe</span>
+<a id="L163"></a><span class="ln"> 163</span>        <span class="hljs-title">Target</span><span class="hljs-symbol">:</span> int
+<a id="L164"></a><span class="ln"> 164</span>        <span class="hljs-title">Watching</span><span class="hljs-symbol">:</span> <span class="hljs-title">PatchWatch</span>
+<a id="L165"></a><span class="ln"> 165</span>        <span class="hljs-title">Settled</span><span class="hljs-symbol">:</span> bool }
+<a id="L166"></a><span class="ln"> 166</span>  
+<a id="L167"></a><span class="ln"> 167</span>    <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">World</span> <span class="hljs-symbol">=</span>
+<a id="L168"></a><span class="ln"> 168</span>      { <span class="hljs-title">Truth</span><span class="hljs-symbol">:</span> <span class="hljs-title">Truth</span>
+<a id="L169"></a><span class="ln"> 169</span>        <span class="hljs-title">Route</span><span class="hljs-symbol">:</span> <span class="hljs-title">Route</span>
+<a id="L170"></a><span class="ln"> 170</span>        <span class="hljs-title">Slots</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>int, <span class="hljs-title">Slot</span><span class="hljs-symbol">&gt;</span>
+<a id="L171"></a><span class="ln"> 171</span>        <span class="hljs-title">Watches</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>int, <span class="hljs-title">Watch</span><span class="hljs-symbol">&gt;</span>
+<a id="L172"></a><span class="ln"> 172</span>        <span class="hljs-comment">/// Per request: the body it entered on, and whether it has finished.</span>
+<a id="L173"></a><span class="ln"> 173</span>        <span class="hljs-title">Requests</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>int, int <span class="hljs-symbol">*</span> bool<span class="hljs-symbol">&gt;</span>
+<a id="L174"></a><span class="ln"> 174</span>        <span class="hljs-title">Registry</span><span class="hljs-symbol">:</span> <span class="hljs-title">ProbeRegistry</span>
+<a id="L175"></a><span class="ln"> 175</span>        <span class="hljs-title">Landed</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>int, int<span class="hljs-symbol">&gt;</span>
+<a id="L176"></a><span class="ln"> 176</span>        <span class="hljs-title">Applications</span><span class="hljs-symbol">:</span> <span class="hljs-title">Application</span> list }
+<a id="L177"></a><span class="ln"> 177</span>  
+<a id="L178"></a><span class="ln"> 178</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> rudeCause <span class="hljs-symbol">=</span> <span class="hljs-title">RudeCause</span>.<span class="hljs-title">FieldsChanged</span> <span class="hljs-string">&quot;Handlers+clo@25&quot;</span>
+<a id="L179"></a><span class="ln"> 179</span>  
+<a id="L180"></a><span class="ln"> 180</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> gapsOf (truth<span class="hljs-symbol">:</span> <span class="hljs-title">Truth</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">CapabilityGap</span> list <span class="hljs-symbol">=</span>
+<a id="L181"></a><span class="ln"> 181</span>      <span class="hljs-keyword">match</span> truth.<span class="hljs-title">Debugger</span> <span class="hljs-keyword">with</span>
+<a id="L182"></a><span class="ln"> 182</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">CapabilityGap</span>.<span class="hljs-title">DebuggerAttached</span> ]
+<a id="L183"></a><span class="ln"> 183</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L184"></a><span class="ln"> 184</span>  
+<a id="L185"></a><span class="ln"> 185</span>    <span class="hljs-comment">/// A module is a number, and the runtime&#39;s Mvid is a Guid made from it.</span>
+<a id="L186"></a><span class="ln"> 186</span>    <span class="hljs-keyword">let</span> mvid (n<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> <span class="hljs-title">Guid</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Guid</span>(n, <span class="hljs-number">0s</span>, <span class="hljs-number">0s</span>, <span class="hljs-title">Array</span>.zeroCreate<span class="hljs-symbol">&lt;</span>byte<span class="hljs-symbol">&gt;</span> <span class="hljs-number">8</span>)
+<a id="L187"></a><span class="ln"> 187</span>  
+<a id="L188"></a><span class="ln"> 188</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> startRoute (truth<span class="hljs-symbol">:</span> <span class="hljs-title">Truth</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Route</span> <span class="hljs-symbol">=</span>
+<a id="L189"></a><span class="ln"> 189</span>      { <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DeltaSession</span>.start (mvid truth.<span class="hljs-title">Module</span>) (gapsOf truth)
+<a id="L190"></a><span class="ln"> 190</span>        <span class="hljs-title">Remembered</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Module</span>
+<a id="L191"></a><span class="ln"> 191</span>        <span class="hljs-title">Previous</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Running</span>
+<a id="L192"></a><span class="ln"> 192</span>        <span class="hljs-title">Generation</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> }
+<a id="L193"></a><span class="ln"> 193</span>  
+<a id="L194"></a><span class="ln"> 194</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> freshProcess (truth<span class="hljs-symbol">:</span> <span class="hljs-title">Truth</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span>
+<a id="L195"></a><span class="ln"> 195</span>      { truth <span class="hljs-keyword">with</span>
+<a id="L196"></a><span class="ln"> 196</span>          <span class="hljs-title">Epoch</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Epoch</span> <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L197"></a><span class="ln"> 197</span>          <span class="hljs-title">Module</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Module</span> <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L198"></a><span class="ln"> 198</span>          <span class="hljs-comment">// The daemon rebuilds, then starts the process from the build.</span>
+<a id="L199"></a><span class="ln"> 199</span>          <span class="hljs-title">Disk</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Source</span>
+<a id="L200"></a><span class="ln"> 200</span>          <span class="hljs-title">Running</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Source</span>
+<a id="L201"></a><span class="ln"> 201</span>          <span class="hljs-title">Applied</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L202"></a><span class="ln"> 202</span>          <span class="hljs-title">Broken</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L203"></a><span class="ln"> 203</span>          <span class="hljs-title">FaultArmed</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L204"></a><span class="ln"> 204</span>          <span class="hljs-title">PendingRestart</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L205"></a><span class="ln"> 205</span>          <span class="hljs-title">Ran</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Set</span>.empty }
+<a id="L206"></a><span class="ln"> 206</span>  
+<a id="L207"></a><span class="ln"> 207</span>    <span class="hljs-comment">/// A world of its own: the probe registry is mutable, so a run never shares one.</span>
+<a id="L208"></a><span class="ln"> 208</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> initial () <span class="hljs-symbol">:</span> <span class="hljs-title">World</span> <span class="hljs-symbol">=</span>
+<a id="L209"></a><span class="ln"> 209</span>      <span class="hljs-keyword">let</span> truth <span class="hljs-symbol">=</span>
+<a id="L210"></a><span class="ln"> 210</span>        { <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L211"></a><span class="ln"> 211</span>          <span class="hljs-title">Disk</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L212"></a><span class="ln"> 212</span>          <span class="hljs-title">Epoch</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L213"></a><span class="ln"> 213</span>          <span class="hljs-title">Module</span> <span class="hljs-symbol">=</span> <span class="hljs-number">1</span>
+<a id="L214"></a><span class="ln"> 214</span>          <span class="hljs-title">Running</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L215"></a><span class="ln"> 215</span>          <span class="hljs-title">Applied</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L216"></a><span class="ln"> 216</span>          <span class="hljs-title">Broken</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L217"></a><span class="ln"> 217</span>          <span class="hljs-title">FaultArmed</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L218"></a><span class="ln"> 218</span>          <span class="hljs-title">Debugger</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L219"></a><span class="ln"> 219</span>          <span class="hljs-title">PendingRestart</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L220"></a><span class="ln"> 220</span>          <span class="hljs-title">Ran</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Set</span>.empty }
+<a id="L221"></a><span class="ln"> 221</span>      { <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> truth
+<a id="L222"></a><span class="ln"> 222</span>        <span class="hljs-title">Route</span> <span class="hljs-symbol">=</span> startRoute truth
+<a id="L223"></a><span class="ln"> 223</span>        <span class="hljs-title">Slots</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty
+<a id="L224"></a><span class="ln"> 224</span>        <span class="hljs-title">Watches</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty
+<a id="L225"></a><span class="ln"> 225</span>        <span class="hljs-title">Requests</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty
+<a id="L226"></a><span class="ln"> 226</span>        <span class="hljs-title">Registry</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ProbeRegistry</span>()
+<a id="L227"></a><span class="ln"> 227</span>        <span class="hljs-title">Landed</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty
+<a id="L228"></a><span class="ln"> 228</span>        <span class="hljs-title">Applications</span> <span class="hljs-symbol">=</span> [] }
+<a id="L229"></a><span class="ln"> 229</span>  
+<a id="L230"></a><span class="ln"> 230</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> modulo (n<span class="hljs-symbol">:</span> int) (size<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> int <span class="hljs-symbol">=</span> ((n <span class="hljs-symbol">%</span> size) <span class="hljs-symbol">+</span> size) <span class="hljs-symbol">%</span> size
+<a id="L231"></a><span class="ln"> 231</span>  
+<a id="L232"></a><span class="ln"> 232</span>    <span class="hljs-comment">/// Saves, requests and the like are numbered in a small range so ops land on one another.</span>
+<a id="L233"></a><span class="ln"> 233</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L234"></a><span class="ln"> 234</span>    <span class="hljs-keyword">let</span> slotCount <span class="hljs-symbol">=</span> <span class="hljs-number">3</span>
+<a id="L235"></a><span class="ln"> 235</span>  
+<a id="L236"></a><span class="ln"> 236</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> restarted (why<span class="hljs-symbol">:</span> string) (world<span class="hljs-symbol">:</span> <span class="hljs-title">World</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">World</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Said</span> <span class="hljs-symbol">=</span>
+<a id="L237"></a><span class="ln"> 237</span>      { world <span class="hljs-keyword">with</span> <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> { world.<span class="hljs-title">Truth</span> <span class="hljs-keyword">with</span> <span class="hljs-title">PendingRestart</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">true</span> } }, <span class="hljs-title">Said</span>.<span class="hljs-title">Restarted</span> why
+<a id="L238"></a><span class="ln"> 238</span>  
+<a id="L239"></a><span class="ln"> 239</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> whyOf (refusal<span class="hljs-symbol">:</span> <span class="hljs-title">Refusal</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-title">DeltaSession</span>.describeRefusal refusal
+<a id="L240"></a><span class="ln"> 240</span>  
+<a id="L241"></a><span class="ln"> 241</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> step (policy<span class="hljs-symbol">:</span> <span class="hljs-title">Policy</span>) (scenario<span class="hljs-symbol">:</span> <span class="hljs-title">Scenario</span>) (world<span class="hljs-symbol">:</span> <span class="hljs-title">World</span>) (op<span class="hljs-symbol">:</span> <span class="hljs-title">Op</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">World</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Said</span> <span class="hljs-symbol">*</span> bool <span class="hljs-symbol">=</span>
+<a id="L242"></a><span class="ln"> 242</span>      <span class="hljs-keyword">let</span> truth <span class="hljs-symbol">=</span> world.<span class="hljs-title">Truth</span>
+<a id="L243"></a><span class="ln"> 243</span>      <span class="hljs-keyword">let</span> route <span class="hljs-symbol">=</span> world.<span class="hljs-title">Route</span>
+<a id="L244"></a><span class="ln"> 244</span>      <span class="hljs-keyword">let</span> running <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> policy <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Policy</span>.<span class="hljs-title">IgnoresTheRunningModule</span> <span class="hljs-symbol">-&gt;</span> mvid route.<span class="hljs-title">Remembered</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> mvid truth.<span class="hljs-title">Module</span>
+<a id="L245"></a><span class="ln"> 245</span>      <span class="hljs-keyword">let</span> gaps <span class="hljs-symbol">=</span> gapsOf truth
+<a id="L246"></a><span class="ln"> 246</span>      <span class="hljs-keyword">match</span> op <span class="hljs-keyword">with</span>
+<a id="L247"></a><span class="ln"> 247</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Op</span>.<span class="hljs-title">Edit</span> <span class="hljs-symbol">-&gt;</span> { world <span class="hljs-keyword">with</span> <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> { truth <span class="hljs-keyword">with</span> <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Source</span> <span class="hljs-symbol">+</span> <span class="hljs-number">1</span> } }, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L248"></a><span class="ln"> 248</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Op</span>.<span class="hljs-title">Prepare</span> save <span class="hljs-symbol">-&gt;</span>
+<a id="L249"></a><span class="ln"> 249</span>        <span class="hljs-keyword">let</span> save <span class="hljs-symbol">=</span> modulo save slotCount
+<a id="L250"></a><span class="ln"> 250</span>        <span class="hljs-comment">// The save builds the project: the disk has what the source says.</span>
+<a id="L251"></a><span class="ln"> 251</span>        <span class="hljs-keyword">let</span> target <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Source</span>
+<a id="L252"></a><span class="ln"> 252</span>        <span class="hljs-keyword">let</span> basis <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> policy <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Policy</span>.<span class="hljs-title">DiffsAgainstTheLastBuild</span> <span class="hljs-symbol">-&gt;</span> truth.<span class="hljs-title">Disk</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> route.<span class="hljs-title">Previous</span>
+<a id="L253"></a><span class="ln"> 253</span>        <span class="hljs-keyword">let</span> preparation <span class="hljs-symbol">=</span>
+<a id="L254"></a><span class="ln"> 254</span>          <span class="hljs-keyword">match</span> target <span class="hljs-symbol">=</span> basis, <span class="hljs-title">Set</span>.contains target scenario.<span class="hljs-title">Rude</span> <span class="hljs-keyword">with</span>
+<a id="L255"></a><span class="ln"> 255</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Preparation</span>.<span class="hljs-title">NothingChanged</span>
+<a id="L256"></a><span class="ln"> 256</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Preparation</span>.<span class="hljs-title">Refused</span> [ rudeCause ]
+<a id="L257"></a><span class="ln"> 257</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Preparation</span>.<span class="hljs-title">Ready</span> route.<span class="hljs-title">Generation</span>
+<a id="L258"></a><span class="ln"> 258</span>        <span class="hljs-keyword">let</span> decision <span class="hljs-symbol">=</span> <span class="hljs-title">DeltaSession</span>.decide route.<span class="hljs-title">Standing</span> running gaps preparation
+<a id="L259"></a><span class="ln"> 259</span>        <span class="hljs-keyword">let</span> built <span class="hljs-symbol">=</span> { world <span class="hljs-keyword">with</span> <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> { truth <span class="hljs-keyword">with</span> <span class="hljs-title">Disk</span> <span class="hljs-symbol">=</span> target } }
+<a id="L260"></a><span class="ln"> 260</span>        <span class="hljs-keyword">let</span> candidate <span class="hljs-symbol">=</span> { <span class="hljs-title">From</span> <span class="hljs-symbol">=</span> route.<span class="hljs-title">Generation</span>; <span class="hljs-title">Basis</span> <span class="hljs-symbol">=</span> basis; <span class="hljs-title">Target</span> <span class="hljs-symbol">=</span> target; <span class="hljs-title">PreparedFor</span> <span class="hljs-symbol">=</span> route.<span class="hljs-title">Remembered</span> }
+<a id="L261"></a><span class="ln"> 261</span>        <span class="hljs-keyword">let</span> withSlot <span class="hljs-symbol">=</span> { built <span class="hljs-keyword">with</span> <span class="hljs-title">Slots</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add save { <span class="hljs-title">Decision</span> <span class="hljs-symbol">=</span> decision; <span class="hljs-title">Candidate</span> <span class="hljs-symbol">=</span> candidate } built.<span class="hljs-title">Slots</span> }
+<a id="L262"></a><span class="ln"> 262</span>        <span class="hljs-keyword">match</span> decision <span class="hljs-keyword">with</span>
+<a id="L263"></a><span class="ln"> 263</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Unchanged</span> <span class="hljs-symbol">-&gt;</span> withSlot, <span class="hljs-title">Said</span>.<span class="hljs-title">Unchanged</span>, <span class="hljs-literal">false</span>
+<a id="L264"></a><span class="ln"> 264</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Apply</span> <span class="hljs-symbol">-&gt;</span> withSlot, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L265"></a><span class="ln"> 265</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Restart</span>(first, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L266"></a><span class="ln"> 266</span>          <span class="hljs-keyword">let</span> after, said <span class="hljs-symbol">=</span> restarted (whyOf first) withSlot
+<a id="L267"></a><span class="ln"> 267</span>          after, said, <span class="hljs-literal">false</span>
+<a id="L268"></a><span class="ln"> 268</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Op</span>.<span class="hljs-title">Apply</span> save <span class="hljs-symbol">-&gt;</span>
+<a id="L269"></a><span class="ln"> 269</span>        <span class="hljs-keyword">let</span> save <span class="hljs-symbol">=</span> modulo save slotCount
+<a id="L270"></a><span class="ln"> 270</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind save world.<span class="hljs-title">Slots</span> <span class="hljs-keyword">with</span>
+<a id="L271"></a><span class="ln"> 271</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Decision</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Apply</span>; <span class="hljs-title">Candidate</span> <span class="hljs-symbol">=</span> candidate } <span class="hljs-symbol">-&gt;</span>
+<a id="L272"></a><span class="ln"> 272</span>          <span class="hljs-keyword">let</span> consumed <span class="hljs-symbol">=</span> { world <span class="hljs-keyword">with</span> <span class="hljs-title">Slots</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove save world.<span class="hljs-title">Slots</span> }
+<a id="L273"></a><span class="ln"> 273</span>          <span class="hljs-comment">// The delta is looked at again now, against the chain as it is NOW: a save prepared while another was being</span>
+<a id="L274"></a><span class="ln"> 274</span>          <span class="hljs-comment">// applied was prepared from a generation that is not the process&#39;s any more.</span>
+<a id="L275"></a><span class="ln"> 275</span>          <span class="hljs-keyword">let</span> again <span class="hljs-symbol">=</span>
+<a id="L276"></a><span class="ln"> 276</span>            <span class="hljs-keyword">match</span> policy <span class="hljs-keyword">with</span>
+<a id="L277"></a><span class="ln"> 277</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Policy</span>.<span class="hljs-title">ChecksOnlyWhenPrepared</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Apply</span>
+<a id="L278"></a><span class="ln"> 278</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DeltaSession</span>.decide route.<span class="hljs-title">Standing</span> running gaps (<span class="hljs-title">Preparation</span>.<span class="hljs-title">Ready</span> candidate.<span class="hljs-title">From</span>)
+<a id="L279"></a><span class="ln"> 279</span>          <span class="hljs-keyword">match</span> again <span class="hljs-keyword">with</span>
+<a id="L280"></a><span class="ln"> 280</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Unchanged</span> <span class="hljs-symbol">-&gt;</span> consumed, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L281"></a><span class="ln"> 281</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Restart</span>(first, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L282"></a><span class="ln"> 282</span>            <span class="hljs-keyword">let</span> after, said <span class="hljs-symbol">=</span> restarted (whyOf first) consumed
+<a id="L283"></a><span class="ln"> 283</span>            after, said, <span class="hljs-literal">false</span>
+<a id="L284"></a><span class="ln"> 284</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Apply</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L285"></a><span class="ln"> 285</span>            <span class="hljs-keyword">let</span> refused <span class="hljs-symbol">=</span> truth.<span class="hljs-title">FaultArmed</span>
+<a id="L286"></a><span class="ln"> 286</span>            <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> refused <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ApplyOutcome</span>.<span class="hljs-title">Rejected</span> <span class="hljs-string">&quot;injected fault&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ApplyOutcome</span>.<span class="hljs-title">Applied</span>
+<a id="L287"></a><span class="ln"> 287</span>            <span class="hljs-keyword">let</span> landing <span class="hljs-symbol">=</span> <span class="hljs-title">DeltaSession</span>.landingOf outcome
+<a id="L288"></a><span class="ln"> 288</span>            <span class="hljs-keyword">let</span> standing <span class="hljs-symbol">=</span>
+<a id="L289"></a><span class="ln"> 289</span>              <span class="hljs-keyword">match</span> policy, landing <span class="hljs-keyword">with</span>
+<a id="L290"></a><span class="ln"> 290</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Policy</span>.<span class="hljs-title">ForgetsAFailure</span>, <span class="hljs-title">Landing</span>.<span class="hljs-title">DidNotLand</span> _ <span class="hljs-symbol">-&gt;</span> route.<span class="hljs-title">Standing</span>
+<a id="L291"></a><span class="ln"> 291</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DeltaSession</span>.settle route.<span class="hljs-title">Standing</span> landing
+<a id="L292"></a><span class="ln"> 292</span>            <span class="hljs-keyword">let</span> landed <span class="hljs-symbol">=</span> (<span class="hljs-keyword">match</span> landing <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Landing</span>.<span class="hljs-title">DidNotLand</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>)
+<a id="L293"></a><span class="ln"> 293</span>            <span class="hljs-keyword">let</span> advanced <span class="hljs-symbol">=</span> landed <span class="hljs-symbol">||</span> policy <span class="hljs-symbol">=</span> <span class="hljs-title">Policy</span>.<span class="hljs-title">AdvancesBeforeTheAnswer</span>
+<a id="L294"></a><span class="ln"> 294</span>            <span class="hljs-keyword">let</span> route&#39; <span class="hljs-symbol">=</span>
+<a id="L295"></a><span class="ln"> 295</span>              { route <span class="hljs-keyword">with</span>
+<a id="L296"></a><span class="ln"> 296</span>                  <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span> standing
+<a id="L297"></a><span class="ln"> 297</span>                  <span class="hljs-title">Previous</span> <span class="hljs-symbol">=</span> (<span class="hljs-keyword">match</span> advanced <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> candidate.<span class="hljs-title">Target</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> route.<span class="hljs-title">Previous</span>)
+<a id="L298"></a><span class="ln"> 298</span>                  <span class="hljs-title">Generation</span> <span class="hljs-symbol">=</span> (<span class="hljs-keyword">match</span> advanced <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> route.<span class="hljs-title">Generation</span> <span class="hljs-symbol">+</span> <span class="hljs-number">1</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> route.<span class="hljs-title">Generation</span>) }
+<a id="L299"></a><span class="ln"> 299</span>            <span class="hljs-keyword">let</span> truth&#39; <span class="hljs-symbol">=</span>
+<a id="L300"></a><span class="ln"> 300</span>              <span class="hljs-keyword">match</span> landed <span class="hljs-keyword">with</span>
+<a id="L301"></a><span class="ln"> 301</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L302"></a><span class="ln"> 302</span>                { truth <span class="hljs-keyword">with</span>
+<a id="L303"></a><span class="ln"> 303</span>                    <span class="hljs-title">Running</span> <span class="hljs-symbol">=</span> candidate.<span class="hljs-title">Target</span>
+<a id="L304"></a><span class="ln"> 304</span>                    <span class="hljs-title">Applied</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Applied</span> <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L305"></a><span class="ln"> 305</span>                    <span class="hljs-title">FaultArmed</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span> }
+<a id="L306"></a><span class="ln"> 306</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> { truth <span class="hljs-keyword">with</span> <span class="hljs-title">Broken</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">true</span>; <span class="hljs-title">FaultArmed</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span> }
+<a id="L307"></a><span class="ln"> 307</span>            <span class="hljs-keyword">let</span> applications <span class="hljs-symbol">=</span>
+<a id="L308"></a><span class="ln"> 308</span>              <span class="hljs-keyword">match</span> landed <span class="hljs-keyword">with</span>
+<a id="L309"></a><span class="ln"> 309</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L310"></a><span class="ln"> 310</span>                { <span class="hljs-title">Epoch</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Epoch</span>
+<a id="L311"></a><span class="ln"> 311</span>                  <span class="hljs-title">Save</span> <span class="hljs-symbol">=</span> save
+<a id="L312"></a><span class="ln"> 312</span>                  <span class="hljs-title">Basis</span> <span class="hljs-symbol">=</span> candidate.<span class="hljs-title">Basis</span>
+<a id="L313"></a><span class="ln"> 313</span>                  <span class="hljs-title">ProcessRan</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Running</span>
+<a id="L314"></a><span class="ln"> 314</span>                  <span class="hljs-title">Target</span> <span class="hljs-symbol">=</span> candidate.<span class="hljs-title">Target</span>
+<a id="L315"></a><span class="ln"> 315</span>                  <span class="hljs-title">PreparedFor</span> <span class="hljs-symbol">=</span> candidate.<span class="hljs-title">PreparedFor</span>
+<a id="L316"></a><span class="ln"> 316</span>                  <span class="hljs-title">RanIn</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Module</span>
+<a id="L317"></a><span class="ln"> 317</span>                  <span class="hljs-title">ProcessWasBroken</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Broken</span> }
+<a id="L318"></a><span class="ln"> 318</span>                <span class="hljs-symbol">::</span> world.<span class="hljs-title">Applications</span>
+<a id="L319"></a><span class="ln"> 319</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> world.<span class="hljs-title">Applications</span>
+<a id="L320"></a><span class="ln"> 320</span>            <span class="hljs-keyword">let</span> withTruth <span class="hljs-symbol">=</span> { consumed <span class="hljs-keyword">with</span> <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> truth&#39;; <span class="hljs-title">Route</span> <span class="hljs-symbol">=</span> route&#39;; <span class="hljs-title">Applications</span> <span class="hljs-symbol">=</span> applications }
+<a id="L321"></a><span class="ln"> 321</span>            <span class="hljs-keyword">match</span> landed <span class="hljs-keyword">with</span>
+<a id="L322"></a><span class="ln"> 322</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L323"></a><span class="ln"> 323</span>              <span class="hljs-keyword">let</span> after, said <span class="hljs-symbol">=</span> restarted <span class="hljs-string">&quot;the runtime did not take the delta&quot;</span> withTruth
+<a id="L324"></a><span class="ln"> 324</span>              after, said, <span class="hljs-literal">true</span>
+<a id="L325"></a><span class="ln"> 325</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L326"></a><span class="ln"> 326</span>              <span class="hljs-comment">// This save&#39;s body is the one that runs now: it gets a probe, which an earlier one of the method never entered</span>
+<a id="L327"></a><span class="ln"> 327</span>              <span class="hljs-comment">// is superseded by.</span>
+<a id="L328"></a><span class="ln"> 328</span>              <span class="hljs-keyword">let</span> probe <span class="hljs-symbol">=</span> world.<span class="hljs-title">Registry</span>.<span class="hljs-title">Allocate</span> <span class="hljs-string">&quot;m&quot;</span>
+<a id="L329"></a><span class="ln"> 329</span>              world.<span class="hljs-title">Registry</span>.<span class="hljs-title">Commit</span> probe
+<a id="L330"></a><span class="ln"> 330</span>              <span class="hljs-keyword">let</span> outcome&#39; <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L331"></a><span class="ln"> 331</span>                <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ByMetadataDelta</span>(<span class="hljs-title">MetadataDeltaOutcome</span>.<span class="hljs-title">Pending</span>(<span class="hljs-number">1</span>, <span class="hljs-number">1</span>, [ <span class="hljs-string">&quot;m&quot;</span> ]))
+<a id="L332"></a><span class="ln"> 332</span>              <span class="hljs-keyword">let</span> begun <span class="hljs-symbol">=</span> <span class="hljs-title">PatchConfirmation</span>.start [ { <span class="hljs-title">Declaration</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;m&quot;</span>; <span class="hljs-title">Probes</span> <span class="hljs-symbol">=</span> [ probe.<span class="hljs-title">Id</span> ] } ] outcome&#39;
+<a id="L333"></a><span class="ln"> 333</span>              <span class="hljs-keyword">let</span> watches <span class="hljs-symbol">=</span>
+<a id="L334"></a><span class="ln"> 334</span>                <span class="hljs-keyword">match</span> begun <span class="hljs-keyword">with</span>
+<a id="L335"></a><span class="ln"> 335</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Begun</span>.<span class="hljs-title">Watching</span>(_, watching) <span class="hljs-symbol">-&gt;</span>
+<a id="L336"></a><span class="ln"> 336</span>                  <span class="hljs-title">Map</span>.add save { <span class="hljs-title">Probe</span> <span class="hljs-symbol">=</span> probe; <span class="hljs-title">Target</span> <span class="hljs-symbol">=</span> candidate.<span class="hljs-title">Target</span>; <span class="hljs-title">Watching</span> <span class="hljs-symbol">=</span> watching; <span class="hljs-title">Settled</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span> } withTruth.<span class="hljs-title">Watches</span>
+<a id="L337"></a><span class="ln"> 337</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Begun</span>.<span class="hljs-title">NothingToWatch</span> _ <span class="hljs-symbol">-&gt;</span> withTruth.<span class="hljs-title">Watches</span>
+<a id="L338"></a><span class="ln"> 338</span>              { withTruth <span class="hljs-keyword">with</span> <span class="hljs-title">Watches</span> <span class="hljs-symbol">=</span> watches; <span class="hljs-title">Landed</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add save candidate.<span class="hljs-title">Target</span> withTruth.<span class="hljs-title">Landed</span> },
+<a id="L339"></a><span class="ln"> 339</span>              <span class="hljs-title">Said</span>.<span class="hljs-title">Patched</span>(save, candidate.<span class="hljs-title">Target</span>),
+<a id="L340"></a><span class="ln"> 340</span>              <span class="hljs-literal">false</span>
+<a id="L341"></a><span class="ln"> 341</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _
+<a id="L342"></a><span class="ln"> 342</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> world, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L343"></a><span class="ln"> 343</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Op</span>.<span class="hljs-title">ArmFault</span> <span class="hljs-symbol">-&gt;</span> { world <span class="hljs-keyword">with</span> <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> { truth <span class="hljs-keyword">with</span> <span class="hljs-title">FaultArmed</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">true</span> } }, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L344"></a><span class="ln"> 344</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Op</span>.<span class="hljs-title">ReplaceProcess</span> told <span class="hljs-symbol">-&gt;</span>
+<a id="L345"></a><span class="ln"> 345</span>        <span class="hljs-keyword">let</span> fresh <span class="hljs-symbol">=</span> freshProcess truth
+<a id="L346"></a><span class="ln"> 346</span>        <span class="hljs-keyword">let</span> replaced <span class="hljs-symbol">=</span> { world <span class="hljs-keyword">with</span> <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> fresh; <span class="hljs-title">Slots</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty; <span class="hljs-title">Watches</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty; <span class="hljs-title">Requests</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty; <span class="hljs-title">Registry</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ProbeRegistry</span>() }
+<a id="L347"></a><span class="ln"> 347</span>        <span class="hljs-keyword">match</span> told <span class="hljs-keyword">with</span>
+<a id="L348"></a><span class="ln"> 348</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> { replaced <span class="hljs-keyword">with</span> <span class="hljs-title">Route</span> <span class="hljs-symbol">=</span> startRoute fresh }, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L349"></a><span class="ln"> 349</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> replaced, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L350"></a><span class="ln"> 350</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Op</span>.<span class="hljs-title">Respawn</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L351"></a><span class="ln"> 351</span>        <span class="hljs-keyword">match</span> truth.<span class="hljs-title">PendingRestart</span> <span class="hljs-keyword">with</span>
+<a id="L352"></a><span class="ln"> 352</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> world, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L353"></a><span class="ln"> 353</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L354"></a><span class="ln"> 354</span>          <span class="hljs-keyword">let</span> fresh <span class="hljs-symbol">=</span> freshProcess truth
+<a id="L355"></a><span class="ln"> 355</span>          { world <span class="hljs-keyword">with</span> <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> fresh; <span class="hljs-title">Route</span> <span class="hljs-symbol">=</span> startRoute fresh; <span class="hljs-title">Slots</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty; <span class="hljs-title">Watches</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty; <span class="hljs-title">Requests</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty; <span class="hljs-title">Registry</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ProbeRegistry</span>() },
+<a id="L356"></a><span class="ln"> 356</span>          <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>,
+<a id="L357"></a><span class="ln"> 357</span>          <span class="hljs-literal">false</span>
+<a id="L358"></a><span class="ln"> 358</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Op</span>.<span class="hljs-title">AttachDebugger</span> <span class="hljs-symbol">-&gt;</span> { world <span class="hljs-keyword">with</span> <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> { truth <span class="hljs-keyword">with</span> <span class="hljs-title">Debugger</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">true</span> } }, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L359"></a><span class="ln"> 359</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Op</span>.<span class="hljs-title">DetachDebugger</span> <span class="hljs-symbol">-&gt;</span> { world <span class="hljs-keyword">with</span> <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> { truth <span class="hljs-keyword">with</span> <span class="hljs-title">Debugger</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span> } }, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L360"></a><span class="ln"> 360</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Op</span>.<span class="hljs-title">RequestStarts</span> request <span class="hljs-symbol">-&gt;</span>
+<a id="L361"></a><span class="ln"> 361</span>        <span class="hljs-keyword">let</span> request <span class="hljs-symbol">=</span> modulo request slotCount
+<a id="L362"></a><span class="ln"> 362</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.containsKey request world.<span class="hljs-title">Requests</span> <span class="hljs-keyword">with</span>
+<a id="L363"></a><span class="ln"> 363</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> world, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L364"></a><span class="ln"> 364</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L365"></a><span class="ln"> 365</span>          <span class="hljs-comment">// The first instruction of a patched body records its probe.</span>
+<a id="L366"></a><span class="ln"> 366</span>          <span class="hljs-keyword">let</span> entered <span class="hljs-symbol">=</span>
+<a id="L367"></a><span class="ln"> 367</span>            world.<span class="hljs-title">Watches</span>
+<a id="L368"></a><span class="ln"> 368</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList
+<a id="L369"></a><span class="ln"> 369</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> (_, w) <span class="hljs-symbol">-&gt;</span> w.<span class="hljs-title">Target</span> <span class="hljs-symbol">=</span> truth.<span class="hljs-title">Running</span>)
+<a id="L370"></a><span class="ln"> 370</span>          <span class="hljs-keyword">for</span> _, w <span class="hljs-keyword">in</span> entered <span class="hljs-keyword">do</span>
+<a id="L371"></a><span class="ln"> 371</span>            world.<span class="hljs-title">Registry</span>.<span class="hljs-title">Enter</span> w.<span class="hljs-title">Probe</span>.<span class="hljs-title">Id</span>
+<a id="L372"></a><span class="ln"> 372</span>          <span class="hljs-keyword">let</span> ran <span class="hljs-symbol">=</span>
+<a id="L373"></a><span class="ln"> 373</span>            <span class="hljs-keyword">match</span> entered <span class="hljs-keyword">with</span>
+<a id="L374"></a><span class="ln"> 374</span>            <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> truth.<span class="hljs-title">Ran</span>
+<a id="L375"></a><span class="ln"> 375</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Set</span>.add truth.<span class="hljs-title">Running</span> truth.<span class="hljs-title">Ran</span>
+<a id="L376"></a><span class="ln"> 376</span>          { world <span class="hljs-keyword">with</span> <span class="hljs-title">Requests</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add request (truth.<span class="hljs-title">Running</span>, <span class="hljs-literal">false</span>) world.<span class="hljs-title">Requests</span>; <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> { truth <span class="hljs-keyword">with</span> <span class="hljs-title">Ran</span> <span class="hljs-symbol">=</span> ran } }, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L377"></a><span class="ln"> 377</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Op</span>.<span class="hljs-title">RequestEnds</span> request <span class="hljs-symbol">-&gt;</span>
+<a id="L378"></a><span class="ln"> 378</span>        <span class="hljs-keyword">let</span> request <span class="hljs-symbol">=</span> modulo request slotCount
+<a id="L379"></a><span class="ln"> 379</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind request world.<span class="hljs-title">Requests</span> <span class="hljs-keyword">with</span>
+<a id="L380"></a><span class="ln"> 380</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (body, <span class="hljs-literal">false</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L381"></a><span class="ln"> 381</span>          <span class="hljs-keyword">match</span> policy <span class="hljs-keyword">with</span>
+<a id="L382"></a><span class="ln"> 382</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Policy</span>.<span class="hljs-title">ConfirmsOnAnyCompletion</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L383"></a><span class="ln"> 383</span>            <span class="hljs-comment">// A call returning proves nothing about which body it ran. This twin says it does.</span>
+<a id="L384"></a><span class="ln"> 384</span>            <span class="hljs-keyword">for</span> _, w <span class="hljs-keyword">in</span> <span class="hljs-title">Map</span>.toList world.<span class="hljs-title">Watches</span> <span class="hljs-keyword">do</span>
+<a id="L385"></a><span class="ln"> 385</span>              world.<span class="hljs-title">Registry</span>.<span class="hljs-title">Enter</span> w.<span class="hljs-title">Probe</span>.<span class="hljs-title">Id</span>
+<a id="L386"></a><span class="ln"> 386</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L387"></a><span class="ln"> 387</span>          { world <span class="hljs-keyword">with</span> <span class="hljs-title">Requests</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add request (body, <span class="hljs-literal">true</span>) world.<span class="hljs-title">Requests</span> }, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L388"></a><span class="ln"> 388</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _
+<a id="L389"></a><span class="ln"> 389</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> world, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L390"></a><span class="ln"> 390</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Op</span>.<span class="hljs-title">BoundElapses</span> save <span class="hljs-symbol">-&gt;</span>
+<a id="L391"></a><span class="ln"> 391</span>        <span class="hljs-keyword">let</span> save <span class="hljs-symbol">=</span> modulo save slotCount
+<a id="L392"></a><span class="ln"> 392</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind save world.<span class="hljs-title">Watches</span> <span class="hljs-keyword">with</span>
+<a id="L393"></a><span class="ln"> 393</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> watch <span class="hljs-keyword">when</span> <span class="hljs-keyword">not</span> watch.<span class="hljs-title">Settled</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L394"></a><span class="ln"> 394</span>          <span class="hljs-keyword">let</span> reading <span class="hljs-symbol">=</span> world.<span class="hljs-title">Registry</span>.<span class="hljs-title">Read</span> [ watch.<span class="hljs-title">Probe</span>.<span class="hljs-title">Id</span> ]
+<a id="L395"></a><span class="ln"> 395</span>          <span class="hljs-keyword">let</span> said <span class="hljs-symbol">=</span>
+<a id="L396"></a><span class="ln"> 396</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">PatchConfirmation</span>.settle reading watch.<span class="hljs-title">Watching</span> <span class="hljs-keyword">with</span>
+<a id="L397"></a><span class="ln"> 397</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStep</span>.<span class="hljs-title">Settled</span>(<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ByMetadataDelta</span>(<span class="hljs-title">MetadataDeltaOutcome</span>.<span class="hljs-title">Patched</span> _)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Said</span>.<span class="hljs-title">Confirmed</span>(save, watch.<span class="hljs-title">Target</span>)
+<a id="L398"></a><span class="ln"> 398</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStep</span>.<span class="hljs-title">Settled</span>(<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ByMetadataDelta</span>(<span class="hljs-title">MetadataDeltaOutcome</span>.<span class="hljs-title">NeverEntered</span> _)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Said</span>.<span class="hljs-title">NotConfirmed</span>(save, watch.<span class="hljs-title">Target</span>)
+<a id="L399"></a><span class="ln"> 399</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStep</span>.<span class="hljs-title">Settled</span> _
+<a id="L400"></a><span class="ln"> 400</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStep</span>.<span class="hljs-title">StillWaiting</span> _
+<a id="L401"></a><span class="ln"> 401</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStep</span>.<span class="hljs-title">Abandoned</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>
+<a id="L402"></a><span class="ln"> 402</span>          { world <span class="hljs-keyword">with</span> <span class="hljs-title">Watches</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add save { watch <span class="hljs-keyword">with</span> <span class="hljs-title">Settled</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">true</span> } world.<span class="hljs-title">Watches</span> }, said, <span class="hljs-literal">false</span>
+<a id="L403"></a><span class="ln"> 403</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _
+<a id="L404"></a><span class="ln"> 404</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> world, <span class="hljs-title">Said</span>.<span class="hljs-title">Nothing</span>, <span class="hljs-literal">false</span>
+<a id="L405"></a><span class="ln"> 405</span>  
+<a id="L406"></a><span class="ln"> 406</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> fold (policy<span class="hljs-symbol">:</span> <span class="hljs-title">Policy</span>) (reducer<span class="hljs-symbol">:</span> string) (scenario<span class="hljs-symbol">:</span> <span class="hljs-title">Scenario</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Trace</span> <span class="hljs-symbol">=</span>
+<a id="L407"></a><span class="ln"> 407</span>      <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> world <span class="hljs-symbol">=</span> initial ()
+<a id="L408"></a><span class="ln"> 408</span>      <span class="hljs-keyword">let</span> steps <span class="hljs-symbol">=</span> <span class="hljs-title">List</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">StepRecord</span><span class="hljs-symbol">&gt;</span>()
+<a id="L409"></a><span class="ln"> 409</span>      scenario.<span class="hljs-title">Ops</span>
+<a id="L410"></a><span class="ln"> 410</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iteri (<span class="hljs-keyword">fun</span> index op <span class="hljs-symbol">-&gt;</span>
+<a id="L411"></a><span class="ln"> 411</span>        <span class="hljs-keyword">let</span> next, said, refused <span class="hljs-symbol">=</span> step policy scenario world op
+<a id="L412"></a><span class="ln"> 412</span>        world <span class="hljs-symbol">&lt;-</span> next
+<a id="L413"></a><span class="ln"> 413</span>        steps.<span class="hljs-title">Add</span>
+<a id="L414"></a><span class="ln"> 414</span>          { <span class="hljs-title">Index</span> <span class="hljs-symbol">=</span> index
+<a id="L415"></a><span class="ln"> 415</span>            <span class="hljs-title">Op</span> <span class="hljs-symbol">=</span> op
+<a id="L416"></a><span class="ln"> 416</span>            <span class="hljs-title">Said</span> <span class="hljs-symbol">=</span> said
+<a id="L417"></a><span class="ln"> 417</span>            <span class="hljs-title">RuntimeRefused</span> <span class="hljs-symbol">=</span> refused
+<a id="L418"></a><span class="ln"> 418</span>            <span class="hljs-title">Truth</span> <span class="hljs-symbol">=</span> world.<span class="hljs-title">Truth</span>
+<a id="L419"></a><span class="ln"> 419</span>            <span class="hljs-title">Observed</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span> world.<span class="hljs-title">Route</span>.<span class="hljs-title">Standing</span>; <span class="hljs-title">Tracks</span> <span class="hljs-symbol">=</span> world.<span class="hljs-title">Route</span>.<span class="hljs-title">Remembered</span>; <span class="hljs-title">ChainGeneration</span> <span class="hljs-symbol">=</span> world.<span class="hljs-title">Route</span>.<span class="hljs-title">Generation</span> } })
+<a id="L420"></a><span class="ln"> 420</span>      { <span class="hljs-title">Scenario</span> <span class="hljs-symbol">=</span> scenario
+<a id="L421"></a><span class="ln"> 421</span>        <span class="hljs-title">Steps</span> <span class="hljs-symbol">=</span> <span class="hljs-title">List</span>.ofSeq steps
+<a id="L422"></a><span class="ln"> 422</span>        <span class="hljs-title">Applications</span> <span class="hljs-symbol">=</span> <span class="hljs-title">List</span>.rev world.<span class="hljs-title">Applications</span>
+<a id="L423"></a><span class="ln"> 423</span>        <span class="hljs-title">Landed</span> <span class="hljs-symbol">=</span> world.<span class="hljs-title">Landed</span>
+<a id="L424"></a><span class="ln"> 424</span>        <span class="hljs-title">Reducer</span> <span class="hljs-symbol">=</span> reducer }
+<a id="L425"></a><span class="ln"> 425</span>  
+<a id="L426"></a><span class="ln"> 426</span>    <span class="hljs-comment">/// The real decisions, folded through the scenario.</span>
+<a id="L427"></a><span class="ln"> 427</span>    <span class="hljs-keyword">let</span> run (scenario<span class="hljs-symbol">:</span> <span class="hljs-title">Scenario</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Trace</span> <span class="hljs-symbol">=</span> fold <span class="hljs-title">Policy</span>.<span class="hljs-title">Real</span> <span class="hljs-string">&quot;real&quot;</span> scenario
+<a id="L428"></a><span class="ln"> 428</span>  
+<a id="L429"></a><span class="ln"> 429</span>    <span class="hljs-keyword">let</span> runIgnoresTheRunningModule (scenario<span class="hljs-symbol">:</span> <span class="hljs-title">Scenario</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Trace</span> <span class="hljs-symbol">=</span> fold <span class="hljs-title">Policy</span>.<span class="hljs-title">IgnoresTheRunningModule</span> <span class="hljs-string">&quot;ignores-the-running-module&quot;</span> scenario
+<a id="L430"></a><span class="ln"> 430</span>    <span class="hljs-keyword">let</span> runForgetsAFailure (scenario<span class="hljs-symbol">:</span> <span class="hljs-title">Scenario</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Trace</span> <span class="hljs-symbol">=</span> fold <span class="hljs-title">Policy</span>.<span class="hljs-title">ForgetsAFailure</span> <span class="hljs-string">&quot;forgets-a-failure&quot;</span> scenario
+<a id="L431"></a><span class="ln"> 431</span>    <span class="hljs-keyword">let</span> runChecksOnlyWhenPrepared (scenario<span class="hljs-symbol">:</span> <span class="hljs-title">Scenario</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Trace</span> <span class="hljs-symbol">=</span> fold <span class="hljs-title">Policy</span>.<span class="hljs-title">ChecksOnlyWhenPrepared</span> <span class="hljs-string">&quot;checks-only-when-prepared&quot;</span> scenario
+<a id="L432"></a><span class="ln"> 432</span>    <span class="hljs-keyword">let</span> runDiffsAgainstTheLastBuild (scenario<span class="hljs-symbol">:</span> <span class="hljs-title">Scenario</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Trace</span> <span class="hljs-symbol">=</span> fold <span class="hljs-title">Policy</span>.<span class="hljs-title">DiffsAgainstTheLastBuild</span> <span class="hljs-string">&quot;diffs-against-the-last-build&quot;</span> scenario
+<a id="L433"></a><span class="ln"> 433</span>    <span class="hljs-keyword">let</span> runAdvancesBeforeTheAnswer (scenario<span class="hljs-symbol">:</span> <span class="hljs-title">Scenario</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Trace</span> <span class="hljs-symbol">=</span> fold <span class="hljs-title">Policy</span>.<span class="hljs-title">AdvancesBeforeTheAnswer</span> <span class="hljs-string">&quot;advances-before-the-answer&quot;</span> scenario
+<a id="L434"></a><span class="ln"> 434</span>    <span class="hljs-keyword">let</span> runConfirmsOnAnyCompletion (scenario<span class="hljs-symbol">:</span> <span class="hljs-title">Scenario</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Trace</span> <span class="hljs-symbol">=</span> fold <span class="hljs-title">Policy</span>.<span class="hljs-title">ConfirmsOnAnyCompletion</span> <span class="hljs-string">&quot;confirms-on-any-completion&quot;</span> scenario
+<a id="L435"></a><span class="ln"> 435</span>  
+</pre></body></html>

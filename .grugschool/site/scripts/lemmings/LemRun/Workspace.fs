@@ -1,180 +1,193 @@
-/// The lemming's working directory: the fixture (or a copy of a SageFs checkout), a task's setup,
-/// a real git repository with no remote and a baseline commit, and the skill and MCP registration a
-/// new user would have. Nothing here hands the lemming more than a new user has.
-module LemRun.Workspace
-
-open System
-open System.IO
-open System.Text
-open System.Text.Json
-open LemRun.Failure
-open LemScore.Program
-
-// ---- the fixture ------------------------------------------------------------------------------
-
-/// A fixture is a directory under fixtures/, or a copy of a SageFs checkout.
-type Fixture =
-  | Named of name: string
-  | SagefsCopy of checkout: string
-
-let private sagefsPrefix = "sagefs-copy:"
-
-let parseFixture (text: string) : Fixture =
-  match text.StartsWith sagefsPrefix with
-  | true -> SagefsCopy (text.Substring sagefsPrefix.Length)
-  | false -> Named text
-
-/// Tracked files a lemming must not start with: agent instructions, private notes, another agent's state.
-let private excludedFromCopy (path: string) : bool =
-  path = "AGENTS.md" || path = "CLAUDE.md" || path = ".mcp.json"
-  || path.StartsWith ".claude/" || path.StartsWith ".commandcode/" || path.StartsWith ".agents/"
-
-/// The projects whose build output is copied too (LEM_COPY_BUILD, default SageFs.Core), so a
-/// session loads quickly.
-let private copyBuildProjects () : string list =
-  Env.varOr "LEM_COPY_BUILD" "SageFs.Core" |> fun s -> s.Split([| ' '; '\t'; '\n' |], StringSplitOptions.RemoveEmptyEntries) |> Array.toList
-
-/// A SageFs checkout without what would hand the lemming more than a new user has: no .git (a fresh
-/// one is made after), no agent-instruction files, no private notes (only tracked files are
-/// copied), and build output only for the projects a lemming loads. The checkout is never touched.
-let copySagefs (source: string) (destination: string) : unit =
-  match Proc.run (Proc.spec "git" [ "-C"; source; "rev-parse"; "--git-dir" ]) None with
-  | { ExitCode = 0 } -> ()
-  | _ -> fail (Refused (sprintf "sagefs-copy: %s is not a git checkout" source))
-  let listing = Proc.run (Proc.spec "git" [ "-C"; source; "ls-files"; "-z" ]) None
-  listing.Stdout.Split('\000', StringSplitOptions.RemoveEmptyEntries)
-  |> Array.filter (excludedFromCopy >> not)
-  |> Array.iter (fun relative ->
-    let from = Path.Combine(source, relative)
-    match File.Exists from with
-    | false -> ()
-    | true ->
-      let target = Path.Combine(destination, relative)
-      Directory.CreateDirectory(Path.GetDirectoryName target |> Option.ofObj |> Option.defaultValue destination) |> ignore
-      File.Copy(from, target, true))
-  for project in copyBuildProjects () do
-    for sub in [ "bin"; "obj" ] do
-      let built = Path.Combine(source, project, sub)
-      match Directory.Exists built with
-      | true ->
-        match Store.copyTree built (Path.Combine(destination, project, sub)) with
-        | Ok () -> ()
-        | Error e -> fail (Refused e)
-      | false -> say (sprintf "sagefs-copy: %s does not exist, so the lemming's first session will have to build" built)
-
-/// Lays the fixture into `workdir`. A named fixture that does not exist is refused.
-let copyFixture (fixture: Fixture) (workdir: string) : unit =
-  match fixture with
-  | SagefsCopy checkout -> copySagefs checkout workdir
-  | Named name ->
-    let dir = Path.Combine(Env.lemDir, "fixtures", name)
-    match Directory.Exists dir with
-    | false -> fail (Refused (sprintf "no fixture: %s" dir))
-    | true ->
-      match Store.copyTree dir workdir with
-      | Ok () -> ()
-      | Error e -> fail (Refused e)
-
-// ---- task setup -------------------------------------------------------------------------------
-
-/// Work a task needs done to the fixture BEFORE the baseline commit, so the diff is the lemming's.
-/// Only tasks named here have any; everything else starts from the fixture as it is.
-let setupFor (task: string) : (string -> unit) option =
-  match task with
-  | "sagefs-small-fix" ->
-    // Seeds one off-by-one into RingBuffer.tryGet: the existing test "age beyond count returns None"
-    // then fails, and the fix is one character in the one named file. This only ever runs on the
-    // disposable copy; the checkout it came from is never touched.
-    Some (fun workdir ->
-      let file = Path.Combine(workdir, "SageFs.Core", "RingBuffer.fs")
-      match replaceExact (File.ReadAllText file) "match age >= 0 && age < buf.Count with" "match age >= 0 && age <= buf.Count with" with
-      | Ok updated -> File.WriteAllText(file, updated)
-      | Error why -> fail (Refused (sprintf "task setup refused: %s in %s" why file)))
-  | _ -> None
-
-// ---- the git repository -----------------------------------------------------------------------
-
-let gitIn (workdir: string) (args: string list) : Proc.Captured = Proc.run (Proc.spec "git" ("-C" :: workdir :: args)) None
-
-/// git for the harness, run outside the sandboxes on a workspace an editor could write to: the
-/// editor's .git is read-only, but a repository is also a list of programs to run, so those are
-/// pinned off on the command line as well (a -c beats every config file).
-let hardenedGit (workdir: string) (args: string list) : Proc.Captured =
-  Proc.run (Proc.spec "git" (LemDrive.EditorSandbox.harnessGitPins @ [ "-C"; workdir ] @ args)) None
-
-let private mustGit (workdir: string) (args: string list) : unit =
-  match gitIn workdir args with
-  | { ExitCode = 0 } -> ()
-  | failed -> fail (Refused (sprintf "git %s failed in %s: %s" (String.Join(" ", args)) workdir (failed.Stdout + failed.Stderr)))
-
-/// How a workspace's repository is made.
-type Baseline =
-  { UserName: string
-    Message: string
-    /// Lines for .git/info/exclude, so harness files stay out of `git status`.
-    Excludes: string list
-    /// Written to .gitignore when there is none, so build output is not the lemming's work.
-    GitignoreIfAbsent: string list
-    /// The run's baseline is tagged, so its diff is the lemming's.
-    Tag: bool }
-
-/// A real git repository with no remote: the lemming can commit locally and cannot push.
-let initRepository (workdir: string) (b: Baseline) : unit =
-  mustGit workdir [ "init"; "-q" ]
-  let exclude = Path.Combine(workdir, ".git", "info", "exclude")
-  Directory.CreateDirectory(Path.GetDirectoryName exclude |> Option.ofObj |> Option.defaultValue workdir) |> ignore
-  File.AppendAllText(exclude, (b.Excludes |> List.map (fun l -> l + "\n") |> String.concat ""))
-  mustGit workdir [ "config"; "user.name"; b.UserName ]
-  mustGit workdir [ "config"; "user.email"; b.UserName + "@lem.invalid" ]
-  mustGit workdir [ "config"; "commit.gpgsign"; "false" ]
-  match b.GitignoreIfAbsent, File.Exists(Path.Combine(workdir, ".gitignore")) with
-  | [], _ | _, true -> ()
-  | lines, false -> File.WriteAllText(Path.Combine(workdir, ".gitignore"), lines |> List.map (fun l -> l + "\n") |> String.concat "")
-  mustGit workdir [ "add"; "--"; "." ]
-  mustGit workdir [ "commit"; "-q"; "-m"; b.Message ]
-  match b.Tag with
-  | true -> mustGit workdir [ "tag"; Env.Names.baselineTag ]
-  | false -> ()
-
-/// Build output and SageFs's own state are not the lemming's work.
-let cmdBaseline : Baseline =
-  { UserName = "lemming"; Message = "lemming baseline"; Excludes = [ "bin/"; "obj/"; ".SageFs/" ]; GitignoreIfAbsent = []; Tag = true }
-
-/// What changed relative to where the lemming started: tracked changes and untracked files that
-/// are not ignored, sorted and distinct.
-let changedFiles (git: string -> string list -> Proc.Captured) (workdir: string) : string list =
-  let lines (c: Proc.Captured) = c.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries) |> Array.toList
-  (lines (git workdir [ "diff"; "--name-only"; Env.Names.baselineTag ]) @ lines (git workdir [ "ls-files"; "--others"; "--exclude-standard" ]))
-  |> List.distinct
-  |> List.sortWith (fun a b -> String.CompareOrdinal(a, b))
-
-// ---- the skill and the MCP registration --------------------------------------------------------
-
-let private jsonText = JsonSerializerOptions(Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping)
-
-/// The `.mcp.json` text, written the way the README tells a user to: `command` and `args`, with
-/// SAGEFS_MCP_PORT so the bridge attaches to the running daemon instead of starting one. With no
-/// bridge (an editor lemming) it lists no server at all.
-let mcpJson (command: string list) (port: int) : string =
-  match command with
-  | [] -> "{ \"mcpServers\": {} }\n"
-  | cmd :: args ->
-    let q (s: string) = JsonSerializer.Serialize(s, jsonText)
-    sprintf "{ \"mcpServers\": { \"sagefs\": { \"command\": %s, \"args\": [%s],\n  \"env\": { \"SAGEFS_MCP_PORT\": \"%d\" } } } }\n" (q cmd) (String.Join(", ", args |> List.map q)) port
-
-/// The skill where Command Code finds project skills (unless the directory is already there: an
-/// empty one means "no skill"), and the MCP registration. Harness files stay out of `git status`.
-let install (workdir: string) (command: string list) (port: int) : unit =
-  let skills = Path.Combine(workdir, ".commandcode", "skills")
-  Directory.CreateDirectory skills |> ignore
-  let skill = Path.Combine(skills, "sagefs")
-  match Directory.Exists skill with
-  | true -> ()
-  | false ->
-    match Store.copyTree (Path.Combine(Env.repoRoot, "skills", "sagefs")) skill with
-    | Ok () -> ()
-    | Error e -> fail (ToolchainMissing e)
-  File.WriteAllText(Path.Combine(workdir, ".mcp.json"), mcpJson command port)
-  match Directory.Exists(Path.Combine(workdir, ".git")) with
-  | true -> File.AppendAllText(Path.Combine(workdir, ".git", "info", "exclude"), ".commandcode/\n.mcp.json\n")
-  | false -> ()
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>scripts/lemmings/LemRun/Workspace.fs</title>
+<link rel="stylesheet" href="../../../grug.css">
+<link rel="stylesheet" href="../../../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemRun/Workspace.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// The lemming&#39;s working directory: the fixture (or a copy of a SageFs checkout), a task&#39;s setup,</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">/// a real git repository with no remote and a baseline commit, and the skill and MCP registration a</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// new user would have. Nothing here hands the lemming more than a new user has.</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">LemRun</span>.<span class="hljs-title">Workspace</span>
+<a id="L5"></a><span class="ln">   5</span>  
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemRun</span>.<span class="hljs-title">Failure</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Program</span>
+<a id="L12"></a><span class="ln">  12</span>  
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">// ---- the fixture ------------------------------------------------------------------------------</span>
+<a id="L14"></a><span class="ln">  14</span>  
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// A fixture is a directory under fixtures/, or a copy of a SageFs checkout.</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Fixture</span> <span class="hljs-symbol">=</span>
+<a id="L17"></a><span class="ln">  17</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Named</span> <span class="hljs-keyword">of</span> name<span class="hljs-symbol">:</span> string
+<a id="L18"></a><span class="ln">  18</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SagefsCopy</span> <span class="hljs-keyword">of</span> checkout<span class="hljs-symbol">:</span> string
+<a id="L19"></a><span class="ln">  19</span>  
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> sagefsPrefix <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sagefs-copy:&quot;</span>
+<a id="L21"></a><span class="ln">  21</span>  
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-keyword">let</span> parseFixture (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Fixture</span> <span class="hljs-symbol">=</span>
+<a id="L23"></a><span class="ln">  23</span>    <span class="hljs-keyword">match</span> text.<span class="hljs-title">StartsWith</span> sagefsPrefix <span class="hljs-keyword">with</span>
+<a id="L24"></a><span class="ln">  24</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SagefsCopy</span> (text.<span class="hljs-title">Substring</span> sagefsPrefix.<span class="hljs-title">Length</span>)
+<a id="L25"></a><span class="ln">  25</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Named</span> text
+<a id="L26"></a><span class="ln">  26</span>  
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">/// Tracked files a lemming must not start with: agent instructions, private notes, another agent&#39;s state.</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> excludedFromCopy (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L29"></a><span class="ln">  29</span>    path <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;AGENTS.md&quot;</span> <span class="hljs-symbol">||</span> path <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;CLAUDE.md&quot;</span> <span class="hljs-symbol">||</span> path <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;.mcp.json&quot;</span>
+<a id="L30"></a><span class="ln">  30</span>    <span class="hljs-symbol">||</span> path.<span class="hljs-title">StartsWith</span> <span class="hljs-string">&quot;.claude/&quot;</span> <span class="hljs-symbol">||</span> path.<span class="hljs-title">StartsWith</span> <span class="hljs-string">&quot;.commandcode/&quot;</span> <span class="hljs-symbol">||</span> path.<span class="hljs-title">StartsWith</span> <span class="hljs-string">&quot;.agents/&quot;</span>
+<a id="L31"></a><span class="ln">  31</span>  
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-comment">/// The projects whose build output is copied too (LEM_COPY_BUILD, default SageFs.Core), so a</span>
+<a id="L33"></a><span class="ln">  33</span>  <span class="hljs-comment">/// session loads quickly.</span>
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> copyBuildProjects () <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-title">Env</span>.varOr <span class="hljs-string">&quot;LEM_COPY_BUILD&quot;</span> <span class="hljs-string">&quot;SageFs.Core&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Split</span>([<span class="hljs-symbol">|</span> &#39; &#39;; &#39;\t&#39;; &#39;\n&#39; <span class="hljs-symbol">|</span>], <span class="hljs-title">StringSplitOptions</span>.<span class="hljs-title">RemoveEmptyEntries</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L36"></a><span class="ln">  36</span>  
+<a id="L37"></a><span class="ln">  37</span>  <span class="hljs-comment">/// A SageFs checkout without what would hand the lemming more than a new user has: no .git (a fresh</span>
+<a id="L38"></a><span class="ln">  38</span>  <span class="hljs-comment">/// one is made after), no agent-instruction files, no private notes (only tracked files are</span>
+<a id="L39"></a><span class="ln">  39</span>  <span class="hljs-comment">/// copied), and build output only for the projects a lemming loads. The checkout is never touched.</span>
+<a id="L40"></a><span class="ln">  40</span>  <span class="hljs-keyword">let</span> copySagefs (source<span class="hljs-symbol">:</span> string) (destination<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L41"></a><span class="ln">  41</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">Proc</span>.run (<span class="hljs-title">Proc</span>.spec <span class="hljs-string">&quot;git&quot;</span> [ <span class="hljs-string">&quot;-C&quot;</span>; source; <span class="hljs-string">&quot;rev-parse&quot;</span>; <span class="hljs-string">&quot;--git-dir&quot;</span> ]) <span class="hljs-title">None</span> <span class="hljs-keyword">with</span>
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-symbol">|</span> { <span class="hljs-title">ExitCode</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> } <span class="hljs-symbol">-&gt;</span> ()
+<a id="L43"></a><span class="ln">  43</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> fail (<span class="hljs-title">Refused</span> (sprintf <span class="hljs-string">&quot;sagefs-copy: %s is not a git checkout&quot;</span> source))
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-keyword">let</span> listing <span class="hljs-symbol">=</span> <span class="hljs-title">Proc</span>.run (<span class="hljs-title">Proc</span>.spec <span class="hljs-string">&quot;git&quot;</span> [ <span class="hljs-string">&quot;-C&quot;</span>; source; <span class="hljs-string">&quot;ls-files&quot;</span>; <span class="hljs-string">&quot;-z&quot;</span> ]) <span class="hljs-title">None</span>
+<a id="L45"></a><span class="ln">  45</span>    listing.<span class="hljs-title">Stdout</span>.<span class="hljs-title">Split</span>(&#39;\<span class="hljs-number">000</span>&#39;, <span class="hljs-title">StringSplitOptions</span>.<span class="hljs-title">RemoveEmptyEntries</span>)
+<a id="L46"></a><span class="ln">  46</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (excludedFromCopy <span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-keyword">not</span>)
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.iter (<span class="hljs-keyword">fun</span> relative <span class="hljs-symbol">-&gt;</span>
+<a id="L48"></a><span class="ln">  48</span>      <span class="hljs-keyword">let</span> from <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(source, relative)
+<a id="L49"></a><span class="ln">  49</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> from <span class="hljs-keyword">with</span>
+<a id="L50"></a><span class="ln">  50</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L51"></a><span class="ln">  51</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L52"></a><span class="ln">  52</span>        <span class="hljs-keyword">let</span> target <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(destination, relative)
+<a id="L53"></a><span class="ln">  53</span>        <span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> target <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue destination) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L54"></a><span class="ln">  54</span>        <span class="hljs-title">File</span>.<span class="hljs-title">Copy</span>(from, target, <span class="hljs-literal">true</span>))
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-keyword">for</span> project <span class="hljs-keyword">in</span> copyBuildProjects () <span class="hljs-keyword">do</span>
+<a id="L56"></a><span class="ln">  56</span>      <span class="hljs-keyword">for</span> sub <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;bin&quot;</span>; <span class="hljs-string">&quot;obj&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L57"></a><span class="ln">  57</span>        <span class="hljs-keyword">let</span> built <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(source, project, sub)
+<a id="L58"></a><span class="ln">  58</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> built <span class="hljs-keyword">with</span>
+<a id="L59"></a><span class="ln">  59</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L60"></a><span class="ln">  60</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Store</span>.copyTree built (<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(destination, project, sub)) <span class="hljs-keyword">with</span>
+<a id="L61"></a><span class="ln">  61</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> () <span class="hljs-symbol">-&gt;</span> ()
+<a id="L62"></a><span class="ln">  62</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> fail (<span class="hljs-title">Refused</span> e)
+<a id="L63"></a><span class="ln">  63</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> say (sprintf <span class="hljs-string">&quot;sagefs-copy: %s does not exist, so the lemming&#39;s first session will have to build&quot;</span> built)
+<a id="L64"></a><span class="ln">  64</span>  
+<a id="L65"></a><span class="ln">  65</span>  <span class="hljs-comment">/// Lays the fixture into `workdir`. A named fixture that does not exist is refused.</span>
+<a id="L66"></a><span class="ln">  66</span>  <span class="hljs-keyword">let</span> copyFixture (fixture<span class="hljs-symbol">:</span> <span class="hljs-title">Fixture</span>) (workdir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L67"></a><span class="ln">  67</span>    <span class="hljs-keyword">match</span> fixture <span class="hljs-keyword">with</span>
+<a id="L68"></a><span class="ln">  68</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SagefsCopy</span> checkout <span class="hljs-symbol">-&gt;</span> copySagefs checkout workdir
+<a id="L69"></a><span class="ln">  69</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Named</span> name <span class="hljs-symbol">-&gt;</span>
+<a id="L70"></a><span class="ln">  70</span>      <span class="hljs-keyword">let</span> dir <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Env</span>.lemDir, <span class="hljs-string">&quot;fixtures&quot;</span>, name)
+<a id="L71"></a><span class="ln">  71</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> dir <span class="hljs-keyword">with</span>
+<a id="L72"></a><span class="ln">  72</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> fail (<span class="hljs-title">Refused</span> (sprintf <span class="hljs-string">&quot;no fixture: %s&quot;</span> dir))
+<a id="L73"></a><span class="ln">  73</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L74"></a><span class="ln">  74</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Store</span>.copyTree dir workdir <span class="hljs-keyword">with</span>
+<a id="L75"></a><span class="ln">  75</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> () <span class="hljs-symbol">-&gt;</span> ()
+<a id="L76"></a><span class="ln">  76</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> fail (<span class="hljs-title">Refused</span> e)
+<a id="L77"></a><span class="ln">  77</span>  
+<a id="L78"></a><span class="ln">  78</span>  <span class="hljs-comment">// ---- task setup -------------------------------------------------------------------------------</span>
+<a id="L79"></a><span class="ln">  79</span>  
+<a id="L80"></a><span class="ln">  80</span>  <span class="hljs-comment">/// Work a task needs done to the fixture BEFORE the baseline commit, so the diff is the lemming&#39;s.</span>
+<a id="L81"></a><span class="ln">  81</span>  <span class="hljs-comment">/// Only tasks named here have any; everything else starts from the fixture as it is.</span>
+<a id="L82"></a><span class="ln">  82</span>  <span class="hljs-keyword">let</span> setupFor (task<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> (string <span class="hljs-symbol">-&gt;</span> unit) option <span class="hljs-symbol">=</span>
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-keyword">match</span> task <span class="hljs-keyword">with</span>
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;sagefs-small-fix&quot;</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L85"></a><span class="ln">  85</span>      <span class="hljs-comment">// Seeds one off-by-one into RingBuffer.tryGet: the existing test &quot;age beyond count returns None&quot;</span>
+<a id="L86"></a><span class="ln">  86</span>      <span class="hljs-comment">// then fails, and the fix is one character in the one named file. This only ever runs on the</span>
+<a id="L87"></a><span class="ln">  87</span>      <span class="hljs-comment">// disposable copy; the checkout it came from is never touched.</span>
+<a id="L88"></a><span class="ln">  88</span>      <span class="hljs-title">Some</span> (<span class="hljs-keyword">fun</span> workdir <span class="hljs-symbol">-&gt;</span>
+<a id="L89"></a><span class="ln">  89</span>        <span class="hljs-keyword">let</span> file <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(workdir, <span class="hljs-string">&quot;SageFs.Core&quot;</span>, <span class="hljs-string">&quot;RingBuffer.fs&quot;</span>)
+<a id="L90"></a><span class="ln">  90</span>        <span class="hljs-keyword">match</span> replaceExact (<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span> file) <span class="hljs-string">&quot;match age &gt;= 0 &amp;&amp; age &lt; buf.Count with&quot;</span> <span class="hljs-string">&quot;match age &gt;= 0 &amp;&amp; age &lt;= buf.Count with&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L91"></a><span class="ln">  91</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> updated <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(file, updated)
+<a id="L92"></a><span class="ln">  92</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> why <span class="hljs-symbol">-&gt;</span> fail (<span class="hljs-title">Refused</span> (sprintf <span class="hljs-string">&quot;task setup refused: %s in %s&quot;</span> why file)))
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L94"></a><span class="ln">  94</span>  
+<a id="L95"></a><span class="ln">  95</span>  <span class="hljs-comment">// ---- the git repository -----------------------------------------------------------------------</span>
+<a id="L96"></a><span class="ln">  96</span>  
+<a id="L97"></a><span class="ln">  97</span>  <span class="hljs-keyword">let</span> gitIn (workdir<span class="hljs-symbol">:</span> string) (args<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">:</span> <span class="hljs-title">Proc</span>.<span class="hljs-title">Captured</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Proc</span>.run (<span class="hljs-title">Proc</span>.spec <span class="hljs-string">&quot;git&quot;</span> (<span class="hljs-string">&quot;-C&quot;</span> <span class="hljs-symbol">::</span> workdir <span class="hljs-symbol">::</span> args)) <span class="hljs-title">None</span>
+<a id="L98"></a><span class="ln">  98</span>  
+<a id="L99"></a><span class="ln">  99</span>  <span class="hljs-comment">/// git for the harness, run outside the sandboxes on a workspace an editor could write to: the</span>
+<a id="L100"></a><span class="ln"> 100</span>  <span class="hljs-comment">/// editor&#39;s .git is read-only, but a repository is also a list of programs to run, so those are</span>
+<a id="L101"></a><span class="ln"> 101</span>  <span class="hljs-comment">/// pinned off on the command line as well (a -c beats every config file).</span>
+<a id="L102"></a><span class="ln"> 102</span>  <span class="hljs-keyword">let</span> hardenedGit (workdir<span class="hljs-symbol">:</span> string) (args<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">:</span> <span class="hljs-title">Proc</span>.<span class="hljs-title">Captured</span> <span class="hljs-symbol">=</span>
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-title">Proc</span>.run (<span class="hljs-title">Proc</span>.spec <span class="hljs-string">&quot;git&quot;</span> (<span class="hljs-title">LemDrive</span>.<span class="hljs-title">EditorSandbox</span>.harnessGitPins <span class="hljs-symbol">@</span> [ <span class="hljs-string">&quot;-C&quot;</span>; workdir ] <span class="hljs-symbol">@</span> args)) <span class="hljs-title">None</span>
+<a id="L104"></a><span class="ln"> 104</span>  
+<a id="L105"></a><span class="ln"> 105</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> mustGit (workdir<span class="hljs-symbol">:</span> string) (args<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L106"></a><span class="ln"> 106</span>    <span class="hljs-keyword">match</span> gitIn workdir args <span class="hljs-keyword">with</span>
+<a id="L107"></a><span class="ln"> 107</span>    <span class="hljs-symbol">|</span> { <span class="hljs-title">ExitCode</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> } <span class="hljs-symbol">-&gt;</span> ()
+<a id="L108"></a><span class="ln"> 108</span>    <span class="hljs-symbol">|</span> failed <span class="hljs-symbol">-&gt;</span> fail (<span class="hljs-title">Refused</span> (sprintf <span class="hljs-string">&quot;git %s failed in %s: %s&quot;</span> (<span class="hljs-title">String</span>.<span class="hljs-title">Join</span>(<span class="hljs-string">&quot; &quot;</span>, args)) workdir (failed.<span class="hljs-title">Stdout</span> <span class="hljs-symbol">+</span> failed.<span class="hljs-title">Stderr</span>)))
+<a id="L109"></a><span class="ln"> 109</span>  
+<a id="L110"></a><span class="ln"> 110</span>  <span class="hljs-comment">/// How a workspace&#39;s repository is made.</span>
+<a id="L111"></a><span class="ln"> 111</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Baseline</span> <span class="hljs-symbol">=</span>
+<a id="L112"></a><span class="ln"> 112</span>    { <span class="hljs-title">UserName</span><span class="hljs-symbol">:</span> string
+<a id="L113"></a><span class="ln"> 113</span>      <span class="hljs-title">Message</span><span class="hljs-symbol">:</span> string
+<a id="L114"></a><span class="ln"> 114</span>      <span class="hljs-comment">/// Lines for .git/info/exclude, so harness files stay out of `git status`.</span>
+<a id="L115"></a><span class="ln"> 115</span>      <span class="hljs-title">Excludes</span><span class="hljs-symbol">:</span> string list
+<a id="L116"></a><span class="ln"> 116</span>      <span class="hljs-comment">/// Written to .gitignore when there is none, so build output is not the lemming&#39;s work.</span>
+<a id="L117"></a><span class="ln"> 117</span>      <span class="hljs-title">GitignoreIfAbsent</span><span class="hljs-symbol">:</span> string list
+<a id="L118"></a><span class="ln"> 118</span>      <span class="hljs-comment">/// The run&#39;s baseline is tagged, so its diff is the lemming&#39;s.</span>
+<a id="L119"></a><span class="ln"> 119</span>      <span class="hljs-title">Tag</span><span class="hljs-symbol">:</span> bool }
+<a id="L120"></a><span class="ln"> 120</span>  
+<a id="L121"></a><span class="ln"> 121</span>  <span class="hljs-comment">/// A real git repository with no remote: the lemming can commit locally and cannot push.</span>
+<a id="L122"></a><span class="ln"> 122</span>  <span class="hljs-keyword">let</span> initRepository (workdir<span class="hljs-symbol">:</span> string) (b<span class="hljs-symbol">:</span> <span class="hljs-title">Baseline</span>) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L123"></a><span class="ln"> 123</span>    mustGit workdir [ <span class="hljs-string">&quot;init&quot;</span>; <span class="hljs-string">&quot;-q&quot;</span> ]
+<a id="L124"></a><span class="ln"> 124</span>    <span class="hljs-keyword">let</span> exclude <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(workdir, <span class="hljs-string">&quot;.git&quot;</span>, <span class="hljs-string">&quot;info&quot;</span>, <span class="hljs-string">&quot;exclude&quot;</span>)
+<a id="L125"></a><span class="ln"> 125</span>    <span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> exclude <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue workdir) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L126"></a><span class="ln"> 126</span>    <span class="hljs-title">File</span>.<span class="hljs-title">AppendAllText</span>(exclude, (b.<span class="hljs-title">Excludes</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span> l <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;\n&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;&quot;</span>))
+<a id="L127"></a><span class="ln"> 127</span>    mustGit workdir [ <span class="hljs-string">&quot;config&quot;</span>; <span class="hljs-string">&quot;user.name&quot;</span>; b.<span class="hljs-title">UserName</span> ]
+<a id="L128"></a><span class="ln"> 128</span>    mustGit workdir [ <span class="hljs-string">&quot;config&quot;</span>; <span class="hljs-string">&quot;user.email&quot;</span>; b.<span class="hljs-title">UserName</span> <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;@lem.invalid&quot;</span> ]
+<a id="L129"></a><span class="ln"> 129</span>    mustGit workdir [ <span class="hljs-string">&quot;config&quot;</span>; <span class="hljs-string">&quot;commit.gpgsign&quot;</span>; <span class="hljs-string">&quot;false&quot;</span> ]
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-keyword">match</span> b.<span class="hljs-title">GitignoreIfAbsent</span>, <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(workdir, <span class="hljs-string">&quot;.gitignore&quot;</span>)) <span class="hljs-keyword">with</span>
+<a id="L131"></a><span class="ln"> 131</span>    <span class="hljs-symbol">|</span> [], _ <span class="hljs-symbol">|</span> _, <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L132"></a><span class="ln"> 132</span>    <span class="hljs-symbol">|</span> lines, <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(workdir, <span class="hljs-string">&quot;.gitignore&quot;</span>), lines <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span> l <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;\n&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;&quot;</span>)
+<a id="L133"></a><span class="ln"> 133</span>    mustGit workdir [ <span class="hljs-string">&quot;add&quot;</span>; <span class="hljs-string">&quot;--&quot;</span>; <span class="hljs-string">&quot;.&quot;</span> ]
+<a id="L134"></a><span class="ln"> 134</span>    mustGit workdir [ <span class="hljs-string">&quot;commit&quot;</span>; <span class="hljs-string">&quot;-q&quot;</span>; <span class="hljs-string">&quot;-m&quot;</span>; b.<span class="hljs-title">Message</span> ]
+<a id="L135"></a><span class="ln"> 135</span>    <span class="hljs-keyword">match</span> b.<span class="hljs-title">Tag</span> <span class="hljs-keyword">with</span>
+<a id="L136"></a><span class="ln"> 136</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> mustGit workdir [ <span class="hljs-string">&quot;tag&quot;</span>; <span class="hljs-title">Env</span>.<span class="hljs-title">Names</span>.baselineTag ]
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L138"></a><span class="ln"> 138</span>  
+<a id="L139"></a><span class="ln"> 139</span>  <span class="hljs-comment">/// Build output and SageFs&#39;s own state are not the lemming&#39;s work.</span>
+<a id="L140"></a><span class="ln"> 140</span>  <span class="hljs-keyword">let</span> cmdBaseline <span class="hljs-symbol">:</span> <span class="hljs-title">Baseline</span> <span class="hljs-symbol">=</span>
+<a id="L141"></a><span class="ln"> 141</span>    { <span class="hljs-title">UserName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;lemming&quot;</span>; <span class="hljs-title">Message</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;lemming baseline&quot;</span>; <span class="hljs-title">Excludes</span> <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;bin/&quot;</span>; <span class="hljs-string">&quot;obj/&quot;</span>; <span class="hljs-string">&quot;.SageFs/&quot;</span> ]; <span class="hljs-title">GitignoreIfAbsent</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Tag</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">true</span> }
+<a id="L142"></a><span class="ln"> 142</span>  
+<a id="L143"></a><span class="ln"> 143</span>  <span class="hljs-comment">/// What changed relative to where the lemming started: tracked changes and untracked files that</span>
+<a id="L144"></a><span class="ln"> 144</span>  <span class="hljs-comment">/// are not ignored, sorted and distinct.</span>
+<a id="L145"></a><span class="ln"> 145</span>  <span class="hljs-keyword">let</span> changedFiles (git<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> string list <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Proc</span>.<span class="hljs-title">Captured</span>) (workdir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L146"></a><span class="ln"> 146</span>    <span class="hljs-keyword">let</span> lines (c<span class="hljs-symbol">:</span> <span class="hljs-title">Proc</span>.<span class="hljs-title">Captured</span>) <span class="hljs-symbol">=</span> c.<span class="hljs-title">Stdout</span>.<span class="hljs-title">Split</span>(&#39;\n&#39;, <span class="hljs-title">StringSplitOptions</span>.<span class="hljs-title">RemoveEmptyEntries</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L147"></a><span class="ln"> 147</span>    (lines (git workdir [ <span class="hljs-string">&quot;diff&quot;</span>; <span class="hljs-string">&quot;--name-only&quot;</span>; <span class="hljs-title">Env</span>.<span class="hljs-title">Names</span>.baselineTag ]) <span class="hljs-symbol">@</span> lines (git workdir [ <span class="hljs-string">&quot;ls-files&quot;</span>; <span class="hljs-string">&quot;--others&quot;</span>; <span class="hljs-string">&quot;--exclude-standard&quot;</span> ]))
+<a id="L148"></a><span class="ln"> 148</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinct
+<a id="L149"></a><span class="ln"> 149</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sortWith (<span class="hljs-keyword">fun</span> a b <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">String</span>.<span class="hljs-title">CompareOrdinal</span>(a, b))
+<a id="L150"></a><span class="ln"> 150</span>  
+<a id="L151"></a><span class="ln"> 151</span>  <span class="hljs-comment">// ---- the skill and the MCP registration --------------------------------------------------------</span>
+<a id="L152"></a><span class="ln"> 152</span>  
+<a id="L153"></a><span class="ln"> 153</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> jsonText <span class="hljs-symbol">=</span> <span class="hljs-title">JsonSerializerOptions</span>(<span class="hljs-title">Encoder</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Encodings</span>.<span class="hljs-title">Web</span>.<span class="hljs-title">JavaScriptEncoder</span>.<span class="hljs-title">UnsafeRelaxedJsonEscaping</span>)
+<a id="L154"></a><span class="ln"> 154</span>  
+<a id="L155"></a><span class="ln"> 155</span>  <span class="hljs-comment">/// The `.mcp.json` text, written the way the README tells a user to: `command` and `args`, with</span>
+<a id="L156"></a><span class="ln"> 156</span>  <span class="hljs-comment">/// SAGEFS_MCP_PORT so the bridge attaches to the running daemon instead of starting one. With no</span>
+<a id="L157"></a><span class="ln"> 157</span>  <span class="hljs-comment">/// bridge (an editor lemming) it lists no server at all.</span>
+<a id="L158"></a><span class="ln"> 158</span>  <span class="hljs-keyword">let</span> mcpJson (command<span class="hljs-symbol">:</span> string list) (port<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L159"></a><span class="ln"> 159</span>    <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L160"></a><span class="ln"> 160</span>    <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;{ \&quot;mcpServers\&quot;: {} }\n&quot;</span>
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-symbol">|</span> cmd <span class="hljs-symbol">::</span> args <span class="hljs-symbol">-&gt;</span>
+<a id="L162"></a><span class="ln"> 162</span>      <span class="hljs-keyword">let</span> q (s<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> <span class="hljs-title">JsonSerializer</span>.<span class="hljs-title">Serialize</span>(s, jsonText)
+<a id="L163"></a><span class="ln"> 163</span>      sprintf <span class="hljs-string">&quot;{ \&quot;mcpServers\&quot;: { \&quot;sagefs\&quot;: { \&quot;command\&quot;: %s, \&quot;args\&quot;: [%s],\n  \&quot;env\&quot;: { \&quot;SAGEFS_MCP_PORT\&quot;: \&quot;%d\&quot; } } } }\n&quot;</span> (q cmd) (<span class="hljs-title">String</span>.<span class="hljs-title">Join</span>(<span class="hljs-string">&quot;, &quot;</span>, args <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map q)) port
+<a id="L164"></a><span class="ln"> 164</span>  
+<a id="L165"></a><span class="ln"> 165</span>  <span class="hljs-comment">/// The skill where Command Code finds project skills (unless the directory is already there: an</span>
+<a id="L166"></a><span class="ln"> 166</span>  <span class="hljs-comment">/// empty one means &quot;no skill&quot;), and the MCP registration. Harness files stay out of `git status`.</span>
+<a id="L167"></a><span class="ln"> 167</span>  <span class="hljs-keyword">let</span> install (workdir<span class="hljs-symbol">:</span> string) (command<span class="hljs-symbol">:</span> string list) (port<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L168"></a><span class="ln"> 168</span>    <span class="hljs-keyword">let</span> skills <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(workdir, <span class="hljs-string">&quot;.commandcode&quot;</span>, <span class="hljs-string">&quot;skills&quot;</span>)
+<a id="L169"></a><span class="ln"> 169</span>    <span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span> skills <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L170"></a><span class="ln"> 170</span>    <span class="hljs-keyword">let</span> skill <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(skills, <span class="hljs-string">&quot;sagefs&quot;</span>)
+<a id="L171"></a><span class="ln"> 171</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> skill <span class="hljs-keyword">with</span>
+<a id="L172"></a><span class="ln"> 172</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L173"></a><span class="ln"> 173</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L174"></a><span class="ln"> 174</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Store</span>.copyTree (<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Env</span>.repoRoot, <span class="hljs-string">&quot;skills&quot;</span>, <span class="hljs-string">&quot;sagefs&quot;</span>)) skill <span class="hljs-keyword">with</span>
+<a id="L175"></a><span class="ln"> 175</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> () <span class="hljs-symbol">-&gt;</span> ()
+<a id="L176"></a><span class="ln"> 176</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> fail (<span class="hljs-title">ToolchainMissing</span> e)
+<a id="L177"></a><span class="ln"> 177</span>    <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(workdir, <span class="hljs-string">&quot;.mcp.json&quot;</span>), mcpJson command port)
+<a id="L178"></a><span class="ln"> 178</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(workdir, <span class="hljs-string">&quot;.git&quot;</span>)) <span class="hljs-keyword">with</span>
+<a id="L179"></a><span class="ln"> 179</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">File</span>.<span class="hljs-title">AppendAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(workdir, <span class="hljs-string">&quot;.git&quot;</span>, <span class="hljs-string">&quot;info&quot;</span>, <span class="hljs-string">&quot;exclude&quot;</span>), <span class="hljs-string">&quot;.commandcode/\n.mcp.json\n&quot;</span>)
+<a id="L180"></a><span class="ln"> 180</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L181"></a><span class="ln"> 181</span>  
+</pre></body></html>

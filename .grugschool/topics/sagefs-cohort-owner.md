@@ -3,19 +3,27 @@ tier: 5
 requires: present-seats, one-message
 concepts: owner-subscription, scoped-events
 covers: SageFs/DaemonMode.fs
+already: You know the cohort panel counts present seats and that daemon state changes enter as one message.
+learns: This page reads the cohort owner registry's subscriptions, so you can say why the daemon's own owner is subscribed by hand and why lease renewals stay quiet.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # the owner seeded before the hook gets its subscription by hand
 
 ## why
 
-Cohort owners need one subscription each. The daemon's own owner is created before `SetOnOwnerStarted`, so startup subscribes that owner by hand. The hook covers owners created later (`SageFs/DaemonMode.fs:3720#ORDER`, `SageFs/DaemonMode.fs:3828#cohortOwners.SetOnOwnerStarted`).
+Cohort owners need one subscription each. The daemon's own owner is created before `SetOnOwnerStarted`, so startup subscribes that owner by hand. The hook covers owners created later (`SageFs/DaemonMode.fs:3714#ORDER`, `SageFs/DaemonMode.fs:3822#cohortOwners.SetOnOwnerStarted`).
 
 The hook fires when an owner is created, and this owner was created before the hook was registered, so the hook never saw it. The daemon's own cohort would get no subscriber, no `CohortChanged` would ever fire for it, and the dashboard's cohort panel would freeze on the frame it first rendered. A member who joined or left would change nothing on screen, while every later scope kept working.
 
 The registry holds one owner per scope, and the tests pin that two repositories get two owners with separate conductor seats while two agents in one repository still contend (`SageFs.Tests/CohortOwnersTests.fs:83#CONDUCTOR`, `SageFs.Tests/CohortOwnersTests.fs:103#contend`). The subscription story sits on top of that registry: every owner, seeded or lazy, needs its events wired to a redraw.
 
 Lease renewals stay quiet because they change no visible fact. Other events carry their scope so one tab redraws the cohort that changed.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="A SageFsMsg envelope enters a pure update press while browser signals travel on a dotted side path; the press emits state and an Effect parcel that reaches worker, session and watcher calls, and the worker's answer loops back as a message.">
+  <figcaption>One change event carries its scope into the message path, so the tab that owns the cohort is the tab that redraws.</figcaption>
+</figure>
 
 ## what breaks
 
@@ -29,21 +37,20 @@ A subscription that redraws on lease renewal floods every tab with renders that 
 
 Read `sagefs-cohort-seats` for the panel this subscription keeps moving, and `sagefs-loop` for the message path the change event joins. `sagefs-dashboard-stream` is the stream that carries the redraw to the tab.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A paper-cutout dashboard page: a shell shelf holds banners, a connection monitor and signals outside the region a stream replaces; inside a dashed window one server snapshot is morphed into place by an SSE push, and a native details element keeps its open attribute through the morph.">
+  <figcaption>The cohort panel moves through a streamed morph. A seeded owner with no `CohortChanged` keeps the frame it first rendered.</figcaption>
+</figure>
+
 ## try it
 
 The subscription filters lease renewals and raises a scoped change for every visible event. The line after the function subscribes the owner created before the hook.
 
-the decisive line is SageFs/DaemonMode.fs:3742#LeaseRenewed.
+the decisive line is SageFs/DaemonMode.fs:3736#LeaseRenewed.
 
 ```proof
 sed -n '3736,3751p' SageFs/DaemonMode.fs
 ---
-  let subscribeCohortEvents (scope: SageFs.CohortScope) (owner: Features.CohortOwner.Handle) =
-    owner.Events.Add(fun events ->
-      let visible =
-        events
-        |> List.exists (fun ev ->
-          match ev with
           | SageFs.Cohort.CohortEvent.LeaseRenewed _ -> false
           | _ -> true)
       // The scope travels with the event, so a client redraws the cohort that actually
@@ -54,21 +61,21 @@ sed -n '3736,3751p' SageFs/DaemonMode.fs
       | false -> ())
 
   subscribeCohortEvents cohortScope cohortOwner
+
+  // Create a diagnostics-changed event (aggregated from workers)
+  let diagnosticsChanged = Event<Features.DiagnosticsStore.T>()
+
+  // Partially applied worker helpers (capture httpClient + readSnapshot)
+  let getWorkerBaseUrl = getWorkerBaseUrl readSnapshot
 ```
 
 The order comment records the defect: an owner created before the hook never reached it.
 
-the decisive line is SageFs/DaemonMode.fs:3720#ORDER.
+the decisive line is SageFs/DaemonMode.fs:3714#ORDER.
 
 ```proof
 sed -n '3712,3724p' SageFs/DaemonMode.fs
 ---
-          GetSessionTestOutcomes = getCohortSessionTestOutcomes
-          Performer = Features.CohortOwner.LandingPerformer.guardedBy (integrationRefusalFor scope) cohortLandingPerformer
-          Logger = Log.asILogger () }
-        scope)
-
-  // The daemon's OWN scope, seeded eagerly so a caller in the launch directory is never
   // refused for want of an owner. Every other scope gets its owner on first use.
   //
   // ORDER MATTERS AND WAS WRONG. `SetOnOwnerStarted` fires when an owner is CREATED, so a
@@ -76,4 +83,10 @@ sed -n '3712,3724p' SageFs/DaemonMode.fs
   // cohort would get NO subscriber, so no `CohortChanged` would ever fire for it and the
   // dashboard's cohort panel would freeze on the frame it first rendered. A member who
   // joined or left would change nothing on screen. Every LATER scope worked, which is why
+  // this looked like a stale-count bug rather than a missing subscription.
+  let cohortOwner = cohortOwners.OwnerFor cohortScope
+
+  // WHY THE DAEMON'S OWN OWNER IS SUBSCRIBED HERE, BY HAND, RATHER THAN ONLY BY THE HOOK
+  // BELOW. `SetOnOwnerStarted` fires when an owner is CREATED, and this owner was created
+  // four hundred lines ABOVE the hook — so the hook never saw it. The daemon's own cohort
 ```

@@ -3,6 +3,9 @@ tier: 3
 requires: oracle-verdict
 concepts: pure-classification, recovery-standing, eval-red-step, setup-blocked
 covers: scripts/lemmings/LemScore/Classify.fs, scripts/lemmings/LemScore/Types.fs, scripts/lemmings/LemScore.Tests/ClassifyTests.fs
+already: You know the oracle owns a run's verdict and reads the stream, the diff and the filesystem.
+learns: This page reads the classifier, so you can say how measured facts become one closed outcome and which failures the vocabulary keeps visible.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # scoring stays pure so failure and recovery stay separate
@@ -15,6 +18,11 @@ The classifier turns measured facts into one closed outcome. It reads no files a
 
 A failed eval of the lemming's code belongs to the red step of the learning loop. `isEvalFailure` recognizes the `Error: Evaluation failed` prefix on eval tools (`scripts/lemmings/LemScore/Classify.fs:82#Evaluation`). `isSagefsError` excludes that case before it counts tool failures. When the oracle also fails, a setup error with no successful eval returns `Blocked` (`scripts/lemmings/LemScore/Classify.fs:348#succeeded`).
 
+<figure class="thesis-diagram">
+  <img src="art/diagram-values-states.svg" alt="A paper-cutout diagram: one diagnostic slip with four labelled compartments feeds a timber wall of four named eval doors with no fifth; a value-or-typed-error parcel sits beside them, and a bench turns merge evidence into one named answer.">
+  <figcaption>Measured facts land in one closed outcome. The vocabulary names every case, so a new failure cannot slip through as prose.</figcaption>
+</figure>
+
 ## what breaks
 
 Counting every eval error as a product error turns ordinary red steps into recovery and hides the distinction the score exists to keep. Treating a setup failure as a generic lemming failure loses the fact that SageFs blocked the run before evaluation. Provider quota also needs its own outcome because the provider stopped the run. Editor harnesses need one more adjustment: `forHarness` removes the MCP registration finding because an editor lemming may reach SageFs through its editor (`scripts/lemmings/LemScore/Classify.fs:374#forHarness`).
@@ -22,6 +30,11 @@ Counting every eval error as a product error turns ordinary red steps into recov
 ## where it fits
 
 Read `scripts/lemmings/LemScore/Types.fs` for the closed vocabulary, then `scripts/lemmings/LemScore/Classify.fs` for the decision. `scripts/lemmings/LemScore.Tests/ClassifyTests.fs` pins clean passes, recovery, quota, setup blocks and eval errors. `oracle-owns-the-verdict` supplies the verdict that enters `RunFacts`. `sandbox-tripwire-and-version-skew` explains the limits recorded beside the score.
+
+<figure class="thesis-diagram">
+  <img src="art/diagram-oracle-verdict.svg" alt="A paper-cutout diagram: a model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip; one verdict slip passes out through the gate, and a dashed empty slot marks the harness error when no oracle is named.">
+  <figcaption>The oracle's verdict is one input to the score. Provider error, stream, cleanup and recovery still decide the outcome.</figcaption>
+</figure>
 
 ## try it
 
@@ -53,6 +66,11 @@ let outcomeOf (facts: RunFacts) : Outcome * string * ProviderKind option =
 ```
 
 The guard at `| Some kind when not oraclePassed` holds the provider error back while the oracle stands. With `OraclePassed` the run falls through the `| _ ->` arm and scores `Pass` or `PassWithRecovery`. With `OracleFailed` it also falls through, and the oracle's own branch scores the run. The provider error becomes `ProviderQuota` only while the oracle has not passed.
+
+<figure class="thesis-diagram">
+  <img src="art/suite-proof-needs-a-summary.svg" alt="One exit code, a passing suite summary and an untouched test folder feed a bench where a grug stamps one pass seal.">
+  <figcaption>An exit code, a suite summary and a protected test folder feed one bench that stamps a single pass.</figcaption>
+</figure>
 
 The second proof opens the product-error predicate. Its first guard removes the lemming's eval failure before the refusal checks run.
 

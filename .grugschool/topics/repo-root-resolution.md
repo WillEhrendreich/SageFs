@@ -2,6 +2,9 @@
 tier: 4
 concepts: runtime-repo-root, worktree-sibling-lookup
 covers: SageFs.Core/RepoPaths.fs
+already: You know a worktree's checkout looks different on disk from a normal clone.
+learns: This page reads RepoPaths, so you can say how the checkout is found at runtime, what each fallback costs, and why the walk stops after a bounded depth.
+tools: proof, grill, quiz-why
 ---
 
 # find the checkout from the run, then follow a worktree home
@@ -9,7 +12,7 @@ covers: SageFs.Core/RepoPaths.fs
 ## why
 
 compiled code remembers where the compiler saw it. a moved test assembly can then read a fixture from a tree that no longer exists. RepoPaths resolves the checkout during the run. an explicit SAGEFS_REPO_ROOT wins, then the executing assembly location leads, and the working directory is the last fallback (SageFs.Core/RepoPaths.fs:174#Environment.GetEnvironmentVariable, SageFs.Core/RepoPaths.fs:166#operator). the walk looks for SageFs.slnx and stops after 24 levels (SageFs.Core/RepoPaths.fs:51#SageFs.slnx, SageFs.Core/RepoPaths.fs:57#unbounded). it accepts .git as a file or a directory, so a worktree passes the same probe as a normal checkout (SageFs.Core/RepoPaths.fs:74#Directory.Exists).
-
+---
 the decisive line is SageFs.Core/RepoPaths.fs:139#Reflection.Assembly.GetExecutingAssembly.
 
 ```proof
@@ -38,6 +41,11 @@ a worktree carries a .git file instead of a .git directory. that file points int
 
 these windows prove the runtime signals and the worktree route. they do not invent a root when the marker or pointer cannot be read.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="a paper-cutout assembly line: a facts slip feeds a pure standing press that sorts into three doors; a plan ticket carries a plan id and one confirmation clip; a guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it.">
+  <figcaption>a plan ticket holds one confirmation clip, and a guard arch admits a path inside a managed root.</figcaption>
+</figure>
+
 ## what breaks
 
 a hardcoded build path sends a moved fixture to the wrong checkout. AppContext.BaseDirectory names the current host, so under dotnet fsi it can name the compiler install instead of the calling assembly (SageFs.Core/RepoPaths.fs:118#HOST). a caller that treats a missing root as success then reads from a plausible wrong tree.
@@ -49,6 +57,11 @@ guessing another main checkout makes an unreadable pointer worse. mainCheckoutRo
 ## where it fits
 
 read this page before fixture code or workspace cleanup. `host-build-cache` uses the resolved working directory to choose the project's SDK. `hygiene-decisions` consumes paths that can name either a main checkout or a worktree. `wire-contract` starts after the host location is settled.
+
+<figure class="thesis-diagram">
+  <img src="art/sagefs-boot.svg" alt="Saved settings sheets and one port rule plug into a stone gate while the work clock stays dark and help and version leave by a side path.">
+  <figcaption>Saved settings and one port rule plug into a stone gate while the work clock stays dark.</figcaption>
+</figure>
 
 ## try it
 

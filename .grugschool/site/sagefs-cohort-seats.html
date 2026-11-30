@@ -12,40 +12,52 @@
   </head>
   <body data-page="sagefs-cohort-seats">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="sagefs-cohort-seats.html" data-page="sagefs-cohort-seats" aria-current="page">the panel counts present seats, and the ledger keeps history</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="the-panel-counts-present-seats-and-the-ledger-keeps-history">the panel counts present seats, and the ledger keeps history</h1>
+<p class="meta"><strong class="tag">principal grug (level 5 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: present-seats, holder-lookup</strong><strong class="tag">needs: one-morph, browser-state-shell, panel-presence</strong></p>
+<section class="lesson-context">
+<p class="already"><strong class="context-label">already</strong>You know the dashboard renders one morphed main region and how a panel decides shown, hidden or quiet.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the cohort panel's counts, so you can say why present seats and claim-holder lookups answer two different questions with two bounds.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> the panel counts present seats, and the ledger keeps history</p>
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> principal grug (level 5 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><a href="SageFs/DashboardFragments.fs.html#L3313"><code>SageFs/DashboardFragments.fs:3313#MEMBERS</code></a></li>
-            <li><a href="SageFs/DashboardFragments.fs.html#L3477"><code>SageFs/DashboardFragments.fs:3477#frame.ClaimHolderIndex</code></a></li>
+            <li><a href="SageFs/DashboardFragments.fs.html#L3309"><code>SageFs/DashboardFragments.fs:3309#MEMBERS</code></a></li>
+            <li><a href="SageFs/DashboardFragments.fs.html#L3473"><code>SageFs/DashboardFragments.fs:3473#frame.ClaimHolderIndex</code></a></li>
             <li><a href="SageFs.Tests/CohortPanelTests.fs.html#L125"><code>SageFs.Tests/CohortPanelTests.fs:125#labelled</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="the-panel-counts-present-seats-and-the-ledger-keeps-history">the panel counts present seats, and the ledger keeps history</h1>
-<p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: present-seats, holder-lookup</span><span class="tag">needs: one-morph, browser-state-shell, panel-presence</span></p>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<details class="tool-notes">
+          <summary>why grug give these 4 tool notes</summary>
+<a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
+        </details>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>A cohort keeps every member id it has seen so an old claim can still name its holder. The panel counts present seats instead. A departed member stays in <code>MemberIds</code> and leaves <code>MemberSeat</code>, so the header can say zero while history remains (<a href="SageFs/DashboardFragments.fs.html#L3313"><code>SageFs/DashboardFragments.fs:3313#MEMBERS</code></a>). Claim lookup still uses the full <code>MemberIds</code> bound. Using the present count there drops a departed holder's name (<a href="SageFs/DashboardFragments.fs.html#L3477"><code>SageFs/DashboardFragments.fs:3477#frame.ClaimHolderIndex</code></a>).</p>
+<p>A cohort keeps every member id it has seen so an old claim can still name its holder. The panel counts present seats instead. A departed member stays in <code>MemberIds</code> and leaves <code>MemberSeat</code>, so the header can say zero while history remains (<a href="SageFs/DashboardFragments.fs.html#L3309"><code>SageFs/DashboardFragments.fs:3309#MEMBERS</code></a>). Claim lookup still uses the full <code>MemberIds</code> bound. Using the present count there drops a departed holder's name (<a href="SageFs/DashboardFragments.fs.html#L3473"><code>SageFs/DashboardFragments.fs:3473#frame.ClaimHolderIndex</code></a>).</p>
 <p>The two questions have two different bounds. &ldquo;Who is here now&rdquo; reads the seat. &ldquo;Who held this claim&rdquo; reads the id history, because a claim outlives the member who took it and the row must still say what happened to it.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>Counting <code>MemberIds</code> shows a member after the last member leaves and keeps the panel alive. Counting only present seats during claim lookup loses departed holders. The header and the claim index need different bounds for different questions.</p>
 <p>A panel that hides itself whenever the count reaches zero hides a real orphaned claim too. Presence controls the heading; claims and landings decide whether detail still has something to say.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>Read <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> for panel presence, and <code>sagefs-dashboard-shell</code> for the region this panel renders into. <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a> bounds the lists under this header. <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a> wires the events that keep the count moving.</p>
+<p>Read <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> for panel presence, and <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> for the region this panel renders into. <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a> bounds the lists under this header. <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a> wires the events that keep the count moving.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row gets its label, tone and sentence from one exhaustive match; panel presence has three cutouts, with Shown drawing the node, Hidden keeping a reason and Quiet keeping an empty node with a stable id; the test grid uses uniform cells with label thresholds.">
+  <figcaption>Presence controls the heading. A cohort with zero present seats can still hold an orphaned claim that needs a row.</figcaption>
+</figure>
 <h2 id="try-it">try it</h2>
 <p>The header counts <code>Present</code> seats and ignores <code>Departed</code> seats. The surrounding comment records the old wrong count.</p>
-<p>the decisive line is <a href="SageFs/DashboardFragments.fs.html#L3313"><code>SageFs/DashboardFragments.fs:3313#MEMBERS.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;3313,3324p&#39; SageFs/DashboardFragments.fs</code></p>
+<p>the decisive line is <a href="SageFs/DashboardFragments.fs.html#L3309"><code>SageFs/DashboardFragments.fs:3309#MEMBERS.</code></a></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;3309,3320p&#39; SageFs/DashboardFragments.fs</code></p>
 <p>It prints:</p><pre><code>  // MEMBERS PRESENT, not members ever known. `frame.MemberIds` is every id the cohort has
   // ever seen — a departed member stays in it with `SeatState.Departed`, which is what the
   // ledger keeps and what `ClaimHolderIndex` must still resolve. Counting that array said
@@ -60,9 +72,13 @@
     |&gt; Array.length</code></pre>
 <p>The cited file <code>SageFs/DashboardFragments.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DashboardFragments.fs">open SageFs/DashboardFragments.fs</a>.</p>
 </div>
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="Below the update seam a cycle rack keys state to the session that owns discovery, and a bounded sack keeps counts and a capped reason list.">
+  <figcaption>A cycle rack keys state to the session that owns it, and a bounded sack keeps counts and reasons.</figcaption>
+</figure>
 <p>A claim whose holder departed still renders, as an orphan that names no holder.</p>
 <p>the decisive line is <a href="SageFs.Tests/CohortPanelTests.fs.html#L125"><code>SageFs.Tests/CohortPanelTests.fs:125#labelled.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;125,136p&#39; SageFs.Tests/CohortPanelTests.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;125,136p&#39; SageFs.Tests/CohortPanelTests.fs</code></p>
 <p>It prints:</p><pre><code>      html |&gt; Expect.stringContains &quot;and is labelled orphaned, not dropped&quot; &quot;orphaned&quot;
       (html.Contains &quot;held by agent-1&quot;)
       |&gt; Expect.isFalse &quot;an orphaned claim names no holder — the holder has gone&quot;
@@ -79,13 +95,15 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></p><p>goes on to: <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a>, <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a>, <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></p><p>goes on to: <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a>, <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a></p><pre class="mermaid">
 flowchart LR
-  A0["panels say what they know, and live controls keep their state"]
+  A0["the server renders one main region, and the shell keeps the browser's state"]
+  A1["panels say what they know, and live controls keep their state"]
   H["you are here: the panel counts present seats, and the ledger keeps history"]
   B0["lists keep the true total and draw a bounded ten"]
   B1["the owner seeded before the hook gets its subscription by hand"]
   A0 --> H
+  A1 --> H
   H --> B0
   H --> B1
 </pre>
@@ -93,29 +111,28 @@ flowchart LR
         </details>
         </div>
         <p class="rung" data-rung></p>
-<h2 id="grill">grill: say it out loud, then tap</h2>
+        <p class="rung-note">this badge records quiz answers with a difficulty from 1 to 6. it does not measure independence or responsibility.</p>
+<h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="sagefs-cohort-seats" data-total="2"><p class="grill-score"></p>
-          <div class="q" id="q-present-seats" data-q="sagefs-cohort-seats/q-present-seats" data-level="5" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>the last cohort member leaves while an old claim remains. which count belongs in the header?</div>
+          <div class="q" id="q-present-seats" data-q="sagefs-cohort-seats/q-present-seats" data-level="5" data-kind="choice" data-answer-hash="340ca71c" data-why="MemberSeat records who is present now. MemberIds preserves history for claim lookup, so its length answers a different question." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q1 · </b>the last cohort member leaves while an old claim remains. which count belongs in the header?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">zero present members</button></li><li><button type="button" class="opt" data-i="2">one member, because MemberIds keeps the departed id</button></li><li><button type="button" class="opt" data-i="3">one member for each claim still held in the ledger</button></li><li><button type="button" class="opt" data-i="4">the total number of members ever seen, including the conductor</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. zero present members</p><div class="why-answer"><b>why</b><p>MemberSeat records who is present now. MemberIds preserves history for claim lookup, so its length answers a different question.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-holder-lookup" data-q="sagefs-cohort-seats/q-holder-lookup" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q2 · </b>an old claim names a member who has since departed. which bound resolves the holder?</div>
+          <div class="q" id="q-holder-lookup" data-q="sagefs-cohort-seats/q-holder-lookup" data-level="5" data-kind="choice" data-answer-hash="360caa42" data-why="The claim outlives the member, so the lookup keeps the history bound. The present count belongs to the header, and the history belongs to the claim index." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q2 · </b>an old claim names a member who has since departed. which bound resolves the holder?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">no bound: the claim is dropped when the member departs</button></li><li><button type="button" class="opt" data-i="2">the present-seat count, because the panel draws the claim</button></li><li><button type="button" class="opt" data-i="3">the full MemberIds history, because the claim outlives the seat</button></li><li><button type="button" class="opt" data-i="4">the claim id, hashed into the member table</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the full MemberIds history, because the claim outlives the seat</p><div class="why-answer"><b>why</b><p>The claim outlives the member, so the lookup keeps the history bound. The present count belongs to the header, and the history belongs to the claim index.</p>
 </div></div></details>
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sagefs-cohort-seats"><span class="path-position">step 41 of 44</span> <span class="foot-before">before this: <a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a></span> <span class="foot-next">next in the cave: <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a></span></div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="sagefs-cohort-seats"><span class="path-position">step 43 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

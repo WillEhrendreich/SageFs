@@ -2,15 +2,22 @@
 tier: 4
 concepts: persistence-file-split, crc-version-contract, atomic-write-one-backup, corruption-quarantine, opaque-format-cost
 covers: SageFs.Core/Features/ManifestPersistence.fs, SageFs.Core/Features/TestCachePersistence.fs, SageFs.Core/Features/DaemonPersistence.fs
+already: You know the daemon and its test cache write state that must survive a restart.
+learns: This page reads the daemon.sagefm and .sagetc writers and readers, so you can say what each file holds, what the CRC proves, and when a corrupt manifest is quarantined.
+tools: proof, grill, quiz-why
 ---
 
 # two binary files, checked writes, explicit readers
 
 ## why
 
-ADR-3 now has a two-file split. daemon.sagefm holds the daemon's session registry, while .sagetc holds test outcomes, coverage, flaky history and quarantine state (docs/architecture-decisions.md:9#Today). DaemonPersistence keeps those routes separate: saveTestCache maps LiveTestState into TestCacheFile, and saveManifest maps daemon state into ManifestFile (SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache, SageFs.Core/Features/DaemonPersistence.fs:37#saveManifest).
 
-the decisive line is SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache.
+<details>
+<summary>reference: the persistence contract in full</summary>
+
+ADR-3 now has a two-file split. daemon.sagefm holds the daemon's session registry, while .sagetc holds test outcomes, coverage, flaky history and quarantine state (docs/architecture-decisions.md:9#Today). DaemonPersistence keeps those routes separate: saveTestCache maps LiveTestState into TestCacheFile, and saveManifest maps daemon state into ManifestFile (SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache, SageFs.Core/Features/DaemonPersistence.fs:37#saveManifest).
+---
+start with SageFs.Core/Features/DaemonPersistence.fs:25#saveTestCache.
 
 ```proof
 sed -n '24,34p' SageFs.Core/Features/DaemonPersistence.fs
@@ -28,7 +35,7 @@ sed -n '24,34p' SageFs.Core/Features/DaemonPersistence.fs
     |> Result.map TestCacheMapping.toLiveTestState
 ```
 
-the decisive line is SageFs.Core/Features/DaemonPersistence.fs:37#saveManifest.
+the other route begins at SageFs.Core/Features/DaemonPersistence.fs:37#saveManifest.
 
 ```proof
 sed -n '36,46p' SageFs.Core/Features/DaemonPersistence.fs
@@ -48,7 +55,7 @@ sed -n '36,46p' SageFs.Core/Features/DaemonPersistence.fs
 
 the reader checks the format version before it trusts the payload. a newer format or a higher minimum reader version is refused (SageFs.Core/Features/ManifestPersistence.fs:142#0us). the whole-file CRC covers header and payload with the stored CRC bytes zeroed, so one flipped payload byte fails the read (SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE).
 
-the decisive line is SageFs.Core/Features/ManifestPersistence.fs:142#0us.
+grug reads the version check at SageFs.Core/Features/ManifestPersistence.fs:142#0us.
 
 ```proof
 sed -n '141,145p' SageFs.Core/Features/ManifestPersistence.fs
@@ -60,7 +67,7 @@ sed -n '141,145p' SageFs.Core/Features/ManifestPersistence.fs
       | _ ->
 ```
 
-the decisive line is SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE.
+the checksum's reach shows at SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE.
 
 ```proof
 sed -n '155,165p' SageFs.Core/Features/ManifestPersistence.fs
@@ -78,7 +85,12 @@ sed -n '155,165p' SageFs.Core/Features/ManifestPersistence.fs
         err (sprintf "File integrity CRC mismatch (whole-file check): stored=%08x computed=%08x" storedCrc computedCrc)
 ```
 
-the decisive line is SageFs.Core/Features/TestCachePersistence.fs:388#expected.
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-binary-files.svg" alt="Two binary file cards feed a staged save with a temp file, one backup and a final rename; a reader checks version and CRC, then falls back to the backup or quarantines a corrupt primary.">
+  <figcaption>The reader checks the format before it trusts the bytes.</figcaption>
+</figure>
+
+the test cache reader starts at SageFs.Core/Features/TestCachePersistence.fs:388#expected.
 
 ```proof
 sed -n '385,397p' SageFs.Core/Features/TestCachePersistence.fs
@@ -100,7 +112,7 @@ sed -n '385,397p' SageFs.Core/Features/TestCachePersistence.fs
 
 a manifest save stages bytes in a unique temp file, keeps one best-effort .bak, then renames the temp over the primary (SageFs.Core/Features/ManifestPersistence.fs:303#Guid.NewGuid, SageFs.Core/Features/ManifestPersistence.fs:316#File.Move). the reader falls back to that backup when the primary is missing or corrupt.
 
-the decisive line is SageFs.Core/Features/ManifestPersistence.fs:316#File.Move.
+the final rename sits at SageFs.Core/Features/ManifestPersistence.fs:316#File.Move.
 
 ```proof
 sed -n '301,316p' SageFs.Core/Features/ManifestPersistence.fs
@@ -124,8 +136,8 @@ sed -n '301,316p' SageFs.Core/Features/ManifestPersistence.fs
 ```
 
 corruption quarantine is narrower than a retry. renameCorruptManifest moves only a permanent CorruptData primary to daemon.sagefm.corrupt.<ms>, so the next load is NotFound and a new save can proceed (SageFs.Core/Features/DaemonPersistence.fs:54#renameCorruptManifest). an IoError can be transient, so the same rename must not swallow it.
-
-the decisive line is SageFs.Core/Features/DaemonPersistence.fs:54#renameCorruptManifest.
+---
+quarantine starts at SageFs.Core/Features/DaemonPersistence.fs:54#renameCorruptManifest.
 
 ```proof
 sed -n '48,62p' SageFs.Core/Features/DaemonPersistence.fs
@@ -149,6 +161,13 @@ sed -n '48,62p' SageFs.Core/Features/DaemonPersistence.fs
 
 the format is opaque. a person cannot read it with cat, and another tool needs a reader or a deliberate export (docs/architecture-decisions.md:84#opaque). CRC proves that the bytes match the stored checksum. it does not prove who wrote them, that a hostile writer kept the original meaning, or that the records describe reality.
 
+<figure class="thesis-diagram">
+  <img src="art/http-api-version-gate.svg" alt="A version bead on a paper rail stops at a release gate until the plugin range includes it; the gate then admits the bead.">
+  <figcaption>The release gate admits a bead only inside the declared range. The reader checks a file version before it trusts the payload.</figcaption>
+</figure>
+
+</details>
+
 ## what breaks
 
 putting test state back into .sagefm couples two write frequencies and two recovery paths. the current split gives the daemon registry and test cache separate files and readers (docs/architecture-decisions.md:9#Today).
@@ -159,7 +178,7 @@ a shared temp name lets two saves clobber each other's staging bytes. the unique
 
 renaming an IoError quarantines a file that may recover from a transient lock. the note restricts quarantine to CorruptData (SageFs.Core/Features/DaemonPersistence.fs:53#NOTE).
 
-treating CRC as a signature claims authenticity it does not provide. it catches byte changes relative to the stored checksum, while version and bounds checks reject shapes the reader cannot safely parse (SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE).
+CRC catches byte changes relative to the stored checksum, while version and bounds checks reject shapes the reader cannot safely parse (SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE).
 
 ## where it fits
 
@@ -172,7 +191,7 @@ read `fsharp-values-make-state-explicit` first for records, closed states and Re
 3. corrupt the primary, keep a valid .bak, and follow ManifestFile.load to the backup.
 4. quarantine a CorruptData primary and predict NotFound before the next save.
 
-the decisive line is SageFs.Core/Features/ManifestPersistence.fs:347#recovered.
+the backup handoff lands at SageFs.Core/Features/ManifestPersistence.fs:347#recovered.
 
 ```proof
 sed -n '341,348p' SageFs.Core/Features/ManifestPersistence.fs

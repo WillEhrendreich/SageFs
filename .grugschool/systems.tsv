@@ -1,0 +1,10 @@
+id	parent	repository	summary
+sagefs-app		sagefs-repo	daemon, dashboard and editor agents
+sagefs-core		sagefs-repo	session, protocol and persistence library
+sagefs-host		sagefs-repo	isolated worker subprocess for one session
+sagefs-fsihost		sagefs-repo	FSI protocol and isolated evaluation host
+sagefs-demos		sagefs-repo	demo recorder and scenarios
+sagefs-tests		sagefs-repo	verification suites and fixtures
+sagefs-simulation		sagefs-repo	state-machine simulations
+lemmings-scripts		sagefs-repo	lemmings harness and cohort orchestrator
+guides-docs		sagefs-repo	architecture records and source-linked guides

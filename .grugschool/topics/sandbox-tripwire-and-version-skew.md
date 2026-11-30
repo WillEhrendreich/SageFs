@@ -3,6 +3,9 @@ tier: 4
 requires: oracle-verdict, pure-classification
 concepts: process-sandbox, daemon-code-limit, path-tripwire, strict-containment, version-skew
 covers: scripts/lemmings/LemRun/Sandbox.fs, scripts/lemmings/LemRun/Bridge.fs, scripts/lemmings/LemScore/Provenance.fs, scripts/lemmings/LemScore.Tests/ProvenanceTests.fs, scripts/lemmings/LemScore/Summary.fs
+already: You know a run's verdict is classified from measured facts with the oracle's own output first.
+learns: This page reads the sandbox and the provenance scanner, so you can say what the bubblewrap wall covers, what a path tripwire claims, and how version skew is refused.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # the sandbox walls processes while the daemon keeps owner access
@@ -16,6 +19,11 @@ That wall covers the lemming's processes. Code sent through `send_fsharp_code`, 
 The path scanner is a tripwire over five daemon-facing tools. It reads paths from the recorded input and reports a hit without stopping the call (`scripts/lemmings/LemScore/Provenance.fs:93#runtime`, `scripts/lemmings/LemScore/Provenance.fs:96#outsideRunDir`). A path built at runtime can evade the scan. A path inside a comment can trigger it. The finding says that a path was named, so it does not claim that a read or write happened.
 
 Containment uses the exact directory or a slash after it. The test with a home directory that only shares a string prefix pins that boundary (`scripts/lemmings/LemScore.Tests/ProvenanceTests.fs:82#containment`).
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="A facts slip feeds a pure standing press, a plan ticket holds one confirmation clip, and a Guard arch admits a path inside a managed root while refusing one that escapes.">
+  <figcaption>Containment admits the exact root or a child and refuses a prefix lookalike.</figcaption>
+</figure>
 
 Bridge and daemon versions also belong in preflight. `compareBuilds` treats matching commit prefixes as the same build, compares plain versions when neither side has a hash and returns `UnknownBuild` when only one side has a hash (`scripts/lemmings/LemScore/Provenance.fs:53#true`). The bridge prints `VERSION SKEW` before it copies a build, and `LEM_REQUIRE_SAME_VERSION` turns that warning into a refusal (`scripts/lemmings/LemRun/Bridge.fs:64#SKEW`, `scripts/lemmings/LemRun/Bridge.fs:67#refusing`).
 

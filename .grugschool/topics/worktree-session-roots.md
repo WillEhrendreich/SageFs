@@ -2,6 +2,9 @@
 tier: 4
 concepts: checkout-marker-boundary, deep-route-without-fallback, session-availability-states, warming-is-not-gone
 covers: SageFs.Core/Checkout.fs, SageFs/McpSessionRouting.fs
+already: You know a git worktree is a full checkout whose admin file points at the main repository.
+learns: This page reads checkout classification and session routing, so you can say which marker a worktree matches, when a deep route is refused, and why warming is not gone.
+tools: proof, grill, quiz-why
 ---
 
 # a worktree is a session boundary
@@ -13,6 +16,11 @@ Grug classifies a checkout from the filesystem because routing must work without
 A request may name a subdirectory of a session root. Deep matching allows that path ancestry, but `crossesCheckoutBoundaryWith` refuses the match when a nested checkout marker sits between the root and the target (SageFs/McpSessionRouting.fs:59#between). A worktree under the main checkout keeps its own session.
 
 The routing result also keeps absence separate from condition. `classifySessionAvailability` returns `Gone` only when the registry has no record (SageFs/McpSessionRouting.fs:263#classifySessionAvailability). A starting or restarting worker is `WarmingUp`, and its guidance says not to create another session (SageFs/McpSessionRouting.fs:288#compete). Grug gets the registry state and the matching next step.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="A facts slip feeds a pure standing press that sorts into three doors, and a Guard arch admits a path strictly inside a managed root while refusing one that escapes.">
+  <figcaption>A boundary guard admits a path inside its root and refuses the one that escapes.</figcaption>
+</figure>
 
 ## what breaks
 

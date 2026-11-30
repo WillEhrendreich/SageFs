@@ -1,0 +1,6244 @@
+/* ═══════════════════════════════════════════════════════════════════
+   SageFs Dashboard — Terminal Noir
+   Aligned with sagetech.dev aesthetic: flat panels, sharp corners,
+   vim-like statusline, bracket-style buttons, monospace everywhere.
+   ═══════════════════════════════════════════════════════════════════ */
+
+/* ── Reset & Root ─────────────────────────────────────────────── */
+
+:root {
+  color-scheme: dark;
+  /* Kanagawa fallbacks — overridden by <style id="theme-vars"> once SSE arrives */
+  --bg-default: #1f1f28;
+  --bg-panel: #2a2a37;
+  --bg-editor: #1f1f28;
+  --bg-selection: #363646;
+  --bg-status: #1f1f28;
+  --bg-focus: #363646;
+  --fg-default: #dcd7ba;
+  /* Every secondary line is set in this at 0.65 to 0.75 rem, so it needs AA (4.5:1) on all three surfaces it sits on:
+     page #1f1f28 6.45, panel #2a2a37 5.58, selection #363646 4.67. The old #727169 was 3.33, 2.88 and 2.41. */
+  --fg-dim: #a4a39a;
+  --fg-green: #98bb6c;
+  --fg-red: #ff5d62;
+  --fg-yellow: #e6c384;
+  --fg-cyan: #7fb4ca;
+  --fg-blue: #7e9cd8;
+  --fg-magenta: #957fb8;
+  --border-normal: #54546d;
+  --border-focus: #7e9cd8;
+  --color-pass: #98bb6c;
+  --color-fail: #ff5d62;
+  --color-warn: #e6c384;
+  --color-info: #7fb4ca;
+  /* Kanagawa syntax fallbacks, so a row's name and value are coloured before the theme's own tokens arrive. */
+  --syn-property: #7fb4ca;
+  --syn-string: #98bb6c;
+  --syn-number: #d27e99;
+  --font-size: 93.75%;
+  --sidebar-width: 320px;
+  /* The bottom dock holds the live bindings: a watch window, not the page. Between a quarter and just over a third of the
+     viewport leaves the transcript as the main surface and the bindings as a strip underneath. Two panes stack in it by
+     default, so the short-window share must hold the bindings pane's chrome and three rows and still leave the output
+     pane a strip; the cap keeps a tall window's dock a strip. The dock can still be dragged larger; this is the initial
+     size only. Mirrored by DashboardTypes.DockHeightDefault, which the signal and a test both use. */
+  --dock-max-height: min(36vh, 18rem);
+  --tabline-h: 36px;
+  --statusline-h: 28px;
+  --cmdline-h: 32px;
+  /* Every icon button is this exact square, so a row of them never reads as three different sizes. */
+  --icon-btn-size: 28px;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+/* Subtle CRT scanline texture — matches sagetech.dev */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 2px,
+    rgba(0, 0, 0, 0.03) 2px,
+    rgba(0, 0, 0, 0.03) 4px
+  );
+  mix-blend-mode: overlay;
+}
+
+/* ── Base ─────────────────────────────────────────────────────── */
+
+/* `rem` is always relative to the ROOT (html) element's font-size, not
+   body's — Ctrl+/- (Dashboard.fs) sets --font-size on document.documentElement
+   (html === :root), but only `body` consumed it below, so every `rem`-sized
+   control on the page (buttons, panels, text) silently ignored zoom (roast
+   UX-8). Setting it here too makes every rem in the stylesheet track zoom. */
+html {
+  font-size: var(--font-size);
+}
+
+body {
+  font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', ui-monospace, monospace;
+  background: var(--bg-default);
+  color: var(--fg-default);
+  font-size: var(--font-size);
+  line-height: 1.5;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1 {
+  color: var(--fg-blue);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+h2 {
+  color: var(--fg-blue);
+  font-weight: 500;
+}
+
+::selection {
+  background: var(--fg-blue);
+  color: var(--bg-default);
+}
+
+/* ── Layout ───────────────────────────────────────────────────── */
+
+#main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+  /* Pad for the fixed tabline top only; the bottom statusline/cmdline bands
+     are gone — their two useful facts now ride the in-flow session-context
+     line under the health bar. */
+  padding: var(--tabline-h) 0 0;
+}
+
+/* Tabline — fixed top bar like sagetech.dev */
+.app-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--tabline-h);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-normal);
+  font-size: 0.929rem;
+}
+
+.app-layout {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.main-area {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ── Sidebar ──────────────────────────────────────────────────── */
+
+.sidebar {
+  width: var(--sidebar-width);
+  border-left: 1px solid var(--border-normal);
+  background: var(--bg-panel);
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+
+  &.collapsed {
+    width: 32px;
+    min-width: 32px;
+    border-left: 1px solid var(--border-normal);
+
+    .sidebar-inner {
+      display: none;
+    }
+
+    .sidebar-header h2 {
+      display: none;
+    }
+
+    .sidebar-header {
+      justify-content: center;
+      padding: 0;
+    }
+  }
+}
+
+.sidebar-inner {
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: var(--sidebar-width);
+  overflow-y: auto;
+  flex: 1;
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 0.5rem;
+  border-bottom: 1px solid var(--border-normal);
+  background: var(--bg-tabline, var(--bg-panel));
+  flex-shrink: 0;
+
+  h2 {
+    margin: 0;
+    font-size: 0.857rem;
+    font-weight: 600;
+    color: var(--fg-default);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+/* One button look on the whole page: the filled box `.session-btn` has. These two were outlined, and the page showed filled and
+   outlined buttons side by side (Clear output, + New, Hide beside Hide panel, Stop). */
+.sidebar-header-btn,
+.icon-btn {
+  background: var(--border-normal);
+  border: 0;
+  color: var(--fg-default);
+  border-radius: 0;
+  width: var(--icon-btn-size);
+  height: var(--icon-btn-size);
+  flex: 0 0 var(--icon-btn-size);
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-family: inherit;
+  line-height: 1;
+  transition: background 0.15s, color 0.15s;
+}
+
+/* The header's row of icon buttons keeps one gap between them, whatever width the row has. */
+.sidebar-header {
+  gap: 0.25rem;
+}
+
+/* A word on the Sessions header for a viewed session whose card has something to say ("Running older code"). Where the card is
+   folded away this strip is all that shows, so the marker is a word and not only a colour. It shrinks and ends in an ellipsis
+   before it pushes the buttons off the strip. */
+.sessions-stale-marker {
+  /* Only where the card is folded below the first screen (phone width, see the media block that shows it). At a wide window the
+     header badge, the card and the pane already say it, and a fourth copy beside the title was noise: three reviewers counted
+     five places saying "running older code". */
+  display: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  border: 1px solid var(--fg-yellow);
+  color: var(--fg-yellow);
+  font-size: 0.857rem;
+  font-weight: 700;
+}
+
+/* Collapsed to a 32px sliver there is room for the toggle only; the others come back with the sidebar. */
+.sidebar.collapsed .sidebar-header-btn:not(#sidebar-toggle-btn) {
+  display: none;
+}
+
+.sidebar-header-btn:hover,
+.icon-btn:hover {
+  background: var(--fg-blue);
+  color: var(--bg-default);
+}
+
+.resize-handle {
+  width: 4px;
+  background: var(--border-normal);
+  cursor: col-resize;
+  flex-shrink: 0;
+  transition: background 0.15s;
+
+  &:hover,
+  &.dragging {
+    background: var(--border-focus);
+  }
+}
+
+/* The horizontal one, between the transcript and the bottom dock: it drags the dock's
+   ceiling, --dock-max-height, which lives in :root beside --sidebar-width so both the
+   CSS default and the drag have one value to agree on. Same 4px grab target, so a row
+   of them never reads as two different thicknesses. */
+.dock-resize {
+  width: auto;
+  height: 4px;
+  cursor: row-resize;
+}
+
+/* Splitter between the dock's two panes. A handle between two collapsed bars is a stray line, so it
+   shows only when both panes are open. */
+.pane-resize {
+  width: auto;
+  height: 4px;
+  cursor: row-resize;
+  display: none;
+}
+
+.live-dock:has(> #app-output-pane):has(> #live-pane) .pane-resize,
+.live-dock:has(> #app-output-pane):has(> #bindings-panel) .pane-resize {
+  display: block;
+}
+
+/* App output can sit beside the transcript instead of under it: the dock becomes a full-height column
+   on the right of the main area, and the splitter turns horizontal. */
+.main-area[data-pane-layout="side"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--side-pane-width, 38%);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.main-area[data-pane-layout="side"] > #editor-area {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.main-area[data-pane-layout="side"] > .dock-resize {
+  display: none;
+}
+
+.main-area[data-pane-layout="side"] > .live-dock {
+  grid-column: 2;
+  grid-row: 1;
+  height: 100%;
+  max-height: none;
+  border-top: none;
+  border-left: 1px solid var(--border-normal);
+}
+
+/* The two panes stay stacked inside the right column, so the splitter keeps its horizontal grab. */
+
+/* ── Panels ───────────────────────────────────────────────────── */
+
+.panel {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  padding: 0.75rem;
+
+  & h2 {
+    color: var(--fg-blue);
+    font-size: 0.857rem;
+    margin-bottom: 0.5rem;
+    border-bottom: 1px solid var(--border-normal);
+    padding-bottom: 0.5rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+}
+
+.panel-header-btn {
+  background: var(--border-normal);
+  border: 0;
+  color: var(--fg-default);
+  border-radius: 0;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 9px;
+  cursor: pointer;
+  font-size: 0.857rem;
+  font-family: inherit;
+  transition: background 0.15s, color 0.15s;
+
+  &:hover {
+    background: var(--fg-blue);
+    color: var(--bg-default);
+  }
+}
+
+/* ── Output Area ──────────────────────────────────────────────── */
+
+.output-area {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border-normal);
+  /* Anchors the unseen-eval pill, which floats over the bottom of the panel. */
+  position: relative;
+}
+
+/* "N new evals ↓". Shows while you're scrolled up in the output (see
+   OutputFollow in DashboardTypes.fs). Same flat, square-cornered, bordered
+   look as the other panel controls. Sized in em so Ctrl+/- zoom (which sets
+   --font-size on :root) scales it with the rest of the page, and capped to
+   the area's width so it wraps instead of clipping at phone widths.
+   The `.output-area >` is there for specificity: the aria-label tooltip rule
+   further down sets `position: relative` on anything with an aria-label, and
+   it outranks a bare class. Without it the pill sat in the flex flow at full
+   width. */
+.output-area > .output-new-evals {
+  position: absolute;
+  width: max-content;
+  bottom: 0.75em;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  max-width: calc(100% - 16px);
+  padding: 0.3em 0.9em;
+  font-family: inherit;
+  font-size: 0.857em;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  cursor: pointer;
+  color: var(--bg-default);
+  background: var(--fg-blue);
+  border: 1px solid var(--fg-blue);
+  border-radius: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  transition: background 0.15s, color 0.15s;
+
+  &:hover {
+    background: var(--bg-panel);
+    color: var(--fg-blue);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--fg-yellow);
+    outline-offset: 2px;
+  }
+}
+
+/* Visually hidden, still read by screen readers (the unseen-eval live region). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.output-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-normal);
+  font-size: 0.857rem;
+
+  & h2 {
+    color: var(--fg-dim);
+    font-size: 0.857rem;
+    font-weight: 500;
+    margin: 0;
+  }
+}
+
+#output-panel {
+  flex: 1;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+  background: var(--bg-default);
+  font-size: 0.857rem;
+  padding: 0.25rem 0;
+}
+
+.output-line {
+  font-size: 0.857rem;
+  padding: 1px 0.5rem;
+  white-space: pre-wrap;
+  /* Wrap at spaces first, and split a word only when it is longer than the line (a path, a hash). `break-all` split every line at
+     the edge, so "0 failed" read "0 faile / d" at phone width. */
+  overflow-wrap: anywhere;
+  word-break: normal;
+  line-height: 1.5;
+}
+
+.output-result {
+  color: var(--fg-green);
+}
+
+.output-error {
+  color: var(--fg-red);
+}
+
+.output-info {
+  color: var(--fg-blue);
+}
+
+.output-system {
+  color: var(--fg-dim);
+}
+
+/* Discover results (roast-9 #5) — bounded and scrollable so a big repo's
+   scan (30+ .fsproj files) can never push the New Session card wider or run
+   the page off the bottom. Never widens: width 100% + box-sizing border-box
+   keeps it inside whichever card (picker or sidebar) it renders in. */
+.discovered-projects-list {
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* One clickable Discover result (roast-9 #4) — a real <button> so it is
+   keyboard-reachable and Enter/Space-activatable with no extra a11y
+   plumbing, styled to read as an output line rather than a normal button. */
+.discovered-project-row {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 0;
+  color: inherit;
+  font: inherit;
+  font-size: 0.857rem;
+  padding: 1px 0.5rem 1px 1rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--bg-focus);
+    color: var(--fg-blue);
+  }
+
+  &:focus-visible {
+    outline: 1px solid var(--fg-blue);
+    outline-offset: -1px;
+  }
+}
+
+/* Promoted output lines — the Expecto assertion and the user's own source
+   frame (roast UX-5) — stand out from the framework-frame wall around them. */
+.output-line-promoted {
+  border-left: 3px solid var(--fg-yellow);
+  padding-left: 0.4rem;
+  font-weight: bold;
+}
+
+/* Folded framework-frame group — collapsed by default so the ONE useful
+   line (the assertion / the user's frame) isn't buried between walls of
+   framework stack frames (roast UX-5). */
+.output-frame-group {
+  margin: 0;
+}
+
+.output-frame-group-summary {
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+  padding: 1px 0.5rem;
+}
+
+.output-frame-group-body .output-line {
+  opacity: 0.75;
+}
+
+/* ── Evaluate popover ─────────────────────────────────────────── */
+
+/* Evaluate is a small button in the output header that pops a box open (EvaluatePopover.fs). The box is fixed to the
+   viewport, so the output panel it sits over can never clip it and no width can push it off the screen: it is at most the
+   viewport wide less a gutter, and at most the viewport high less the header, and it scrolls inside that. */
+.output-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* At phone width the Output header carries the title, the workflow switcher and the
+   Evaluate controls. The session id is useful on a wide screen but pushes the
+   controls past the right edge here; the card in the Sessions panel still names it. */
+@media (width < 30.062em) {
+  .output-session-id { display: none; }
+  .output-header { padding-inline: 4px; flex-wrap: wrap; row-gap: 4px; }
+}
+
+.eval-pop > summary {
+  list-style: none;
+  white-space: nowrap;
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+}
+
+.eval-pop[open] > summary {
+  background: var(--fg-blue);
+  color: var(--bg-default);
+}
+
+.eval-pop-body {
+  position: fixed;
+  z-index: 60;
+  top: calc(var(--tabline-h) + 2.75rem);
+  right: 0.75rem;
+  width: min(42rem, calc(100vw - 1.5rem));
+  max-height: calc(100vh - var(--tabline-h) - 4rem);
+  overflow-y: auto;
+  padding: 0.5rem;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-focus);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+
+  /* The most of the window an eval's answer may take under the box: it scrolls instead of growing the box. */
+  & #eval-result {
+    max-height: 30vh;
+    overflow-y: auto;
+  }
+}
+
+.eval-pop-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 0.4rem;
+}
+
+.eval-pop-title {
+  margin-right: auto;
+  font-weight: 700;
+  color: var(--fg-blue);
+}
+
+.eval-pop-size {
+  font-size: 0.857rem;
+}
+
+.eval-pop-input {
+  position: relative;
+}
+
+.eval-btn-file {
+  background: var(--fg-blue);
+  cursor: pointer;
+}
+
+.eval-input {
+  width: 100%;
+  background: var(--bg-default);
+  color: var(--fg-default);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  padding: 0.5rem;
+  font-family: inherit;
+  font-size: 0.9rem;
+  resize: vertical;
+  min-height: 80px;
+  tab-size: 2;
+
+  &:focus {
+    outline: 1px solid var(--border-focus);
+    border-color: var(--border-focus);
+  }
+}
+
+/* One shared control idiom for every non-icon dashboard action button
+   (EVAL/RESET/HARD_RESET, CLEAR, Discover/Create, Send Report, Hot Reload
+   Watch/Unwatch, Live Testing toggle, ...): flex-centered content, a fixed
+   height, and consistent gap/padding baked into the base class — so a
+   caller never has to re-declare the same five properties inline just to
+   look consistent (roast UX-8: "eval-btn/panel-header-btn auto-sized vs
+   .session-btn 28px" — this is .session-btn's uniform-box doctrine applied
+   to the labeled-text button family). A caller may still override height/
+   font-size inline for a genuinely denser context (e.g. a narrow sidebar
+   panel); the override wins, only the shared shape is no longer duplicated. */
+.eval-btn {
+  background: var(--fg-blue);
+  color: var(--bg-default);
+  border: none;
+  border-radius: 0;
+  cursor: pointer;
+  font-family: inherit;
+  font-weight: bold;
+  font-size: 0.857rem;
+  transition: opacity 0.15s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 0.75rem;
+  flex-shrink: 0;
+
+  &:hover {
+    opacity: 0.85;
+  }
+
+  &:active {
+    opacity: 0.7;
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.eval-btn-reset {
+  background: var(--fg-green);
+}
+
+.eval-btn-hard {
+  background: var(--fg-red);
+}
+
+/* Cancel: distinct from RESET (green) and HARD_RESET (red) — it requests
+   cancellation of the in-flight eval, it does not destroy the session. */
+.eval-btn-cancel {
+  background: var(--fg-yellow);
+  color: var(--bg-default);
+}
+
+/* Eval action row (EVAL / RESET / HARD_RESET / Load File). */
+.eval-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 0.5rem;
+}
+
+/* ── Editor ───────────────────────────────────────────────────── */
+
+#editor-area {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* ── Session Picker ───────────────────────────────────────────── */
+
+#session-picker {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+
+  &:empty {
+    display: none;
+  }
+
+  &:not(:empty)~#editor-area {
+    display: none;
+  }
+}
+
+.picker-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  padding: 2rem;
+  gap: 1.5rem;
+  /* safe center: center when content fits, top-align when it overflows
+     so the top isn't clipped by the scroll container */
+  justify-content: safe center;
+  min-height: min-content;
+
+  & h2 {
+    color: var(--fg-blue);
+    font-size: 1.4rem;
+    margin-bottom: 0.5rem;
+  }
+}
+
+.picker-options {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  justify-content: center;
+  width: 100%;
+  max-width: 900px;
+}
+
+.picker-card {
+  flex: 1;
+  min-width: 240px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  padding: 1.25rem;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+
+  &:hover {
+    border-color: var(--fg-blue);
+    background: var(--bg-focus);
+  }
+
+  & h3 {
+    color: var(--fg-blue);
+    font-size: 1rem;
+    margin-bottom: 0.5rem;
+  }
+
+  & p {
+    color: var(--fg-dim);
+    font-size: 0.857rem;
+    line-height: 1.4;
+  }
+}
+
+.picker-form {
+  width: 100%;
+  max-width: 500px;
+
+  & .eval-input {
+    min-height: auto;
+    height: 2rem;
+    margin-bottom: 0.5rem;
+  }
+}
+
+.picker-previous {
+  width: 100%;
+  max-width: 600px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+/* The "Resume Previous" sort control — width 100% so it can never widen the
+   .picker-previous card it sits in; reuses .theme-select's look for the
+   <select> itself. */
+.picker-previous-sort {
+  width: 100%;
+  margin-bottom: 0.5rem;
+}
+
+/* A real <button> now (not a div+onclick — roast follow-up, same fix as
+   .discovered-project-row in fe8e1f4b), so the usual button-reset properties
+   are needed to keep the row's existing look. */
+.picker-session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: none;
+  border-bottom: 1px solid var(--border-normal);
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.1s;
+
+  &:hover {
+    background: var(--bg-focus);
+  }
+
+  &:focus-visible {
+    outline: 1px solid var(--fg-blue);
+    outline-offset: -1px;
+  }
+}
+
+/* ── Status Badges ────────────────────────────────────────────── */
+
+.status {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 0;
+  font-size: 0.857rem;
+  font-weight: bold;
+}
+
+.status-ready {
+  background: var(--fg-green);
+  color: var(--bg-default);
+}
+
+.status-warming {
+  background: var(--fg-yellow);
+  color: var(--bg-default);
+}
+
+.status-faulted {
+  background: var(--fg-red);
+  color: white;
+}
+
+/* Ready, but not known to run current code (the files are ahead of the build, a rebuild is under way, the REPL is behind
+   the app, or nobody could tell). A caution, not a failure: red stays for failure, and the words in the badge say which. */
+.status-notice {
+  background: var(--fg-yellow);
+  color: var(--bg-default);
+}
+
+.status-idle {
+  background: var(--fg-dim);
+  color: var(--bg-default);
+}
+
+.status-disconnected {
+  background: var(--fg-red);
+  color: white;
+  animation: pulse 1.5s infinite;
+}
+
+/* ── Session Controls ─────────────────────────────────────────── */
+
+.session-btn {
+  /* A button's own face is the system sans. The page is monospace, and the buttons that set no face themselves read as a second
+     typeface beside the ones that did ("Hide panel" beside "Clear output"). */
+  font-family: inherit;
+  background: var(--border-normal);
+  color: var(--fg-default);
+  border: none;
+  border-radius: 0;
+  /* Uniform square buttons: every action glyph (◎ ■ ⌫ ✕) renders in the
+     same box, centered — no more size drift between icons. */
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  cursor: pointer;
+  font-size: 0.857rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.15s;
+
+  &:hover {
+    background: var(--fg-blue);
+    color: var(--bg-default);
+  }
+}
+
+/* A button that must carry text (e.g. "▶ ProjectName" when a session has
+   several runnable projects) keeps the icon buttons' height but sizes to its
+   content, and never grows past the row: the label truncates with an
+   ellipsis (full name in the tooltip) instead of spilling over neighbours. */
+.session-btn-labeled {
+  width: auto;
+  min-width: 28px;
+  max-width: 100%;
+  padding: 0 8px;
+  gap: 5px;
+}
+
+.session-btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-btn-danger:hover {
+  background: var(--fg-red);
+  color: white;
+}
+
+.session-btn-warn:hover {
+  background: var(--fg-yellow);
+  color: var(--bg-default);
+}
+
+/* Warmup auto-open state icon on session cards — same box metrics as
+   the other session buttons so the row looks uniform. */
+.session-btn-autoopen {
+  font-size: 0.857rem;
+  line-height: 1;
+}
+
+/* ── Session cards: pinnacle of responsive design ──────────────────
+   The card is a SINGLE column: [body] on top, [actions] beneath it.
+   The actions never sit beside the body, so horizontal resizing can
+   only ever wrap the body's content — the body is never squeezed by a
+   side rail, and no blank space can appear beside the buttons. When
+   the card gets narrow, the body rows wrap and the button row wraps
+   too; when it widens, everything spreads naturally. One layout that
+   flows, no breakpoints, nothing to go wrong. */
+
+.session-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.session-row .session-card-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  /* Air at the right edge: the card has no padding of its own, so "2m" and "last: just now" sat on the border and read as cut. */
+  padding-inline-end: 8px;
+}
+
+.session-row .session-card-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.65rem;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.session-row .session-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Project picker: the card answers "which project is loaded?" and lets you
+   change it. The <select> must never widen the card — a long project path
+   truncates inside the control (min-width:0 is what actually permits a flex
+   item to shrink below its content), and the apply button sits beside it. */
+.session-row .session-card-projects {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 0.35rem;
+  /* The same air at the right edge as the card body, so the apply button does not sit on the border. */
+  padding-inline-end: 8px;
+  box-sizing: border-box;
+}
+
+.session-row .session-projects-label {
+  font-size: 0.857rem;
+  color: var(--fg-dim);
+  flex-shrink: 0;
+}
+
+.session-row .session-project-select {
+  flex: 1 1 8rem;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-family: inherit;
+  font-size: 0.857rem;
+  padding: 2px 4px;
+  color: var(--fg);
+  background: var(--bg-alt, var(--bg));
+  border: 1px solid var(--border, var(--fg-dim));
+  border-radius: 0;
+  text-overflow: ellipsis;
+}
+
+/* Disabled until the selection actually changes: re-loading the project a
+   session already has would throw its REPL bindings away for nothing. */
+.session-row .session-card-projects .session-btn[disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Badges (project tags, agent badges, status) must truncate gracefully
+   rather than forcing the card wider or spilling out. */
+.session-row .badge,
+.session-row .meta,
+.session-row .session-card-status-row > span {
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Long unbroken content (status messages, working dirs) wraps instead
+   of overflowing the card. */
+.session-row .session-card-body .status-msg,
+.session-row .session-card-body .session-dir {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+
+/* The REPL is behind the app: a line of the card's own column, so a narrow card only wraps it. It never widens the card and
+   never overlaps the rows around it. */
+.session-row .session-card-freshness {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 2px 0 2px 6px;
+  border-left: 3px solid var(--fg-yellow);
+  color: var(--fg-yellow);
+  font-size: 0.857rem;
+  font-weight: bold;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+
+/* The files on disk are ahead of the build the session runs (or a rebuild is picking them up, or nobody could tell): another
+   block of the card's own column, the same wrapping rules as the one above. It is a caution, so it takes the caution colour
+   (red is for failure only). It holds one sentence, the one button that fixes it, and the detail behind a disclosure. It wraps
+   at any width, never widens the card and never overlaps the rows around it, and the button wraps with it so the remedy is
+   never clipped. */
+.session-row .session-card-source {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 2px 0 2px 6px;
+  border-left: 3px solid var(--fg-yellow);
+  color: var(--fg-yellow);
+  font-size: 0.857rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+
+.session-row .session-card-source-headline {
+  font-weight: bold;
+}
+
+.session-row .session-card-source-action {
+  display: block;
+  box-sizing: border-box;
+  /* `.session-btn` is a 28px square, and the card sets `word-break: break-word`: without these two the label drew one letter per
+     line down the card. The button takes the width its words need, and breaks between words. */
+  width: auto;
+  word-break: normal;
+  max-width: 100%;
+  margin: 4px 0;
+  padding: 3px 8px;
+  height: auto;
+  line-height: 1.3;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: normal;
+}
+
+.session-row .session-card-source-details {
+  margin-top: 2px;
+  color: var(--fg-dim);
+}
+
+.session-row .session-card-source-summary {
+  cursor: pointer;
+}
+
+.session-row .session-card-source-list {
+  margin: 2px 0;
+  padding-left: 1.2em;
+}
+
+/* The compact state chip a card's app line leads with when its sentence is a diagnostic wall (the disclosure's summary), and
+   the full text under it. The chip is the fact in one line and keeps its line's colour; the body is the whole Core sentence
+   (paths, compiler errors, remediation), wrapped so it can never widen the card and dimmed so the card reads as a chip until
+   opened. */
+.card-state-disclosure {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.card-state-chip {
+  cursor: pointer;
+  font-weight: bold;
+  /* Wraps, never clips: at a phone-width card the chip grows taller instead of spilling past its box. */
+  white-space: normal;
+  user-select: none;
+}
+
+.card-state-full {
+  margin-top: 0.125rem;
+  font-weight: normal;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  color: var(--fg-dim);
+}
+
+.session-stopping {
+  color: var(--fg-dim);
+  font-style: italic;
+  cursor: default;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* ── New session dialog ──────────────────────────────────────────────
+   A native modal: the browser puts it in the top layer, traps focus in it, makes the page behind it inert,
+   closes it on Esc and hands focus back to the [+] that opened it. Everything inside wraps and never sets
+   a width of its own, so at 320px it is the viewport minus a gutter and nothing scrolls sideways. */
+.nsd {
+  width: min(36rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-focus);
+  background: var(--bg-panel);
+  color: var(--fg-default);
+  overflow: hidden;
+
+  &[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  &::backdrop {
+    background: rgba(0, 0, 0, 0.55);
+  }
+}
+
+.nsd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border-normal);
+  flex: 0 0 auto;
+
+  h2 {
+    margin: 0;
+    font-size: 0.9rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+}
+
+.nsd-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.nsd-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.nsd-dir {
+  display: flex;
+  gap: 0.5rem;
+  min-width: 0;
+
+  /* .eval-input is the multi-line eval box (80px tall, resizable); a one-line path needs neither. */
+  input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    height: 2rem;
+    resize: none;
+  }
+
+  .eval-btn {
+    flex: 0 0 auto;
+  }
+}
+
+.nsd-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+  padding: 0.5rem;
+  border: 1px solid var(--border-normal);
+
+  legend {
+    padding: 0 0.25rem;
+    font-size: 0.857rem;
+    color: var(--fg-dim);
+  }
+}
+
+.nsd-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.125rem 0;
+  cursor: pointer;
+
+  input {
+    flex: 0 0 auto;
+    margin-top: 0.2rem;
+  }
+}
+
+.nsd-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.nsd-path {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.nsd-meta {
+  font-size: 0.857rem;
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+.nsd-suggested {
+  color: var(--fg-cyan);
+}
+
+.nsd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  max-height: 12rem;
+  padding: 0.25rem 0.5rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border: 1px solid var(--border-normal);
+}
+
+.nsd-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid;
+  overflow-wrap: anywhere;
+}
+
+.nsd-warning {
+  border-color: var(--fg-yellow);
+  background: color-mix(in srgb, var(--fg-yellow) 10%, transparent);
+}
+
+.nsd-refusal {
+  border-color: var(--fg-red);
+  background: color-mix(in srgb, var(--fg-red) 10%, transparent);
+}
+
+.nsd-overlap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.nsd-overlap-text {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.nsd-status {
+  font-size: 0.857rem;
+  color: var(--fg-blue);
+}
+
+.nsd-foot {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border-top: 1px solid var(--border-normal);
+}
+
+/* Why Create is dimmed, on the left of the footer, wrapping above the buttons when the row is narrow. */
+.nsd-hint {
+  flex: 1 1 100%;
+  align-self: center;
+}
+
+/* The card a create shows in the Sessions list the moment the dialog closes. */
+.session-starting {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-normal);
+}
+
+/* ── Live Bindings Watch Window ──────────────────────────────────── */
+
+/* The bottom dock (LiveBindingsDock.fs). Single-column flow with no breakpoint: the dock is as wide as the column and never
+   wider, every row and header wraps, and the tree scrolls inside a bounded height, so no width can overflow, overlap or
+   squeeze the output panel above to nothing. The dock never takes more than a bounded part of the window. */
+
+/* Applied by `data-class` to a pane the pin or the filter hides. */
+.live-hidden {
+  display: none !important;
+}
+
+/* A panel that is not relevant right now says why, in one line, where the panel would have been.
+   The same bar the bottom dock draws for a pane with nothing in it, so the dashboard has one
+   vocabulary for "not here, and here is why". */
+.panel-hidden-reason {
+  padding: 4px 8px;
+  font-size: 0.857rem;
+  color: var(--fg-dim);
+  background: transparent;
+  border-style: dashed;
+  overflow-wrap: anywhere;
+}
+
+/* In the sidebar these notes ("Hot reload: this session is in REPL mode", "Live testing: it's off for this session", "Cohort: no
+   cohort is running") are a list of what is not in use here, and each used to be a dashed box of its own: three of them took
+   about 40% of the column and answered none of the questions a person came with. As a quiet list they say the same thing in a
+   quarter of the room. The dock's collapsed bars share the class and keep their dashed look. */
+.sidebar-inner > .panel-hidden-reason,
+.pane-dock > .panel-hidden-reason {
+  padding: 0 4px;
+  border: none;
+  margin-block: -0.35rem;
+}
+
+/* Each is a disclosure now ("▶ Hot reload: off"), so the triangle says it opens and the name says it is off: no bullet stands in front. */
+.sidebar-inner > .panel-hidden-reason::before,
+.pane-dock > .panel-hidden-reason::before {
+  content: none;
+}
+
+.panel-hidden-why {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.live-dock {
+  /* The dock is the box the pane's parts are laid out in; the Display panel is a region of it (see the end of this file). */
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: var(--dock-max-height);
+  border-top: 1px solid var(--border-normal);
+  background: var(--bg-panel);
+}
+
+/* An open pane holds the size the person gave it, and its list scrolls inside. It used to size itself to its rows, so opening one made
+   the divider above it jump and the transcript lose a third of its height with no touch on the divider. Debugger and devtools panels
+   work this way (a size you set and keep, a scroll bar for what does not fit); the drag handle on the divider sets it and the browser
+   remembers it. */
+.live-dock:has(.live-tree) {
+  height: var(--dock-max-height);
+}
+
+/* Each pane has its own size: the splitter writes --pane-split and the other pane takes the rest. The basis
+   is a FLOOR, not the answer: the tree under the chrome must keep half the dock (and three rows) whatever the
+   splitter says, so at a tall dock this pane grows past the split rather than leaving the tree a quarter of it.
+   68px is the compact chrome above the tree at one line (`--live-chrome-floor`), measured; the splitter still
+   enlarges the pane, and the basis can SHRINK when the dock itself is smaller than it — without shrink a dock
+   dragged to 5rem kept a 13rem pane and pushed the tree outside the dock. */
+.live-dock > #live-pane,
+.live-dock > #bindings-panel {
+  --live-chrome-floor: 68px;
+  flex-grow: 0;
+  flex-shrink: 1;
+  flex-basis: max(var(--pane-split, 13rem), calc(50% + var(--live-chrome-floor)));
+  min-height: 0;
+}
+
+.live-dock > #app-output-pane {
+  flex: 1 1 0;
+}
+
+/* `app-output-bar` is the second pane's collapsed bar: the same strip, its own class, because two panes
+   share one dock and a shared class makes an open bindings pane beside a collapsed output pane read as a
+   collapsed bindings pane. */
+.live-dock-bar,
+.app-output-bar,
+.live-pane-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.8rem;
+  padding: 4px 8px;
+  min-width: 0;
+  font-size: 0.857rem;
+}
+
+.live-pane-bar {
+  border-bottom: 1px solid var(--border-normal);
+}
+
+/* Both dock bars are one line of controls: the pane's job is to show values and output, not to describe
+   itself. `nowrap` keeps that line, and `overflow-x` is what answers a dock too narrow for it: without the
+   scroll the row ran to 578px inside a 390px dock and put the filter and two buttons outside the viewport.
+   Wrapping would answer the width too, but it makes the chrome two lines on a narrow pane, and the pane's
+   height floor (half the dock plus the chrome) is only exact while the chrome is one line. */
+.live-dock .live-pane-bar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 0 0.35rem;
+  padding: 2px 6px;
+  min-height: 24px;
+}
+
+.live-pane-bar::after {
+  display: none;
+}
+
+.live-dock .live-pane-bar button.session-btn {
+  padding: 1px 5px;
+  height: 20px;
+  min-height: 20px;
+  gap: 3px;
+  font-size: 0.857rem;
+}
+
+.live-dock .live-pane-bar .live-filter {
+  flex: 0 1 10rem;
+  min-width: 4rem;
+  max-width: 12rem;
+  height: 22px;
+  padding: 0 5px;
+}
+
+.live-dock .live-pane-bar .live-tab-select,
+.live-dock .live-pane-bar .app-output-stream-select {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 3px;
+  font-size: 0.857rem;
+  background: var(--bg-default);
+  color: var(--fg-default);
+  border: 1px solid var(--border-normal);
+}
+
+.live-dock-reason {
+  flex: 1 1 14rem;
+  min-width: 0;
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+/* A panel's title is the heading colour every other panel uses (`.panel h2`). Red is for failure, and this pane is working. */
+.live-pane-title {
+  color: var(--fg-blue);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* How many bindings no file holds, said once in the title bar as plain text: a box here read as a button. Each of those rows
+   carries its own "not in a file" badge, and the reason is on hover. */
+.live-repl-chip {
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+  white-space: nowrap;
+}
+
+/* The remedy beside the warning: the session runs older code than its files say, and the button that fixes it. The caution colour
+   (red is for failure). The words and the button stay together on one line and wrap as a unit when the bar has no room, and the
+   button never squeezes its text into a column. */
+.live-pane-stale {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.6rem;
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--fg-yellow);
+  font-weight: 700;
+}
+
+.live-pane-stale-words {
+  /* It wraps: the sentence now says what Rebuild and reload covers, and as one nowrap line it ran off the edge at 400px ("…reload b")
+     and lost the end of the instruction on exactly the widths where it is read. */
+  white-space: normal;
+  min-width: 0;
+}
+
+.live-pane-stale .live-pane-rebuild {
+  width: auto;
+  height: auto;
+  padding: 2px 8px;
+  line-height: 1.3;
+  white-space: nowrap;
+  font-size: 0.857rem;
+  gap: 5px;
+}
+
+.live-pane-count,
+.live-pane-stamp {
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+
+.live-pane-stamp:empty {
+  display: none;
+}
+
+/* The bar has the same two rows at every width: the title and the three buttons on the first, the count, the stamp, the "not in a
+   file" count and the filter on the second. At 13px type they no longer fit on one row at 1080px, and "Keep open" dropped to a row
+   of its own under the filter, which read as an accident. */
+.live-pane-bar .live-pane-collapse,
+.live-pane-bar .live-pane-view,
+.live-pane-bar .live-pane-pin {
+  order: 1;
+}
+
+.live-pane-bar .live-pane-collapse {
+  margin-left: auto;
+}
+
+.live-pane-bar .live-pane-pin {
+  margin-left: 0;
+}
+
+/* The break between the two rows: an empty full-width item between the buttons (order 1) and the second row (order 3). */
+.live-pane-bar::after {
+  content: "";
+  order: 2;
+  flex: 1 1 100%;
+  height: 0;
+  margin: -0.15rem 0;
+}
+
+.live-pane-bar .live-pane-count,
+.live-pane-bar .live-pane-stamp,
+.live-pane-bar .live-repl-chip {
+  order: 3;
+}
+
+/* At phone width the title (130px) and three words-and-icon buttons (330px) do not share a 384px row: the third button fell to a
+   row of its own. The title takes the first row and the three buttons sit together on the second. */
+@media (width < 30.062em) {
+  .live-dock .live-pane-bar .live-pane-title {
+    flex: 1 1 100%;
+  }
+
+  /* Three buttons of 110, 150 and 110px do not fit a 384px row with their gaps: tighter padding puts them side by side. */
+  /* The element name raises the rule above the touch-size rule near the end of the file, which sets the padding to 10px. */
+  .live-dock .live-pane-bar button.session-btn {
+    padding-inline: 0.4rem;
+    gap: 0.25rem;
+    white-space: nowrap;
+  }
+
+  /* One more class than the phone rules further down, which keep the button at the right of a row it shared with the title. */
+  .live-dock .live-pane-bar .live-pane-collapse {
+    margin-left: 0;
+  }
+}
+
+.live-pane-bar .live-filter {
+  order: 4;
+}
+
+/* The note that the session runs older code than its files, with the button that fixes it, is a banner line of its own under the
+   pane's controls, only while there is something to act on. Left in the bar with the other pieces it pushed View and Pin onto a
+   second line on its own, then (when the bar was made to shrink instead) squeezed the stamp and the filter until neither read.
+   Its words and its button stay side by side, on one line. */
+.live-pane-bar > .live-pane-stale {
+  order: 10;
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.8rem;
+  padding: 2px 0;
+}
+
+/* The app-output pane's lines. stdout is ordinary output; stderr is the one you are reading for, so it is
+   coloured and never muted — a stack trace rendered as ordinary text is the failure this pane exists to
+   stop. Both keep the terminal's own face, because this is program output and not prose. */
+.app-output-lines {
+  overflow-y: auto;
+  padding: 4px 8px;
+  font-family: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.app-output-line {
+  padding: 1px 0;
+}
+
+.app-output-stdout {
+  color: var(--fg-default);
+}
+
+.app-output-stderr {
+  color: var(--fg-red);
+}
+
+/* The pane inside the dock: not the bordered, padded card the sidebar panels are. */
+.panel.live-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  border: none;
+}
+
+.live-pane > .live-pane-head,
+.live-pane > .live-containment {
+  padding: 0 8px;
+}
+
+.live-filter {
+  flex: 1 1 10rem;
+  /* The bar holds the title, the count, the stamp and three buttons beside this box. At 1080px they need about 1170 with the box at
+     8rem, so the third button dropped to a row of its own. */
+  min-width: 6.5rem;
+  max-width: 24rem;
+  height: 28px;
+  padding: 0 8px;
+  background: var(--bg-default);
+  color: var(--fg-default);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  font-family: inherit;
+  font-size: 0.857rem;
+
+  &:focus {
+    outline: 1px solid var(--border-focus);
+    border-color: var(--border-focus);
+  }
+}
+
+/* A button that says it is on: the pane's pin and a pinned binding's pin. */
+.session-btn-on {
+  background: var(--fg-yellow);
+  color: var(--bg-default);
+}
+
+/* The pane's own buttons, smaller than the toolbar squares on purpose: among 16px row text a 28px
+   button is the tallest thing in the row and sets its height — which is what kept a not-yet-read row at
+   30px and cost a row of visible values. They stay square, just sized for the row they sit in. */
+.live-held-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  font-size: 0.857rem;
+  line-height: 1;
+}
+
+/* ── The picker on a row: how a whole number is shown (LiveBindingsRowFormat) ──
+   The button is the page's one button, 28px. A row that is shown as it is keeps the height it has: the button lies over the end of the
+   row, out of the flow, and shows while the row is hovered or holds focus. A row the person chose a format for names it in the
+   button and keeps the button in the row, so the choice is always in words and never only a change in the value. On a screen with
+   no hover the button is always in the row. */
+.live-binding-node {
+  position: relative;
+}
+
+.live-binding-node > .live-fmt-btn {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+  height: 28px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.live-binding-node:hover > .live-fmt-btn,
+.live-binding-node:focus-within > .live-fmt-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.live-binding-node[data-format]:not([data-format="as-is"]) > .live-fmt-btn {
+  position: static;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+  align-self: center;
+  flex: 0 0 auto;
+}
+
+@media (hover: none) {
+  .live-binding-node > .live-fmt-btn {
+    position: static;
+    transform: none;
+    opacity: 1;
+    pointer-events: auto;
+    align-self: center;
+    flex: 0 0 auto;
+  }
+}
+
+/* ── What a value was at the last green settle, on the Since green tab (SinceGreen) ── */
+.live-was {
+  flex: 0 0 auto;
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+.live-since-green-left {
+  padding: 0.5em 0;
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+/* ── How current the values are, from the test loop (LoopFreshness) ──
+   A square dot in the state's semantic colour and the state in a word. Red is the failed rebuild only. */
+.live-freshness {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  flex: 0 0 auto;
+  color: var(--fg-default);
+  font-size: 0.857rem;
+  white-space: nowrap;
+}
+
+.live-freshness-dot {
+  flex: 0 0 auto;
+  width: 0.6em;
+  height: 0.6em;
+  background: var(--fg-dim);
+}
+
+.live-fresh-current .live-freshness-dot {
+  background: var(--color-pass);
+}
+
+.live-fresh-moving .live-freshness-dot {
+  background: var(--color-info);
+}
+
+.live-fresh-held .live-freshness-dot {
+  background: var(--color-warn);
+}
+
+.live-fresh-failed .live-freshness-dot {
+  background: var(--color-fail);
+}
+
+.live-fmt-state {
+  flex: 0 0 auto;
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+/* A row with a format chosen carries the state's words and the button, which are wider than the room the value leaves. The value keeps
+   a width of its own and the controls drop to the next line when the row has no room for both, so the value is never squeezed to an ellipsis. */
+.live-binding-node[data-format]:not([data-format="as-is"]) {
+  flex-wrap: wrap;
+}
+
+.live-binding-node[data-format]:not([data-format="as-is"]) > .live-preview {
+  flex: 1 1 12ch;
+  min-width: 12ch;
+}
+
+.live-swatch {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 1em;
+  height: 1em;
+  border: 1px solid var(--fg-dim);
+}
+
+.live-meter {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 6em;
+  height: 0.5em;
+  background: var(--border-normal);
+}
+
+.live-meter-fill {
+  display: block;
+  height: 100%;
+  background: var(--fg-blue);
+}
+
+.live-fmt-note {
+  flex: 0 1 auto;
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+/* The pane bar's buttons are the page's one button height (28px, like Evaluate's neighbours and the card's), not a smaller box of their
+   own: 20px next to 28px and 30px made three heights in view at once. */
+.live-pane-pin,
+.live-pane-collapse,
+.live-pane-view {
+  width: auto;
+  height: 28px;
+  padding: 0;
+  font-size: 0.857rem;
+  line-height: 1;
+}
+
+.live-pane-pin {
+  margin-left: auto;
+}
+
+/* The pane's three buttons carry a word as well as an icon: three reviewers could not tell the sliders icon from the pin or the
+   fold arrow ("no visible labels"). The word is drawn by CSS so the markup's accessible names stay as they are, and each button
+   keeps its 20px height and grows only as wide as its word. */
+.live-pane-pin,
+.live-pane-collapse,
+.live-pane-view {
+  width: auto;
+  min-width: 20px;
+  padding: 0 7px;
+  gap: 4px;
+}
+
+/* The same three words at every width, in the markup (`.session-btn-word`): the words once changed with the window ("Collapse" and
+   "Keep open" wide, "Hide" and "Pin" narrow), and two reviewers noted a user would have to learn them twice. */
+
+.live-tree {
+  container-type: inline-size;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 2px 8px 6px;
+  font-size: 0.857rem;
+  /* The gap between a row's columns, said once. The row grid, the column header and the place of the State badge all read it, so
+     none of them can drift from the others (12px at the 15px root). */
+  --live-col-gap: 0.8rem;
+  /* Shadows at the ends of the list that fade in only when there is more to scroll to: the classic background-attachment
+     trick, so a list taller than its box says so without a script. The cover gradients (local) hide the shadows (scroll)
+     when the list is at that end. */
+  /* Only the foot has a shadow. The one at the top sat under the column header and read to three reviewers as a row of faded, cut-off
+     text. The header already says there is more above it, because it sticks. */
+  background:
+    linear-gradient(transparent, var(--bg-panel) 70%) bottom / 100% 16px no-repeat local,
+    radial-gradient(farthest-side at 50% 100%, color-mix(in srgb, var(--fg-default) 30%, transparent), transparent) bottom / 100% 9px no-repeat scroll;
+}
+
+/* Rows stop growing at 72rem. On a wide window a row ran the whole width of the dock, so a binding's name and its type were
+   600px apart, and the eye had to cross that gap to pair them. The tree's own width, which the column fit measures, is unchanged. */
+.live-tree > * {
+  max-width: 72rem;
+}
+
+/* The column names exist for the wide layout only: under 900px the rows are stacked and there are no columns to name. This rule
+   comes before the container query that shows them, because both have the same specificity and the later one wins. */
+.live-cols {
+  display: none;
+}
+
+/* A watch window is one line per binding. Above 900px the strip under a row (its state, its file and line, its knob) joins the row:
+   the strip dissolves (`display: contents`) and its pieces become cells of the row's grid, so the name and value, the type, the
+   state, the file and the knob sit in aligned columns, the way a debugger's watch window reads. Each piece names its own column, so
+   a row with no state or no knob leaves that cell empty and the others stay put. Anything else the strip says (the sentence about
+   what a write reaches, the running and file values, an undo's reason) takes a line of its own under the row, only on the rows that
+   have something to say. A composite binding keeps its strip inside its summary, so it takes the same grid. Under 900px the rows
+   stay stacked, as before. The three right-hand tracks have fixed widths, sized for the longest words they hold ("differs from the
+   file", a file name with its line, a slider with its readout), because every row is its own grid and content-sized tracks put
+   the columns at a different x on every row. What is left of the row's width is the name, the value and the type; 900px keeps
+   that at about 350px. */
+@container (width >= 64.286rem) {
+  /* A standard row says nothing beyond its state, its file, its knob and at most one hint sentence. A row with anything more under
+     its strip (the running and file values, an undo, a reload's verdict) keeps the stacked layout, so the row that needs attention
+     opens out and the rest stay on one line each. The condition is the same selector everywhere below. */
+  .live-row:not(:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload))),
+  .live-node-summary:not(:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload))) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 11.5rem 6.5rem 21rem;
+    column-gap: var(--live-col-gap);
+    align-items: center;
+    min-height: 2.3rem;
+  }
+
+  .live-row:not(:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload))) > .live-binding-node,
+  .live-node-summary:not(:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload))) > .live-binding-node {
+    grid-column: 1;
+    min-width: 0;
+  }
+
+  /* Not the REPL-only marker, which draws nothing and is `display: none` below: this selector out-ranks that one, and a marker the
+     grid took in as `display: contents` read as shown to the browser journey that checks it. */
+  .live-row:not(:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload))) > .live-tweak:not(.live-tweak-marker),
+  .live-node-summary:not(:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload))) > .live-tweak:not(.live-tweak-marker) {
+    display: contents;
+  }
+
+  /* A row that has opened out (its strip stacked under it) keeps its type where every other row has it: the name cell stops where
+     the first track stops, instead of running to the row's right edge with the type at the end of it. */
+  .live-row:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload)) > .live-binding-node,
+  .live-node-summary:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload)) > .live-binding-node {
+    max-width: calc(100% - 39rem - 3 * var(--live-col-gap));
+  }
+
+  /* A row no file defines wears its "not in a file" badge inside its name cell, which is not a grid cell of its own, so the badge
+     is placed against the name cell: `.live-binding-node` is positioned (`position: relative`, above, for the format button), which
+     makes it the badge's containing block, and its `100%` is the width of the NAME CELL and not of the row. The State column starts
+     one gap after the name cell ends, so the badge starts there, centred on the row's single line. It was written against the row's
+     width (`100% - 39rem - 24px`) before the cell became the containing block, and then put every badge about 600px left of the
+     page, off the screen, with the State column showing nothing. */
+  .live-row:not(:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload))) > .live-binding-node > .live-state,
+  .live-node-summary:not(:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload))) > .live-binding-node > .live-state {
+    position: absolute;
+    left: calc(100% + var(--live-col-gap));
+    top: 50%;
+    transform: translateY(-50%);
+  }
+
+  /* A hint sentence (what a write reaches, how a formula is edited) takes the line under its row, indented to the name, in the
+     small dim text, and stops at a readable line length. */
+  .live-row:not(:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload))) > .live-tweak > .live-detail,
+  .live-node-summary:not(:has(> .live-tweak > :not(.live-state, .live-where, .live-knob, .live-field, .live-detail, .live-number-tag, .live-actions, .live-reload))) > .live-tweak > .live-detail {
+    grid-column: 1 / -1;
+    max-width: 64rem;
+    padding: 0 0 6px 1.7em;
+    font-size: 0.857rem;
+  }
+
+  .live-tweak > .live-state {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .live-tweak > .live-where {
+    grid-column: 3;
+  }
+
+  .live-tweak > .live-knob,
+  .live-tweak > .live-field {
+    grid-column: 4;
+  }
+
+  /* A row with a change waiting stays in the table. Its state is in the State column, its source in the Source column, its slider in
+     the Edit column; Undo and Apply are one group in the Edit column's second line, and the sentences take the full line under it.
+     The file's number is labelled "file" at the slider's readout, where the number is, and the chip that carried that word on the
+     stacked layout is not drawn here. */
+  .live-tweak > .live-number-tag {
+    display: none;
+  }
+
+  /* The readout carries a word on this row, so the slider is shorter and the stepper stays on one line in the Edit column. */
+  .live-tweak:has(> .live-number-tag) .live-slider {
+    flex: 0 1 4.2rem;
+    width: 4.2rem;
+    min-width: 2.5rem;
+  }
+
+  .live-tweak:has(> .live-number-tag) .live-knob {
+    flex-wrap: nowrap;
+  }
+
+  .live-tweak > .live-actions {
+    grid-column: 4;
+    justify-self: start;
+    padding-top: 4px;
+  }
+
+  .live-tweak > .live-reload {
+    grid-column: 1 / -1;
+    max-width: 64rem;
+    padding: 0 0 6px 1.7em;
+    font-size: 0.857rem;
+  }
+
+  /* A row no file defines has an empty Edit cell, and an empty cell reads as "not loaded yet" or "not supported". It says why, in
+     the cell, in the one way a person can change such a value. The sentence is drawn here, and the badge in the State column is
+     what selects the row. */
+  .live-row:has(> .live-binding-node > .live-state)::after,
+  .live-node-summary:has(> .live-binding-node > .live-state)::after {
+    content: "Not in a file. Change it with λ Evaluate, top of Output.";
+    grid-column: 4;
+    grid-row: 1;
+    color: var(--fg-default);
+    font-size: 0.857rem;
+    font-style: normal;
+    white-space: nowrap;
+  }
+
+  /* The names of the columns, above the rows and level with them. They stay in view while the list scrolls. */
+  .live-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 11.5rem 6.5rem 21rem;
+    column-gap: var(--live-col-gap);
+    position: sticky;
+    /* The tree has 2px of top padding, and a sticky offset is measured from the scrollport's edge, so at 0 the header stops 2px
+       down and a row scrolling past shows in the gap above it. */
+    top: -2px;
+    z-index: 2;
+    /* The right padding is the 28px each row's wrapper keeps for the pin (`.live-binding-tree`, set again further down), so the
+       labels sit over the columns they name. It said 20px after the pin grew, which left every column label 8px right of its cells. */
+    padding: 3px 28px 4px 0;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border-normal);
+    color: var(--fg-dim);
+    font-size: 0.857rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  /* The name's label starts where the names do (past the glyph), and the type's label ends where the types do. */
+  .live-cols-name {
+    display: flex;
+    justify-content: space-between;
+    padding-left: 1.7em;
+  }
+}
+
+/* A top-level binding: one column, with the pin a small icon at the end of its first row. It shows on hover or focus and while pinned,
+   so it costs no width and no height. A pinned one rides to the top of the column, marked with the focus colour. Yellow is the
+   warning colour, and choosing a row is not a warning. */
+.live-binding {
+  position: relative;
+  padding: 0;
+  border-bottom: 1px solid var(--border-normal);
+}
+
+/* Keyboard focus is visible on every control in the dock. The step buttons and the slider drew no ring at all (`outline: none`
+   when focused by keyboard), so a person tabbing through a row could not tell which control they were on. The ring is the focus
+   colour that every chosen control in the pane already takes, and it stands off the control so it never hides its edge. */
+.live-dock :is(button, input, select, summary):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* The state tags no longer all look alike. They differed only by the colour of one outline, so "in the file" and "not in a file" read as
+   equals, and the one tag that asks something of the person looked as calm as the rest. A tag that needs attention ("saved, not
+   applied") is a filled label; a quiet one ("has parts", "formula", "not in a file") has a dashed edge, the visual word for "nothing
+   to do here"; "in the file" keeps its solid green outline. */
+.live-state.live-tone-notice {
+  background: var(--fg-yellow);
+  border-color: var(--fg-yellow);
+  color: var(--bg-default);
+  font-weight: 700;
+}
+
+.live-state.live-tone-quiet {
+  border-style: dashed;
+  /* The dashed edge says "nothing to do here"; the words are still read, so they take the text colour. A reviewer called the grey
+     "HAS PARTS" and "FORMULA" tags tiny and low contrast. */
+  color: var(--fg-default);
+}
+
+/* The two lines that tell a person what editing does and what they are looking at are in the text colour, not the dim one: "Edits go
+   to the file" is the answer to "what happens when I change a value", and was small grey text to three reviewers. The remaining
+   dim text on the pane is mixed toward the text colour, because it measured 5.6:1 and still read as faint at 11px. */
+.live-dock .live-writes-caption,
+.live-dock .live-help > summary {
+  color: var(--fg-default);
+}
+
+.live-dock .live-writes-caption {
+  font-weight: 700;
+}
+
+.live-dock .live-pane-count,
+.live-dock .live-pane-stamp,
+.live-dock .live-cols,
+.live-dock .live-where,
+.live-dock .live-type {
+  color: color-mix(in srgb, var(--fg-dim) 55%, var(--fg-default));
+}
+
+/* A row lights up under the pointer, so the eye can follow one binding across the columns. */
+.live-binding:hover {
+  background: color-mix(in oklch, var(--border-focus) 7%, transparent);
+}
+
+.live-binding.live-pinned {
+  order: -1;
+  background: color-mix(in oklch, var(--border-focus) 10%, transparent);
+}
+
+.live-binding-tree {
+  min-width: 0;
+  padding-right: 20px;
+}
+
+/* `.live-binding >` is there for specificity: the aria-label tooltip rule further down sets `position: relative` on anything with an
+   aria-label, and it outranks a bare class. Without it the pin sat in the flow and made every row two lines tall. */
+.live-binding > .live-binding-pin {
+  position: absolute;
+  top: 3px;
+  right: 2px;
+  z-index: 1;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-dim);
+  /* Always drawn, quietly: a control that exists only under the pointer is a control a person never finds. */
+  opacity: 0.55;
+}
+
+.live-binding:hover .live-binding-pin,
+.live-binding:focus-within .live-binding-pin,
+.live-binding-pin:focus-visible,
+.live-binding-pin.session-btn-on {
+  opacity: 1;
+}
+
+.live-binding-pin.session-btn-on {
+  background: transparent;
+  color: var(--border-focus);
+}
+
+.live-pane-pin.session-btn-on,
+.live-pane-view.session-btn-on {
+  background: var(--border-focus);
+  color: var(--bg-default);
+}
+
+/* The view panel (LiveBindingsViewPanel.fs): a few rows of small buttons under the pane bar. A choice is a button, and the chosen one
+   is marked with the focus colour, as a pinned row is: choosing is not a warning. It is as compact as the rows it changes. */
+.live-view-panel {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-normal);
+  background: var(--bg-panel);
+  font-size: 0.857rem;
+  /* A popover under the View button, not a row inside the dock and not a sheet over the output: a row filled the dock and pushed
+     the bindings it configures out of sight, and a sheet above the dock sat far from the button and left Output one line tall
+     (three reviewers). Right-aligned under the bar, it covers the edit column and leaves the names and values it changes in view. */
+  left: auto;
+  right: 8px;
+  top: 2.9rem;
+  width: min(30rem, calc(100% - 16px));
+  transform: none;
+  z-index: 30;
+  max-height: calc(100% - 3.2rem);
+  overflow: auto;
+  box-shadow: 0 8px 22px rgb(0 0 0 / 0.45);
+}
+
+/* The position is its own rule, with the dock in the selector for specificity: the tooltip rule at the end of this file sets
+   `position: relative` on anything with an aria-label, and the panel has one, so `.live-view-panel` alone lost to it and the
+   panel sat inside the dock again. */
+.live-dock .live-view-panel {
+  position: absolute;
+}
+
+.live-view-head {
+  color: var(--fg-blue);
+  font-weight: 700;
+}
+
+.live-view-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.live-view-label {
+  min-width: 7rem;
+  color: var(--fg-dim);
+}
+
+.live-view-source {
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+/* A sentence of explanation inside the panel: said once, plain, and readable (the pane's smallest text is 11px). */
+.live-view-note {
+  max-width: 72ch;
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+  line-height: 1.4;
+}
+
+.live-view-check {
+  font-weight: 700;
+}
+
+.live-view-opt,
+.live-view-reset,
+.live-view-reset-all {
+  height: auto;
+  min-height: 1.5rem;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: 0.857rem;
+}
+
+.live-view-opt[aria-pressed="true"] {
+  background: var(--border-focus);
+  color: var(--bg-default);
+}
+
+/* The mode group shows its chosen option the same way the view panel does: filled, with the others flat. Three equal blue buttons and a
+   dot on one was read as "three buttons of equal weight" by a reviewer who did not notice the dot. */
+.live-dock .live-mode-btn[aria-pressed="true"] {
+  background: var(--border-focus);
+  color: var(--bg-default);
+}
+
+/* The unchosen options are the page's one button fill, as the Show type, Long values and Row height groups' are. They were outlined
+   here and filled there, and the Display panel read as two designs. The chosen one is told by its colour, its tick and aria-pressed. */
+.live-dock .live-mode-btn[aria-pressed="false"] {
+  background: var(--border-normal);
+  color: var(--fg-default);
+}
+
+.live-view-scope {
+  height: 20px;
+  min-width: 0;
+  font-size: 0.857rem;
+}
+
+@media (hover: none) {
+  .live-binding > .live-binding-pin {
+    opacity: 0.7;
+  }
+}
+
+/* A REPL-only row draws a marker and nothing visible: the title bar says it once. The marker also carries `.live-tweak`, whose
+   rule comes later and sets `display: flex`, so this selector is the more specific one: order alone would let the strip win. */
+.live-tweak.live-tweak-marker {
+  display: none;
+}
+
+.live-empty {
+  padding: 0.5rem 0;
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+/* A node that opens: its caret sits in the gutter, so a row with children and a row without line up. */
+.live-node > summary {
+  position: relative;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+
+  &::before {
+    content: '▸';
+    position: absolute;
+    left: 0;
+    color: var(--fg-dim);
+  }
+}
+
+.live-node[open] > summary::before {
+  content: '▾';
+}
+
+.live-children {
+  margin-left: 0.5em;
+  padding-left: 0.7em;
+  border-left: 1px solid var(--border-normal);
+}
+
+.live-name {
+  color: var(--syn-property);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* A node's kind: a small glyph, with the word on hover and in the accessible name. The shape says what the node is, so the glyph takes
+   no colour of its own: every theme has a syntax colour that equals a meaning colour. */
+.live-glyph {
+  flex: none;
+  width: 1.5em;
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.live-type {
+  flex: 0 1 auto;
+  max-width: 30%;
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+/* One value, one line — the shape a debugger's watch window has, and the reason a pane can show more
+   than four or five values at once. It used to wrap, so a single long preview (a path, a rendered
+   snippet) made one row forty pixels tall and the pane held four rows no matter how tall it was. */
+.live-binding-node {
+  display: flex;
+  align-items: baseline;
+  gap: 0 0.5em;
+  padding: 2px 0 2px 1.2em;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+/* Every cell in a row holds one line. The value clips rather than wraps: the text is still in the DOM
+   so it can be selected and copied, and `min-width: 0` is what lets a flex child shrink at all. This is
+   what makes the pane read like a watch window instead of a stack of paragraphs. */
+.live-binding-node > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.live-binding-node > .live-preview {
+  flex: 1 1 0;
+  font-size: 0.857rem;
+}
+
+/* The view's axes (ViewSettings.fs). The tree carries `data-values` and `data-row`, and the rules below draw them.
+   `Full` prints the whole value, wrapped, where `Clipped` cuts it at the column. `Roomy` is a taller row. */
+.live-tree[data-values="full"] .live-binding-node {
+  flex-wrap: wrap;
+}
+
+.live-tree[data-values="full"] .live-binding-node > .live-preview {
+  flex: 1 1 20ch;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.live-tree[data-row="roomy"] .live-binding-node {
+  padding-block: 5px;
+}
+
+/* The State and Source columns are cells of the row, and the strip under the row says the same two things for a pane too narrow for
+   the columns. The strip's chip and file are hidden while the column is asked for, and the generated rules below show them again
+   at the width where the column gives way (they are more specific, so they win wherever they apply). */
+.live-cell-state,
+.live-cell-source {
+  flex: none;
+  max-width: 14ch;
+}
+
+.live-cell-source {
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+.live-tree[data-cols~="state"] .live-state,
+.live-tree[data-cols~="source"] .live-where {
+  display: none;
+}
+
+/* A column gives way when the tree is too narrow for it, before the value does. The tree is the size container, so the width is its
+   content box, the same width `ViewColumns.fit` takes. The rules between the markers are written by `LiveBindingsDock.columnCss`
+   from `ViewColumns.containerRules` (each threshold is what Name, Value and the columns still showing need, less one), and
+   `dockViewTests` fails if the text here is not that text. The tree is declared a size container in its own rule above. */
+/* columns: generated by LiveBindingsDock.columnCss; do not edit by hand */
+
+@container (width < 42rem) {
+  .live-tree[data-values="clipped"][data-cols="type source state"] .live-type {
+    display: none;
+  }
+}
+
+@container (width < 36.429rem) {
+  .live-tree[data-values="clipped"][data-cols="type source state"] .live-cell-source {
+    display: none;
+  }
+  .live-tree[data-values="clipped"][data-cols="type source state"] .live-where {
+    display: inline;
+  }
+}
+
+@container (width < 27.286rem) {
+  .live-tree[data-values="clipped"][data-cols="type source state"] .live-cell-state {
+    display: none;
+  }
+  .live-tree[data-values="clipped"][data-cols="type source state"] .live-state {
+    display: inline;
+  }
+}
+
+@container (width < 34.571rem) {
+  .live-tree[data-values="clipped"][data-cols="type source"] .live-type {
+    display: none;
+  }
+}
+
+@container (width < 29rem) {
+  .live-tree[data-values="clipped"][data-cols="type source"] .live-cell-source {
+    display: none;
+  }
+  .live-tree[data-values="clipped"][data-cols="type source"] .live-where {
+    display: inline;
+  }
+}
+
+@container (width < 32.857rem) {
+  .live-tree[data-values="clipped"][data-cols="type state"] .live-type {
+    display: none;
+  }
+}
+
+@container (width < 27.286rem) {
+  .live-tree[data-values="clipped"][data-cols="type state"] .live-cell-state {
+    display: none;
+  }
+  .live-tree[data-values="clipped"][data-cols="type state"] .live-state {
+    display: inline;
+  }
+}
+
+@container (width < 25.429rem) {
+  .live-tree[data-values="clipped"][data-cols="type"] .live-type {
+    display: none;
+  }
+}
+
+@container (width < 36.429rem) {
+  .live-tree[data-values="clipped"][data-cols="source state"] .live-cell-source {
+    display: none;
+  }
+  .live-tree[data-values="clipped"][data-cols="source state"] .live-where {
+    display: inline;
+  }
+}
+
+@container (width < 27.286rem) {
+  .live-tree[data-values="clipped"][data-cols="source state"] .live-cell-state {
+    display: none;
+  }
+  .live-tree[data-values="clipped"][data-cols="source state"] .live-state {
+    display: inline;
+  }
+}
+
+@container (width < 29rem) {
+  .live-tree[data-values="clipped"][data-cols="source"] .live-cell-source {
+    display: none;
+  }
+  .live-tree[data-values="clipped"][data-cols="source"] .live-where {
+    display: inline;
+  }
+}
+
+@container (width < 27.286rem) {
+  .live-tree[data-values="clipped"][data-cols="state"] .live-cell-state {
+    display: none;
+  }
+  .live-tree[data-values="clipped"][data-cols="state"] .live-state {
+    display: inline;
+  }
+}
+
+@container (width < 54.857rem) {
+  .live-tree[data-values="full"][data-cols="type source state"] .live-type {
+    display: none;
+  }
+}
+
+@container (width < 49.286rem) {
+  .live-tree[data-values="full"][data-cols="type source state"] .live-cell-source {
+    display: none;
+  }
+  .live-tree[data-values="full"][data-cols="type source state"] .live-where {
+    display: inline;
+  }
+}
+
+@container (width < 40.143rem) {
+  .live-tree[data-values="full"][data-cols="type source state"] .live-cell-state {
+    display: none;
+  }
+  .live-tree[data-values="full"][data-cols="type source state"] .live-state {
+    display: inline;
+  }
+}
+
+@container (width < 47.429rem) {
+  .live-tree[data-values="full"][data-cols="type source"] .live-type {
+    display: none;
+  }
+}
+
+@container (width < 41.857rem) {
+  .live-tree[data-values="full"][data-cols="type source"] .live-cell-source {
+    display: none;
+  }
+  .live-tree[data-values="full"][data-cols="type source"] .live-where {
+    display: inline;
+  }
+}
+
+@container (width < 45.714rem) {
+  .live-tree[data-values="full"][data-cols="type state"] .live-type {
+    display: none;
+  }
+}
+
+@container (width < 40.143rem) {
+  .live-tree[data-values="full"][data-cols="type state"] .live-cell-state {
+    display: none;
+  }
+  .live-tree[data-values="full"][data-cols="type state"] .live-state {
+    display: inline;
+  }
+}
+
+@container (width < 38.286rem) {
+  .live-tree[data-values="full"][data-cols="type"] .live-type {
+    display: none;
+  }
+}
+
+@container (width < 49.286rem) {
+  .live-tree[data-values="full"][data-cols="source state"] .live-cell-source {
+    display: none;
+  }
+  .live-tree[data-values="full"][data-cols="source state"] .live-where {
+    display: inline;
+  }
+}
+
+@container (width < 40.143rem) {
+  .live-tree[data-values="full"][data-cols="source state"] .live-cell-state {
+    display: none;
+  }
+  .live-tree[data-values="full"][data-cols="source state"] .live-state {
+    display: inline;
+  }
+}
+
+@container (width < 41.857rem) {
+  .live-tree[data-values="full"][data-cols="source"] .live-cell-source {
+    display: none;
+  }
+  .live-tree[data-values="full"][data-cols="source"] .live-where {
+    display: inline;
+  }
+}
+
+@container (width < 40.143rem) {
+  .live-tree[data-values="full"][data-cols="state"] .live-cell-state {
+    display: none;
+  }
+  .live-tree[data-values="full"][data-cols="state"] .live-state {
+    display: inline;
+  }
+}
+
+/* columns: end */
+
+/* A value takes the theme's syntax colour for what it is, so it changes with the editor's. Anything else keeps the default. */
+.live-preview {
+  color: var(--fg-default);
+}
+
+.live-v-string {
+  color: var(--syn-string);
+}
+
+.live-v-number {
+  color: var(--syn-number);
+}
+
+.live-closure-badge {
+  color: var(--fg-yellow);
+  font-size: 0.857rem;
+  font-style: italic;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+
+.live-cycle {
+  color: var(--fg-red);
+  font-size: 0.857rem;
+  white-space: nowrap;
+}
+
+.live-truncated {
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+  font-style: italic;
+}
+
+/* The pane header and a row listed without being read are single-column flow: everything wraps onto the next line,
+   nothing is pushed wider, and there is no breakpoint to get wrong. The click button is the uniform .session-btn square. */
+.live-pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.6rem;
+  margin: 0.3rem 0;
+  font-size: 0.857rem;
+  min-width: 0;
+}
+
+.live-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.live-held-count {
+  color: var(--fg-yellow);
+  white-space: nowrap;
+}
+
+.live-containment {
+  flex: 1 1 100%;
+  min-width: 0;
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+.live-held-row {
+  min-width: 0;
+}
+
+.live-held-reason {
+  flex: 1 1 12rem;
+  min-width: 0;
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+.live-held-unknown .live-held-reason {
+  color: var(--fg-yellow);
+}
+
+.live-held-evaluating {
+  color: var(--fg-yellow);
+  font-size: 0.857rem;
+}
+
+/* The knob on a live binding's row (LiveBindingsTweakView.fs): a strip under the row that says where the value lives and, where
+   the state allows, lets it be changed. Single-column flow with no breakpoint, like the rest of the dock: the chip, the control,
+   the history buttons and the reload line each wrap onto the next line, the sentence takes a line of its own, and nothing is ever
+   pushed wider than the column. The buttons are the uniform .session-btn square. */
+.live-row {
+  min-width: 0;
+}
+
+.live-tweak {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 2px 0 6px 1.2em;
+  font-size: 0.857rem;
+}
+
+.live-state,
+.live-cell-state {
+  padding: 0 0.5em;
+  border: 1px solid currentColor;
+  font-size: 0.857rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.live-tone-good {
+  color: var(--fg-green);
+}
+
+.live-tone-notice {
+  color: var(--fg-yellow);
+}
+
+.live-tone-info {
+  color: var(--fg-blue);
+}
+
+.live-tone-bad {
+  color: var(--fg-red);
+}
+
+.live-tone-quiet {
+  color: var(--fg-dim);
+}
+
+.live-where {
+  min-width: 0;
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+.live-detail {
+  flex: 1 1 100%;
+  min-width: 0;
+  color: var(--fg-dim);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+/* What a write reaches (a literal in a callee that several calls share) takes the notice colour; the tone class alone would lose to
+   the rule above, which comes later. */
+.live-detail.live-tone-notice {
+  color: var(--fg-yellow);
+}
+
+.live-knob {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.live-slider {
+  flex: 1 1 8rem;
+  min-width: 6rem;
+  max-width: 16rem;
+  height: 28px;
+  margin: 0;
+  /* The focus colour, as every chosen control in the pane takes: a slider is not a warning, and yellow is the warning colour. */
+  accent-color: var(--border-focus);
+}
+
+/* The number is a box you can type in (Enter writes it, Escape puts back the file's value), so it looks like the page's other text
+   boxes: a border, the dark ground, a focus ring. It was bare bold text, and reviewers read it as a label. */
+.live-readout {
+  box-sizing: border-box;
+  min-width: 4.5rem;
+  width: 5.5rem;
+  height: 28px;
+  padding: 0 0.5em;
+  background: var(--bg-default);
+  color: var(--fg-default);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+
+  &:focus {
+    outline: 1px solid var(--border-focus);
+    border-color: var(--border-focus);
+  }
+
+  &:disabled {
+    opacity: 0.7;
+  }
+}
+
+/* A boolean is a switch: a track and a thumb, and beside it the word it holds (`.live-switch-word`), so on and off differ in
+   position and in text, never in colour alone. It was a native checkbox in the warning yellow, which drew as an empty dark square
+   when it was off, and yellow is for things that need attention. The chosen state takes the focus colour, as every chosen
+   control in the pane does. */
+.live-toggle {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 2.6rem;
+  height: 1.4rem;
+  margin: 0;
+  background: var(--bg-default);
+  border: 1px solid var(--fg-dim);
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.live-toggle::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: calc(1.4rem - 8px);
+  height: calc(1.4rem - 8px);
+  border-radius: 0;
+  background: var(--fg-dim);
+}
+
+.live-toggle:checked {
+  background: var(--border-focus);
+  border-color: var(--border-focus);
+}
+
+.live-toggle:checked::after {
+  left: calc(100% - 1.4rem + 6px);
+  background: var(--bg-default);
+}
+
+.live-toggle:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.live-toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.live-switch {
+  gap: 8px;
+  cursor: pointer;
+}
+
+.live-switch-word {
+  min-width: 3.4em;
+  color: var(--fg-default);
+  font-weight: 700;
+}
+
+/* The reason a blocked undo or redo gives: small, and dim, but readable. */
+.live-history-why {
+  font-size: 0.857rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+/* The captions in the pane header: one short line each, always on screen. The edit caption shares a line with the mode buttons when
+   the width allows, so it does not take the full row; the mode's own meaning does, and is drawn only for a mode that is not the
+   standard one. */
+.live-mode-caption,
+.live-writes-caption {
+  font-size: 0.857rem;
+  line-height: 1.35;
+}
+
+/* It takes the whole line and wraps, so the mode label that follows stays beside its own buttons. At 725px wide on one line it
+   pushed "Look inside objects:" to the far end of the row and left the three buttons below it, away from their label. */
+.live-dock .live-writes-caption {
+  flex: 1 1 100%;
+  min-width: 0;
+  white-space: normal;
+}
+
+/* A number with its word while the file and the running program disagree: "running" beside the value in the heading and "in file"
+   beside the knob. Each word is a small label with an edge of its own, in the normal text colour, not tiny dim italics: three
+   reviewers could not tell which of the three numbers on the row the program was using. */
+.live-number-tag {
+  padding: 0 5px;
+  border: 1px solid var(--fg-dim);
+  color: var(--fg-default);
+  font-size: 0.857rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* The heading's value normally takes all the room in its row, which would push "running" to the far edge, away from the number it
+   labels. A value that carries the word keeps to its own width, and the word follows it. */
+.live-binding-node > .live-preview:has(+ .live-number-tag) {
+  flex: 0 1 auto;
+}
+
+.live-preview + .live-number-tag {
+  margin-right: auto;
+}
+
+/* The closed legend that explains the badges and glyphs. Its summary is quiet text on the header line; its body is a short list. */
+.live-help {
+  min-width: 0;
+  font-size: 0.857rem;
+}
+
+.live-help[open] {
+  flex: 1 1 100%;
+}
+
+.live-help-summary {
+  color: var(--fg-dim);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.live-legend-body {
+  margin-top: 0.3rem;
+  color: var(--fg-dim);
+}
+
+.live-legend-list {
+  margin: 0 0 0.4rem;
+  padding: 0;
+  list-style: none;
+}
+
+.live-legend-list li {
+  padding: 1px 0;
+  overflow-wrap: anywhere;
+}
+
+/* A hint about reach ("makeRig builds this value. 2 places call makeRig ...") is information: it reads in the dim text colour, not
+   blue, which a link or a warning would use. Like the notice rule above, it needs the extra class to beat `.live-detail`. */
+.live-detail.live-tone-info {
+  color: var(--fg-dim);
+}
+
+.live-field {
+  flex: 1 1 12rem;
+  min-width: 8rem;
+  max-width: 28rem;
+  height: 28px;
+  padding: 0 8px;
+  background: var(--bg-default);
+  color: var(--fg-default);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  font-family: inherit;
+  font-size: 0.857rem;
+
+  &:focus {
+    outline: 1px solid var(--border-focus);
+    border-color: var(--border-focus);
+  }
+}
+
+.live-field-hint {
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+
+.live-reload {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.live-step:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* A blocked undo or redo says why in text beside it (`.live-history-why`), so the button can stay readable: at 0.45 it looked
+   dark grey on dark grey, as if it were always disabled. */
+.live-history:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.session-selected {
+  background: var(--bg-selection);
+  border-left: 3px solid var(--border-focus);
+}
+
+.session-row:hover {
+  background: var(--bg-selection);
+}
+
+/* Lost session: worker process gone, session is Uninitialized. Show
+   a warning border so the user can see at a glance which sessions
+   need a restart, rather than displaying a confusing "Uninitialized"
+   status as if the session were merely starting up. */
+.session-row.session-lost {
+  border-left: 3px solid var(--fg-yellow);
+  padding-left: 8px;
+  opacity: 0.85;
+}
+
+.session-row.session-faulted {
+  border-left: 3px solid var(--fg-red);
+  padding-left: 8px;
+  opacity: 0.85;
+}
+
+/* ── Diagnostics ──────────────────────────────────────────────── */
+
+.diag {
+  font-size: 0.857rem;
+  padding: 1px 0.5rem;
+  line-height: 1.5;
+}
+
+.diag-error {
+  color: var(--fg-red);
+}
+
+.diag-warning {
+  color: var(--fg-yellow);
+}
+
+.diag-location {
+  font-family: monospace;
+  background: var(--bg-selection);
+  padding: 1px 4px;
+  border-radius: 0;
+  font-size: 0.857rem;
+  margin-right: 0.25rem;
+}
+
+/* ── Meta & Utility ───────────────────────────────────────────── */
+
+.meta {
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+.log-box {
+  background: var(--bg-default);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  padding: 0.5rem 0;
+  font-size: 0.857rem;
+}
+
+/* ── Connection Banner ────────────────────────────────────────── */
+
+.conn-banner {
+  padding: 4px 1rem;
+  text-align: center;
+  font-size: 0.857rem;
+  font-weight: bold;
+  border-radius: 0;
+  transition: all 0.3s;
+  flex-shrink: 0;
+}
+
+.conn-connected {
+  background: var(--fg-green);
+  color: var(--bg-default);
+}
+
+.conn-disconnected {
+  background: var(--fg-red);
+  color: white;
+  animation: pulse 1.5s infinite;
+}
+
+.conn-reconnecting {
+  background: var(--fg-yellow);
+  color: var(--bg-default);
+}
+
+@keyframes pulse {
+
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.6;
+  }
+}
+
+/* ── Alarm Banner ─────────────────────────────────────────────── */
+
+/* The top chrome's alarm strip. A faulted session is a reportable event, and the strip says every fact it always said: the
+   count, each entry with its phase and timestamp, and the dismiss action. What changed is the volume. The panel background
+   and a thin rule replace the red flood, the title reads at the chrome's own weight and colour, and the dismiss button
+   matches the rest of the chrome, so an honest, transient fault no longer paints the whole header as an emergency. The rule
+   stays red: a faulted session is a failure, and red means failure only. When the alarm clears the strip hides entirely
+   (renderAlarmBanner's empty placeholder). */
+.alarm-banner {
+  background: var(--bg-panel, #1e1e2e);
+  border-left: 3px solid var(--fg-red, #e06c75);
+  padding: 0.5rem 1rem;
+  margin: 0.5rem 0;
+  border-radius: 0;
+}
+
+.alarm-banner-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.alarm-title {
+  font-weight: 600;
+  color: var(--fg-default);
+}
+
+.alarm-dismiss {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid var(--border-normal);
+  color: var(--fg-dim);
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 0;
+  font-size: 0.857rem;
+  transition: background 0.2s;
+}
+
+.alarm-dismiss:hover {
+  background: var(--bg-focus);
+  color: var(--fg-default);
+}
+
+.alarm-entry {
+  margin: 0.25rem 0 0 1.5rem;
+  font-size: 0.857rem;
+  color: var(--fg-default);
+}
+
+.alarm-phase {
+  color: var(--fg-yellow, #e5c07b);
+  font-weight: 500;
+}
+
+/* ── Theme Picker ─────────────────────────────────────────────── */
+
+.theme-select {
+  width: 100%;
+  background: var(--bg-editor);
+  color: var(--fg-default);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  padding: 4px 8px;
+  font-family: inherit;
+  font-size: 0.857rem;
+  cursor: pointer;
+
+  &:focus {
+    outline: 1px solid var(--border-focus);
+    border-color: var(--border-focus);
+  }
+}
+
+/* ── Syntax Highlighting ──────────────────────────────────────── */
+
+.syn-keyword {
+  color: var(--syn-keyword);
+}
+
+.syn-string {
+  color: var(--syn-string);
+}
+
+.syn-comment {
+  color: var(--syn-comment);
+  font-style: italic;
+}
+
+.syn-number {
+  color: var(--syn-number);
+}
+
+.syn-operator {
+  color: var(--syn-operator);
+}
+
+.syn-type {
+  color: var(--syn-type);
+}
+
+.syn-function {
+  color: var(--syn-function);
+}
+
+.syn-variable {
+  color: var(--syn-variable);
+}
+
+.syn-punctuation {
+  color: var(--syn-punctuation);
+}
+
+.syn-constant {
+  color: var(--syn-constant);
+}
+
+.syn-module {
+  color: var(--syn-module);
+}
+
+.syn-attribute {
+  color: var(--syn-attribute);
+}
+
+.syn-directive {
+  color: var(--syn-directive);
+}
+
+.syn-property {
+  color: var(--syn-property);
+}
+
+/* ── Bottom Statusline ────────────────────────────────────────── */
+/* Fixed bottom bar like sagetech.dev's vim statusline */
+
+/* Slim, dim eval-to-pixel latency line under the daemon health bar. Shown
+   only once an eval has completed the chain (no empty band when idle); no
+   box, no border — just a quiet right-aligned perf readout. */
+.session-context {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 2px 12px;
+  font-size: 0.857rem;
+  color: var(--fg-dim);
+}
+
+.session-context-latency {
+  opacity: 0.8;
+}
+
+/* Modern styled tooltip for icon-only controls. Keyed on aria-label so one
+   attribute gives both the accessible name and the styled tooltip — no native
+   double-tooltip, no a11y regression, and morph-safe (server-rendered). Appears
+   after a short hover delay via the opacity transition-delay. */
+[aria-label]:not(input):not(textarea) { position: relative; }
+[aria-label]:not(input):not(textarea):hover::after,
+[aria-label]:not(input):not(textarea):focus-visible::after {
+  content: attr(aria-label);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 260px;
+  background: var(--bg-panel);
+  color: var(--fg-default);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  padding: 4px 8px;
+  font-size: 0.857rem;
+  line-height: 1.35;
+  white-space: normal;
+  text-align: left;
+  z-index: 1000;
+  pointer-events: none;
+  opacity: 0;
+  animation: tip-fade-in 0.12s ease 0.55s forwards;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.35);
+}
+@keyframes tip-fade-in { to { opacity: 1; } }
+
+/* The rule above can only ever render the tip ABOVE the control, as an absolutely
+   positioned child of it. That fails two ways on this page:
+
+     1. Clipping. A dozen panels here set `overflow: hidden`, and an absolutely
+        positioned descendant is clipped by them no matter how high its z-index.
+     2. Overflow. A control near the top of the viewport (the header row, the eval
+        perf toggle) puts its tip above the top edge, where it cannot be read.
+
+   CSS anchor positioning fixes both without touching the markup, which keeps the
+   server-rendered, one-attribute, morph-safe design intact:
+
+     - `position: fixed` escapes every `overflow: hidden` ancestor. That is only
+       true while no ancestor establishes a containing block, so nothing in this
+       stylesheet may set transform/filter/backdrop-filter/contain/perspective/
+       will-change on a tooltip ancestor. Today the only `transform` in this file
+       is the fallback rule's own, which this block overrides.
+     - No `anchor-name` is needed: a pseudo-element is implicitly anchored to its
+       originating element. That matters here, because the selector matches many
+       controls — a shared anchor name would bind every tip to whichever element
+       came last in source order.
+     - `position-try-fallbacks` re-places the tip when the preferred spot does not
+       fit: below when there is no room above, edge-aligned when it would overflow
+       the left or right edge.
+
+   Guarded by @supports so browsers without anchor positioning (Baseline as of
+   September 2026; Chrome/Edge 128+, Firefox 147+) keep the fallback above. */
+@supports (position-try-fallbacks: flip-block) {
+  [aria-label]:not(input):not(textarea):hover::after,
+  [aria-label]:not(input):not(textarea):focus-visible::after {
+    position: fixed;
+    position-area: block-start span-all;
+    position-try-fallbacks:
+      block-end span-all,
+      block-start span-inline-end,
+      block-start span-inline-start,
+      block-end span-inline-end,
+      block-end span-inline-start;
+    /* Neutralise the fallback rule's manual placement so it cannot fight
+       position-area, and re-express its 6px gap as a margin that applies
+       whichever side the tip is finally placed on. */
+    bottom: auto;
+    left: auto;
+    transform: none;
+    margin: 6px;
+  }
+}
+
+/* Perf-stats reveal toggle (▥) — count stays; the detail hides behind it. */
+.perf-toggle-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: 0.857rem;
+  opacity: 0.45;
+  transition: opacity 0.15s;
+}
+.perf-toggle-btn:hover { opacity: 1; }
+.eval-perf-detail { color: var(--fg-dim); }
+
+/* Session run-target dropdown: several executables collapse to one <select>
+   + a single Run button, instead of a wall of per-project buttons. */
+.session-run-picker { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.session-run-select {
+  background: var(--bg-panel);
+  color: var(--fg-normal, inherit);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  /* Match the 28px square action buttons so the row is one clean height. */
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 4px;
+  font-size: 0.857rem;
+  max-width: 150px;
+  min-width: 0;
+}
+
+.statusline-mode {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 12px;
+  background: var(--fg-green);
+  color: var(--bg-default);
+  font-weight: 700;
+}
+
+.statusline-branch {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 12px;
+  background: var(--fg-blue);
+  color: var(--bg-default);
+  font-weight: 700;
+  border-right: 1px solid var(--border-normal);
+}
+
+.statusline-info {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  color: var(--fg-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.statusline-right {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  height: 100%;
+  border-left: 1px solid var(--border-normal);
+}
+
+.statusline-stat {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 12px;
+  background: var(--bg-focus);
+  border-right: 1px solid var(--border-normal);
+}
+
+.statusline-stat-accent {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 12px;
+  background: var(--fg-blue);
+  color: var(--bg-default);
+  font-weight: 700;
+}
+
+/* ── Scrollbar styling ────────────────────────────────────────── */
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-normal) var(--bg-default);
+}
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: var(--bg-default); }
+::-webkit-scrollbar-thumb {
+  background: var(--border-normal);
+  border: 2px solid var(--bg-default);
+}
+::-webkit-scrollbar-thumb:hover { background: var(--fg-dim); }
+::-webkit-scrollbar-corner { background: var(--bg-default); }
+
+/* ── Responsive ───────────────────────────────────────────────── */
+/* Desktop (above 768px) is untouched above this point — everything
+   below only changes behavior at narrow widths via media queries.
+
+   Below 768px the shell restacks into a genuine single column instead
+   of squeezing the fixed 320px sidebar against the main content pane:
+   main content (output + eval) flows first and takes the full row
+   width, the sidebar becomes a full-width block that follows it — not
+   a squeezed side column, and not a hidden/position:fixed overlay
+   that hides the session list from view. */
+
+@media (width < 48.062em) {
+  .app-layout {
+    /* Was a fixed-width side-by-side flex row (main-area | sidebar);
+       stack the two as full-width blocks instead. #main still clips
+       vertically to the space between the fixed header/statusline/
+       cmdline bars, so app-layout owns the one scroll region for the
+       stacked content — no nested scrollers fighting each other. */
+    flex-direction: column;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .main-area {
+    /* No longer sharing width with a fixed sidebar column. Give it a
+       floor so the output/eval area isn't crushed toward zero height
+       when the (now full-width, below it) sidebar content is tall. */
+    flex: 1 0 auto;
+    min-height: 46rem;
+  }
+
+  /* With no session in view the main area holds only the picker (the output area is hidden behind it), so it is as tall as
+     the picker and no taller. The 46rem floor above is for an output transcript and a dock sharing the area: left on the picker
+     it put the Sessions sidebar at y=1186 under a 1050px main area, a screen and a half down from a 900px window. */
+  .main-area:has(#session-picker .picker-container) {
+    min-height: 0;
+  }
+
+  .picker-container {
+    padding: 1rem;
+    gap: 1rem;
+  }
+
+  /* With no session in view the session list comes before the picker. Stacked after it, the list sat under the picker's cards
+     and its Resume Previous scroller, at y=1104 in a 900px window, and a person who wanted to open a running session had to
+     scroll the column to find it. The list is short here (it is bounded by max-height below and scrolls inside itself), and the
+     picker's Quick Start card still starts inside the first screen. */
+  .app-layout:has(#session-picker .picker-container) .sidebar {
+    order: -1;
+    border-top: none;
+    border-bottom: 1px solid var(--border-normal);
+  }
+
+  /* Output keeps a box of its own, and the main area grows around it. The dock and Output used to share the main area's 46rem, with
+     Output the one that shrank: a dock opened out by the View panel (its cap is 54rem while the panel is open) or a busy session left
+     Output 1px or 34px tall at phone width, and the page's own scroll could not help because the main area never grew. Now the
+     dock takes what it needs, Output is 16rem and scrolls inside itself, and the column scrolls. */
+  #editor-area {
+    flex: 0 0 16rem;
+    min-height: 0;
+  }
+
+  .sidebar {
+    /* Full-width block stacked below main content — this *is* the
+       restack. Never position:fixed, never narrower than the row, so
+       the session list stays visible and reachable, not hidden. */
+    width: 100%;
+    max-width: 100%;
+    flex-shrink: 0;
+    border-left: none;
+    border-top: 1px solid var(--border-normal);
+    /* Bounded so the sidebar can't consume the whole viewport on a
+       phone; it scrolls internally within this budget (sidebar-inner
+       already has its own overflow-y:auto) while main content above
+       keeps the majority of the space. */
+    max-height: 50vh;
+
+    &.collapsed {
+      /* Width is already 100% here, so "collapsed" means collapsing
+         height down to just the header row, not width to a sliver. */
+      width: 100%;
+      min-width: 0;
+      max-height: 36px;
+    }
+  }
+
+  .sidebar-inner {
+    /* Drop the desktop 320px floor — at phone width the sidebar is
+       exactly as wide as the row (minus its own padding), never
+       wider than the screen. */
+    min-width: 0;
+  }
+
+  .resize-handle {
+    /* The col-resize drag handle only makes sense when main-area and
+       sidebar share a row; there's nothing to drag between stacked
+       full-width blocks. */
+    display: none;
+  }
+
+  .live-dock {
+    /* The stacked layout scrolls as one column, so the output above the dock keeps a floor of its own: the dock is
+       bounded, and the main area is tall enough for both. At 22rem the dock showed two and a half binding rows at 400px, once
+       the pane's captions had taken their share, so it is taller here, and the main area's floor grows with it. */
+    max-height: none;
+    /* The dock takes the height its rows need, and the page's one column scrolls. A capped dock was a box that scrolled inside a page
+       that scrolled, and it cut the row it ended on: three reviewers saw the Apply button sliced in half at its foot, with nothing
+       to say the box scrolled. Output has a box of its own (`#editor-area` below), so a tall dock no longer takes its height. */
+    /* The bindings are what the page is opened for, so on a phone they come first, above the output transcript. With the output
+       first, the bindings began halfway down a 400x800 window and only the first two rows showed above the fold: three reviewers
+       scored the narrow layouts 5 because the subject was buried under the log. */
+    order: -1;
+  }
+
+  /* A dock with no bindings tree is one line saying why there is nothing to show. It does not come first: the bindings are what
+     the page is opened for, and a strip with nothing in it above the picker took the first 60px of a phone screen. */
+  .live-dock:not(:has(.live-tree)) {
+    order: 0;
+  }
+
+  /* With no session in view the picker is the page and the "no session is open" strip repeats what the header badge and the
+     Sessions panel already say, so it is not drawn. */
+  .main-area:has(#session-picker .picker-container) .live-dock:not(:has(.live-tree)) {
+    display: none;
+  }
+
+  /* In the stacked layout the page is the one scroll, so the dock is as tall as its rows: a fixed height is for the side-by-side layout. */
+  .live-dock:has(.live-tree) {
+    height: auto;
+  }
+
+  /* The popover needs room above the dock, and a phone-width page has little: the panel's title slid under the fixed header.
+     Here it opens in the flow, under the pane bar, and the dock scrolls. The selector matches the position rule's, so it wins by
+     coming later. */
+  .live-dock .live-view-panel {
+    position: static;
+    transform: none;
+    max-height: none;
+    /* In the pane's flex column it keeps its own height and the list gives way: left to shrink, `overflow: auto` let the dock's
+       height cap squeeze it to about 50px with its controls hidden. */
+    flex: 0 0 auto;
+    box-shadow: none;
+    border-left: none;
+    border-right: none;
+  }
+
+  /* While the panel is open in the flow, the dock grows by its height: the page scrolls as one column here, and the bindings
+     the panel configures stay under it, in view after a scroll, rather than squeezed out of a fixed-height dock. */
+  .live-dock:has(.live-view-panel:not(.live-hidden)) {
+    max-height: none;
+  }
+
+  /* The list is part of the page's column here, not a scroller of its own. */
+  .live-tree {
+    overflow: visible;
+    flex: 0 0 auto;
+  }
+
+  /* On a phone the pane opens with the title, the one-line rule and then the bindings. The mode row and the tags' legend are
+     reference, so they come after the list: the bindings began more than halfway down a 400x850 screen, behind nine stacked
+     controls and paragraphs, and four reviewers named it. The head stops being a box of its own so its parts can be placed
+     one by one in the panel's column. */
+  #bindings-panel > .live-pane-head {
+    display: contents;
+  }
+
+  #bindings-panel .live-writes-caption {
+    order: 2;
+    flex: 0 0 auto;
+  }
+
+  #bindings-panel > .live-tree {
+    order: 3;
+  }
+
+  #bindings-panel .live-mode-caption {
+    order: 4;
+    flex: 0 0 auto;
+    padding: 4px 8px;
+  }
+
+  /* The pane bar in a deliberate order at phone width, where it used to wrap wherever it ran out of room (the pin alone on a
+     fourth line): the title, the count and the three buttons on the first line, the stamp on a line of its own, then the
+     "not in a file" count with the filter taking the rest of the row. */
+  .live-pane-bar .live-pane-collapse,
+  .live-pane-bar .live-pane-view,
+  .live-pane-bar .live-pane-pin {
+    order: 1;
+  }
+
+  .live-pane-bar .live-pane-collapse {
+    margin-left: auto;
+  }
+
+  .live-pane-bar .live-pane-pin {
+    margin-left: 0;
+  }
+
+  /* The count joins the "values as of" line, so the title and the three buttons share the first line at 400px: with the count
+     beside the title, "Keep open" fell onto a line of its own. */
+  .live-pane-bar .live-pane-count {
+    order: 3;
+    flex: 0 0 auto;
+  }
+
+  .live-pane-bar .live-pane-stamp {
+    flex: 1 1 0;
+  }
+
+  /* The pane's one-line rule is read from the screen's edge, so it keeps the pane's own side padding. */
+  #bindings-panel .live-writes-caption {
+    padding: 4px 8px;
+  }
+
+  /* The "running older code" note and its button, when the session has one, take the line under the title: it is the thing to act
+     on, so it comes before the stamp and the filter. */
+  .live-pane-bar .live-pane-stale {
+    order: 2;
+    flex: 1 1 100%;
+  }
+
+  .live-pane-bar .live-pane-stamp {
+    order: 3;
+    flex: 1 1 0;
+  }
+
+  .live-pane-bar .live-repl-chip {
+    order: 4;
+  }
+
+  .live-pane-bar .live-filter {
+    order: 4;
+    flex: 1 1 9rem;
+    max-width: none;
+  }
+
+  #output-panel {
+    /* Pairs with .output-line's own 0.5rem side padding to keep a
+       real gutter (~16px total) between transcript text and the
+       screen edge instead of running edge-to-edge. */
+    padding: 0.25rem 0.5rem;
+  }
+}
+
+/* Phone-width safety net: the fixed header/statusline/cmdline bars
+   lay out their segments in a single non-wrapping row (by design, to
+   match the vim-statusline aesthetic). At ~400px a full segment set
+   can exceed the viewport width; without a contained overflow these
+   fixed, edge-to-edge bars would bleed past the screen edge instead
+   of the page ever showing a horizontal scrollbar (body already sets
+   overflow:hidden). Give each bar its own scroll region so overflow
+   is contained and reachable, and never bleeds off-screen or forces
+   the page itself to scroll horizontally. */
+@media (width < 30.062em) {
+  .app-header,
+  .session-context {
+    overflow-x: auto;
+    /* The bar scrolls if it must, and says nothing about it: its own scrollbar was a stripe at the right edge of the header. */
+    scrollbar-width: none;
+  }
+}
+
+/* The card's folded facts: one disclosure line in the dim text colour, which turns to the text colour when it is open. */
+.session-card-more > summary {
+  cursor: pointer;
+  color: var(--fg-dim);
+  padding: 2px 0;
+}
+
+.session-card-more[open] > summary {
+  color: var(--fg-default);
+}
+
+/* One fact per line at every width. They were a wrapping row, which put two on a line at phone width and ran them together:
+   "connected: command line started 2m ago", "last used just now session memory: 322MB". */
+.session-card-more > .flex-row {
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 2px 0 4px;
+}
+
+/* The help line starts where the card's facts start (the body's own side padding), so its marker lines up with "About this session". */
+.session-card-help {
+  padding-inline: 0.5rem;
+}
+
+.session-card-help > summary {
+  cursor: pointer;
+  color: var(--fg-dim);
+  padding: 2px 0;
+}
+
+/* A compact help affordance: a square "?" instead of a sentence that occupies a card row. */
+.session-card-help > .session-card-help-trigger {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  font-size: 0.857rem;
+  line-height: 1;
+}
+
+/* Version beside the wordmark: a token in the header, at the house minimum size. */
+.tabline-version {
+  font-size: 0.857rem;
+  color: var(--fg-dim);
+}
+
+/* The card is the frame: its selected edge is the accent bar. A second 1px box around it drew two borders, so a panel that holds
+   session cards has none of its own. */
+.sidebar .panel:has(.session-row) {
+  border: 0;
+  padding: 0;
+}
+
+.session-btn-word {
+  white-space: nowrap;
+}
+
+/* One disclosure style in the Sessions column: a plain line in the dim colour, with its triangle. "Project loaded" and "Workspace
+   cleanup" were bold lines in boxes of their own, beside "Hot reload: off" and "About this session", which were plain, so the column
+   showed two kinds of disclosure. */
+.sidebar #session-context.panel,
+.sidebar .hygiene-panel {
+  border: 0;
+  padding: 4px;
+}
+
+.sidebar #session-context > details > summary,
+.sidebar .hygiene-panel > summary {
+  /* The markup sets these inline, so the stylesheet needs !important to win. */
+  font-weight: 400 !important;
+  color: var(--fg-dim) !important;
+  font-size: 0.929rem !important;
+}
+
+/* The timing toggle is a word now: dotted like the other words that open something. */
+.perf-toggle-btn {
+  margin-left: 0.5rem;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  /* A target of its own size: this was a 42x15px text button, the smallest on the page. 1.5rem is the 24px minimum a pointer
+     target needs, and it grows with the font. */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.5rem;
+  min-width: 2.75rem;
+  padding: 0 0.5rem;
+}
+
+.session-card-help[open] > summary {
+  color: var(--fg-default);
+}
+
+/* A connection is a fact about the session, not a control: plain text, with no box to mistake for a button. */
+.sidebar .badge-agent {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 !important;
+}
+
+/* A card with none of the folded facts has nothing to disclose, so it draws no disclosure line. */
+.session-card-more:not(:has(.meta, .badge-agent, .session-dir)) {
+  display: none;
+}
+
+/* The evaluation count in the header gives way below 62.5em, where "4 evaluations" was cut to "4 evaluati" beside the theme picker.
+   The session card carries the same count. */
+@media (width < 62.562em) {
+  .tabline-evals {
+    display: none !important;
+  }
+}
+
+/* The page's own selects are the dark page's, not the system's light widget. */
+#workflow-switcher,
+#live-view-scope {
+  background: var(--bg-default);
+  color: var(--fg-default);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  font-family: inherit;
+}
+
+/* At narrow widths the header stays one 36px row. It used to become two rows
+   when the session id and workflow picker lived there, but both moved to the
+   session card and output header, leaving the second row empty. Only the
+   narrow-width rules that still arrange real content remain. */
+@media (width < 51.312em) {
+  .tabline-brand {
+    padding: 0 8px !important;
+  }
+
+  .tabline-status {
+    min-width: 0;
+    padding: 0 8px !important;
+    overflow: hidden;
+  }
+
+  .tabline-evals {
+    display: none !important;
+  }
+
+  .app-header .theme-select {
+    /* The theme name is a preference, not a headline. The longest name still fits at 6.5rem. */
+    width: 6.5rem;
+  }
+
+  /* With the card folded below the first screen, the Sessions header carries the word. At a wide window it is hidden: the
+     badge, the card and the pane already say it. */
+  .sessions-stale-marker {
+    display: inline-block;
+  }
+
+  /* The session's part of the health line goes on a line of its own instead of wrapping in the middle of a sentence. */
+  .session-health-list {
+    display: block;
+    margin-left: 0 !important;
+  }
+}
+
+/* The word beside the brand's icon is the first thing to go at phone width: the icon says whose page it is. */
+@media (width < 35.062em) {
+  .tabline-brand-name {
+    display: none !important;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   Semantic Utility Classes
+   Replace repeated inline Attr.style patterns
+   ═══════════════════════════════════════════════════════════════════ */
+
+.flex-row {
+  display: flex;
+  align-items: center;
+}
+
+.flex-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.badge {
+  font-size: 0.857rem;
+  padding: 1px 5px;
+  border-radius: 0;
+}
+
+.meta-text {
+  font-size: 0.857rem;
+  color: var(--fg-dim);
+}
+
+.text-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diag-code {
+  background: rgba(0, 0, 0, 0.1);
+  padding: 0.1em 0.3em;
+  border-radius: 0;
+  font-size: 0.857rem;
+}
+
+/* Diagnostic error block — failed opens, warmup errors */
+.diag-error-block {
+  margin: 0.4em 0;
+  padding: 0.4em;
+  background: color-mix(in oklch, var(--fg-red) 8%, transparent);
+  border-left: 3px solid var(--fg-red);
+  border-radius: 0;
+}
+
+/* Progress bar track */
+.progress-track {
+  height: 8px;
+  background: rgba(0, 0, 0, 0.1);
+  border-radius: 0;
+  overflow: hidden;
+}
+
+/* Small progress bar for test trace */
+.progress-track-sm {
+  height: 4px;
+  background: var(--bg-selection);
+  border-radius: 0;
+  overflow: hidden;
+}
+
+/* Settings link in the tabline right side, not floating. */
+.expand-toggle-btn {
+  height: 100%;
+  padding: 0 12px;
+  background: none;
+  border: none;
+  border-left: 1px solid var(--border-normal);
+  color: var(--fg-dim, #888);
+  cursor: pointer;
+  font-family: inherit;
+  /* The settings glyph is a small mark in a text face: it needs the room a button's icon has. */
+  font-size: 1.286rem;
+  line-height: 1;
+}
+
+.expand-toggle-btn:hover {
+  color: var(--fg-default, #ccc);
+  background: var(--bg-selection, #3a3a3a);
+}
+
+/* ── Multi-agent coordination badges ───────────────────────────── */
+.badge-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 0.857rem;
+  padding: 1px 6px;
+  border-radius: 0;
+  background: var(--bg-focus, #363646);
+  color: var(--fg-default, #dcd7ba);
+  border: 1px solid var(--border-normal, #54546d);
+}
+.badge-agent-stale {
+  opacity: 0.45;
+}
+.guidance-contested {
+  border-left: 3px solid var(--fg-yellow, #e6c384);
+  background: rgba(230, 195, 132, 0.04);
+}
+.guidance-unhealthy {
+  border-left: 3px solid var(--fg-red, #e82424);
+  background: rgba(232, 36, 36, 0.04);
+}
+
+/* ── Daemon Disconnected State ─────────────────────────────────── */
+/* When body[data-connected="false"], the daemon is not running.
+   The connection banner becomes prominent; the statusline and cmdline
+   reflect the disconnected state via DashboardConnectionState. */
+
+/* Connection banner: prominent when disconnected */
+.conn-banner {
+  position: fixed;
+  top: var(--tabline-h, 36px);
+  left: 0;
+  right: 0;
+  z-index: 100;
+  padding: 8px 16px;
+  text-align: center;
+  font-size: 0.929rem;
+  font-weight: bold;
+  font-family: inherit;
+}
+
+/* When disconnected, dim the main content to indicate stale state */
+body[data-connected="false"] #main {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+/* Statusline reflects disconnected state via DashboardConnectionState */
+body[data-connected="false"] .statusline-info {
+  color: var(--fg-red);
+}
+
+/* ── Settings panel (unified-settings-design.md Phase B) ───────────────── */
+.settings-page { padding: 1rem 1.25rem; max-width: 56rem; margin: 0 auto; }
+.settings-page > p { margin: 0 0 0.75rem; }
+.settings-groups { display: flex; flex-direction: column; gap: 1.25rem; }
+.settings-group { display: flex; flex-direction: column; gap: 0.5rem; }
+.settings-group-title {
+  margin: 0; font-size: 0.857rem; text-transform: uppercase; letter-spacing: 0.05em;
+  color: var(--fg-dim); border-bottom: 1px solid var(--border-normal); padding-bottom: 0.25rem;
+}
+.settings-row {
+  display: flex; flex-direction: column; gap: 0.25rem;
+  padding: 0.6rem 0.5rem; border-bottom: 1px solid var(--border-normal);
+}
+.settings-row-head { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.settings-name { font-weight: bold; }
+.settings-desc { font-size: 0.857rem; color: var(--fg-dim); overflow-wrap: anywhere; }
+.settings-value { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.857rem; }
+.settings-effective { font-family: 'JetBrains Mono', monospace; }
+.settings-value-error { color: var(--fg-red); }
+.settings-perlayer { font-size: 0.857rem; color: var(--fg-dim); font-family: 'JetBrains Mono', monospace; }
+
+.settings-badge, .settings-chip {
+  font-size: 0.857rem; padding: 0.05rem 0.4rem; border-radius: 0;
+  border: 1px solid var(--border-normal); white-space: nowrap;
+}
+.settings-badge-default { color: var(--fg-dim); }
+.settings-badge-global { color: var(--fg-blue); border-color: var(--fg-blue); }
+.settings-badge-repo { color: var(--fg-green); border-color: var(--fg-green); }
+.settings-badge-session { color: var(--fg-yellow); border-color: var(--fg-yellow); }
+.settings-chip-live { color: var(--fg-green); border-color: var(--fg-green); }
+.settings-chip-restart { color: var(--fg-yellow); border-color: var(--fg-yellow); }
+.settings-chip-next-session { color: var(--fg-yellow); border-color: var(--fg-yellow); }
+.settings-badge-environment { color: var(--fg-yellow); border-color: var(--fg-yellow); }
+.settings-badge-flag { color: var(--fg-yellow); border-color: var(--fg-yellow); }
+.settings-chip-readonly { color: var(--fg-dim); }
+.settings-effect, .settings-inuse, .settings-override { font-size: 0.857rem; color: var(--fg-dim); overflow-wrap: anywhere; }
+.settings-override { color: var(--fg-yellow); }
+
+/* Settings scope toggle (Phase C1) */
+.settings-scope { display: flex; align-items: center; gap: 0.5rem; margin: 0.25rem 0 0.75rem; font-size: 0.857rem; }
+.settings-scope-label { color: var(--fg-dim); }
+.settings-scope-select { background: var(--bg-panel); color: var(--fg-normal, inherit); border: 1px solid var(--border-normal); border-radius: 0; padding: 0.1rem 0.3rem; font-size: 0.857rem; }
+
+/* No-session sessions panel empty state (anchors the panel; no floating bare text) */
+.sessions-empty {
+  padding: 14px 12px;
+  margin: 4px 0;
+  border: 1px dashed var(--border-normal);
+  border-radius: 0;
+  text-align: center;
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+.sessions-empty-hint {
+  margin-top: 4px;
+  font-size: 0.857rem;
+  color: var(--fg-dim);
+  opacity: 0.8;
+}
+
+/* ── Faulted session notice ───────────────────────────────────── */
+/* A session that faulted says why, and what to do about it, in the main area, where the person is reading. */
+.session-fault-notice {
+  margin: 0.5rem 0.75rem;
+  padding: 0.6rem 0.75rem;
+  background: var(--bg-panel);
+  border-left: 4px solid var(--fg-red);
+  color: var(--fg-default);
+  font-size: 0.857rem;
+  overflow-wrap: anywhere;
+}
+.session-fault-title { font-weight: 700; color: var(--fg-red); }
+.session-fault-reason { margin-top: 0.25rem; }
+.session-fault-remedy { margin-top: 0.25rem; color: var(--fg-dim); }
+
+/* ── Reduced motion ───────────────────────────────────────────── */
+/* A person who asks their system for less motion gets none: the connection pulse repeats for as long as the daemon is
+   away, and smooth scrolling moves the page under them. This is not `animation: none`: the tooltip fade-in ends on
+   `forwards` at opacity 1, so removing the animation would leave every tooltip invisible. One tick, one iteration,
+   no wait, lands every animation on its end state at once. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0s !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* The text floor. Nothing a person is meant to read on this page is set below 11px (0.8rem at the 14px root). Measured in a real
+   browser, the sidebar card's chips and path, the header's counters and the output bar's button were 9.1px to 10.5px, which three
+   blind reviewers called "tiny" and "unreadable". Several of these sizes are written inline in the markup, so the floor needs
+   `!important` to win; the selectors name exactly what the audit found, and a browser audit of the page (every width, no text under
+   11px) is what holds the list complete. */
+.perf-toggle-btn,
+.panel-header-btn,
+#connection-counts,
+#hygiene-state,
+.sidebar .status,
+.sidebar .badge,
+.sidebar .badge-agent,
+.sidebar .session-dir,
+.sidebar .session-card-body,
+.sidebar .session-card-source,
+.sidebar .session-card-source-headline,
+.sidebar .session-card-source-summary,
+.sidebar .session-card-source-details,
+.sidebar .session-row,
+#session-context details,
+#session-context details * {
+  font-size: 0.857rem !important;
+}
+
+/* The session card's five buttons carry a word beside the glyph. They were ◎ ▶ ■ ⌫ ✕ in a row of identical squares, with the
+   meanings in a long tooltip, and one of them (Purge) deletes data: reviewers could not tell which was which, or which was
+   destructive. The word is drawn with ::before (::after is the tooltip) from each button's own accessible name, so the markup
+   and the names are unchanged. The row already wraps. */
+.session-card-actions > .session-btn {
+  width: auto;
+  min-width: 28px;
+  padding: 0 9px;
+  gap: 6px;
+  font-size: 0.857rem;
+}
+
+
+/* ── The state column, calm ──
+   Nine rows of bordered, uppercase pills in two edge styles and three colours made the State column the loudest thing on the pane,
+   louder than the values it describes. An ordinary state is now a dot and a plain lowercase word: a filled dot for "in the file",
+   a hollow one for a state with nothing to do ("has parts", "formula", "not in a file"). The state is told by the word and the dot's
+   shape, never by colour alone. Only a state that asks something of the person keeps a filled label ("saved, not applied", a
+   refusal). */
+.live-dock .live-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55em;
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 0.857rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--fg-default);
+}
+
+.live-dock .live-state::before {
+  content: "";
+  flex: none;
+  width: 0.55em;
+  height: 0.55em;
+  /* Square, like every other edge on the page: the marker's shape (filled or hollow) is what tells states apart. */
+  border-radius: 0;
+  background: currentColor;
+}
+
+.live-dock .live-state.live-tone-good::before {
+  background: var(--fg-green);
+}
+
+.live-dock .live-state.live-tone-info::before {
+  background: var(--fg-blue);
+}
+
+.live-dock .live-state.live-tone-quiet::before {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--fg-dim);
+}
+
+.live-dock .live-state.live-tone-notice,
+.live-dock .live-state.live-tone-bad {
+  padding: 1px 0.7em;
+  border-radius: 0;
+  font-weight: 700;
+  color: var(--bg-default);
+}
+
+.live-dock .live-state.live-tone-notice {
+  background: var(--fg-yellow);
+}
+
+.live-dock .live-state.live-tone-bad {
+  background: var(--fg-red);
+}
+
+.live-dock .live-state.live-tone-notice::before,
+.live-dock .live-state.live-tone-bad::before {
+  display: none;
+}
+
+/* ── The pane's header, with a title ──
+   "Live bindings" was twelve pixels of blue among five other twelve-pixel things, so the pane's subject read as one more caption.
+   The title is the largest and brightest word in the bar, and what it holds (the count, when the values were read, how many are
+   not in a file) is the quiet line after it. A row lifts a little under the pointer so a long list can be followed across. */
+.live-dock .live-pane-title {
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--fg-default);
+}
+
+.live-dock .live-binding:hover {
+  background: color-mix(in srgb, var(--fg-default) 5%, transparent);
+}
+
+/* The two number labels ("running", "in the file") are chips of one family with the state column: lowercase, a quiet fill, no edge.
+   They still read as labels because they are filled and sit against a number; they no longer shout in capitals and borders. */
+.live-dock .live-number-tag {
+  padding: 1px 0.6em;
+  border: none;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--fg-default) 14%, transparent);
+  color: var(--fg-default);
+  font-size: 0.857rem;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* The one action a row points to is the one filled button on it. */
+.live-dock .live-apply {
+  background: var(--border-focus);
+  color: var(--bg-default);
+  font-weight: 700;
+}
+
+.live-dock .live-apply:hover {
+  background: color-mix(in srgb, var(--border-focus) 85%, var(--fg-default));
+}
+
+/* ── The Sessions card, quieter ──
+   An agent chip is a filled label without a border: three bordered boxes (the "selected" mark, and two agents) stacked in the card
+   read as three buttons. Its corners are square like everything else here. */
+.sidebar .badge-agent {
+  border: none;
+  border-radius: 0;
+  padding: 1px 0.7rem;
+  background: color-mix(in srgb, var(--fg-default) 11%, transparent);
+}
+
+.sidebar .badge-agent-stale {
+  background: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg-dim) 60%, transparent);
+}
+
+/* ── Three states, three markers ──
+   A hollow square meant "has parts", "formula" and "not in a file" alike, so a reviewer read one marker as three things. A value
+   worked out by the file ("formula", "has parts") is half filled, along the diagonal: it is there, computed. A value no file holds
+   stays an empty square. A value in its file is a filled green one. */
+.live-dock .live-tweak[data-state="Derived"] > .live-state::before,
+.live-dock .live-node-summary .live-tweak[data-state="Derived"] .live-state::before {
+  background: linear-gradient(135deg, var(--fg-default) 50%, transparent 50%);
+  box-shadow: inset 0 0 0 1.5px var(--fg-default);
+}
+
+/* ── The file's value is labelled where its number is ──
+   The "in the file" chip sat before the slider, a long way from the 9.9 it names, so the row read as two unlabelled numbers.
+   The knob comes first on the line, its label right after it, then the buttons. */
+/* The label comes before the control it names ("in the file", then the slider and its 9.9), so the number is read with its label and
+   not after it, at the far end of a slider. */
+.live-dock .live-tweak > .live-number-tag {
+  order: 1;
+}
+
+.live-dock .live-tweak > .live-knob {
+  order: 2;
+}
+
+.live-dock .live-tweak > .live-actions {
+  order: 3;
+}
+
+/* The sentences a row carries (what a write reaches, what the session still runs) come after its controls, so the slider and the
+   button stay on the row beside the name they act on. The note under "Mass" sat between the row and its slider and dropped the
+   control below it with a gap, and on a phone it pushed Apply to the foot of the pane. */
+.live-dock .live-tweak > .live-reload,
+.live-dock .live-tweak > .live-detail {
+  order: 4;
+}
+
+/* The file and line are read on every row, so they are not the dimmest text on it. */
+.live-dock .live-where {
+  color: color-mix(in srgb, var(--fg-default) 82%, transparent);
+}
+
+/* ── Smaller things the reviewers named ──
+   A row scrolled to by the keyboard or a link stops under the sticky column header, not behind it. The header's words are in the
+   text colour, not dim at 11px. A switch that is off is a visible grey thumb, not a faint one. */
+.live-dock .live-binding {
+  scroll-margin-top: 2.2rem;
+}
+
+.live-dock .live-cols,
+.live-dock .live-cols > * {
+  color: var(--fg-default);
+}
+
+.live-dock .live-toggle:not(:checked)::after {
+  background: var(--fg-default);
+}
+
+/* The switch says its position in its own track: "off" or "on", a word and not only a thumb at one end, so it cannot be read as a
+   checkbox or a colour swatch. The track is wide enough for the word beside the thumb. */
+.live-dock .live-toggle {
+  width: 4.6rem;
+}
+
+.live-dock .live-toggle::before {
+  content: "false";
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  transform: translateY(-50%);
+  font-size: 0.857rem;
+  font-weight: 700;
+  color: var(--fg-default);
+}
+
+.live-dock .live-toggle:checked::before {
+  content: "true";
+  right: auto;
+  left: 7px;
+  color: var(--bg-default);
+}
+
+/* A value that is computed, and a value made of parts, are different things and wear different marks: half filled for a formula,
+   a square with a plus in it for a value that opens into parts. */
+.live-dock .live-tweak[data-state] > .live-state[data-label="expandable"]::before,
+.live-dock .live-node-summary .live-tweak[data-state] .live-state[data-label="expandable"]::before {
+  background:
+    linear-gradient(var(--fg-default), var(--fg-default)) center / 60% 1.5px no-repeat,
+    linear-gradient(var(--fg-default), var(--fg-default)) center / 1.5px 60% no-repeat;
+  box-shadow: inset 0 0 0 1.5px var(--fg-default);
+}
+
+/* Secondary text is twelve pixels, not eleven: reviewers named the type, source and header text in every round. */
+.live-dock .live-where,
+.live-dock .live-type,
+.live-dock .live-cols,
+.live-dock .live-cols > *,
+.live-dock .live-pane-count,
+.live-dock .live-pane-stamp,
+.live-dock .live-repl-chip,
+.live-dock .live-number-tag {
+  font-size: 0.857rem;
+}
+
+.live-dock .live-tree {
+  font-size: 0.929rem;
+}
+
+/* ── What the pane is for, and where the rest of the page went ──
+   One line under the title says what the pane is. On a phone that line is hidden (every line before the first binding pushes the
+   list down) and a pair of links says that Output and Sessions are below and takes you there. */
+.live-pane-sub {
+  padding: 2px 8px 6px;
+  color: color-mix(in srgb, var(--fg-default) 80%, transparent);
+  font-size: 0.857rem;
+}
+
+.live-jump {
+  display: none;
+}
+
+@media (width < 48.062em) {
+  .live-pane-sub {
+    display: none;
+  }
+
+  .live-jump {
+    display: flex;
+    gap: 1.2rem;
+    padding: 2px 8px 6px;
+    font-size: 0.857rem;
+  }
+
+  .live-jump a {
+    color: var(--border-focus);
+    text-decoration: underline;
+  }
+
+  /* A long value wraps onto more lines here, where it used to end in an ellipsis with no way to read the rest. */
+  .live-dock .live-preview {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* The word "Session:" keeps a gap before the id: the trailing space in its text collapses in a flex row. */
+.tabline-session-label {
+  margin-right: 0.4em;
+}
+
+/* While a change is pending, the caption names it and both remedies, so the stale banner keeps only its button: its words said "older
+   code" beside a button the caption's sentence already explains, and a reviewer read the two as competing remedies. */
+.live-dock:has(.live-writes-pending) .live-pane-stale-words {
+  display: none;
+}
+
+/* The close control sits in the View panel's head, level with its title. */
+.live-view-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.live-view-close {
+  white-space: nowrap;
+  padding: 2px 8px;
+  border: 0;
+  background: var(--border-normal);
+  color: var(--fg-default);
+  font-size: 0.857rem;
+  cursor: pointer;
+}
+
+/* The purpose line stays on a phone, in a one-line form: a narrow-window user otherwise never learns the pane saves to a file, and the
+   full sentence took three lines of the first screen. */
+.pane-sub-short {
+  display: none;
+}
+
+@media (width < 48.062em) {
+  .live-pane-sub {
+    display: block;
+  }
+
+  .pane-sub-long {
+    display: none;
+  }
+
+  .pane-sub-short {
+    display: inline;
+  }
+}
+
+/* On the stacked layout the type has lost its column heading, so it says what it is: "type float". */
+@container (width < 64.286rem) {
+  .live-dock .live-type::before {
+    content: "type ";
+    color: color-mix(in srgb, var(--fg-default) 70%, transparent);
+  }
+}
+
+/* The standing rule is ordinary text; only a pending change is loud (bold, in the notice colour). The rule was bold at all times and
+   turned into wallpaper, and when a change was pending two near-identical bold sentences stood side by side. */
+.live-dock .live-writes-caption {
+  font-weight: 400;
+}
+
+.live-dock .live-writes-caption.live-writes-pending {
+  font-weight: 700;
+  color: var(--fg-yellow);
+}
+
+/* The file and line answer "where does it come from", so they are the text colour, and the step buttons read as buttons. */
+.live-dock .live-where {
+  color: var(--fg-default);
+}
+
+.live-dock .live-step {
+  background: color-mix(in srgb, var(--border-focus) 38%, var(--bg-panel));
+  color: var(--fg-default);
+}
+
+/* What Stop, Dispose and Purge do, said once under the card's buttons. */
+.sidebar .session-card-hint {
+  padding: 4px 0.5rem 2px;
+  color: color-mix(in srgb, var(--fg-default) 75%, transparent);
+  font-size: 0.857rem;
+  line-height: 1.4;
+}
+
+/* ── Marks you can see, text you can read ──
+   The state markers were six pixels, which three reviewers could not tell apart. They are ten, so filled, half filled and empty
+   differ at a glance. The row pins are always drawn and big enough to hit. The pane's meta line (count, as-of time, how many are
+   not in a file) and the filter's placeholder are in the text colour, not dim at 11px. The session card's text starts clear of its
+   accent bar instead of touching it. */
+.live-dock .live-state::before {
+  width: 0.85em;
+  height: 0.85em;
+}
+
+.live-dock .live-binding > .live-binding-pin {
+  width: 20px;
+  height: 20px;
+  top: 2px;
+  opacity: 0.7;
+}
+
+.live-dock .live-pane-count,
+.live-dock .live-pane-stamp,
+.live-dock .live-repl-chip {
+  color: color-mix(in srgb, var(--fg-default) 88%, transparent);
+}
+
+.live-dock .live-filter::placeholder {
+  color: color-mix(in srgb, var(--fg-default) 70%, transparent);
+}
+
+.sidebar .session-card-body,
+.sidebar .session-card-actions {
+  padding-left: 0.5rem;
+}
+
+/* In the stacked rows the source has lost its column heading, so it says what it is: "in Tuning.fs:11". */
+@container (width < 64.286rem) {
+  .live-dock .live-where::before {
+    content: "in ";
+    color: color-mix(in srgb, var(--fg-default) 70%, transparent);
+  }
+}
+
+/* ── Round 12: the remedy sits with the warning, secondary text is readable, the view panel pushes instead of covering ──
+   Three reviewers (all 7/10) named the same things: the button that answers the amber sentence was a small grey button on another
+   row; the dim text was 4.5:1 only on paper; the View popover cut the sentences and the Edit column beneath it in half; the pins
+   were small and unnamed; the edited row's slider shrank to a stub. */
+
+/* The banner: the pending sentence and its button, one box with the caution colour at its edge. */
+.live-dock .live-writes-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.8rem;
+  margin: 4px 8px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--fg-yellow);
+  background: color-mix(in srgb, var(--fg-yellow) 12%, var(--bg-panel));
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+}
+
+.live-dock .live-writes-banner .live-writes-caption {
+  flex: 1 1 18rem;
+  min-width: 0;
+  white-space: normal;
+  padding: 0;
+}
+
+.live-dock .live-writes-banner .live-pane-rebuild {
+  flex: 0 0 auto;
+  width: auto;
+  height: auto;
+  padding: 4px 12px;
+  font-size: 0.929rem;
+  background: var(--border-focus);
+  color: var(--bg-default);
+  border-color: var(--border-focus);
+}
+
+/* The bar's own copy of the button goes while the banner has one, so the page never offers the same remedy twice. */
+.live-dock:has(.live-writes-banner) .live-pane-bar > .live-pane-stale {
+  display: none;
+}
+
+@media (width < 48.062em) {
+  #bindings-panel .live-writes-banner {
+    order: 2;
+  }
+}
+
+/* Secondary text is 78% of the text colour in this pane, not the theme's dim: the dim grey measured under 4.5:1 on the panel. */
+.live-dock {
+  --fg-dim: color-mix(in srgb, var(--fg-default) 78%, var(--bg-panel));
+}
+
+.live-dock .live-tree {
+  font-size: 0.929rem;
+}
+
+/* A pin is a button you can hit: 24px, always drawn, and its name is its tooltip. */
+.live-dock .live-binding > .live-binding-pin {
+  width: 24px;
+  height: 24px;
+  top: 0;
+  opacity: 0.85;
+}
+
+/* The view panel is a block that pushes the table down. It was a popover over the Source and Edit columns and cut the sentences
+   under it; at phone width it was already a block, and the reviewers called that the better one. */
+.live-dock .live-view-panel {
+  position: static;
+  width: auto;
+  max-height: none;
+  margin: 4px 8px;
+  box-shadow: none;
+  z-index: auto;
+}
+
+/* The list comes after the pane's own lines at phone width. The mode buttons and the legend are rows of the Display panel now, so
+   the only mode line left in the pane is the caption of a mode that is not the standard one. */
+@media (width < 48.062em) {
+  #bindings-panel > .live-tree {
+    order: 4;
+  }
+
+  #bindings-panel .live-mode-caption {
+    order: 5;
+  }
+}
+
+/* The edited row: the Edit column is wider, the slider keeps a usable track, and the sentence about the change sits on the
+   buttons' line, not under the Name column. */
+@container (width >= 64.286rem) {
+  .live-tweak:has(> .live-number-tag) .live-slider {
+    flex: 1 1 6rem;
+    width: auto;
+    min-width: 4rem;
+  }
+
+  .live-tweak > .live-actions {
+    grid-row: 2;
+  }
+
+  .live-tweak > .live-reload {
+    grid-column: 2 / 4;
+    grid-row: 2;
+    align-self: center;
+    justify-self: end;
+    text-align: right;
+    padding-top: 4px;
+  }
+}
+
+/* The banner's button is the second remedy, so it is outlined; the row's Apply is the filled one the sentence names first. */
+.live-dock .live-writes-banner .live-pane-rebuild {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  color: var(--fg-default);
+  border: 1px solid var(--fg-yellow);
+}
+
+/* A text or formula box says how it is committed as soon as it has focus, not only once something differs. */
+.live-dock .live-field-wrap:focus-within .live-field-hint {
+  display: block !important;
+}
+
+/* Inside the banner the sentence wraps and the button follows it, at phone width too: the phone rules that place the caption on its
+   own (`#bindings-panel .live-writes-caption`) outrank a class selector and kept it on one line, clipped. */
+#bindings-panel .live-writes-banner .live-writes-caption {
+  flex: 1 1 14rem;
+  white-space: normal;
+  padding: 0;
+}
+
+/* The view panel keeps its own height: as a block in the dock's column it was squeezed and cut its note in half. */
+.live-dock .live-view-panel {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.live-dock .live-writes-banner .live-writes-caption {
+  order: 1;
+}
+
+.live-dock .live-writes-banner .live-pane-rebuild {
+  order: 2;
+}
+
+/* ── Round 13 ──
+   The remedy for a value no file holds is said at every width, not only in the wide grid's Edit cell. "Not in a file" is a dash, not a
+   hollow square: a reviewer took the square for a checkbox. The label on a waiting file value is one form at every width, "saved"
+   before its number, so the grey chip that moved between widths is gone. The pins keep a slot of their own on the stacked layout, so
+   they no longer touch the text before them. */
+.live-dock .live-state[data-label="not in a file"]::before {
+  width: 0.8em;
+  height: 0.18em;
+  box-shadow: none;
+  background: var(--fg-default);
+}
+
+@container (width < 64.286rem) {
+  .live-row:has(> .live-binding-node > .live-state)::after,
+  .live-node-summary:has(> .live-binding-node > .live-state)::after {
+    content: "Not in a file. Change it with λ Evaluate, top of Output.";
+    display: block;
+    padding: 2px 0 4px 1.7em;
+    font-size: 0.857rem;
+    color: var(--fg-default);
+  }
+
+  .live-dock .live-binding-tree {
+    padding-right: 28px;
+  }
+}
+
+.live-dock .live-tweak > .live-number-tag {
+  display: none;
+}
+
+/* The note about a call every field came through, above the fields, indented with them. */
+.live-dock .live-shared-note {
+  padding: 2px 0 4px 1.7em;
+  font-size: 0.857rem;
+  color: color-mix(in srgb, var(--fg-default) 85%, transparent);
+}
+
+/* On a phone the banner stacks: the sentence takes the full width and the button sits under it, instead of a six-line column beside it. */
+@media (width < 48.062em) {
+  #bindings-panel .live-writes-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  #bindings-panel .live-writes-banner .live-writes-caption {
+    flex: 0 0 auto;
+  }
+
+  #bindings-panel .live-writes-banner .live-pane-rebuild {
+    justify-content: center;
+  }
+}
+
+/* ── Round 14 ──
+   The legend that decodes the state marks stays above the list at phone width, beside the mode control: without the column
+   headings the marks are only decoded by it. An open object no longer says "expandable" beside an arrow that says it is open. The
+   pins have their own gutter at every width, so none touches the "+" beside it. */
+.live-dock details[open] > .live-node-summary .live-state[data-label="expandable"] {
+  visibility: hidden;
+}
+
+.live-dock .live-binding-tree {
+  padding-right: 28px;
+}
+
+/* ── Legibility, across the page ──
+   Every round-14 reviewer scored density and legibility 6 or 7 and accessibility cues 6, and named the same things: 11px grey text in the
+   Sessions column and the status strip, and no focus ring they could see. Secondary text is 78% of the text colour on every surface (the
+   dock already was), the Sessions column's small text is 12.5px, and every control draws a ring when the keyboard reaches it. */
+body {
+  --fg-dim: color-mix(in srgb, var(--fg-default) 78%, var(--bg-panel));
+}
+
+#sidebar :is(.meta, .badge, .badge-agent, .session-dir, .session-card-source-headline, .session-card-source-action,
+    .session-card-source-summary, .session-btn, .session-card-hint, .sessions-stale-marker, .eval-btn, li, summary, code),
+.sidebar .session-card-hint {
+  font-size: 0.929rem;
+}
+
+/* A ring two colours wide: the focus colour, and a line of the page's own background outside it, so it shows on a blue-grey button, on
+   a pale one and on the page. Three reviewers could not find the 2px ring on the button the keyboard had reached. */
+:is(button, input, select, textarea, summary, a, [tabindex]):focus-visible {
+  outline: 3px solid var(--border-focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--bg-default);
+}
+
+/* The commit hint under a text or formula box is always on screen, not only once the box has focus or differs from the file. */
+.live-dock .live-field-hint {
+  display: block !important;
+  color: color-mix(in srgb, var(--fg-default) 80%, transparent);
+  font-size: 0.857rem;
+}
+
+/* ── Round 15 ──
+   Undo and Apply are two actions with a gap between them, and Undo is outlined where Apply is filled, so the focus ring on one never
+   runs into the other. The sentence about a saved value sits on one line beside the buttons at wide widths. The source reads
+   "in the file · Tuning.fs:5", not "in the file in Tuning.fs:5". The pins are full strength. */
+.live-dock .live-actions {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.live-dock .live-actions .live-history:not(.live-apply) {
+  background: transparent;
+  border: 1px solid var(--fg-dim);
+}
+
+@container (width >= 64.286rem) {
+  .live-tweak > .live-reload {
+    white-space: nowrap;
+    font-size: 0.857rem;
+  }
+}
+
+@container (width < 64.286rem) {
+  .live-dock .live-where::before {
+    content: "· ";
+  }
+}
+
+.live-dock .live-binding > .live-binding-pin {
+  opacity: 1;
+}
+
+/* A row with nothing to edit has the whole Edit column empty, so its value wraps and shows in full instead of ending in "…" with the
+   widest free space on the row beside it. */
+.live-dock .live-node-summary:not(:has(.live-knob, .live-field, .live-actions)) .live-preview {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* ── Whole-dashboard pass (round 17) ──
+   The banner offers both remedies it names: the row's Apply (filled, the quick one) and the rebuild (outlined, the thorough one). */
+.live-dock .live-writes-banner .live-apply {
+  order: 2;
+  flex: 0 0 auto;
+}
+
+.live-dock .live-writes-banner .live-pane-rebuild {
+  order: 3;
+}
+
+/* The header buttons keep their words on one line, and the theme box is wide enough for "Theme: " and the name at phone width. */
+.sidebar-header-btn {
+  white-space: nowrap;
+  width: auto;
+  padding: 0 8px;
+}
+
+.theme-select {
+  min-width: 9.5rem;
+}
+
+/* At phone width the Sessions header wraps instead of squeezing: the title and the "+ New" button keep their words, and the
+   state marker takes a line of its own under them. The theme box is wide enough for "Theme: " and its name. */
+@media (width < 35.062em) {
+  .sidebar-header {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .sidebar-header .sessions-stale-marker {
+    order: 5;
+    flex: 1 1 100%;
+    text-align: center;
+  }
+
+  .sidebar-header h2 {
+    flex: 0 0 auto;
+  }
+
+  .tabline-right .theme-select {
+    min-width: 6.5rem;
+    max-width: none;
+    font-size: 0.857rem;
+  }
+}
+
+/* The Sessions header's state marker repeats the card's own chip right under it at phone width, and its extra row was clipped by the
+   header, so it is not drawn there. The top badge and the theme box share the bar at 400px without cutting either. */
+@media (width < 35.062em) {
+  .sidebar-header .sessions-stale-marker {
+    display: none;
+  }
+
+  .tabline-right .theme-select {
+    min-width: 9.6rem;
+  }
+
+  .app-header .status {
+    font-size: 0.857rem;
+    padding-inline: 6px;
+  }
+}
+
+@media (width < 35.062em) {
+  .tabline-right .theme-select {
+    min-width: 10.4rem;
+    font-size: 0.857rem;
+    padding-inline: 4px;
+  }
+
+  .tabline-right .expand-toggle-btn {
+    width: 24px;
+    padding: 0;
+  }
+}
+
+/* ── Round 17 fixes ──
+   The Sessions header's chip repeats the card's chip right under it, and its longer text cut the panel's own title to "SES…" at
+   wide widths, so it is not drawn. The session and mode cell keeps its width, so the Mode select shows its arrow at 900px. */
+.sidebar-header .sessions-stale-marker {
+  display: none;
+}
+
+.tabline-info {
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.tabline-info {
+  margin-right: 8px;
+}
+
+.tabline-info .workflow-select {
+  padding-right: 18px;
+}
+
+@media (width < 43.812em) {
+  .tabline-right {
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  .tabline-right .theme-select {
+    width: 9.6rem;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 0.857rem;
+    padding-inline: 4px;
+  }
+}
+
+.tabline-info .workflow-select {
+  min-width: 8.8rem;
+}
+
+/* Every button on the card has one shape and one fill. Delete is the irreversible one: its word is in the failure colour and its
+   place is the end of the row. It had an outline of its own, and with Auto-open outlined too the row showed three kinds of button. */
+.session-card-actions > .session-btn[aria-label^="Purge"] {
+  color: var(--fg-red);
+}
+
+/* The banner stacks whenever the pane is narrow, which includes 900px with the Sessions column beside it: its sentence was a seven-line
+   column with two buttons beside it. */
+@media (width < 78.188em) {
+  .live-dock .live-writes-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .live-dock .live-writes-banner .live-writes-caption {
+    flex: 0 0 auto;
+  }
+
+  .live-dock .live-writes-banner .live-apply,
+  .live-dock .live-writes-banner .live-pane-rebuild {
+    justify-content: center;
+  }
+}
+
+/* In the stacked banner the sentence takes its own height: the id rule above that gives it a 14rem basis for the row layout became
+   a 14rem-tall box here. */
+@media (width < 78.188em) {
+  #bindings-panel .live-writes-banner .live-writes-caption {
+    flex: 0 0 auto;
+  }
+}
+
+/* ── Round 18 ──
+   The hint for a value no file holds is a whole sentence now, so it wraps instead of running past the Edit cell. The mode line's
+   label wraps at phone width, and the theme box keeps a gutter from the window's edge. */
+.live-row:has(> .live-binding-node > .live-state)::after,
+.live-node-summary:has(> .live-binding-node > .live-state)::after {
+  white-space: normal;
+}
+
+.live-dock .live-mode-label {
+  white-space: normal;
+}
+
+.tabline-right {
+  padding-right: 6px;
+}
+
+/* At phone width the daemon line wraps instead of cutting itself with an ellipsis: "up 0m · daemo…" lost the memory figure, the
+   one fact on the line that changes, and three reviewers read the cut as a bug. */
+@media (width < 35.062em) {
+  #daemon-health {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+  }
+}
+
+/* A fact on the daemon line wraps whole: the line breaks between facts, never inside one. The session verdict after them is a unit
+   too: it drops to the next line as one piece, and only breaks inside itself when it is longer than the line. */
+.health-fact {
+  white-space: nowrap;
+}
+
+.session-health-list {
+  display: inline-block;
+  max-width: 100%;
+}
+
+/* ── A slider that is a gauge ──
+   The handle's two ends are the lowest and highest the number may take, so where it sits is where the number sits in its range.
+   Under the track: the lowest, the step, the highest. An end nothing stops says "no end". The editor for a number's range and step
+   is a small popover at the end of the knob; the knob owns it, so the row's grid still places one knob and nothing else. */
+.live-dock .live-knob .live-slider-wrap {
+  display: flex;
+  flex: 1 1 5rem;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 3.5rem;
+}
+
+/* The row rules above give the slider its own width and flex basis for a row laid out in a line; inside the wrap it is a column item. */
+.live-dock .live-knob .live-slider-wrap > .live-slider {
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+/* No range chosen: the thumb's place in the track says nothing, so the track leaves the page but stays a focus stop (arrow keys
+   step it, as before). The caption under it, which opens the range editor, stays in view. */
+.live-dock .live-knob[data-ranged="false"] .live-slider-wrap > .live-slider {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* The value sits between its two buttons, and the caption (the step and the way to choose a range) takes the line under them. With the
+   caption between the buttons the value was a whole screen-width from the + beside it, and the row stood taller than its neighbours. */
+.live-dock .live-knob[data-ranged="false"] {
+  flex-wrap: wrap !important;
+  align-items: center !important;
+}
+
+.live-dock .live-knob[data-ranged="false"] > .live-step:first-child {
+  order: 1;
+}
+
+.live-dock .live-knob[data-ranged="false"] > .live-readout {
+  order: 2;
+  min-width: 3rem;
+  text-align: center;
+}
+
+.live-dock .live-knob[data-ranged="false"] > .live-step:last-child {
+  order: 3;
+}
+
+.live-dock .live-knob[data-ranged="false"] > .live-slider-wrap {
+  order: 4;
+  flex: 1 1 100% !important;
+  min-width: 0 !important;
+}
+
+.live-dock .live-knob[data-ranged="false"] .live-slider-wrap {
+  position: relative;
+  align-items: flex-start;
+  /* Wide enough that the caption wraps in two short lines at the narrowest column, instead of running under the value beside it. */
+  flex: 1 1 8rem;
+  /* A wrapping row sizes itself by what its items would take on one line, and a caption this narrow takes about 90px, so the row
+     was sized for less than its parts and the + dropped under the −. A floor equal to the basis makes the row count it whole. */
+  min-width: 8rem;
+}
+
+.live-dock .live-knob[data-ranged="false"] .live-range,
+.live-dock .live-knob[data-ranged="false"] .live-limits-summary {
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+.live-dock .live-range {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 0.857rem;
+  line-height: 1.1;
+  color: color-mix(in srgb, var(--fg-default) 78%, transparent);
+  white-space: nowrap;
+}
+
+.live-dock .live-range-step {
+  flex: 1 1 auto;
+  text-align: center;
+  opacity: 0.85;
+}
+
+.live-dock .live-knob > .live-limits {
+  position: relative;
+  flex: 0 0 auto;
+  margin-left: 4px;
+}
+
+.live-dock .live-limits-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 1px 6px;
+  border: 1px solid var(--border-normal);
+  font-size: 0.857rem;
+  white-space: nowrap;
+  color: var(--fg-default);
+}
+
+.live-dock .live-limits-summary::-webkit-details-marker {
+  display: none;
+}
+
+.live-dock .live-limits[open] > .live-limits-summary {
+  background: var(--border-focus);
+  color: var(--bg-default);
+}
+
+.live-dock .live-limits[open] > .live-limits-body {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 40;
+  display: grid;
+  gap: 6px;
+  width: 17rem;
+  padding: 8px 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-focus);
+  box-shadow: 0 8px 22px rgb(0 0 0 / 0.45);
+  font-size: 0.857rem;
+  text-align: left;
+  white-space: normal;
+}
+
+.live-dock .live-limits-body {
+  display: none;
+}
+
+.live-dock .live-limits-field {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+
+.live-dock .live-limits-input {
+  width: 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--border-normal);
+  background: var(--bg-default);
+  color: var(--fg-default);
+  font: inherit;
+}
+
+.live-dock .live-limits-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.live-dock .live-limits-note {
+  color: var(--fg-yellow);
+  font-weight: 700;
+}
+
+.live-dock .live-limits-note:empty {
+  display: none;
+}
+
+.live-dock .live-limits-hint {
+  color: color-mix(in srgb, var(--fg-default) 78%, transparent);
+  font-size: 0.857rem;
+  line-height: 1.35;
+}
+
+.live-dock .live-limits-summary {
+  padding: 0 5px;
+  font-size: 0.857rem;
+}
+
+/* A number with a range chosen has its button filled, so it reads differently from one without. */
+.live-dock .live-limits[data-chosen="true"] > .live-limits-summary {
+  background: color-mix(in srgb, var(--border-focus) 38%, var(--bg-panel));
+  border-color: var(--border-focus);
+}
+
+/* ── The design pass: a button where the hint was, and targets a thumb can hit ── */
+
+/* The sentence "Change it with λ Evaluate, top of Output" was drawn here by CSS and pointed at a control nobody could see. The row now
+   carries a real button that opens the Evaluate box, so the pseudo-element is off. */
+.live-row:has(> .live-binding-node > .live-state)::after,
+.live-node-summary:has(> .live-binding-node > .live-state)::after {
+  display: none !important;
+}
+
+.live-dock .live-evaluate-link {
+  justify-self: start;
+  align-self: center;
+  padding: 2px 10px;
+  font-size: 0.857rem;
+  white-space: nowrap;
+}
+
+@container (width >= 64.286rem) {
+  .live-dock .live-evaluate-link {
+    grid-column: 4;
+    grid-row: 1;
+  }
+}
+
+@container (width < 64.286rem) {
+  .live-dock .live-evaluate-link {
+    margin: 2px 0 6px 1.7em;
+  }
+}
+
+/* A phone-width window is touched, not pointed at: the steps, the range button, the pane's buttons and the pins are 40px tall, and a
+   mis-tap on "+" writes to the file. */
+@media (width < 48.062em) {
+  .live-dock .live-step,
+  .live-dock .live-limits-summary,
+  .live-dock .live-evaluate-link,
+  .live-dock .live-actions .session-btn,
+  .live-dock .live-pane-bar .session-btn,
+  .live-dock .live-binding > .live-binding-pin {
+    min-height: 40px;
+    min-width: 40px;
+  }
+
+  .live-dock .live-limits-summary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 10px;
+  }
+
+  .live-dock .live-pane-bar .session-btn {
+    padding-inline: 10px;
+  }
+}
+
+/* ── Round 19: the caption is the control; the numbers are readable ──
+   Three reviewers scored legibility 5 or 6 on the slider's caption (10px, dim) and could not say what "range" was for, or why only one
+   row's was filled. The caption under the track (lowest, step, highest) is now the button that opens the range editor, at the row's
+   own size, and says "set range" until one is chosen. */
+.live-dock .live-slider-wrap > .live-limits {
+  position: relative;
+  margin: 0;
+}
+
+.live-dock .live-slider-wrap .live-limits-summary {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 0.857rem;
+  color: color-mix(in srgb, var(--fg-default) 92%, transparent);
+  cursor: pointer;
+}
+
+.live-dock .live-slider-wrap .live-limits-summary .live-range-step {
+  text-underline-offset: 3px;
+}
+
+/* The caption of a number with no range chosen is two lines: the step, then "set a range", which is the part that opens the editor. */
+.live-dock .live-range-line {
+  display: block;
+}
+
+.live-dock .live-slider-wrap .live-limits-summary .live-range-action {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.live-dock .live-slider-wrap .live-limits[data-chosen="true"] > .live-limits-summary {
+  background: none;
+  border: 0;
+  font-weight: 600;
+}
+
+.live-dock .live-slider-wrap .live-limits[open] > .live-limits-summary {
+  background: none;
+  color: var(--border-focus);
+}
+
+.live-dock .live-range {
+  font-size: 0.857rem;
+  color: color-mix(in srgb, var(--fg-default) 92%, transparent);
+}
+
+.live-dock .live-slider-wrap .live-limits[open] > .live-limits-body {
+  top: calc(100% + 2px);
+}
+
+/* The switch says "off" or "on" inside its track; the word after it said the same thing in other words. */
+.live-dock .live-switch-word {
+  display: none;
+}
+
+/* The number the pane exists to show is the first thing in its row. */
+.live-dock .live-preview {
+  font-weight: 600;
+}
+
+/* Touch targets: the pin keeps its corner and a slot of its own, so it never wraps under the type label. */
+@media (width < 48.062em) {
+  .live-dock .live-binding > .live-binding-pin {
+    min-height: 32px;
+    min-width: 32px;
+    top: 0;
+    right: 0;
+  }
+
+  .live-dock .live-binding-tree {
+    padding-right: 38px;
+  }
+}
+
+/* "expandable" is not a state of the value: the arrow at the left of the row already says the row opens. The State column answers one
+   question, where the value lives, and an object row has no answer of its own. */
+.live-dock .live-state[data-label="expandable"] {
+  visibility: hidden;
+}
+
+/* At phone width a number's control is one line, as it is on a wide window: − the slider and its range, the value, +. It was a stack of
+   two lines per number (the slider, then − value +), which put each scalar at about 100px and left two values on a 400px screen. */
+@media (width < 48.062em) {
+  .live-dock .live-tweak .live-knob {
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .live-dock .live-tweak .live-knob > .live-slider-wrap {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+}
+
+/* The caption under the track is text you can press, not a 40px button: the 40px floor above is for the buttons beside it. */
+@media (width < 48.062em) {
+  .live-dock .live-slider-wrap .live-limits-summary {
+    min-height: 24px;
+    min-width: 0;
+  }
+}
+
+/* ── The Sessions card, said in plain words ──
+   Stop, Dispose and Purge are three ways to end a session and read as one. They are named for what happens to the session: Stop
+   unloads it, Close ends it, Delete ends it and removes its saved state. The two clocks both read "just now" with no word to say
+   which was which, and each floated to the card's right edge on a line of its own. They now say what they count ("started",
+   "last used") and sit with the other facts, from the left. */
+#sidebar .session-card-body .meta {
+  margin-left: 0 !important;
+}
+
+/* ── A narrow row keeps every word it has ──
+   At 400 pixels the name, the tag and the type each clipped to an ellipsis ("JumpVeloc…", "running v…", "type fl…"), and the clipped
+   word was the one that said which number was the running one. On a phone the row wraps instead: the name, its tag and its type
+   keep their full words, and the value takes whatever line is left. */
+@media (width < 48.062em) {
+  .live-dock .live-binding-node {
+    flex-wrap: wrap;
+  }
+
+  .live-dock .live-binding-node > :is(.live-name, .live-number-tag, .live-type) {
+    flex-shrink: 0;
+    max-width: 100%;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .live-dock .live-binding-node > .live-preview {
+    flex: 1 1 12ch;
+  }
+}
+
+/* ── A narrow number is one left-aligned stack ──
+   At 600 and 400 pixels the pieces of one number landed in three places: the slider centred, its caption centred, and the Undo and
+   Apply buttons floating at the right of whatever line had room. The control (− slider value +) is one line, then Undo and Apply on
+   a line of their own at the left edge, then the sentence about what the save did. */
+@media (width < 48.062em) {
+  .live-dock .live-tweak > .live-knob {
+    flex: 1 1 100%;
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+
+  .live-dock .live-tweak > .live-actions,
+  .live-dock .live-tweak > .live-reload {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+
+  .live-dock .live-tweak .live-slider-wrap {
+    align-items: stretch;
+  }
+
+  .live-dock .live-tweak .live-slider-wrap > .live-limits {
+    align-self: flex-start;
+  }
+}
+
+/* ── The Mode select is never the part that gives way ──
+   The session and mode group is drawn with inline `overflow: hidden; flex-shrink: 1`, so at 900 pixels, where the header is tight, the
+   select was cut at the divider and lost its arrow. Inline style outranks the rules above, so these say !important: the group keeps
+   its size, the select needs only the width of "Mode: REPL" and its arrow, and the eval count beside it is what shortens. */
+.tabline-info:not(.tabline-evals) {
+  flex-shrink: 0 !important;
+  overflow: visible !important;
+}
+
+.tabline-info .workflow-select {
+  min-width: 7.4rem;
+}
+
+/* The health strip starts where the page's text starts, and breaks between its facts, never inside one. */
+#daemon-health {
+  padding-left: 8px;
+}
+
+/* At 900 the theme select took 210px of a header whose eval count was cut to "12 e". The select shrinks to the width of its longest
+   theme name and the count keeps its words. */
+@media (width < 62.562em) {
+  .tabline-right .theme-select {
+    width: 11.2rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+/* ── Narrow-window clips, from round 23 ──
+   The status pill ("Ready, running older code") ran under the gear at 400 and lost its last letters; it now wraps inside its cell. A
+   text field was 112px wide beside a hint cut to "Escape canc"; the field takes the full width and the hint wraps under it. An
+   object row has no state to show, so the dot that separated the state from the file ("· Tuning.fs:11") stood alone: the empty state
+   is gone from the row and so is the dot. */
+@media (width < 43.812em) {
+  .tabline-status {
+    padding: 0 6px !important;
+    overflow: visible !important;
+  }
+
+  .tabline-status .status {
+    white-space: normal;
+    font-size: 0.857rem;
+    line-height: 1.15;
+    padding: 2px 6px;
+  }
+}
+
+@media (width < 48.062em) {
+  .live-dock .live-field-wrap {
+    flex-wrap: wrap;
+  }
+
+  .live-dock .live-field-wrap > .live-field {
+    flex: 1 1 100%;
+  }
+
+  .live-dock .live-field-wrap > .live-field-hint {
+    white-space: normal;
+  }
+}
+
+@container (width < 64.286rem) {
+  .live-dock .live-tweak:has(> .live-state[data-label="expandable"]) > .live-state {
+    display: none;
+  }
+
+  .live-dock .live-tweak:has(> .live-state[data-label="expandable"]) .live-where::before {
+    content: none;
+  }
+}
+
+/* ── The off-state notes in the Sessions column open on a click ──
+   "Hot reload is off", "Live testing is off" and "No cohort is running" were three sentences of small text in a row. Each is now a line
+   with the name and the state, and the sentence that says why and what to do opens under it. */
+.panel-hidden-reason > .panel-hidden-name {
+  cursor: pointer;
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+.panel-hidden-reason > .panel-hidden-why {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.857rem;
+  line-height: 1.45;
+}
+
+/* The off-state line is a disclosure now, and its triangle says it opens: the hollow bullet that stood for "off" sat alone on the line
+   above the name, and the name already says "off". */
+.panel-hidden-reason::before {
+  content: none;
+}
+
+/* The next step a hidden panel offers: a button that turns the thing on, or the name of the control that does. It sits under the sentence and
+   wraps with it, so a narrow window makes the line taller and never wider. */
+.panel-hidden-next {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.35rem;
+  overflow-wrap: anywhere;
+}
+
+/* The button rides on the line that is always visible, after the name, so the step is there without opening the sentence. */
+.panel-hidden-action {
+  height: 1.5rem;
+  padding: 0 0.5rem;
+  font-size: 0.857rem;
+  margin-inline-start: 0.5rem;
+}
+
+/* A row no file holds has no strip, but its Source cell says "n/a", so the column has an answer in every row. The marker is hidden in the
+   stacked layout, where there are no columns to fill, and takes its cell in the grid. */
+@container (width >= 64.286rem) {
+  .live-tweak-marker:has(> .live-where) {
+    display: contents;
+  }
+}
+
+/* ── A larger font wraps the Sessions column; it never cuts it ──
+   At a browser font 40% larger the SESSIONS title, the state badge and the connection chips were clipped with an ellipsis. Chips wrap
+   inside their cell instead, and the header's row wraps its buttons under the title. */
+.sidebar-header {
+  flex-wrap: wrap;
+  row-gap: 0.25rem;
+}
+
+.sidebar-header > h2 {
+  flex: 0 0 auto;
+}
+
+#sidebar .session-row .badge,
+#sidebar .session-row .badge-agent,
+#sidebar .session-row .meta,
+#sidebar .session-row .session-card-status-row > span {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+/* ── Round 24: what three checklists failed together ── */
+
+/* The pane's focus ring and the switch's are the same three-pixel, two-colour ring as everywhere else. */
+.live-dock :is(button, input, select, summary):focus-visible,
+.live-toggle:focus-visible {
+  outline-width: 3px;
+  box-shadow: 0 0 0 2px var(--bg-default);
+}
+
+
+/* One heading style for the three regions of the page: the transcript, the panel and the sessions column. They were plain, bold
+   mixed-case and spaced capitals. */
+.output-header h2,
+.sidebar-header h2,
+.live-dock .live-pane-title {
+  font-size: 0.929rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  /* The transcript's header is a dim bar and its title inherited the dim colour, so "OUTPUT" read as a lesser heading than the two
+     beside it. The three share the text colour. */
+  color: var(--fg-default);
+}
+
+/* The captions a person reads to use a control (the slider's range and step, the field's hint, the notes under a row, the Sessions
+   card's facts and its explanation) are 13px, one step above the 12px floor. Three reviewers called them the hardest text on the
+   page to read and they are the text that explains the controls. The row's cells keep 12px: their columns are sized for it. */
+.live-dock .live-range,
+.live-dock .live-range-step,
+.live-dock .live-limits-summary,
+.live-dock .live-field-hint,
+.live-dock .live-detail,
+.live-dock .live-reload,
+#sidebar .session-card-body .meta,
+#sidebar .session-card-hint,
+#sidebar .panel-hidden-name,
+#sidebar .panel-hidden-why {
+  font-size: 0.929rem;
+}
+
+/* The row's pin is big enough to see and hit: it was an 8px glyph, the smallest control on the page, with no word beside it. */
+.live-dock .live-binding > .live-binding-pin {
+  font-size: 1.2rem;
+  line-height: 1;
+}
+
+/* ── The top bar's second fact ──
+   "Ready" is the engine's word: loaded and able to take work. Beside it, "all changes live" says the session runs what the files
+   say. It sits in its own cell, so the badge keeps the word clients wait on, and it folds away where the top bar has no room (the
+   Live bindings pane says the same thing there, in the same words). */
+.tabline-livenote {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 0.857rem;
+  border-right: 1px solid var(--border-normal);
+  font-size: 0.857rem;
+  white-space: nowrap;
+  color: var(--fg-dim);
+  flex-shrink: 0;
+}
+
+/* A warning is the same amber as the badge beside it. */
+.tabline-livenote-warn {
+  color: var(--fg-yellow);
+}
+
+/* Below 62.562em (the width where the theme select already shrinks) the header has no room for a third cell: at 900 it cut the eval
+   count to "12 eva". The health line directly under the header says the same thing in full ("Session ...: Ready, changes not
+   live"), so the note folds away there. */
+@media (width < 62.562em) {
+  /* The sentence gives way to its short form ("✓ live", "▲ not live"), which stays in the header's first row beside the badge: at
+     400px a reviewer found the state and whether it was live split across three rows, or lost. The cell takes the right end of the
+     status column, over the empty part of the badge's own cell, so it adds no row. */
+  .tabline-livenote {
+    display: flex;
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    align-self: center;
+    height: auto;
+    padding: 0 8px;
+    border-right: none;
+    z-index: 1;
+  }
+
+  .tabline-livenote .livenote-long {
+    display: none;
+  }
+}
+
+.tabline-livenote .livenote-short {
+  display: none;
+}
+
+@media (width < 62.562em) {
+  .tabline-livenote .livenote-short {
+    display: inline;
+  }
+}
+
+/* The word over the pin column. It sits in the 28px the header keeps at its right edge, over the glyph in each row. */
+.live-cols-pin {
+  position: absolute;
+  right: 0;
+  width: 28px;
+  text-align: center;
+  letter-spacing: 0;
+}
+
+/* One style for the Sessions column's panel titles that are switched on: bold, in the text colour. Workspace hygiene was bold blue and
+   Project loaded was bold in the text colour, so two panels in one column read as two kinds of thing. The off-state lines stay dim on
+   purpose: dim says "off". */
+.sidebar-inner .panel > summary:not(.panel-hidden-name),
+.sidebar-inner .hygiene-panel > summary {
+  color: var(--fg-default) !important;
+  font-weight: 700 !important;
+}
+
+/* ── The changes strip and the buttons that act on a tried value ──
+   What the session holds that the files do not, and what the program changed on its own, above the tree. The first line is the count;
+   Save all and Revert all follow it; each file with unsaved tweaks lists them as before and after. A tweak is the notice colour and
+   a value the program changed is the info colour (the program is not wrong, it is something to know), and both are said in words. */
+.live-changes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-normal);
+  border-left: 3px solid var(--color-warn);
+  font-size: 0.857rem;
+  line-height: 1.35;
+  min-width: 0;
+}
+
+.live-changes-count {
+  font-weight: 700;
+  color: var(--fg-default);
+}
+
+.live-changes-file {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.live-changes-name {
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+.live-changes-list {
+  margin: 0;
+  padding-left: 1.2em;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+/* A value tried or moved takes more than one button in its Edit cell, so the group wraps instead of running out of the pane. */
+.live-dock .live-actions {
+  flex-wrap: wrap;
+}
+
+/* The question before a value the program changed is written into the file. */
+.live-adopt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+/* ── The tab bar of the live bindings pane: All, Pinned, Changes ──
+   One style for every button of the pane (28px, square), the open tab filled and marked with `aria-pressed`, each with how many it lists. */
+.live-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 4px 8px;
+}
+
+.live-tab-count {
+  margin-left: 0.5em;
+  color: var(--fg-dim);
+}
+
+/* The open tab is filled, and a dim count on that fill could not be read. */
+.live-tab[aria-pressed="true"] .live-tab-count {
+  color: inherit;
+}
+
+/* ── The Watch tab: a box to add an expression, and one row for each ──
+   A row is the expression, a word for its state, its answer and its buttons, wrapping onto more lines as the pane narrows. */
+.live-watch {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.live-watch-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-watch-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 40rem;
+  height: 28px;
+  padding: 0 8px;
+  background: var(--bg-default);
+  color: var(--fg-default);
+  border: 1px solid var(--border-normal);
+  border-radius: 0;
+  font-family: inherit;
+  font-size: 0.857rem;
+
+  &:focus {
+    outline: 1px solid var(--border-focus);
+  }
+}
+
+.live-watch-note {
+  color: var(--fg-yellow);
+  font-weight: 700;
+  font-size: 0.857rem;
+
+  &:empty {
+    display: none;
+  }
+}
+
+.live-watch-help {
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+.live-watch-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.live-watch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border-normal);
+}
+
+.live-watch-expression {
+  flex: 1 1 12rem;
+  min-width: 0;
+  color: var(--syn-property);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.live-watch-state {
+  flex: none;
+  min-width: 4.5rem;
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+.live-watch-answer {
+  flex: 2 1 10rem;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  overflow-wrap: anywhere;
+}
+
+.live-watch-type {
+  color: var(--fg-dim);
+  font-size: 0.857rem;
+}
+
+.live-watch-why {
+  color: var(--fg-dim);
+}
+
+.live-watch-failed {
+  color: var(--fg-red);
+}
+
+.live-watch-actions {
+  flex: none;
+  display: flex;
+  gap: 8px;
+}
+
+/* Wide trees: the State and Source columns are the strip's own cells, which the row grid already lays out in aligned tracks, so the row's inline copies
+   (made for the stacked layout under this width) are hidden and the strip's cells are shown. Without this a row asked for both columns packed
+   its name, value, type, source and state into the first track, and the name read "gra...". Below this width the generated rules above rule. */
+@container (width >= 64.286rem) {
+  .live-tree[data-cols~="state"] .live-state,
+  .live-tree[data-cols~="source"] .live-where {
+    display: inline;
+  }
+
+  .live-tree .live-cell-state,
+  .live-tree .live-cell-source {
+    display: none;
+  }
+}
+
+/* ── The pane's chrome gives way to the bindings ──
+   The bindings are what the pane is for. Everything above the tree (the title row, the counts and filter, the sentence, the changes strip,
+   the tabs) is one box, `.live-pane-chrome`, that takes at most 40% of the dock's height and scrolls on its own if it must; the tree gets the
+   rest and scrolls on its own. A short dock also compacts the chrome in steps, by the dock's own height (`DockCompaction`, which says which
+   chrome shows at which height; a test holds these limits to its own). The dock is a size container, only while it holds a tree (a collapsed
+   dock is a row sized by its content, which a size container would collapse to nothing). */
+.live-dock:has(.live-tree) {
+  container: dock / size;
+}
+
+/* The Display panel is a region of the pane, not a popover: it sits between the chrome and the tree, takes at most 45% of the dock, and
+   scrolls inside itself. A popover was clipped in a short dock and, on the stacked layout, floated over the Output section. */
+.live-dock .live-view-panel {
+  position: static;
+  width: auto;
+  max-height: 45cqh;
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  box-shadow: none;
+}
+
+.live-pane-chrome {
+  flex: 0 0 auto;
+  min-height: 0;
+  max-height: 40cqh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* The roomy dock is a little less roomy than it was: the title row, the counts row and the sentence each had padding the text did not need. */
+.live-dock .live-pane-bar {
+  padding: 2px 8px;
+  gap: 0.15rem 0.6rem;
+}
+
+.live-dock .live-pane-sub {
+  padding: 1px 8px 3px;
+}
+
+.live-dock .live-tabs {
+  padding: 2px 8px;
+}
+
+/* The Display panel's heading and its Done button stay at the top of the panel as it scrolls, so Done is always reachable. */
+.live-dock .live-view-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: 2px;
+  background: var(--bg-panel);
+}
+
+/* The Watch tab's rows are in the tree's room. */
+.live-dock .live-watch-tab {
+  flex: none;
+}
+
+/* Under 26rem the sentence is gone (its words are the title's tooltip and a note in the Display panel). */
+@container dock (height < 26rem) {
+  .live-dock .live-pane-sub,
+  .live-dock .live-jump {
+    display: none;
+  }
+
+  .live-dock .live-pane-bar {
+    padding-block: 1px;
+    gap: 0.1rem 0.5rem;
+  }
+
+  .live-dock .live-view-panel {
+    padding: 4px 8px;
+  }
+}
+
+/* Under 20rem the counts and the filter join the title's row, and the Display panel takes the tree's place while it is open: a popover
+   over a tree this short left almost nothing of either. */
+@container dock (height < 20rem) {
+  .live-dock .live-pane-bar::after {
+    display: none;
+  }
+
+  .live-dock .live-pane-bar .live-pane-count,
+  .live-dock .live-pane-bar .live-pane-stamp,
+  .live-dock .live-pane-bar .live-repl-chip,
+  .live-dock .live-pane-bar .live-filter {
+    order: 1;
+  }
+
+  .live-dock .live-pane-bar .live-pane-collapse,
+  .live-dock .live-pane-bar .live-pane-view,
+  .live-dock .live-pane-bar .live-pane-pin {
+    order: 2;
+  }
+
+  .live-dock .live-pane-bar .live-filter {
+    flex: 1 1 6rem;
+    min-width: 5rem;
+  }
+
+  .live-dock .live-view-panel {
+    max-height: none;
+    flex: 1 1 auto;
+  }
+
+  .live-dock .live-pane:has(.live-view-panel:not(.live-hidden)) .live-tree {
+    display: none;
+  }
+}
+
+/* Under 14rem the paddings and gaps shrink once more. */
+@container dock (height < 14rem) {
+  .live-dock .live-pane-bar {
+    padding: 0 6px;
+    gap: 0 0.4rem;
+  }
+
+  .live-dock .live-tabs {
+    padding: 1px 6px;
+    gap: 2px 4px;
+  }
+
+  .live-dock .live-pane-bar button.session-btn {
+    padding-inline: 0.35rem;
+  }
+}
+
+/* Under 9rem the three buttons are their icons, still 28px square, with the word as their accessible name and their tooltip. */
+@container dock (height < 9rem) {
+  .live-dock .live-pane-bar .live-pane-collapse .session-btn-word,
+  .live-dock .live-pane-bar .live-pane-view .session-btn-word,
+  .live-dock .live-pane-bar .live-pane-pin .session-btn-word {
+    display: none;
+  }
+
+  .live-dock .live-pane-bar .live-pane-collapse,
+  .live-dock .live-pane-bar .live-pane-view,
+  .live-dock .live-pane-bar .live-pane-pin {
+    width: 28px;
+    min-width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+/* The stacked layout (the same breakpoint as the rules above) has no divider: the dock is as tall as its rows and the page scrolls. A size
+   container would collapse an auto-height dock to nothing, so there is none, the chrome is not capped, and the panel keeps the height
+   its rows need. */
+@media (width < 48.062em) {
+  .live-dock:has(.live-tree) {
+    container: none;
+  }
+
+  .live-pane-chrome {
+    max-height: none;
+    overflow: visible;
+  }
+
+  /* A phone-width dock cannot hold the compact bar's one line: the controls ran 578px wide inside a 390px
+     dock and the chrome clips sideways, so nothing could scroll them into reach. Wrapping is the answer here
+     and only here: the pane's height floor (half the dock plus a one-line chrome) is not asserted when the
+     panes are stacked, and above this width the bar stays one line. */
+  .live-dock .live-pane-bar {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
+  .live-dock .live-view-panel {
+    max-height: none;
+    flex: 0 0 auto;
+  }
+}
+
+/* ── Panels menu and the dock region (PaneMenuView.fs) ────────────────────────────────────────────────────────────────────────
+   The menu is a native <details> in the header. Its body is fixed to the viewport like the Evaluate box, so the header's own
+   overflow can never clip it and no width can push it off the screen: it is at most the viewport wide and at most the viewport
+   high less the header, and it scrolls inside that. Every size is rem, em or a percentage, and every colour is a theme token. */
+.pane-menu {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+}
+
+.pane-menu > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  list-style: none;
+  white-space: nowrap;
+  /* The glyph and the word are separate inline children; without line-height they overlap. */
+  line-height: 1.4;
+  font-size: 0.857rem;
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+}
+
+.pane-menu[open] > summary {
+  background: var(--fg-blue);
+  color: var(--bg-default);
+}
+
+.pane-menu-glyph {
+  font-size: 1.286rem;
+  line-height: 1;
+}
+
+/* The word goes where the header has no room for it: the glyph and the accessible name stay. */
+@media (width < 48.062em) {
+  .pane-menu-word {
+    display: none;
+  }
+}
+
+.pane-menu-body {
+  position: fixed;
+  z-index: 60;
+  top: var(--tabline-h);
+  right: 0;
+  width: min(32rem, 100%);
+  max-height: calc(100vh - var(--tabline-h));
+  overflow-y: auto;
+  padding: 0.75rem;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-focus);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.pane-menu-title {
+  font-weight: 700;
+  color: var(--fg-blue);
+}
+
+.pane-menu-help,
+.pane-menu-empty {
+  font-size: 0.857rem;
+}
+
+.pane-menu-health {
+  font-size: 0.857rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--color-warn);
+  color: var(--fg-default);
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.pane-menu-heading {
+  font-size: 0.857rem;
+  font-weight: 700;
+  color: var(--fg-default);
+  border-bottom: 1px solid var(--border-normal);
+  padding-bottom: 0.15rem;
+}
+
+.pane-menu-list {
+  list-style: none;
+}
+
+.pane-menu-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--bg-selection);
+}
+
+.pane-menu-name {
+  font-weight: 700;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pane-menu-note {
+  flex: 1 1 10rem;
+  min-width: 0;
+  font-size: 0.857rem;
+  overflow-wrap: anywhere;
+}
+
+.pane-menu-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-left: auto;
+}
+
+.pane-menu-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.pane-menu-btn:disabled,
+.pane-menu-btn:disabled:hover {
+  background: var(--bg-selection);
+  color: var(--fg-dim);
+  cursor: not-allowed;
+}
+
+.pane-menu-btn:focus-visible,
+.pane-menu-toggle:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+/* The dock region under the output: the panels the person moved here, in the order they chose. It keeps a ceiling of its own and
+   scrolls inside it, so a tall panel cannot take the transcript away. The stacked layout below has one scroll for the whole page,
+   so there the panels simply follow the output in order. */
+.pane-dock {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(30vh, 22rem);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  border-top: 1px solid var(--border-normal);
+  background: var(--bg-panel);
+}
+
+.pane-dock > * {
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+@media (width < 48.062em) {
+  .pane-dock {
+    max-height: none;
+    overflow-y: visible;
+  }
+}

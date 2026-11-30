@@ -10,6 +10,11 @@ type BuildPreflight =
   | NeedsRebuild of missing: string list
   | Unknown of reason: string
 
+/// A build-output search. The root and the DLL name are both strings, so a
+/// record names them: passing them the wrong way round is a compile error
+/// rather than a search that quietly finds nothing.
+type OutputSearch = { BinDir: string; DllName: string }
+
 module BuildPreflight =
   let private xmlName (name: string) = XName.Get name
 
@@ -48,12 +53,33 @@ module BuildPreflight =
     [ Path.Combine(artifactsRoot, "obj", name, "project.assets.json")
       Path.Combine(artifactsRoot, "obj", name, name + ".fsproj.nuget.g.props") ]
 
-  /// `check` for a session whose builds write under `artifacts`: a project built into its artifacts path has its restore output
-  /// there, so the files that prove it was built are looked for there and not under the project's own `obj`.
+  /// Where a project's build outputs live. An artifacts path moves them out of
+  /// the project's own bin; this is the one place that decides where to look,
+  /// shared with the worker's own output-dir resolution.
+  let outputBinDir (artifacts: ArtifactsDir) (projectPath: string) : string =
+    let projectDir = Path.GetDirectoryName(Path.GetFullPath projectPath)
+    match artifacts with
+    | ArtifactsIn root -> Path.Combine(root, "bin", Path.GetFileNameWithoutExtension projectPath)
+    | ProjectChooses -> Path.Combine(projectDir, "bin")
+
+  /// The real filesystem implementation of `findOutputs`: any matching file
+  /// anywhere under the output root, whatever config or TFM the build used.
+  /// The spec is a record so the root and the DLL name cannot be swapped.
+  let findOutputFiles (search: OutputSearch) : string list =
+    if Directory.Exists search.BinDir then
+      Directory.EnumerateFiles(search.BinDir, search.DllName, SearchOption.AllDirectories) |> Seq.toList
+    else []
+
+  /// `Ready` is a proof, not a label. A bin clear leaves the restore artifacts
+  /// under obj in place, so checking only those says Ready for a project with
+  /// no DLL to load; create_session then skips its recovery build and warmup
+  /// faults with "Not all DLLs are found". The output check is inside the one
+  /// constructor path, so no caller can hold a Ready that warmup cannot load.
   let checkUnder
     (artifacts: ArtifactsDir)
     (fileExists: string -> bool)
     (readText: string -> string)
+    (findOutputs: OutputSearch -> string list)
     (target: SessionProjectTarget)
     : BuildPreflight =
     match target with
@@ -73,36 +99,46 @@ module BuildPreflight =
           |> List.filter (fileExists >> not)
           |> List.distinct
         match missing with
-        | [] -> BuildPreflight.Ready
-        | missing -> BuildPreflight.NeedsRebuild missing
+        | _ :: _ -> BuildPreflight.NeedsRebuild missing
+        | [] ->
+          let binDir = outputBinDir artifacts projectPath
+          let dllName = Path.GetFileNameWithoutExtension projectPath + ".dll"
+          match findOutputs { BinDir = binDir; DllName = dllName } with
+          | _ :: _ -> BuildPreflight.Ready
+          | [] -> BuildPreflight.NeedsRebuild [ Path.Combine(binDir, dllName) ]
 
   let check
     (fileExists: string -> bool)
     (readText: string -> string)
+    (findOutputs: OutputSearch -> string list)
     (target: SessionProjectTarget)
     : BuildPreflight =
-    checkUnder ProjectChooses fileExists readText target
+    checkUnder ProjectChooses fileExists readText findOutputs target
 
   /// `checkIn` for a session whose builds write under `artifacts`.
   let checkInUnder
     (artifacts: ArtifactsDir)
     (fileExists: string -> bool)
     (readText: string -> string)
+    (findOutputs: OutputSearch -> string list)
     (workingDir: string)
     (target: SessionProjectTarget)
     : BuildPreflight =
     match target with
     | SessionProjectTarget.Project path when not (Path.IsPathRooted path) ->
-      checkUnder artifacts fileExists readText (SessionProjectTarget.Project (Path.Combine(workingDir, path)))
-    | _ -> checkUnder artifacts fileExists readText target
+      checkUnder artifacts fileExists readText findOutputs (SessionProjectTarget.Project (Path.Combine(workingDir, path)))
+    | SessionProjectTarget.Bare
+    | SessionProjectTarget.Solution _
+    | SessionProjectTarget.Project _ -> checkUnder artifacts fileExists readText findOutputs target
 
   let checkIn
     (fileExists: string -> bool)
     (readText: string -> string)
+    (findOutputs: OutputSearch -> string list)
     (workingDir: string)
     (target: SessionProjectTarget)
     : BuildPreflight =
-    checkInUnder ProjectChooses fileExists readText workingDir target
+    checkInUnder ProjectChooses fileExists readText findOutputs workingDir target
 
   let describe = function
     | BuildPreflight.Ready -> "ready"

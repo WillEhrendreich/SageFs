@@ -1,178 +1,185 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Tests/FsiProtocolTests.fs</title></head><body>
-<p><a href="../index.html">back to the school</a></p>
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Tests/FsiProtocolTests.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
 <h1>SageFs.Tests/FsiProtocolTests.fs</h1>
-<pre>
-<a id="L1"></a>   1  module SageFs.Tests.FsiProtocolTests
-<a id="L2"></a>   2  
-<a id="L3"></a>   3  open Expecto
-<a id="L4"></a>   4  open FsCheck
-<a id="L5"></a>   5  open FsCheck.FSharp
-<a id="L6"></a>   6  open SageFs.Features
-<a id="L7"></a>   7  open SageFs.FsiHost.FsiProtocol
-<a id="L8"></a>   8  
-<a id="L9"></a>   9  /// Adversarial text: empty, newlines (the framing delimiter!), quotes, backslashes, control chars, unicode, random.
-<a id="L10"></a>  10  let private genText =
-<a id="L11"></a>  11    Gen.oneof [
-<a id="L12"></a>  12      Gen.constant &quot;&quot;
-<a id="L13"></a>  13      Gen.constant &quot;line1\nline2\r\nline3&quot;
-<a id="L14"></a>  14      Gen.constant &quot;quote \&quot; backslash \\ slash /&quot;
-<a id="L15"></a>  15      Gen.constant &quot;\u0000\u0001\u001f control&quot;
-<a id="L16"></a>  16      Gen.constant &quot;日本語 &#128640; &#233;moji&quot;
-<a id="L17"></a>  17      Gen.constant &quot;{\&quot;t\&quot;:\&quot;shutdown\&quot;}&quot;
-<a id="L18"></a>  18      (Gen.elements [ &#39;a&#39; .. &#39;z&#39; ] |&gt; Gen.listOfLength 12 |&gt; Gen.map (fun cs -&gt; System.String(List.toArray cs)))
-<a id="L19"></a>  19    ]
-<a id="L20"></a>  20  
-<a id="L21"></a>  21  let private genSeverity = Gen.elements [ DiagHidden; DiagInfo; DiagWarning; DiagError ]
-<a id="L22"></a>  22  
-<a id="L23"></a>  23  let private genDiagnostic =
-<a id="L24"></a>  24    gen {
-<a id="L25"></a>  25      let! severity = genSeverity
-<a id="L26"></a>  26      let! number = Gen.choose (0, 4000)
-<a id="L27"></a>  27      let! message = genText
-<a id="L28"></a>  28      let! subcategory = genText
-<a id="L29"></a>  29      let! startLine = Gen.choose (0, 500)
-<a id="L30"></a>  30      let! startColumn = Gen.choose (0, 200)
-<a id="L31"></a>  31      let! endLine = Gen.choose (0, 500)
-<a id="L32"></a>  32      let! endColumn = Gen.choose (0, 200)
-<a id="L33"></a>  33      return
-<a id="L34"></a>  34        { Severity = severity
-<a id="L35"></a>  35          ErrorNumber = number
-<a id="L36"></a>  36          Message = message
-<a id="L37"></a>  37          Subcategory = subcategory
-<a id="L38"></a>  38          StartLine = startLine
-<a id="L39"></a>  39          StartColumn = startColumn
-<a id="L40"></a>  40          EndLine = endLine
-<a id="L41"></a>  41          EndColumn = endColumn }
-<a id="L42"></a>  42    }
-<a id="L43"></a>  43  
-<a id="L44"></a>  44  let private genDiagnosticsAndText =
-<a id="L45"></a>  45    gen {
-<a id="L46"></a>  46      let! text = genText
-<a id="L47"></a>  47      let! diagnostics = Gen.listOf genDiagnostic
-<a id="L48"></a>  48      return text, diagnostics
-<a id="L49"></a>  49    }
-<a id="L50"></a>  50  
-<a id="L51"></a>  51  /// Every NodeKind, taken from the types so a new case or a new reason is generated without editing this file.
-<a id="L52"></a>  52  let private allNodeKinds : LiveValueTree.NodeKind list =
-<a id="L53"></a>  53    let reasons =
-<a id="L54"></a>  54      Microsoft.FSharp.Reflection.FSharpType.GetUnionCases typeof&lt;LiveValueTree.NotEvaluatedReason&gt;
-<a id="L55"></a>  55      // Every payload a reason carries is a message, so a sample message fills each field.
-<a id="L56"></a>  56      |&gt; Array.map (fun case -&gt; Microsoft.FSharp.Reflection.FSharpValue.MakeUnion(case, case.GetFields() |&gt; Array.map (fun _ -&gt; box &quot;sample&quot;)))
-<a id="L57"></a>  57    Microsoft.FSharp.Reflection.FSharpType.GetUnionCases typeof&lt;LiveValueTree.NodeKind&gt;
-<a id="L58"></a>  58    |&gt; Array.collect (fun case -&gt;
-<a id="L59"></a>  59      match case.GetFields().Length with
-<a id="L60"></a>  60      | 0 -&gt; [| Microsoft.FSharp.Reflection.FSharpValue.MakeUnion(case, [||]) :?&gt; LiveValueTree.NodeKind |]
-<a id="L61"></a>  61      | _ -&gt; reasons |&gt; Array.map (fun reason -&gt; Microsoft.FSharp.Reflection.FSharpValue.MakeUnion(case, [| reason |]) :?&gt; LiveValueTree.NodeKind))
-<a id="L62"></a>  62    |&gt; Array.toList
-<a id="L63"></a>  63  
-<a id="L64"></a>  64  /// LiveValueNode is recursive (Children: LiveValueNode list); FsCheck&#39;s reflective generator recurses without
-<a id="L65"></a>  65  /// bound on it, so generate it with an explicit depth budget.
-<a id="L66"></a>  66  let rec private genNode (depth: int) : Gen&lt;LiveValueTree.LiveValueNode&gt; =
-<a id="L67"></a>  67    gen {
-<a id="L68"></a>  68      let! label = genText
-<a id="L69"></a>  69      let! typeName = genText
-<a id="L70"></a>  70      let! preview = genText
-<a id="L71"></a>  71      let! kind = Gen.elements allNodeKinds
-<a id="L72"></a>  72      let! bestEffort = Gen.elements [ true; false ]
-<a id="L73"></a>  73      let! assign = Gen.elements [ LiveValueTree.Assignment.NotKnown; LiveValueTree.Assignment.Assignable; LiveValueTree.Assignment.Fixed ]
-<a id="L74"></a>  74      let! nodeDepth = Gen.choose (0, 6)
-<a id="L75"></a>  75      let! children =
-<a id="L76"></a>  76        match depth &lt;= 0 with
-<a id="L77"></a>  77        | true -&gt; Gen.constant []
-<a id="L78"></a>  78        | false -&gt; Gen.choose (0, 3) |&gt; Gen.bind (fun count -&gt; Gen.listOfLength count (genNode (depth - 1)))
-<a id="L79"></a>  79      return
-<a id="L80"></a>  80        { LiveValueTree.LiveValueNode.Label = label
-<a id="L81"></a>  81          TypeName = typeName
-<a id="L82"></a>  82          Preview = preview
-<a id="L83"></a>  83          Kind = kind
-<a id="L84"></a>  84          Children = children
-<a id="L85"></a>  85          BestEffort = bestEffort
-<a id="L86"></a>  86          Assign = assign
-<a id="L87"></a>  87          Depth = nodeDepth }
-<a id="L88"></a>  88    }
-<a id="L89"></a>  89  
-<a id="L90"></a>  90  type BoundedGenerators =
-<a id="L91"></a>  91    static member LiveValueNode() : Arbitrary&lt;LiveValueTree.LiveValueNode&gt; = Arb.fromGen (genNode 3)
-<a id="L92"></a>  92  
-<a id="L93"></a>  93  let private config =
-<a id="L94"></a>  94    { FsCheckConfig.defaultConfig with
-<a id="L95"></a>  95        maxTest = 300
-<a id="L96"></a>  96        arbitrary = [ typeof&lt;BoundedGenerators&gt; ] }
-<a id="L97"></a>  97  
-<a id="L98"></a>  98  /// FsCheck&#39;s default generators plus the bounded one, for sampling outside a property.
-<a id="L99"></a>  99  let private arbMap = ArbMap.defaults |&gt; ArbMap.mergeArb (BoundedGenerators.LiveValueNode())
-<a id="L100"></a> 100  
-<a id="L101"></a> 101  /// Every union case name of a protocol type, straight from the type — a new case shows up here automatically.
-<a id="L102"></a> 102  let private caseNames (t: System.Type) =
-<a id="L103"></a> 103    Microsoft.FSharp.Reflection.FSharpType.GetUnionCases t |&gt; Array.map (fun case -&gt; case.Name) |&gt; Set.ofArray
-<a id="L104"></a> 104  
-<a id="L105"></a> 105  let private caseNameOf (value: obj) =
-<a id="L106"></a> 106    let case, _ = Microsoft.FSharp.Reflection.FSharpValue.GetUnionFields(value, value.GetType())
-<a id="L107"></a> 107    case.Name
-<a id="L108"></a> 108  
-<a id="L109"></a> 109  [&lt;Tests&gt;]
-<a id="L110"></a> 110  let tests =
-<a id="L111"></a> 111    testList &quot;FsiProtocol&quot; [
-<a id="L112"></a> 112      testCase &quot;checkSupported: every type the protocol mentions is representable&quot; &lt;| fun _ -&gt;
-<a id="L113"></a> 113        Expect.isOk (checkSupported ()) &quot;supported&quot;
-<a id="L114"></a> 114  
-<a id="L115"></a> 115      // Generators derived from the TYPES by FsCheck: a new case or field is covered without touching this file.
-<a id="L116"></a> 116      testPropertyWithConfig config &quot;any request (generated from the type) round-trips&quot;
-<a id="L117"></a> 117      &lt;| fun (request: Request) -&gt; decodeRequest (encodeRequest request) = Result.Ok request
-<a id="L118"></a> 118  
-<a id="L119"></a> 119      testPropertyWithConfig config &quot;any response (generated from the type) round-trips&quot;
-<a id="L120"></a> 120      &lt;| fun (response: Response) -&gt; decodeResponse (encodeResponse response) = Result.Ok response
-<a id="L121"></a> 121  
-<a id="L122"></a> 122      // Adversarial text through the same codec (newlines are the framing delimiter).
-<a id="L123"></a> 123      testPropertyWithConfig config &quot;adversarial text round-trips through every text-carrying message&quot;
-<a id="L124"></a> 124      &lt;| Prop.forAll (Arb.fromGen genDiagnosticsAndText) (fun (text, diagnostics) -&gt;
-<a id="L125"></a> 125        let messages =
-<a id="L126"></a> 126          [ EvalResult(7L, EvalFailed text, diagnostics, SageFs.EvalCost.unmeasured)
-<a id="L127"></a> 127            Output(StdOut, text)
-<a id="L128"></a> 128            Ready(text, text) ]
-<a id="L129"></a> 129        messages |&gt; List.forall (fun message -&gt; decodeResponse (encodeResponse message) = Result.Ok message)
-<a id="L130"></a> 130        &amp;&amp; decodeRequest (encodeRequest (Eval(1L, text))) = Result.Ok(Eval(1L, text)))
-<a id="L131"></a> 131  
-<a id="L132"></a> 132      testPropertyWithConfig config &quot;an encoded message is one line: it never contains a raw newline&quot;
-<a id="L133"></a> 133      &lt;| Prop.forAll (Arb.fromGen genDiagnosticsAndText) (fun (text, diagnostics) -&gt;
-<a id="L134"></a> 134        let line = encodeResponse (EvalResult(1L, EvalFailed text, diagnostics, SageFs.EvalCost.unmeasured))
-<a id="L135"></a> 135        not (line.Contains &#39;\n&#39;) &amp;&amp; not (line.Contains &#39;\r&#39;))
-<a id="L136"></a> 136  
-<a id="L137"></a> 137      // Drift guards: the derived generators must actually exercise EVERY case of every protocol union.
-<a id="L138"></a> 138      testCase &quot;the generators reach every case of Request and Response&quot; &lt;| fun _ -&gt;
-<a id="L139"></a> 139        let sample (generator: Gen&lt;&#39;a&gt;) =
-<a id="L140"></a> 140          Gen.sample 3000 generator |&gt; Array.map (fun value -&gt; caseNameOf (box value)) |&gt; Set.ofArray
-<a id="L141"></a> 141        Expect.equal (sample (arbMap |&gt; ArbMap.generate&lt;Request&gt;)) (caseNames typeof&lt;Request&gt;) &quot;every request case&quot;
-<a id="L142"></a> 142        Expect.equal (sample (arbMap |&gt; ArbMap.generate&lt;Response&gt;)) (caseNames typeof&lt;Response&gt;) &quot;every response case&quot;
-<a id="L143"></a> 143  
-<a id="L144"></a> 144      testPropertyWithConfig config &quot;decoding arbitrary text never throws, it returns Ok or Error&quot;
-<a id="L145"></a> 145      &lt;| Prop.forAll (Arb.fromGen genText) (fun text -&gt;
-<a id="L146"></a> 146        match decodeResponse text, decodeRequest text with
-<a id="L147"></a> 147        | Result.Ok _, _
-<a id="L148"></a> 148        | Result.Error _, _ -&gt; true)
-<a id="L149"></a> 149  
-<a id="L150"></a> 150      testCase &quot;valid JSON of the wrong shape is an Error, never an exception&quot; &lt;| fun _ -&gt;
-<a id="L151"></a> 151        [ &quot;null&quot;; &quot;123&quot;; &quot;\&quot;str\&quot;&quot;; &quot;[1,2,3]&quot;; &quot;{}&quot;; &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:&quot;x&quot;,&quot;code&quot;:1}}&quot;&quot;&quot;
-<a id="L152"></a> 152          &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1}}&quot;&quot;&quot;; &quot;&quot;&quot;{&quot;case&quot;:42}&quot;&quot;&quot; ]
-<a id="L153"></a> 153        |&gt; List.iter (fun json -&gt;
-<a id="L154"></a> 154          match decodeRequest json with
-<a id="L155"></a> 155          | Result.Error _ -&gt; ()
-<a id="L156"></a> 156          | Result.Ok request -&gt; failtestf &quot;%s decoded as %A&quot; json request)
-<a id="L157"></a> 157  
-<a id="L158"></a> 158      testCase &quot;an unknown case is UnknownCase carrying the type and case&quot; &lt;| fun _ -&gt;
-<a id="L159"></a> 159        Expect.equal (decodeRequest &quot;&quot;&quot;{&quot;case&quot;:&quot;dance&quot;}&quot;&quot;&quot;) (Result.Error(UnknownCase(&quot;Request&quot;, &quot;dance&quot;))) &quot;typed&quot;
-<a id="L160"></a> 160  
-<a id="L161"></a> 161      testCase &quot;a missing field is MissingField carrying the field name&quot; &lt;| fun _ -&gt;
-<a id="L162"></a> 162        Expect.equal (decodeRequest &quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1}}&quot;&quot;&quot;) (Result.Error(MissingField &quot;code&quot;)) &quot;typed&quot;
-<a id="L163"></a> 163  
-<a id="L164"></a> 164      testCase &quot;invalid JSON is NotJson&quot; &lt;| fun _ -&gt;
-<a id="L165"></a> 165        match decodeRequest &quot;{nope&quot; with
-<a id="L166"></a> 166        | Result.Error(NotJson _) -&gt; ()
-<a id="L167"></a> 167        | other -&gt; failtestf &quot;expected NotJson, got %A&quot; other
-<a id="L168"></a> 168  
-<a id="L169"></a> 169      testCase &quot;every ProtocolError case has a non-empty description&quot; &lt;| fun _ -&gt;
-<a id="L170"></a> 170        [ NotJson &quot;x&quot;; MissingField &quot;f&quot;; WrongShape(&quot;an int&quot;, &quot;String&quot;); UnknownCase(&quot;T&quot;, &quot;c&quot;); NotRepresentable &quot;T&quot; ]
-<a id="L171"></a> 171        |&gt; List.iter (fun error -&gt; Expect.isFalse (System.String.IsNullOrWhiteSpace(describeError error)) &quot;described&quot;)
-<a id="L172"></a> 172    ]
-<a id="L173"></a> 173  
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">FsiProtocolTests</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">FsCheck</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">FsCheck</span>.<span class="hljs-title">FSharp</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">FsiHost</span>.<span class="hljs-title">FsiProtocol</span>
+<a id="L8"></a><span class="ln">   8</span>  
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">/// Adversarial text: empty, newlines (the framing delimiter!), quotes, backslashes, control chars, unicode, random.</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> genText <span class="hljs-symbol">=</span>
+<a id="L11"></a><span class="ln">  11</span>    <span class="hljs-title">Gen</span>.oneof [
+<a id="L12"></a><span class="ln">  12</span>      <span class="hljs-title">Gen</span>.constant <span class="hljs-string">&quot;&quot;</span>
+<a id="L13"></a><span class="ln">  13</span>      <span class="hljs-title">Gen</span>.constant <span class="hljs-string">&quot;line1\nline2\r\nline3&quot;</span>
+<a id="L14"></a><span class="ln">  14</span>      <span class="hljs-title">Gen</span>.constant <span class="hljs-string">&quot;quote \&quot; backslash \\ slash /&quot;</span>
+<a id="L15"></a><span class="ln">  15</span>      <span class="hljs-title">Gen</span>.constant <span class="hljs-string">&quot;\u0000\u0001\u001f control&quot;</span>
+<a id="L16"></a><span class="ln">  16</span>      <span class="hljs-title">Gen</span>.constant <span class="hljs-string">&quot;日本語 &#128640; &#233;moji&quot;</span>
+<a id="L17"></a><span class="ln">  17</span>      <span class="hljs-title">Gen</span>.constant <span class="hljs-string">&quot;{\&quot;t\&quot;:\&quot;shutdown\&quot;}&quot;</span>
+<a id="L18"></a><span class="ln">  18</span>      (<span class="hljs-title">Gen</span>.elements [ &#39;a&#39; .. &#39;z&#39; ] <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Gen</span>.listOfLength <span class="hljs-number">12</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Gen</span>.map (<span class="hljs-keyword">fun</span> cs <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>(<span class="hljs-title">List</span>.toArray cs)))
+<a id="L19"></a><span class="ln">  19</span>    ]
+<a id="L20"></a><span class="ln">  20</span>  
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> genSeverity <span class="hljs-symbol">=</span> <span class="hljs-title">Gen</span>.elements [ <span class="hljs-title">DiagHidden</span>; <span class="hljs-title">DiagInfo</span>; <span class="hljs-title">DiagWarning</span>; <span class="hljs-title">DiagError</span> ]
+<a id="L22"></a><span class="ln">  22</span>  
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> genDiagnostic <span class="hljs-symbol">=</span>
+<a id="L24"></a><span class="ln">  24</span>    gen {
+<a id="L25"></a><span class="ln">  25</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> severity <span class="hljs-symbol">=</span> genSeverity
+<a id="L26"></a><span class="ln">  26</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> number <span class="hljs-symbol">=</span> <span class="hljs-title">Gen</span>.choose (<span class="hljs-number">0</span>, <span class="hljs-number">4000</span>)
+<a id="L27"></a><span class="ln">  27</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> message <span class="hljs-symbol">=</span> genText
+<a id="L28"></a><span class="ln">  28</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> subcategory <span class="hljs-symbol">=</span> genText
+<a id="L29"></a><span class="ln">  29</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> startLine <span class="hljs-symbol">=</span> <span class="hljs-title">Gen</span>.choose (<span class="hljs-number">0</span>, <span class="hljs-number">500</span>)
+<a id="L30"></a><span class="ln">  30</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> startColumn <span class="hljs-symbol">=</span> <span class="hljs-title">Gen</span>.choose (<span class="hljs-number">0</span>, <span class="hljs-number">200</span>)
+<a id="L31"></a><span class="ln">  31</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> endLine <span class="hljs-symbol">=</span> <span class="hljs-title">Gen</span>.choose (<span class="hljs-number">0</span>, <span class="hljs-number">500</span>)
+<a id="L32"></a><span class="ln">  32</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> endColumn <span class="hljs-symbol">=</span> <span class="hljs-title">Gen</span>.choose (<span class="hljs-number">0</span>, <span class="hljs-number">200</span>)
+<a id="L33"></a><span class="ln">  33</span>      <span class="hljs-keyword">return</span>
+<a id="L34"></a><span class="ln">  34</span>        { <span class="hljs-title">Severity</span> <span class="hljs-symbol">=</span> severity
+<a id="L35"></a><span class="ln">  35</span>          <span class="hljs-title">ErrorNumber</span> <span class="hljs-symbol">=</span> number
+<a id="L36"></a><span class="ln">  36</span>          <span class="hljs-title">Message</span> <span class="hljs-symbol">=</span> message
+<a id="L37"></a><span class="ln">  37</span>          <span class="hljs-title">Subcategory</span> <span class="hljs-symbol">=</span> subcategory
+<a id="L38"></a><span class="ln">  38</span>          <span class="hljs-title">StartLine</span> <span class="hljs-symbol">=</span> startLine
+<a id="L39"></a><span class="ln">  39</span>          <span class="hljs-title">StartColumn</span> <span class="hljs-symbol">=</span> startColumn
+<a id="L40"></a><span class="ln">  40</span>          <span class="hljs-title">EndLine</span> <span class="hljs-symbol">=</span> endLine
+<a id="L41"></a><span class="ln">  41</span>          <span class="hljs-title">EndColumn</span> <span class="hljs-symbol">=</span> endColumn }
+<a id="L42"></a><span class="ln">  42</span>    }
+<a id="L43"></a><span class="ln">  43</span>  
+<a id="L44"></a><span class="ln">  44</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> genDiagnosticsAndText <span class="hljs-symbol">=</span>
+<a id="L45"></a><span class="ln">  45</span>    gen {
+<a id="L46"></a><span class="ln">  46</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> text <span class="hljs-symbol">=</span> genText
+<a id="L47"></a><span class="ln">  47</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> diagnostics <span class="hljs-symbol">=</span> <span class="hljs-title">Gen</span>.listOf genDiagnostic
+<a id="L48"></a><span class="ln">  48</span>      <span class="hljs-keyword">return</span> text, diagnostics
+<a id="L49"></a><span class="ln">  49</span>    }
+<a id="L50"></a><span class="ln">  50</span>  
+<a id="L51"></a><span class="ln">  51</span>  <span class="hljs-comment">/// Every NodeKind, taken from the types so a new case or a new reason is generated without editing this file.</span>
+<a id="L52"></a><span class="ln">  52</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> allNodeKinds <span class="hljs-symbol">:</span> <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">NodeKind</span> list <span class="hljs-symbol">=</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-keyword">let</span> reasons <span class="hljs-symbol">=</span>
+<a id="L54"></a><span class="ln">  54</span>      <span class="hljs-title">Microsoft</span>.<span class="hljs-title">FSharp</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span> typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">NotEvaluatedReason</span><span class="hljs-symbol">&gt;</span>
+<a id="L55"></a><span class="ln">  55</span>      <span class="hljs-comment">// Every payload a reason carries is a message, so a sample message fills each field.</span>
+<a id="L56"></a><span class="ln">  56</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> case <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Microsoft</span>.<span class="hljs-title">FSharp</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">FSharpValue</span>.<span class="hljs-title">MakeUnion</span>(case, case.<span class="hljs-title">GetFields</span>() <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> box <span class="hljs-string">&quot;sample&quot;</span>)))
+<a id="L57"></a><span class="ln">  57</span>    <span class="hljs-title">Microsoft</span>.<span class="hljs-title">FSharp</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span> typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">NodeKind</span><span class="hljs-symbol">&gt;</span>
+<a id="L58"></a><span class="ln">  58</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.collect (<span class="hljs-keyword">fun</span> case <span class="hljs-symbol">-&gt;</span>
+<a id="L59"></a><span class="ln">  59</span>      <span class="hljs-keyword">match</span> case.<span class="hljs-title">GetFields</span>().<span class="hljs-title">Length</span> <span class="hljs-keyword">with</span>
+<a id="L60"></a><span class="ln">  60</span>      <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> [<span class="hljs-symbol">|</span> <span class="hljs-title">Microsoft</span>.<span class="hljs-title">FSharp</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">FSharpValue</span>.<span class="hljs-title">MakeUnion</span>(case, [<span class="hljs-symbol">||</span>]) <span class="hljs-symbol">:?&gt;</span> <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">NodeKind</span> <span class="hljs-symbol">|</span>]
+<a id="L61"></a><span class="ln">  61</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> reasons <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Microsoft</span>.<span class="hljs-title">FSharp</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">FSharpValue</span>.<span class="hljs-title">MakeUnion</span>(case, [<span class="hljs-symbol">|</span> reason <span class="hljs-symbol">|</span>]) <span class="hljs-symbol">:?&gt;</span> <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">NodeKind</span>))
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L63"></a><span class="ln">  63</span>  
+<a id="L64"></a><span class="ln">  64</span>  <span class="hljs-comment">/// LiveValueNode is recursive (Children: LiveValueNode list); FsCheck&#39;s reflective generator recurses without</span>
+<a id="L65"></a><span class="ln">  65</span>  <span class="hljs-comment">/// bound on it, so generate it with an explicit depth budget.</span>
+<a id="L66"></a><span class="ln">  66</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> <span class="hljs-keyword">private</span> genNode (depth<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> <span class="hljs-title">Gen</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">LiveValueNode</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L67"></a><span class="ln">  67</span>    gen {
+<a id="L68"></a><span class="ln">  68</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> label <span class="hljs-symbol">=</span> genText
+<a id="L69"></a><span class="ln">  69</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> typeName <span class="hljs-symbol">=</span> genText
+<a id="L70"></a><span class="ln">  70</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> preview <span class="hljs-symbol">=</span> genText
+<a id="L71"></a><span class="ln">  71</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> kind <span class="hljs-symbol">=</span> <span class="hljs-title">Gen</span>.elements allNodeKinds
+<a id="L72"></a><span class="ln">  72</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> bestEffort <span class="hljs-symbol">=</span> <span class="hljs-title">Gen</span>.elements [ <span class="hljs-literal">true</span>; <span class="hljs-literal">false</span> ]
+<a id="L73"></a><span class="ln">  73</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> assign <span class="hljs-symbol">=</span> <span class="hljs-title">Gen</span>.elements [ <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">Assignment</span>.<span class="hljs-title">NotKnown</span>; <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">Assignment</span>.<span class="hljs-title">Assignable</span>; <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">Assignment</span>.<span class="hljs-title">Fixed</span> ]
+<a id="L74"></a><span class="ln">  74</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> nodeDepth <span class="hljs-symbol">=</span> <span class="hljs-title">Gen</span>.choose (<span class="hljs-number">0</span>, <span class="hljs-number">6</span>)
+<a id="L75"></a><span class="ln">  75</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> children <span class="hljs-symbol">=</span>
+<a id="L76"></a><span class="ln">  76</span>        <span class="hljs-keyword">match</span> depth <span class="hljs-symbol">&lt;=</span> <span class="hljs-number">0</span> <span class="hljs-keyword">with</span>
+<a id="L77"></a><span class="ln">  77</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Gen</span>.constant []
+<a id="L78"></a><span class="ln">  78</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Gen</span>.choose (<span class="hljs-number">0</span>, <span class="hljs-number">3</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Gen</span>.bind (<span class="hljs-keyword">fun</span> count <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Gen</span>.listOfLength count (genNode (depth <span class="hljs-symbol">-</span> <span class="hljs-number">1</span>)))
+<a id="L79"></a><span class="ln">  79</span>      <span class="hljs-keyword">return</span>
+<a id="L80"></a><span class="ln">  80</span>        { <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">LiveValueNode</span>.<span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> label
+<a id="L81"></a><span class="ln">  81</span>          <span class="hljs-title">TypeName</span> <span class="hljs-symbol">=</span> typeName
+<a id="L82"></a><span class="ln">  82</span>          <span class="hljs-title">Preview</span> <span class="hljs-symbol">=</span> preview
+<a id="L83"></a><span class="ln">  83</span>          <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> kind
+<a id="L84"></a><span class="ln">  84</span>          <span class="hljs-title">Children</span> <span class="hljs-symbol">=</span> children
+<a id="L85"></a><span class="ln">  85</span>          <span class="hljs-title">BestEffort</span> <span class="hljs-symbol">=</span> bestEffort
+<a id="L86"></a><span class="ln">  86</span>          <span class="hljs-title">Assign</span> <span class="hljs-symbol">=</span> assign
+<a id="L87"></a><span class="ln">  87</span>          <span class="hljs-title">Depth</span> <span class="hljs-symbol">=</span> nodeDepth }
+<a id="L88"></a><span class="ln">  88</span>    }
+<a id="L89"></a><span class="ln">  89</span>  
+<a id="L90"></a><span class="ln">  90</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">BoundedGenerators</span> <span class="hljs-symbol">=</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-keyword">static</span> <span class="hljs-keyword">member</span> <span class="hljs-title">LiveValueNode</span>() <span class="hljs-symbol">:</span> <span class="hljs-title">Arbitrary</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">LiveValueNode</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Arb</span>.fromGen (genNode <span class="hljs-number">3</span>)
+<a id="L92"></a><span class="ln">  92</span>  
+<a id="L93"></a><span class="ln">  93</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> config <span class="hljs-symbol">=</span>
+<a id="L94"></a><span class="ln">  94</span>    { <span class="hljs-title">FsCheckConfig</span>.defaultConfig <span class="hljs-keyword">with</span>
+<a id="L95"></a><span class="ln">  95</span>        maxTest <span class="hljs-symbol">=</span> <span class="hljs-number">300</span>
+<a id="L96"></a><span class="ln">  96</span>        arbitrary <span class="hljs-symbol">=</span> [ typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">BoundedGenerators</span><span class="hljs-symbol">&gt;</span> ] }
+<a id="L97"></a><span class="ln">  97</span>  
+<a id="L98"></a><span class="ln">  98</span>  <span class="hljs-comment">/// FsCheck&#39;s default generators plus the bounded one, for sampling outside a property.</span>
+<a id="L99"></a><span class="ln">  99</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> arbMap <span class="hljs-symbol">=</span> <span class="hljs-title">ArbMap</span>.defaults <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">ArbMap</span>.mergeArb (<span class="hljs-title">BoundedGenerators</span>.<span class="hljs-title">LiveValueNode</span>())
+<a id="L100"></a><span class="ln"> 100</span>  
+<a id="L101"></a><span class="ln"> 101</span>  <span class="hljs-comment">/// Every union case name of a protocol type, straight from the type — a new case shows up here automatically.</span>
+<a id="L102"></a><span class="ln"> 102</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> caseNames (t<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Type</span>) <span class="hljs-symbol">=</span>
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-title">Microsoft</span>.<span class="hljs-title">FSharp</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span> t <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> case <span class="hljs-symbol">-&gt;</span> case.<span class="hljs-title">Name</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.ofArray
+<a id="L104"></a><span class="ln"> 104</span>  
+<a id="L105"></a><span class="ln"> 105</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> caseNameOf (value<span class="hljs-symbol">:</span> obj) <span class="hljs-symbol">=</span>
+<a id="L106"></a><span class="ln"> 106</span>    <span class="hljs-keyword">let</span> case, _ <span class="hljs-symbol">=</span> <span class="hljs-title">Microsoft</span>.<span class="hljs-title">FSharp</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">FSharpValue</span>.<span class="hljs-title">GetUnionFields</span>(value, value.<span class="hljs-title">GetType</span>())
+<a id="L107"></a><span class="ln"> 107</span>    case.<span class="hljs-title">Name</span>
+<a id="L108"></a><span class="ln"> 108</span>  
+<a id="L109"></a><span class="ln"> 109</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L110"></a><span class="ln"> 110</span>  <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span>
+<a id="L111"></a><span class="ln"> 111</span>    testList <span class="hljs-string">&quot;FsiProtocol&quot;</span> [
+<a id="L112"></a><span class="ln"> 112</span>      testCase <span class="hljs-string">&quot;checkSupported: every type the protocol mentions is representable&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L113"></a><span class="ln"> 113</span>        <span class="hljs-title">Expect</span>.isOk (checkSupported ()) <span class="hljs-string">&quot;supported&quot;</span>
+<a id="L114"></a><span class="ln"> 114</span>  
+<a id="L115"></a><span class="ln"> 115</span>      <span class="hljs-comment">// Generators derived from the TYPES by FsCheck: a new case or field is covered without touching this file.</span>
+<a id="L116"></a><span class="ln"> 116</span>      testPropertyWithConfig config <span class="hljs-string">&quot;any request (generated from the type) round-trips&quot;</span>
+<a id="L117"></a><span class="ln"> 117</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (request<span class="hljs-symbol">:</span> <span class="hljs-title">Request</span>) <span class="hljs-symbol">-&gt;</span> decodeRequest (encodeRequest request) <span class="hljs-symbol">=</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> request
+<a id="L118"></a><span class="ln"> 118</span>  
+<a id="L119"></a><span class="ln"> 119</span>      testPropertyWithConfig config <span class="hljs-string">&quot;any response (generated from the type) round-trips&quot;</span>
+<a id="L120"></a><span class="ln"> 120</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (response<span class="hljs-symbol">:</span> <span class="hljs-title">Response</span>) <span class="hljs-symbol">-&gt;</span> decodeResponse (encodeResponse response) <span class="hljs-symbol">=</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> response
+<a id="L121"></a><span class="ln"> 121</span>  
+<a id="L122"></a><span class="ln"> 122</span>      <span class="hljs-comment">// Adversarial text through the same codec (newlines are the framing delimiter).</span>
+<a id="L123"></a><span class="ln"> 123</span>      testPropertyWithConfig config <span class="hljs-string">&quot;adversarial text round-trips through every text-carrying message&quot;</span>
+<a id="L124"></a><span class="ln"> 124</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-title">Prop</span>.forAll (<span class="hljs-title">Arb</span>.fromGen genDiagnosticsAndText) (<span class="hljs-keyword">fun</span> (text, diagnostics) <span class="hljs-symbol">-&gt;</span>
+<a id="L125"></a><span class="ln"> 125</span>        <span class="hljs-keyword">let</span> messages <span class="hljs-symbol">=</span>
+<a id="L126"></a><span class="ln"> 126</span>          [ <span class="hljs-title">EvalResult</span>(<span class="hljs-number">7L</span>, <span class="hljs-title">EvalFailed</span> text, diagnostics, <span class="hljs-title">SageFs</span>.<span class="hljs-title">EvalCost</span>.unmeasured)
+<a id="L127"></a><span class="ln"> 127</span>            <span class="hljs-title">Output</span>(<span class="hljs-title">StdOut</span>, text)
+<a id="L128"></a><span class="ln"> 128</span>            <span class="hljs-title">Ready</span>(text, text) ]
+<a id="L129"></a><span class="ln"> 129</span>        messages <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> message <span class="hljs-symbol">-&gt;</span> decodeResponse (encodeResponse message) <span class="hljs-symbol">=</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> message)
+<a id="L130"></a><span class="ln"> 130</span>        <span class="hljs-symbol">&amp;&amp;</span> decodeRequest (encodeRequest (<span class="hljs-title">Eval</span>(<span class="hljs-number">1L</span>, text))) <span class="hljs-symbol">=</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">Eval</span>(<span class="hljs-number">1L</span>, text)))
+<a id="L131"></a><span class="ln"> 131</span>  
+<a id="L132"></a><span class="ln"> 132</span>      testPropertyWithConfig config <span class="hljs-string">&quot;an encoded message is one line: it never contains a raw newline&quot;</span>
+<a id="L133"></a><span class="ln"> 133</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-title">Prop</span>.forAll (<span class="hljs-title">Arb</span>.fromGen genDiagnosticsAndText) (<span class="hljs-keyword">fun</span> (text, diagnostics) <span class="hljs-symbol">-&gt;</span>
+<a id="L134"></a><span class="ln"> 134</span>        <span class="hljs-keyword">let</span> line <span class="hljs-symbol">=</span> encodeResponse (<span class="hljs-title">EvalResult</span>(<span class="hljs-number">1L</span>, <span class="hljs-title">EvalFailed</span> text, diagnostics, <span class="hljs-title">SageFs</span>.<span class="hljs-title">EvalCost</span>.unmeasured))
+<a id="L135"></a><span class="ln"> 135</span>        <span class="hljs-keyword">not</span> (line.<span class="hljs-title">Contains</span> &#39;\n&#39;) <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (line.<span class="hljs-title">Contains</span> &#39;\r&#39;))
+<a id="L136"></a><span class="ln"> 136</span>  
+<a id="L137"></a><span class="ln"> 137</span>      <span class="hljs-comment">// Drift guards: the derived generators must actually exercise EVERY case of every protocol union.</span>
+<a id="L138"></a><span class="ln"> 138</span>      testCase <span class="hljs-string">&quot;the generators reach every case of Request and Response&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L139"></a><span class="ln"> 139</span>        <span class="hljs-keyword">let</span> sample (generator<span class="hljs-symbol">:</span> <span class="hljs-title">Gen</span><span class="hljs-symbol">&lt;</span>&#39;a<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L140"></a><span class="ln"> 140</span>          <span class="hljs-title">Gen</span>.sample <span class="hljs-number">3000</span> generator <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> value <span class="hljs-symbol">-&gt;</span> caseNameOf (box value)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.ofArray
+<a id="L141"></a><span class="ln"> 141</span>        <span class="hljs-title">Expect</span>.equal (sample (arbMap <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">ArbMap</span>.generate<span class="hljs-symbol">&lt;</span><span class="hljs-title">Request</span><span class="hljs-symbol">&gt;</span>)) (caseNames typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">Request</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-string">&quot;every request case&quot;</span>
+<a id="L142"></a><span class="ln"> 142</span>        <span class="hljs-title">Expect</span>.equal (sample (arbMap <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">ArbMap</span>.generate<span class="hljs-symbol">&lt;</span><span class="hljs-title">Response</span><span class="hljs-symbol">&gt;</span>)) (caseNames typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">Response</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-string">&quot;every response case&quot;</span>
+<a id="L143"></a><span class="ln"> 143</span>  
+<a id="L144"></a><span class="ln"> 144</span>      testPropertyWithConfig config <span class="hljs-string">&quot;decoding arbitrary text never throws, it returns Ok or Error&quot;</span>
+<a id="L145"></a><span class="ln"> 145</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-title">Prop</span>.forAll (<span class="hljs-title">Arb</span>.fromGen genText) (<span class="hljs-keyword">fun</span> text <span class="hljs-symbol">-&gt;</span>
+<a id="L146"></a><span class="ln"> 146</span>        <span class="hljs-keyword">match</span> decodeResponse text, decodeRequest text <span class="hljs-keyword">with</span>
+<a id="L147"></a><span class="ln"> 147</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> _, _
+<a id="L148"></a><span class="ln"> 148</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> _, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>)
+<a id="L149"></a><span class="ln"> 149</span>  
+<a id="L150"></a><span class="ln"> 150</span>      testCase <span class="hljs-string">&quot;valid JSON of the wrong shape is an Error, never an exception&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L151"></a><span class="ln"> 151</span>        [ <span class="hljs-string">&quot;null&quot;</span>; <span class="hljs-string">&quot;123&quot;</span>; <span class="hljs-string">&quot;\&quot;str\&quot;&quot;</span>; <span class="hljs-string">&quot;[1,2,3]&quot;</span>; <span class="hljs-string">&quot;{}&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:&quot;x&quot;,&quot;code&quot;:1}}&quot;&quot;&quot;</span>
+<a id="L152"></a><span class="ln"> 152</span>          <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:42}&quot;&quot;&quot;</span> ]
+<a id="L153"></a><span class="ln"> 153</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> json <span class="hljs-symbol">-&gt;</span>
+<a id="L154"></a><span class="ln"> 154</span>          <span class="hljs-keyword">match</span> decodeRequest json <span class="hljs-keyword">with</span>
+<a id="L155"></a><span class="ln"> 155</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L156"></a><span class="ln"> 156</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> request <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;%s decoded as %A&quot;</span> json request)
+<a id="L157"></a><span class="ln"> 157</span>  
+<a id="L158"></a><span class="ln"> 158</span>      testCase <span class="hljs-string">&quot;an unknown case is UnknownCase carrying the type and case&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L159"></a><span class="ln"> 159</span>        <span class="hljs-title">Expect</span>.equal (decodeRequest <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;dance&quot;}&quot;&quot;&quot;</span>) (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">UnknownCase</span>(<span class="hljs-string">&quot;Request&quot;</span>, <span class="hljs-string">&quot;dance&quot;</span>))) <span class="hljs-string">&quot;typed&quot;</span>
+<a id="L160"></a><span class="ln"> 160</span>  
+<a id="L161"></a><span class="ln"> 161</span>      testCase <span class="hljs-string">&quot;a missing field is MissingField carrying the field name&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L162"></a><span class="ln"> 162</span>        <span class="hljs-title">Expect</span>.equal (decodeRequest <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1}}&quot;&quot;&quot;</span>) (<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">MissingField</span> <span class="hljs-string">&quot;code&quot;</span>)) <span class="hljs-string">&quot;typed&quot;</span>
+<a id="L163"></a><span class="ln"> 163</span>  
+<a id="L164"></a><span class="ln"> 164</span>      testCase <span class="hljs-string">&quot;invalid JSON is NotJson&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L165"></a><span class="ln"> 165</span>        <span class="hljs-keyword">match</span> decodeRequest <span class="hljs-string">&quot;{nope&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L166"></a><span class="ln"> 166</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">NotJson</span> _) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L167"></a><span class="ln"> 167</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected NotJson, got %A&quot;</span> other
+<a id="L168"></a><span class="ln"> 168</span>  
+<a id="L169"></a><span class="ln"> 169</span>      testCase <span class="hljs-string">&quot;every ProtocolError case has a non-empty description&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L170"></a><span class="ln"> 170</span>        [ <span class="hljs-title">NotJson</span> <span class="hljs-string">&quot;x&quot;</span>; <span class="hljs-title">MissingField</span> <span class="hljs-string">&quot;f&quot;</span>; <span class="hljs-title">WrongShape</span>(<span class="hljs-string">&quot;an int&quot;</span>, <span class="hljs-string">&quot;String&quot;</span>); <span class="hljs-title">UnknownCase</span>(<span class="hljs-string">&quot;T&quot;</span>, <span class="hljs-string">&quot;c&quot;</span>); <span class="hljs-title">NotRepresentable</span> <span class="hljs-string">&quot;T&quot;</span> ]
+<a id="L171"></a><span class="ln"> 171</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> error <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Expect</span>.isFalse (<span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span>(describeError error)) <span class="hljs-string">&quot;described&quot;</span>)
+<a id="L172"></a><span class="ln"> 172</span>    ]
+<a id="L173"></a><span class="ln"> 173</span>  
 </pre></body></html>

@@ -3,6 +3,9 @@ tier: 5
 requires: native-binder-boundary
 concepts: host-bound-forgetting, volatile-host-slots
 covers: SageFs.Host/HostBoundState.fs
+already: You know a session's host is adopted into a private root before it starts.
+learns: This page reads HostBound's slots, so you can say what a reset must forget and why each slot is published with volatile reads and writes.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # a new FSI host needs empty host-bound state

@@ -1,296 +1,303 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>scripts/sync-nvim-version.fsx</title></head><body>
-<p><a href="../index.html">back to the school</a></p>
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>scripts/sync-nvim-version.fsx</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
 <h1>scripts/sync-nvim-version.fsx</h1>
-<pre>
-<a id="L1"></a>   1  // scripts/sync-nvim-version.fsx -- keeps sagefs.nvim moving with SageFs.
-<a id="L2"></a>   2  // Run with: dotnet fsi scripts/sync-nvim-version.fsx -- &lt;mode&gt; [args]
-<a id="L3"></a>   3  //
-<a id="L4"></a>   4  //   &lt;version&gt;        sync: the SageFs release just made gets a plugin commit with the same version,
-<a id="L5"></a>   5  //                    tested and pushed. scripts/ship.fsx runs this after it pushes, so the plugin never lags.
-<a id="L6"></a>   6  //   --check &lt;ver&gt;    report whether the plugin&#39;s version matches, change nothing (exit 1 on a mismatch)
-<a id="L7"></a>   7  //   --compat         the daemon&#39;s apiVersion (SageFs.Core/EndpointContracts.fs) against the api_range the
-<a id="L8"></a>   8  //                    plugin declares in lua/sagefs/compat.lua; exit 1 when the daemon is outside it.
-<a id="L9"></a>   9  //                    The plugin reaches users commit by commit, so the version string is only a marker and
-<a id="L10"></a>  10  //                    this range is what decides whether an installed plugin can talk to this daemon.
-<a id="L11"></a>  11  //   --impact &lt;sha&gt;   every commit that touches the wire surface carries a `Plugin: done &lt;what&gt;` or
-<a id="L12"></a>  12  //                    `Plugin: n/a &lt;why&gt;` trailer; exit 1 listing the ones that do not. Commits at or before
-<a id="L13"></a>  13  //                    the sha in scripts/plugin-impact-baseline are exempt (a one-time audit covered them).
-<a id="L14"></a>  14  //
-<a id="L15"></a>  15  // This script is the ONLY writer of the plugin&#39;s lua/sagefs/version.lua (the file&#39;s shape is
-<a id="L16"></a>  16  // ReleaseRules.pluginVersionFile). The publish workflow runs `--check` against a fresh clone and warns; it writes nothing.
-<a id="L17"></a>  17  //
-<a id="L18"></a>  18  // The plugin repo is found at $SAGEFS_NVIM_DIR (default ~/Work/sagefs.nvim). It is its own repo so Neovim
-<a id="L19"></a>  19  // distribution works, and it moves with SageFs. Sync never blocks a release: a plugin repo that is missing,
-<a id="L20"></a>  20  // dirty, off master, diverged, or red in its own tests is reported and left alone (exit 0). Exit 1 is only for
-<a id="L21"></a>  21  // --check, --compat and --impact findings, and exit 64 for bad arguments.
-<a id="L22"></a>  22  #load &quot;ReleaseRules.fs&quot;
-<a id="L23"></a>  23  
-<a id="L24"></a>  24  open System
-<a id="L25"></a>  25  open System.Diagnostics
-<a id="L26"></a>  26  open System.IO
-<a id="L27"></a>  27  open System.Text.RegularExpressions
-<a id="L28"></a>  28  
-<a id="L29"></a>  29  // ── named values ─────────────────────────────────────────────────────────────
-<a id="L30"></a>  30  
-<a id="L31"></a>  31  let home = Environment.GetFolderPath Environment.SpecialFolder.UserProfile
-<a id="L32"></a>  32  let nvimDir =
-<a id="L33"></a>  33    match Environment.GetEnvironmentVariable &quot;SAGEFS_NVIM_DIR&quot; with
-<a id="L34"></a>  34    | null | &quot;&quot; -&gt; Path.Combine(home, &quot;Work&quot;, &quot;sagefs.nvim&quot;)
-<a id="L35"></a>  35    | p -&gt; p
-<a id="L36"></a>  36  let versionFile = Path.Combine(nvimDir, &quot;lua&quot;, &quot;sagefs&quot;, &quot;version.lua&quot;)
-<a id="L37"></a>  37  let compatFile = Path.Combine(nvimDir, &quot;lua&quot;, &quot;sagefs&quot;, &quot;compat.lua&quot;)
-<a id="L38"></a>  38  let endpointContracts = Path.Combine(&quot;SageFs.Core&quot;, &quot;EndpointContracts.fs&quot;)
-<a id="L39"></a>  39  let baselineFile = Path.Combine(&quot;scripts&quot;, &quot;plugin-impact-baseline&quot;)
-<a id="L40"></a>  40  let primaryBranch = &quot;master&quot;
-<a id="L41"></a>  41  let remote = &quot;origin&quot;
-<a id="L42"></a>  42  let versionShape = Regex(@&quot;^\d+\.\d+\.\d+$&quot;)
-<a id="L43"></a>  43  let pluginTrailer = Regex(@&quot;^Plugin: (done|n/a)&quot;, RegexOptions.Multiline)
-<a id="L44"></a>  44  
-<a id="L45"></a>  45  /// The files whose changes a Neovim user could want to take advantage of.
-<a id="L46"></a>  46  let wireSurface =
-<a id="L47"></a>  47    [ &quot;SageFs.Core/EndpointContracts.fs&quot;; &quot;SageFs/McpTools.fs&quot;; &quot;SageFs/McpServer.fs&quot;; &quot;SageFs/McpLeaseWire.fs&quot;
-<a id="L48"></a>  48      &quot;SageFs/DashboardTypes.fs&quot;; &quot;SageFs.Core/SessionOperations.fs&quot;; &quot;SageFs.Core/SessionStatusPayload.fs&quot;
-<a id="L49"></a>  49      &quot;docs/mcp-tools.md&quot; ]
-<a id="L50"></a>  50  
-<a id="L51"></a>  51  type Mode =
-<a id="L52"></a>  52    | Sync of version: string
-<a id="L53"></a>  53    | Check of version: string
-<a id="L54"></a>  54    | Compat
-<a id="L55"></a>  55    | Impact of sha: string
-<a id="L56"></a>  56  
-<a id="L57"></a>  57  /// What a run of the plugin&#39;s own tests said.
-<a id="L58"></a>  58  type SuiteResult =
-<a id="L59"></a>  59    | Green
-<a id="L60"></a>  60    | RunnerMissing
-<a id="L61"></a>  61    | Red of outputFile: string
-<a id="L62"></a>  62  
-<a id="L63"></a>  63  /// The publish decision lives in ReleaseRules (and is pinned by ReleaseRulesTests): only a suite that RAN and
-<a id="L64"></a>  64  /// failed holds the bump back. A missing local runner still pushes, because the warning below promises the
-<a id="L65"></a>  65  /// plugin&#39;s CI will run the suite on the push — a promise that was empty when the script committed and pushed
-<a id="L66"></a>  66  /// only in the Green branch, leaving version.lua dirty and the plugin a release behind.
-<a id="L67"></a>  67  let releaseDecision (result: SuiteResult) =
-<a id="L68"></a>  68    match result with
-<a id="L69"></a>  69    | Green -&gt; ReleaseRules.publishPluginVersion ReleaseRules.PluginSuiteGreen
-<a id="L70"></a>  70    | RunnerMissing -&gt; ReleaseRules.publishPluginVersion ReleaseRules.PluginSuiteRunnerMissing
-<a id="L71"></a>  71    | Red _ -&gt; ReleaseRules.publishPluginVersion ReleaseRules.PluginSuiteRed
-<a id="L72"></a>  72  
-<a id="L73"></a>  73  // ── processes ────────────────────────────────────────────────────────────────
-<a id="L74"></a>  74  
-<a id="L75"></a>  75  let run (file: string) (args: string list) (cwd: string) (env: (string * string) list) : int * string =
-<a id="L76"></a>  76    let psi = ProcessStartInfo(file)
-<a id="L77"></a>  77    psi.WorkingDirectory &lt;- cwd
-<a id="L78"></a>  78    psi.UseShellExecute &lt;- false
-<a id="L79"></a>  79    psi.RedirectStandardOutput &lt;- true
-<a id="L80"></a>  80    psi.RedirectStandardError &lt;- true
-<a id="L81"></a>  81    args |&gt; List.iter psi.ArgumentList.Add
-<a id="L82"></a>  82    env |&gt; List.iter (fun (k, v) -&gt; psi.Environment[k] &lt;- v)
-<a id="L83"></a>  83    use p = Process.Start psi
-<a id="L84"></a>  84    let out = p.StandardOutput.ReadToEndAsync()
-<a id="L85"></a>  85    let err = p.StandardError.ReadToEndAsync()
-<a id="L86"></a>  86    p.WaitForExit()
-<a id="L87"></a>  87    p.ExitCode, out.Result + err.Result
-<a id="L88"></a>  88  
-<a id="L89"></a>  89  let git (repo: string) (args: string list) = run &quot;git&quot; (&quot;-C&quot; :: repo :: args) repo []
-<a id="L90"></a>  90  let gitOk (repo: string) (args: string list) = fst (git repo args) = 0
-<a id="L91"></a>  91  let gitOut (repo: string) (args: string list) =
-<a id="L92"></a>  92    match git repo args with
-<a id="L93"></a>  93    | 0, o -&gt; o.Trim()
-<a id="L94"></a>  94    | _, o -&gt; failwithf &quot;git %s: %s&quot; (String.Join(&quot; &quot;, args)) o
-<a id="L95"></a>  95  let warn (m: string) = eprintfn &quot;sync-nvim-version: %s&quot; m
-<a id="L96"></a>  96  let say (m: string) = printfn &quot;%s&quot; m
-<a id="L97"></a>  97  
-<a id="L98"></a>  98  // Locate the repo at RUNTIME, walking up from this script&#39;s own location until we
-<a id="L99"></a>  99  // find the solution file. A build-time constant would bake in the directory the
-<a id="L100"></a> 100  // script was COMPILED, which is not where it RUNS.
-<a id="L101"></a> 101  let repoRoot =
-<a id="L102"></a> 102    let rec walk (dir: string) (depth: int) : string =
-<a id="L103"></a> 103      if depth &gt; 24 then &quot;&quot; else
-<a id="L104"></a> 104      let full =
-<a id="L105"></a> 105        try
-<a id="L106"></a> 106          let f = Path.GetFullPath dir
-<a id="L107"></a> 107          let r = Path.GetPathRoot f
-<a id="L108"></a> 108          if f = r then f else Path.TrimEndingDirectorySeparator f
-<a id="L109"></a> 109        with _ -&gt; dir
-<a id="L110"></a> 110      if File.Exists(Path.Combine(full, &quot;SageFs.slnx&quot;)) then full
-<a id="L111"></a> 111      else
-<a id="L112"></a> 112        let parent = Path.GetDirectoryName full
-<a id="L113"></a> 113        if String.IsNullOrEmpty parent || parent = full then &quot;&quot;
-<a id="L114"></a> 114        else walk parent (depth + 1)
-<a id="L115"></a> 115    // Start from the directory this script lives in, so the walk up finds the repo root at run time
-<a id="L116"></a> 116    // rather than a build-time constant naming where it was compiled.
-<a id="L117"></a> 117    let start =
-<a id="L118"></a> 118      try Path.GetDirectoryName __SOURCE_DIRECTORY__ with _ -&gt; &quot;.&quot;
-<a id="L119"></a> 119    walk start 0
-<a id="L120"></a> 120  let sageFsRepo =
-<a id="L121"></a> 121    if repoRoot = &quot;&quot; then
-<a id="L122"></a> 122      failwith &quot;Could not locate the SageFs repository (no SageFs.slnx found walking up from this script).&quot;
-<a id="L123"></a> 123    else repoRoot
-<a id="L124"></a> 124  
-<a id="L125"></a> 125  let firstGroup (pattern: string) (text: string) =
-<a id="L126"></a> 126    let m = Regex.Match(text, pattern, RegexOptions.Multiline)
-<a id="L127"></a> 127    if m.Success then Some m.Groups[1].Value else None
-<a id="L128"></a> 128  
-<a id="L129"></a> 129  let readFile path = if File.Exists path then Some (File.ReadAllText path) else None
-<a id="L130"></a> 130  
-<a id="L131"></a> 131  // ── --compat ─────────────────────────────────────────────────────────────────
-<a id="L132"></a> 132  
-<a id="L133"></a> 133  let compat () =
-<a id="L134"></a> 134    let api = readFile (Path.Combine(sageFsRepo, endpointContracts)) |&gt; Option.bind (firstGroup @&quot;let apiVersion = (\d+)&quot;) |&gt; Option.map int
-<a id="L135"></a> 135    let plugin = readFile compatFile
-<a id="L136"></a> 136    let bound name = plugin |&gt; Option.bind (firstGroup (sprintf @&quot;^  %s = (\d+)&quot; name)) |&gt; Option.map int
-<a id="L137"></a> 137    match api, bound &quot;min&quot;, bound &quot;max&quot; with
-<a id="L138"></a> 138    | None, _, _ -&gt;
-<a id="L139"></a> 139      warn &quot;could not read apiVersion from SageFs.Core/EndpointContracts.fs&quot;
-<a id="L140"></a> 140      1
-<a id="L141"></a> 141    | Some api, None, _ | Some api, _, None -&gt;
-<a id="L142"></a> 142      warn (sprintf &quot;could not read the api_range from %s. The plugin was NOT checked against apiVersion %d.&quot; compatFile api)
-<a id="L143"></a> 143      0
-<a id="L144"></a> 144    | Some api, Some lo, Some hi when api &gt;= lo &amp;&amp; api &lt;= hi -&gt;
-<a id="L145"></a> 145      say (sprintf &quot;sagefs.nvim understands apiVersion %d (declares %d to %d)&quot; api lo hi)
-<a id="L146"></a> 146      0
-<a id="L147"></a> 147    | Some api, Some lo, Some hi -&gt;
-<a id="L148"></a> 148      warn (sprintf &quot;SageFs speaks apiVersion %d but sagefs.nvim declares %d to %d.&quot; api lo hi)
-<a id="L149"></a> 149      warn (sprintf &quot;  Update the plugin first: change what it calls and lua/sagefs/compat.lua api_range in %s, test it, push it, then ship SageFs.&quot; nvimDir)
-<a id="L150"></a> 150      1
-<a id="L151"></a> 151  
-<a id="L152"></a> 152  // ── --impact ─────────────────────────────────────────────────────────────────
-<a id="L153"></a> 153  
-<a id="L154"></a> 154  let impact (sha: string) =
-<a id="L155"></a> 155    let baseline = readFile (Path.Combine(sageFsRepo, baselineFile)) |&gt; Option.map (fun s -&gt; s.Trim()) |&gt; Option.defaultValue &quot;&quot;
-<a id="L156"></a> 156    let exempt = baseline &lt;&gt; &quot;&quot; &amp;&amp; gitOk sageFsRepo [ &quot;merge-base&quot;; &quot;--is-ancestor&quot;; baseline; sha ]
-<a id="L157"></a> 157    let from = if exempt then baseline else gitOut sageFsRepo [ &quot;merge-base&quot;; sprintf &quot;%s/%s&quot; remote primaryBranch; sha ]
-<a id="L158"></a> 158    let commits =
-<a id="L159"></a> 159      gitOut sageFsRepo ([ &quot;log&quot;; &quot;--no-merges&quot;; &quot;--format=%H&quot;; sprintf &quot;%s..%s&quot; from sha; &quot;--&quot; ] @ wireSurface)
-<a id="L160"></a> 160      |&gt; fun o -&gt; o.Split(&#39;\n&#39;, StringSplitOptions.RemoveEmptyEntries) |&gt; Array.toList
-<a id="L161"></a> 161    let missing =
-<a id="L162"></a> 162      commits |&gt; List.filter (fun c -&gt; not (pluginTrailer.IsMatch(gitOut sageFsRepo [ &quot;show&quot;; &quot;-s&quot;; &quot;--format=%B&quot;; c ])))
-<a id="L163"></a> 163    match missing with
-<a id="L164"></a> 164    | [] -&gt;
-<a id="L165"></a> 165      say &quot;every commit that touches the wire surface says what happened to sagefs.nvim&quot;
-<a id="L166"></a> 166      0
-<a id="L167"></a> 167    | _ -&gt;
-<a id="L168"></a> 168      warn &quot;these commits change the wire surface without a Plugin: trailer:&quot;
-<a id="L169"></a> 169      missing |&gt; List.iter (fun c -&gt; eprintfn &quot;  %s&quot; (gitOut sageFsRepo [ &quot;log&quot;; &quot;-1&quot;; &quot;--format=%h %s&quot;; c ]))
-<a id="L170"></a> 170      warn &quot;  Add &#39;Plugin: done &lt;what&gt;&#39; (and make the sagefs.nvim change) or &#39;Plugin: n/a &lt;why&gt;&#39; to each, then ship.&quot;
-<a id="L171"></a> 171      1
-<a id="L172"></a> 172  
-<a id="L173"></a> 173  // ── --check and sync ─────────────────────────────────────────────────────────
-<a id="L174"></a> 174  
-<a id="L175"></a> 175  let currentPluginVersion () = readFile versionFile |&gt; Option.bind ReleaseRules.pluginVersionIn
-<a id="L176"></a> 176  let isGitCheckout dir = Directory.Exists(Path.Combine(dir, &quot;.git&quot;)) || File.Exists(Path.Combine(dir, &quot;.git&quot;))
-<a id="L177"></a> 177  
-<a id="L178"></a> 178  let check (version: string) =
-<a id="L179"></a> 179    match currentPluginVersion () with
-<a id="L180"></a> 180    | Some v when v = version -&gt;
-<a id="L181"></a> 181      say (sprintf &quot;sagefs.nvim is at %s, matching SageFs %s&quot; v version)
-<a id="L182"></a> 182      0
-<a id="L183"></a> 183    | other -&gt;
-<a id="L184"></a> 184      warn (sprintf &quot;sagefs.nvim is at %s, SageFs is at %s&quot; (defaultArg other &quot;unknown&quot;) version)
-<a id="L185"></a> 185      1
-<a id="L186"></a> 186  
-<a id="L187"></a> 187  /// The plugin&#39;s tests run under LuaJIT with the Lua 5.1 LuaRocks tree: Neovim&#39;s Lua is LuaJIT and that is the
-<a id="L188"></a> 188  /// only Lua the plugin supports, so the suite never runs under a newer Lua.
-<a id="L189"></a> 189  let runSuite () : SuiteResult =
-<a id="L190"></a> 190    let rocks = Path.Combine(home, &quot;.luarocks&quot;)
-<a id="L191"></a> 191    let runner =
-<a id="L192"></a> 192      let dir = Path.Combine(rocks, &quot;lib&quot;, &quot;luarocks&quot;, &quot;rocks-5.1&quot;, &quot;busted&quot;)
-<a id="L193"></a> 193      if Directory.Exists dir then
-<a id="L194"></a> 194        Directory.GetDirectories dir
-<a id="L195"></a> 195        |&gt; Array.map (fun d -&gt; Path.Combine(d, &quot;bin&quot;, &quot;busted&quot;))
-<a id="L196"></a> 196        |&gt; Array.tryFind File.Exists
-<a id="L197"></a> 197      else None
-<a id="L198"></a> 198    let luajitAvailable = fst (run &quot;which&quot; [ &quot;luajit&quot; ] nvimDir []) = 0
-<a id="L199"></a> 199    match runner with
-<a id="L200"></a> 200    | Some r when luajitAvailable -&gt;
-<a id="L201"></a> 201      let lib = Path.Combine(rocks, &quot;share&quot;, &quot;lua&quot;, &quot;5.1&quot;)
-<a id="L202"></a> 202      let cpath = Path.Combine(rocks, &quot;lib&quot;, &quot;lua&quot;, &quot;5.1&quot;)
-<a id="L203"></a> 203      let env =
-<a id="L204"></a> 204        [ &quot;LUA_PATH&quot;, sprintf &quot;%s/?.lua;%s/?/init.lua;;&quot; lib lib
-<a id="L205"></a> 205          &quot;LUA_CPATH&quot;, sprintf &quot;%s/?.so;;&quot; cpath ]
-<a id="L206"></a> 206      match run &quot;luajit&quot; [ r ] nvimDir env with
-<a id="L207"></a> 207      | 0, _ -&gt; Green
-<a id="L208"></a> 208      | _, output -&gt;
-<a id="L209"></a> 209        let file = Path.GetTempFileName()
-<a id="L210"></a> 210        File.WriteAllText(file, output)
-<a id="L211"></a> 211        Red file
-<a id="L212"></a> 212    | _ -&gt; RunnerMissing
-<a id="L213"></a> 213  
-<a id="L214"></a> 214  let sync (version: string) =
-<a id="L215"></a> 215    if not (versionShape.IsMatch version) then
-<a id="L216"></a> 216      warn (sprintf &quot;&#39;%s&#39; is not a version like 0.6.880&quot; version)
-<a id="L217"></a> 217      64
-<a id="L218"></a> 218    elif not (isGitCheckout nvimDir) then
-<a id="L219"></a> 219      warn (sprintf &quot;no plugin repo at %s (set SAGEFS_NVIM_DIR). The plugin version was NOT synced to %s.&quot; nvimDir version)
-<a id="L220"></a> 220      0
-<a id="L221"></a> 221    elif currentPluginVersion () = Some version then
-<a id="L222"></a> 222      say (sprintf &quot;sagefs.nvim already at %s&quot; version)
-<a id="L223"></a> 223      0
-<a id="L224"></a> 224    else
-<a id="L225"></a> 225      let hint = sprintf &quot;run: dotnet fsi scripts/sync-nvim-version.fsx -- %s&quot; version
-<a id="L226"></a> 226      let branch = gitOut nvimDir [ &quot;branch&quot;; &quot;--show-current&quot; ]
-<a id="L227"></a> 227      if branch &lt;&gt; primaryBranch then
-<a id="L228"></a> 228        warn (sprintf &quot;%s is on &#39;%s&#39;, not %s. Not syncing; %s from a clean %s.&quot; nvimDir branch primaryBranch hint primaryBranch)
-<a id="L229"></a> 229        0
-<a id="L230"></a> 230      elif gitOut nvimDir [ &quot;status&quot;; &quot;--porcelain&quot;; &quot;--untracked-files=no&quot; ] &lt;&gt; &quot;&quot; then
-<a id="L231"></a> 231        warn (sprintf &quot;%s has uncommitted changes to tracked files. Not syncing; commit or stash them, then %s&quot; nvimDir hint)
-<a id="L232"></a> 232        0
-<a id="L233"></a> 233      elif not (gitOk nvimDir [ &quot;fetch&quot;; &quot;--quiet&quot;; remote; primaryBranch ]) then
-<a id="L234"></a> 234        warn &quot;could not fetch origin for the plugin. Not syncing.&quot;
-<a id="L235"></a> 235        0
-<a id="L236"></a> 236      else
-<a id="L237"></a> 237        let remoteRef = sprintf &quot;%s/%s&quot; remote primaryBranch
-<a id="L238"></a> 238        let upToDate =
-<a id="L239"></a> 239          if gitOk nvimDir [ &quot;merge-base&quot;; &quot;--is-ancestor&quot;; remoteRef; &quot;HEAD&quot; ] then true
-<a id="L240"></a> 240          elif gitOk nvimDir [ &quot;merge-base&quot;; &quot;--is-ancestor&quot;; &quot;HEAD&quot;; remoteRef ] then gitOk nvimDir [ &quot;merge&quot;; &quot;--quiet&quot;; &quot;--ff-only&quot;; remoteRef ]
-<a id="L241"></a> 241          else false
-<a id="L242"></a> 242        if not upToDate then
-<a id="L243"></a> 243          warn (sprintf &quot;the plugin&#39;s %s has diverged from %s. Not syncing; resolve it, then %s&quot; primaryBranch remoteRef hint)
-<a id="L244"></a> 244          0
-<a id="L245"></a> 245        else
-<a id="L246"></a> 246          File.WriteAllText(versionFile, ReleaseRules.pluginVersionFile version)
-<a id="L247"></a> 247          say (sprintf &quot;sagefs.nvim version file now says %s&quot; version)
-<a id="L248"></a> 248          let result = runSuite ()
-<a id="L249"></a> 249          if not (releaseDecision result) then
-<a id="L250"></a> 250            let output = match result with | Red file -&gt; file | _ -&gt; &quot;&quot;
-<a id="L251"></a> 251            warn (sprintf &quot;the plugin&#39;s busted suite is RED. Reverting the version change and leaving it unpushed. Output: %s&quot; output)
-<a id="L252"></a> 252            git nvimDir [ &quot;checkout&quot;; &quot;--&quot;; &quot;lua/sagefs/version.lua&quot; ] |&gt; ignore
-<a id="L253"></a> 253          else
-<a id="L254"></a> 254            match result with
-<a id="L255"></a> 255            | RunnerMissing -&gt;
-<a id="L256"></a> 256              warn &quot;busted (with luajit and the Lua 5.1 rocks tree) is not usable on this machine, so the plugin&#39;s tests were not run here; its CI will run them on the push.&quot;
-<a id="L257"></a> 257            | Green -&gt; say &quot;sagefs.nvim busted suite green&quot;
-<a id="L258"></a> 258            | Red _ -&gt; ()
-<a id="L259"></a> 259            let message = sprintf &quot;chore: release v%s\n\nMatches SageFs v%s. The plugin version always equals the SageFs release it was tested against.\n&quot; version version
-<a id="L260"></a> 260            let messageFile = Path.GetTempFileName()
-<a id="L261"></a> 261            File.WriteAllText(messageFile, message)
-<a id="L262"></a> 262            git nvimDir [ &quot;commit&quot;; &quot;--quiet&quot;; &quot;-F&quot;; messageFile; &quot;--&quot;; &quot;lua/sagefs/version.lua&quot; ] |&gt; ignore
-<a id="L263"></a> 263            File.Delete messageFile
-<a id="L264"></a> 264            if gitOk nvimDir [ &quot;push&quot;; &quot;--quiet&quot;; remote; primaryBranch ] then say (sprintf &quot;sagefs.nvim v%s pushed&quot; version)
-<a id="L265"></a> 265            else warn (sprintf &quot;committed v%s in the plugin but the push failed. Run: git -C %s push %s %s&quot; version nvimDir remote primaryBranch)
-<a id="L266"></a> 266          0
-<a id="L267"></a> 267  
-<a id="L268"></a> 268  // ── entry ────────────────────────────────────────────────────────────────────
-<a id="L269"></a> 269  
-<a id="L270"></a> 270  let parse (argv: string list) : Mode option =
-<a id="L271"></a> 271    match argv with
-<a id="L272"></a> 272    | [ &quot;--compat&quot; ] -&gt; Some Compat
-<a id="L273"></a> 273    | [ &quot;--impact&quot;; sha ] -&gt; Some (Impact sha)
-<a id="L274"></a> 274    | [ &quot;--check&quot;; v ] -&gt; Some (Check v)
-<a id="L275"></a> 275    | [ v ] when not (v.StartsWith &quot;-&quot;) -&gt; Some (Sync v)
-<a id="L276"></a> 276    | _ -&gt; None
-<a id="L277"></a> 277  
-<a id="L278"></a> 278  let argv = fsi.CommandLineArgs |&gt; Array.toList |&gt; List.tail |&gt; List.filter (fun a -&gt; a &lt;&gt; &quot;--&quot;)
-<a id="L279"></a> 279  
-<a id="L280"></a> 280  let code =
-<a id="L281"></a> 281    match parse argv with
-<a id="L282"></a> 282    | Some Compat -&gt; compat ()
-<a id="L283"></a> 283    | Some (Impact sha) -&gt; impact sha
-<a id="L284"></a> 284    | Some (Check v) -&gt; check v
-<a id="L285"></a> 285    | Some (Sync v) -&gt; sync v
-<a id="L286"></a> 286    | None -&gt;
-<a id="L287"></a> 287      warn &quot;usage: dotnet fsi scripts/sync-nvim-version.fsx -- &lt;version&gt; | --check &lt;version&gt; | --compat | --impact &lt;sha&gt;&quot;
-<a id="L288"></a> 288      64
-<a id="L289"></a> 289  
-<a id="L290"></a> 290  exit code
-<a id="L291"></a> 291  
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">// scripts/sync-nvim-version.fsx -- keeps sagefs.nvim moving with SageFs.</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">// Run with: dotnet fsi scripts/sync-nvim-version.fsx -- &lt;mode&gt; [args]</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">//</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-comment">//   &lt;version&gt;        sync: the SageFs release just made gets a plugin commit with the same version,</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">//                    tested and pushed. scripts/ship.fsx runs this after it pushes, so the plugin never lags.</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">//   --check &lt;ver&gt;    report whether the plugin&#39;s version matches, change nothing (exit 1 on a mismatch)</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">//   --compat         the daemon&#39;s apiVersion (SageFs.Core/EndpointContracts.fs) against the api_range the</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">//                    plugin declares in lua/sagefs/compat.lua; exit 1 when the daemon is outside it.</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">//                    The plugin reaches users commit by commit, so the version string is only a marker and</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">//                    this range is what decides whether an installed plugin can talk to this daemon.</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">//   --impact &lt;sha&gt;   every commit that touches the wire surface carries a `Plugin: done &lt;what&gt;` or</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">//                    `Plugin: n/a &lt;why&gt;` trailer; exit 1 listing the ones that do not. Commits at or before</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">//                    the sha in scripts/plugin-impact-baseline are exempt (a one-time audit covered them).</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">//</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">// This script is the ONLY writer of the plugin&#39;s lua/sagefs/version.lua (the file&#39;s shape is</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">// ReleaseRules.pluginVersionFile). The publish workflow runs `--check` against a fresh clone and warns; it writes nothing.</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">//</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">// The plugin repo is found at $SAGEFS_NVIM_DIR (default ~/Work/sagefs.nvim). It is its own repo so Neovim</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">// distribution works, and it moves with SageFs. Sync never blocks a release: a plugin repo that is missing,</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-comment">// dirty, off master, diverged, or red in its own tests is reported and left alone (exit 0). Exit 1 is only for</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">// --check, --compat and --impact findings, and exit 64 for bad arguments.</span>
+<a id="L22"></a><span class="ln">  22</span>  #load <span class="hljs-string">&quot;ReleaseRules.fs&quot;</span>
+<a id="L23"></a><span class="ln">  23</span>  
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>
+<a id="L28"></a><span class="ln">  28</span>  
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-comment">// ── named values ─────────────────────────────────────────────────────────────</span>
+<a id="L30"></a><span class="ln">  30</span>  
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-keyword">let</span> home <span class="hljs-symbol">=</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">GetFolderPath</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">SpecialFolder</span>.<span class="hljs-title">UserProfile</span>
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-keyword">let</span> nvimDir <span class="hljs-symbol">=</span>
+<a id="L33"></a><span class="ln">  33</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">GetEnvironmentVariable</span> <span class="hljs-string">&quot;SAGEFS_NVIM_DIR&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L34"></a><span class="ln">  34</span>    <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(home, <span class="hljs-string">&quot;Work&quot;</span>, <span class="hljs-string">&quot;sagefs.nvim&quot;</span>)
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-symbol">|</span> p <span class="hljs-symbol">-&gt;</span> p
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-keyword">let</span> versionFile <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(nvimDir, <span class="hljs-string">&quot;lua&quot;</span>, <span class="hljs-string">&quot;sagefs&quot;</span>, <span class="hljs-string">&quot;version.lua&quot;</span>)
+<a id="L37"></a><span class="ln">  37</span>  <span class="hljs-keyword">let</span> compatFile <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(nvimDir, <span class="hljs-string">&quot;lua&quot;</span>, <span class="hljs-string">&quot;sagefs&quot;</span>, <span class="hljs-string">&quot;compat.lua&quot;</span>)
+<a id="L38"></a><span class="ln">  38</span>  <span class="hljs-keyword">let</span> endpointContracts <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-string">&quot;SageFs.Core&quot;</span>, <span class="hljs-string">&quot;EndpointContracts.fs&quot;</span>)
+<a id="L39"></a><span class="ln">  39</span>  <span class="hljs-keyword">let</span> baselineFile <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-string">&quot;scripts&quot;</span>, <span class="hljs-string">&quot;plugin-impact-baseline&quot;</span>)
+<a id="L40"></a><span class="ln">  40</span>  <span class="hljs-keyword">let</span> primaryBranch <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;master&quot;</span>
+<a id="L41"></a><span class="ln">  41</span>  <span class="hljs-keyword">let</span> remote <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;origin&quot;</span>
+<a id="L42"></a><span class="ln">  42</span>  <span class="hljs-keyword">let</span> versionShape <span class="hljs-symbol">=</span> <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;^\d+\.\d+\.\d+$&quot;</span>)
+<a id="L43"></a><span class="ln">  43</span>  <span class="hljs-keyword">let</span> pluginTrailer <span class="hljs-symbol">=</span> <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;^Plugin: (done|n/a)&quot;</span>, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Multiline</span>)
+<a id="L44"></a><span class="ln">  44</span>  
+<a id="L45"></a><span class="ln">  45</span>  <span class="hljs-comment">/// The files whose changes a Neovim user could want to take advantage of.</span>
+<a id="L46"></a><span class="ln">  46</span>  <span class="hljs-keyword">let</span> wireSurface <span class="hljs-symbol">=</span>
+<a id="L47"></a><span class="ln">  47</span>    [ <span class="hljs-string">&quot;SageFs.Core/EndpointContracts.fs&quot;</span>; <span class="hljs-string">&quot;SageFs/McpTools.fs&quot;</span>; <span class="hljs-string">&quot;SageFs/McpServer.fs&quot;</span>; <span class="hljs-string">&quot;SageFs/McpLeaseWire.fs&quot;</span>
+<a id="L48"></a><span class="ln">  48</span>      <span class="hljs-string">&quot;SageFs/DashboardTypes.fs&quot;</span>; <span class="hljs-string">&quot;SageFs.Core/SessionOperations.fs&quot;</span>; <span class="hljs-string">&quot;SageFs.Core/SessionStatusPayload.fs&quot;</span>
+<a id="L49"></a><span class="ln">  49</span>      <span class="hljs-string">&quot;docs/mcp-tools.md&quot;</span> ]
+<a id="L50"></a><span class="ln">  50</span>  
+<a id="L51"></a><span class="ln">  51</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Mode</span> <span class="hljs-symbol">=</span>
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Sync</span> <span class="hljs-keyword">of</span> version<span class="hljs-symbol">:</span> string
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Check</span> <span class="hljs-keyword">of</span> version<span class="hljs-symbol">:</span> string
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Compat</span>
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Impact</span> <span class="hljs-keyword">of</span> sha<span class="hljs-symbol">:</span> string
+<a id="L56"></a><span class="ln">  56</span>  
+<a id="L57"></a><span class="ln">  57</span>  <span class="hljs-comment">/// What a run of the plugin&#39;s own tests said.</span>
+<a id="L58"></a><span class="ln">  58</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">SuiteResult</span> <span class="hljs-symbol">=</span>
+<a id="L59"></a><span class="ln">  59</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Green</span>
+<a id="L60"></a><span class="ln">  60</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RunnerMissing</span>
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Red</span> <span class="hljs-keyword">of</span> outputFile<span class="hljs-symbol">:</span> string
+<a id="L62"></a><span class="ln">  62</span>  
+<a id="L63"></a><span class="ln">  63</span>  <span class="hljs-comment">/// The publish decision lives in ReleaseRules (and is pinned by ReleaseRulesTests): only a suite that RAN and</span>
+<a id="L64"></a><span class="ln">  64</span>  <span class="hljs-comment">/// failed holds the bump back. A missing local runner still pushes, because the warning below promises the</span>
+<a id="L65"></a><span class="ln">  65</span>  <span class="hljs-comment">/// plugin&#39;s CI will run the suite on the push — a promise that was empty when the script committed and pushed</span>
+<a id="L66"></a><span class="ln">  66</span>  <span class="hljs-comment">/// only in the Green branch, leaving version.lua dirty and the plugin a release behind.</span>
+<a id="L67"></a><span class="ln">  67</span>  <span class="hljs-keyword">let</span> releaseDecision (result<span class="hljs-symbol">:</span> <span class="hljs-title">SuiteResult</span>) <span class="hljs-symbol">=</span>
+<a id="L68"></a><span class="ln">  68</span>    <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L69"></a><span class="ln">  69</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Green</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReleaseRules</span>.publishPluginVersion <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">PluginSuiteGreen</span>
+<a id="L70"></a><span class="ln">  70</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RunnerMissing</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReleaseRules</span>.publishPluginVersion <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">PluginSuiteRunnerMissing</span>
+<a id="L71"></a><span class="ln">  71</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Red</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReleaseRules</span>.publishPluginVersion <span class="hljs-title">ReleaseRules</span>.<span class="hljs-title">PluginSuiteRed</span>
+<a id="L72"></a><span class="ln">  72</span>  
+<a id="L73"></a><span class="ln">  73</span>  <span class="hljs-comment">// ── processes ────────────────────────────────────────────────────────────────</span>
+<a id="L74"></a><span class="ln">  74</span>  
+<a id="L75"></a><span class="ln">  75</span>  <span class="hljs-keyword">let</span> run (file<span class="hljs-symbol">:</span> string) (args<span class="hljs-symbol">:</span> string list) (cwd<span class="hljs-symbol">:</span> string) (env<span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> string) list) <span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> string <span class="hljs-symbol">=</span>
+<a id="L76"></a><span class="ln">  76</span>    <span class="hljs-keyword">let</span> psi <span class="hljs-symbol">=</span> <span class="hljs-title">ProcessStartInfo</span>(file)
+<a id="L77"></a><span class="ln">  77</span>    psi.<span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">&lt;-</span> cwd
+<a id="L78"></a><span class="ln">  78</span>    psi.<span class="hljs-title">UseShellExecute</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">false</span>
+<a id="L79"></a><span class="ln">  79</span>    psi.<span class="hljs-title">RedirectStandardOutput</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L80"></a><span class="ln">  80</span>    psi.<span class="hljs-title">RedirectStandardError</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L81"></a><span class="ln">  81</span>    args <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter psi.<span class="hljs-title">ArgumentList</span>.<span class="hljs-title">Add</span>
+<a id="L82"></a><span class="ln">  82</span>    env <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> (k, v) <span class="hljs-symbol">-&gt;</span> psi.<span class="hljs-title">Environment</span>[k] <span class="hljs-symbol">&lt;-</span> v)
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-keyword">use</span> p <span class="hljs-symbol">=</span> <span class="hljs-title">Process</span>.<span class="hljs-title">Start</span> psi
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-keyword">let</span> out <span class="hljs-symbol">=</span> p.<span class="hljs-title">StandardOutput</span>.<span class="hljs-title">ReadToEndAsync</span>()
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-keyword">let</span> err <span class="hljs-symbol">=</span> p.<span class="hljs-title">StandardError</span>.<span class="hljs-title">ReadToEndAsync</span>()
+<a id="L86"></a><span class="ln">  86</span>    p.<span class="hljs-title">WaitForExit</span>()
+<a id="L87"></a><span class="ln">  87</span>    p.<span class="hljs-title">ExitCode</span>, out.<span class="hljs-title">Result</span> <span class="hljs-symbol">+</span> err.<span class="hljs-title">Result</span>
+<a id="L88"></a><span class="ln">  88</span>  
+<a id="L89"></a><span class="ln">  89</span>  <span class="hljs-keyword">let</span> git (repo<span class="hljs-symbol">:</span> string) (args<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">=</span> run <span class="hljs-string">&quot;git&quot;</span> (<span class="hljs-string">&quot;-C&quot;</span> <span class="hljs-symbol">::</span> repo <span class="hljs-symbol">::</span> args) repo []
+<a id="L90"></a><span class="ln">  90</span>  <span class="hljs-keyword">let</span> gitOk (repo<span class="hljs-symbol">:</span> string) (args<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">=</span> fst (git repo args) <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L91"></a><span class="ln">  91</span>  <span class="hljs-keyword">let</span> gitOut (repo<span class="hljs-symbol">:</span> string) (args<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">=</span>
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-keyword">match</span> git repo args <span class="hljs-keyword">with</span>
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-symbol">|</span> <span class="hljs-number">0</span>, o <span class="hljs-symbol">-&gt;</span> o.<span class="hljs-title">Trim</span>()
+<a id="L94"></a><span class="ln">  94</span>    <span class="hljs-symbol">|</span> _, o <span class="hljs-symbol">-&gt;</span> failwithf <span class="hljs-string">&quot;git %s: %s&quot;</span> (<span class="hljs-title">String</span>.<span class="hljs-title">Join</span>(<span class="hljs-string">&quot; &quot;</span>, args)) o
+<a id="L95"></a><span class="ln">  95</span>  <span class="hljs-keyword">let</span> warn (m<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> eprintfn <span class="hljs-string">&quot;sync-nvim-version: %s&quot;</span> m
+<a id="L96"></a><span class="ln">  96</span>  <span class="hljs-keyword">let</span> say (m<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> printfn <span class="hljs-string">&quot;%s&quot;</span> m
+<a id="L97"></a><span class="ln">  97</span>  
+<a id="L98"></a><span class="ln">  98</span>  <span class="hljs-comment">// Locate the repo at RUNTIME, walking up from this script&#39;s own location until we</span>
+<a id="L99"></a><span class="ln">  99</span>  <span class="hljs-comment">// find the solution file. A build-time constant would bake in the directory the</span>
+<a id="L100"></a><span class="ln"> 100</span>  <span class="hljs-comment">// script was COMPILED, which is not where it RUNS.</span>
+<a id="L101"></a><span class="ln"> 101</span>  <span class="hljs-keyword">let</span> repoRoot <span class="hljs-symbol">=</span>
+<a id="L102"></a><span class="ln"> 102</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> walk (dir<span class="hljs-symbol">:</span> string) (depth<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L103"></a><span class="ln"> 103</span>      <span class="hljs-keyword">if</span> depth <span class="hljs-symbol">&gt;</span> <span class="hljs-number">24</span> <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">else</span>
+<a id="L104"></a><span class="ln"> 104</span>      <span class="hljs-keyword">let</span> full <span class="hljs-symbol">=</span>
+<a id="L105"></a><span class="ln"> 105</span>        <span class="hljs-keyword">try</span>
+<a id="L106"></a><span class="ln"> 106</span>          <span class="hljs-keyword">let</span> f <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> dir
+<a id="L107"></a><span class="ln"> 107</span>          <span class="hljs-keyword">let</span> r <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetPathRoot</span> f
+<a id="L108"></a><span class="ln"> 108</span>          <span class="hljs-keyword">if</span> f <span class="hljs-symbol">=</span> r <span class="hljs-keyword">then</span> f <span class="hljs-keyword">else</span> <span class="hljs-title">Path</span>.<span class="hljs-title">TrimEndingDirectorySeparator</span> f
+<a id="L109"></a><span class="ln"> 109</span>        <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> dir
+<a id="L110"></a><span class="ln"> 110</span>      <span class="hljs-keyword">if</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(full, <span class="hljs-string">&quot;SageFs.slnx&quot;</span>)) <span class="hljs-keyword">then</span> full
+<a id="L111"></a><span class="ln"> 111</span>      <span class="hljs-keyword">else</span>
+<a id="L112"></a><span class="ln"> 112</span>        <span class="hljs-keyword">let</span> parent <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> full
+<a id="L113"></a><span class="ln"> 113</span>        <span class="hljs-keyword">if</span> <span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrEmpty</span> parent <span class="hljs-symbol">||</span> parent <span class="hljs-symbol">=</span> full <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L114"></a><span class="ln"> 114</span>        <span class="hljs-keyword">else</span> walk parent (depth <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>)
+<a id="L115"></a><span class="ln"> 115</span>    <span class="hljs-comment">// Start from the directory this script lives in, so the walk up finds the repo root at run time</span>
+<a id="L116"></a><span class="ln"> 116</span>    <span class="hljs-comment">// rather than a build-time constant naming where it was compiled.</span>
+<a id="L117"></a><span class="ln"> 117</span>    <span class="hljs-keyword">let</span> start <span class="hljs-symbol">=</span>
+<a id="L118"></a><span class="ln"> 118</span>      <span class="hljs-keyword">try</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> __SOURCE_DIRECTORY__ <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;.&quot;</span>
+<a id="L119"></a><span class="ln"> 119</span>    walk start <span class="hljs-number">0</span>
+<a id="L120"></a><span class="ln"> 120</span>  <span class="hljs-keyword">let</span> sageFsRepo <span class="hljs-symbol">=</span>
+<a id="L121"></a><span class="ln"> 121</span>    <span class="hljs-keyword">if</span> repoRoot <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">then</span>
+<a id="L122"></a><span class="ln"> 122</span>      failwith <span class="hljs-string">&quot;Could not locate the SageFs repository (no SageFs.slnx found walking up from this script).&quot;</span>
+<a id="L123"></a><span class="ln"> 123</span>    <span class="hljs-keyword">else</span> repoRoot
+<a id="L124"></a><span class="ln"> 124</span>  
+<a id="L125"></a><span class="ln"> 125</span>  <span class="hljs-keyword">let</span> firstGroup (pattern<span class="hljs-symbol">:</span> string) (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L126"></a><span class="ln"> 126</span>    <span class="hljs-keyword">let</span> m <span class="hljs-symbol">=</span> <span class="hljs-title">Regex</span>.<span class="hljs-title">Match</span>(text, pattern, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Multiline</span>)
+<a id="L127"></a><span class="ln"> 127</span>    <span class="hljs-keyword">if</span> m.<span class="hljs-title">Success</span> <span class="hljs-keyword">then</span> <span class="hljs-title">Some</span> m.<span class="hljs-title">Groups</span>[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span> <span class="hljs-keyword">else</span> <span class="hljs-title">None</span>
+<a id="L128"></a><span class="ln"> 128</span>  
+<a id="L129"></a><span class="ln"> 129</span>  <span class="hljs-keyword">let</span> readFile path <span class="hljs-symbol">=</span> <span class="hljs-keyword">if</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> path <span class="hljs-keyword">then</span> <span class="hljs-title">Some</span> (<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span> path) <span class="hljs-keyword">else</span> <span class="hljs-title">None</span>
+<a id="L130"></a><span class="ln"> 130</span>  
+<a id="L131"></a><span class="ln"> 131</span>  <span class="hljs-comment">// ── --compat ─────────────────────────────────────────────────────────────────</span>
+<a id="L132"></a><span class="ln"> 132</span>  
+<a id="L133"></a><span class="ln"> 133</span>  <span class="hljs-keyword">let</span> compat () <span class="hljs-symbol">=</span>
+<a id="L134"></a><span class="ln"> 134</span>    <span class="hljs-keyword">let</span> api <span class="hljs-symbol">=</span> readFile (<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(sageFsRepo, endpointContracts)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (firstGroup <span class="hljs-string">@&quot;let apiVersion = (\d+)&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map int
+<a id="L135"></a><span class="ln"> 135</span>    <span class="hljs-keyword">let</span> plugin <span class="hljs-symbol">=</span> readFile compatFile
+<a id="L136"></a><span class="ln"> 136</span>    <span class="hljs-keyword">let</span> bound name <span class="hljs-symbol">=</span> plugin <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (firstGroup (sprintf <span class="hljs-string">@&quot;^  %s = (\d+)&quot;</span> name)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map int
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-keyword">match</span> api, bound <span class="hljs-string">&quot;min&quot;</span>, bound <span class="hljs-string">&quot;max&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L138"></a><span class="ln"> 138</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span>, _, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L139"></a><span class="ln"> 139</span>      warn <span class="hljs-string">&quot;could not read apiVersion from SageFs.Core/EndpointContracts.fs&quot;</span>
+<a id="L140"></a><span class="ln"> 140</span>      <span class="hljs-number">1</span>
+<a id="L141"></a><span class="ln"> 141</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> api, <span class="hljs-title">None</span>, _ <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> api, _, <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L142"></a><span class="ln"> 142</span>      warn (sprintf <span class="hljs-string">&quot;could not read the api_range from %s. The plugin was NOT checked against apiVersion %d.&quot;</span> compatFile api)
+<a id="L143"></a><span class="ln"> 143</span>      <span class="hljs-number">0</span>
+<a id="L144"></a><span class="ln"> 144</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> api, <span class="hljs-title">Some</span> lo, <span class="hljs-title">Some</span> hi <span class="hljs-keyword">when</span> api <span class="hljs-symbol">&gt;=</span> lo <span class="hljs-symbol">&amp;&amp;</span> api <span class="hljs-symbol">&lt;=</span> hi <span class="hljs-symbol">-&gt;</span>
+<a id="L145"></a><span class="ln"> 145</span>      say (sprintf <span class="hljs-string">&quot;sagefs.nvim understands apiVersion %d (declares %d to %d)&quot;</span> api lo hi)
+<a id="L146"></a><span class="ln"> 146</span>      <span class="hljs-number">0</span>
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> api, <span class="hljs-title">Some</span> lo, <span class="hljs-title">Some</span> hi <span class="hljs-symbol">-&gt;</span>
+<a id="L148"></a><span class="ln"> 148</span>      warn (sprintf <span class="hljs-string">&quot;SageFs speaks apiVersion %d but sagefs.nvim declares %d to %d.&quot;</span> api lo hi)
+<a id="L149"></a><span class="ln"> 149</span>      warn (sprintf <span class="hljs-string">&quot;  Update the plugin first: change what it calls and lua/sagefs/compat.lua api_range in %s, test it, push it, then ship SageFs.&quot;</span> nvimDir)
+<a id="L150"></a><span class="ln"> 150</span>      <span class="hljs-number">1</span>
+<a id="L151"></a><span class="ln"> 151</span>  
+<a id="L152"></a><span class="ln"> 152</span>  <span class="hljs-comment">// ── --impact ─────────────────────────────────────────────────────────────────</span>
+<a id="L153"></a><span class="ln"> 153</span>  
+<a id="L154"></a><span class="ln"> 154</span>  <span class="hljs-keyword">let</span> impact (sha<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L155"></a><span class="ln"> 155</span>    <span class="hljs-keyword">let</span> baseline <span class="hljs-symbol">=</span> readFile (<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(sageFsRepo, baselineFile)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Trim</span>()) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>
+<a id="L156"></a><span class="ln"> 156</span>    <span class="hljs-keyword">let</span> exempt <span class="hljs-symbol">=</span> baseline <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">&amp;&amp;</span> gitOk sageFsRepo [ <span class="hljs-string">&quot;merge-base&quot;</span>; <span class="hljs-string">&quot;--is-ancestor&quot;</span>; baseline; sha ]
+<a id="L157"></a><span class="ln"> 157</span>    <span class="hljs-keyword">let</span> from <span class="hljs-symbol">=</span> <span class="hljs-keyword">if</span> exempt <span class="hljs-keyword">then</span> baseline <span class="hljs-keyword">else</span> gitOut sageFsRepo [ <span class="hljs-string">&quot;merge-base&quot;</span>; sprintf <span class="hljs-string">&quot;%s/%s&quot;</span> remote primaryBranch; sha ]
+<a id="L158"></a><span class="ln"> 158</span>    <span class="hljs-keyword">let</span> commits <span class="hljs-symbol">=</span>
+<a id="L159"></a><span class="ln"> 159</span>      gitOut sageFsRepo ([ <span class="hljs-string">&quot;log&quot;</span>; <span class="hljs-string">&quot;--no-merges&quot;</span>; <span class="hljs-string">&quot;--format=%H&quot;</span>; sprintf <span class="hljs-string">&quot;%s..%s&quot;</span> from sha; <span class="hljs-string">&quot;--&quot;</span> ] <span class="hljs-symbol">@</span> wireSurface)
+<a id="L160"></a><span class="ln"> 160</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">fun</span> o <span class="hljs-symbol">-&gt;</span> o.<span class="hljs-title">Split</span>(&#39;\n&#39;, <span class="hljs-title">StringSplitOptions</span>.<span class="hljs-title">RemoveEmptyEntries</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-keyword">let</span> missing <span class="hljs-symbol">=</span>
+<a id="L162"></a><span class="ln"> 162</span>      commits <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">not</span> (pluginTrailer.<span class="hljs-title">IsMatch</span>(gitOut sageFsRepo [ <span class="hljs-string">&quot;show&quot;</span>; <span class="hljs-string">&quot;-s&quot;</span>; <span class="hljs-string">&quot;--format=%B&quot;</span>; c ])))
+<a id="L163"></a><span class="ln"> 163</span>    <span class="hljs-keyword">match</span> missing <span class="hljs-keyword">with</span>
+<a id="L164"></a><span class="ln"> 164</span>    <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span>
+<a id="L165"></a><span class="ln"> 165</span>      say <span class="hljs-string">&quot;every commit that touches the wire surface says what happened to sagefs.nvim&quot;</span>
+<a id="L166"></a><span class="ln"> 166</span>      <span class="hljs-number">0</span>
+<a id="L167"></a><span class="ln"> 167</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L168"></a><span class="ln"> 168</span>      warn <span class="hljs-string">&quot;these commits change the wire surface without a Plugin: trailer:&quot;</span>
+<a id="L169"></a><span class="ln"> 169</span>      missing <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> c <span class="hljs-symbol">-&gt;</span> eprintfn <span class="hljs-string">&quot;  %s&quot;</span> (gitOut sageFsRepo [ <span class="hljs-string">&quot;log&quot;</span>; <span class="hljs-string">&quot;-1&quot;</span>; <span class="hljs-string">&quot;--format=%h %s&quot;</span>; c ]))
+<a id="L170"></a><span class="ln"> 170</span>      warn <span class="hljs-string">&quot;  Add &#39;Plugin: done &lt;what&gt;&#39; (and make the sagefs.nvim change) or &#39;Plugin: n/a &lt;why&gt;&#39; to each, then ship.&quot;</span>
+<a id="L171"></a><span class="ln"> 171</span>      <span class="hljs-number">1</span>
+<a id="L172"></a><span class="ln"> 172</span>  
+<a id="L173"></a><span class="ln"> 173</span>  <span class="hljs-comment">// ── --check and sync ─────────────────────────────────────────────────────────</span>
+<a id="L174"></a><span class="ln"> 174</span>  
+<a id="L175"></a><span class="ln"> 175</span>  <span class="hljs-keyword">let</span> currentPluginVersion () <span class="hljs-symbol">=</span> readFile versionFile <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind <span class="hljs-title">ReleaseRules</span>.pluginVersionIn
+<a id="L176"></a><span class="ln"> 176</span>  <span class="hljs-keyword">let</span> isGitCheckout dir <span class="hljs-symbol">=</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(dir, <span class="hljs-string">&quot;.git&quot;</span>)) <span class="hljs-symbol">||</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(dir, <span class="hljs-string">&quot;.git&quot;</span>))
+<a id="L177"></a><span class="ln"> 177</span>  
+<a id="L178"></a><span class="ln"> 178</span>  <span class="hljs-keyword">let</span> check (version<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L179"></a><span class="ln"> 179</span>    <span class="hljs-keyword">match</span> currentPluginVersion () <span class="hljs-keyword">with</span>
+<a id="L180"></a><span class="ln"> 180</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> v <span class="hljs-keyword">when</span> v <span class="hljs-symbol">=</span> version <span class="hljs-symbol">-&gt;</span>
+<a id="L181"></a><span class="ln"> 181</span>      say (sprintf <span class="hljs-string">&quot;sagefs.nvim is at %s, matching SageFs %s&quot;</span> v version)
+<a id="L182"></a><span class="ln"> 182</span>      <span class="hljs-number">0</span>
+<a id="L183"></a><span class="ln"> 183</span>    <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span>
+<a id="L184"></a><span class="ln"> 184</span>      warn (sprintf <span class="hljs-string">&quot;sagefs.nvim is at %s, SageFs is at %s&quot;</span> (defaultArg other <span class="hljs-string">&quot;unknown&quot;</span>) version)
+<a id="L185"></a><span class="ln"> 185</span>      <span class="hljs-number">1</span>
+<a id="L186"></a><span class="ln"> 186</span>  
+<a id="L187"></a><span class="ln"> 187</span>  <span class="hljs-comment">/// The plugin&#39;s tests run under LuaJIT with the Lua 5.1 LuaRocks tree: Neovim&#39;s Lua is LuaJIT and that is the</span>
+<a id="L188"></a><span class="ln"> 188</span>  <span class="hljs-comment">/// only Lua the plugin supports, so the suite never runs under a newer Lua.</span>
+<a id="L189"></a><span class="ln"> 189</span>  <span class="hljs-keyword">let</span> runSuite () <span class="hljs-symbol">:</span> <span class="hljs-title">SuiteResult</span> <span class="hljs-symbol">=</span>
+<a id="L190"></a><span class="ln"> 190</span>    <span class="hljs-keyword">let</span> rocks <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(home, <span class="hljs-string">&quot;.luarocks&quot;</span>)
+<a id="L191"></a><span class="ln"> 191</span>    <span class="hljs-keyword">let</span> runner <span class="hljs-symbol">=</span>
+<a id="L192"></a><span class="ln"> 192</span>      <span class="hljs-keyword">let</span> dir <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(rocks, <span class="hljs-string">&quot;lib&quot;</span>, <span class="hljs-string">&quot;luarocks&quot;</span>, <span class="hljs-string">&quot;rocks-5.1&quot;</span>, <span class="hljs-string">&quot;busted&quot;</span>)
+<a id="L193"></a><span class="ln"> 193</span>      <span class="hljs-keyword">if</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> dir <span class="hljs-keyword">then</span>
+<a id="L194"></a><span class="ln"> 194</span>        <span class="hljs-title">Directory</span>.<span class="hljs-title">GetDirectories</span> dir
+<a id="L195"></a><span class="ln"> 195</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(d, <span class="hljs-string">&quot;bin&quot;</span>, <span class="hljs-string">&quot;busted&quot;</span>))
+<a id="L196"></a><span class="ln"> 196</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.tryFind <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span>
+<a id="L197"></a><span class="ln"> 197</span>      <span class="hljs-keyword">else</span> <span class="hljs-title">None</span>
+<a id="L198"></a><span class="ln"> 198</span>    <span class="hljs-keyword">let</span> luajitAvailable <span class="hljs-symbol">=</span> fst (run <span class="hljs-string">&quot;which&quot;</span> [ <span class="hljs-string">&quot;luajit&quot;</span> ] nvimDir []) <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L199"></a><span class="ln"> 199</span>    <span class="hljs-keyword">match</span> runner <span class="hljs-keyword">with</span>
+<a id="L200"></a><span class="ln"> 200</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> r <span class="hljs-keyword">when</span> luajitAvailable <span class="hljs-symbol">-&gt;</span>
+<a id="L201"></a><span class="ln"> 201</span>      <span class="hljs-keyword">let</span> lib <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(rocks, <span class="hljs-string">&quot;share&quot;</span>, <span class="hljs-string">&quot;lua&quot;</span>, <span class="hljs-string">&quot;5.1&quot;</span>)
+<a id="L202"></a><span class="ln"> 202</span>      <span class="hljs-keyword">let</span> cpath <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(rocks, <span class="hljs-string">&quot;lib&quot;</span>, <span class="hljs-string">&quot;lua&quot;</span>, <span class="hljs-string">&quot;5.1&quot;</span>)
+<a id="L203"></a><span class="ln"> 203</span>      <span class="hljs-keyword">let</span> env <span class="hljs-symbol">=</span>
+<a id="L204"></a><span class="ln"> 204</span>        [ <span class="hljs-string">&quot;LUA_PATH&quot;</span>, sprintf <span class="hljs-string">&quot;%s/?.lua;%s/?/init.lua;;&quot;</span> lib lib
+<a id="L205"></a><span class="ln"> 205</span>          <span class="hljs-string">&quot;LUA_CPATH&quot;</span>, sprintf <span class="hljs-string">&quot;%s/?.so;;&quot;</span> cpath ]
+<a id="L206"></a><span class="ln"> 206</span>      <span class="hljs-keyword">match</span> run <span class="hljs-string">&quot;luajit&quot;</span> [ r ] nvimDir env <span class="hljs-keyword">with</span>
+<a id="L207"></a><span class="ln"> 207</span>      <span class="hljs-symbol">|</span> <span class="hljs-number">0</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Green</span>
+<a id="L208"></a><span class="ln"> 208</span>      <span class="hljs-symbol">|</span> _, output <span class="hljs-symbol">-&gt;</span>
+<a id="L209"></a><span class="ln"> 209</span>        <span class="hljs-keyword">let</span> file <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetTempFileName</span>()
+<a id="L210"></a><span class="ln"> 210</span>        <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(file, output)
+<a id="L211"></a><span class="ln"> 211</span>        <span class="hljs-title">Red</span> file
+<a id="L212"></a><span class="ln"> 212</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunnerMissing</span>
+<a id="L213"></a><span class="ln"> 213</span>  
+<a id="L214"></a><span class="ln"> 214</span>  <span class="hljs-keyword">let</span> sync (version<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L215"></a><span class="ln"> 215</span>    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (versionShape.<span class="hljs-title">IsMatch</span> version) <span class="hljs-keyword">then</span>
+<a id="L216"></a><span class="ln"> 216</span>      warn (sprintf <span class="hljs-string">&quot;&#39;%s&#39; is not a version like 0.6.880&quot;</span> version)
+<a id="L217"></a><span class="ln"> 217</span>      <span class="hljs-number">64</span>
+<a id="L218"></a><span class="ln"> 218</span>    <span class="hljs-keyword">elif</span> <span class="hljs-keyword">not</span> (isGitCheckout nvimDir) <span class="hljs-keyword">then</span>
+<a id="L219"></a><span class="ln"> 219</span>      warn (sprintf <span class="hljs-string">&quot;no plugin repo at %s (set SAGEFS_NVIM_DIR). The plugin version was NOT synced to %s.&quot;</span> nvimDir version)
+<a id="L220"></a><span class="ln"> 220</span>      <span class="hljs-number">0</span>
+<a id="L221"></a><span class="ln"> 221</span>    <span class="hljs-keyword">elif</span> currentPluginVersion () <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> version <span class="hljs-keyword">then</span>
+<a id="L222"></a><span class="ln"> 222</span>      say (sprintf <span class="hljs-string">&quot;sagefs.nvim already at %s&quot;</span> version)
+<a id="L223"></a><span class="ln"> 223</span>      <span class="hljs-number">0</span>
+<a id="L224"></a><span class="ln"> 224</span>    <span class="hljs-keyword">else</span>
+<a id="L225"></a><span class="ln"> 225</span>      <span class="hljs-keyword">let</span> hint <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;run: dotnet fsi scripts/sync-nvim-version.fsx -- %s&quot;</span> version
+<a id="L226"></a><span class="ln"> 226</span>      <span class="hljs-keyword">let</span> branch <span class="hljs-symbol">=</span> gitOut nvimDir [ <span class="hljs-string">&quot;branch&quot;</span>; <span class="hljs-string">&quot;--show-current&quot;</span> ]
+<a id="L227"></a><span class="ln"> 227</span>      <span class="hljs-keyword">if</span> branch <span class="hljs-symbol">&lt;&gt;</span> primaryBranch <span class="hljs-keyword">then</span>
+<a id="L228"></a><span class="ln"> 228</span>        warn (sprintf <span class="hljs-string">&quot;%s is on &#39;%s&#39;, not %s. Not syncing; %s from a clean %s.&quot;</span> nvimDir branch primaryBranch hint primaryBranch)
+<a id="L229"></a><span class="ln"> 229</span>        <span class="hljs-number">0</span>
+<a id="L230"></a><span class="ln"> 230</span>      <span class="hljs-keyword">elif</span> gitOut nvimDir [ <span class="hljs-string">&quot;status&quot;</span>; <span class="hljs-string">&quot;--porcelain&quot;</span>; <span class="hljs-string">&quot;--untracked-files=no&quot;</span> ] <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">then</span>
+<a id="L231"></a><span class="ln"> 231</span>        warn (sprintf <span class="hljs-string">&quot;%s has uncommitted changes to tracked files. Not syncing; commit or stash them, then %s&quot;</span> nvimDir hint)
+<a id="L232"></a><span class="ln"> 232</span>        <span class="hljs-number">0</span>
+<a id="L233"></a><span class="ln"> 233</span>      <span class="hljs-keyword">elif</span> <span class="hljs-keyword">not</span> (gitOk nvimDir [ <span class="hljs-string">&quot;fetch&quot;</span>; <span class="hljs-string">&quot;--quiet&quot;</span>; remote; primaryBranch ]) <span class="hljs-keyword">then</span>
+<a id="L234"></a><span class="ln"> 234</span>        warn <span class="hljs-string">&quot;could not fetch origin for the plugin. Not syncing.&quot;</span>
+<a id="L235"></a><span class="ln"> 235</span>        <span class="hljs-number">0</span>
+<a id="L236"></a><span class="ln"> 236</span>      <span class="hljs-keyword">else</span>
+<a id="L237"></a><span class="ln"> 237</span>        <span class="hljs-keyword">let</span> remoteRef <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;%s/%s&quot;</span> remote primaryBranch
+<a id="L238"></a><span class="ln"> 238</span>        <span class="hljs-keyword">let</span> upToDate <span class="hljs-symbol">=</span>
+<a id="L239"></a><span class="ln"> 239</span>          <span class="hljs-keyword">if</span> gitOk nvimDir [ <span class="hljs-string">&quot;merge-base&quot;</span>; <span class="hljs-string">&quot;--is-ancestor&quot;</span>; remoteRef; <span class="hljs-string">&quot;HEAD&quot;</span> ] <span class="hljs-keyword">then</span> <span class="hljs-literal">true</span>
+<a id="L240"></a><span class="ln"> 240</span>          <span class="hljs-keyword">elif</span> gitOk nvimDir [ <span class="hljs-string">&quot;merge-base&quot;</span>; <span class="hljs-string">&quot;--is-ancestor&quot;</span>; <span class="hljs-string">&quot;HEAD&quot;</span>; remoteRef ] <span class="hljs-keyword">then</span> gitOk nvimDir [ <span class="hljs-string">&quot;merge&quot;</span>; <span class="hljs-string">&quot;--quiet&quot;</span>; <span class="hljs-string">&quot;--ff-only&quot;</span>; remoteRef ]
+<a id="L241"></a><span class="ln"> 241</span>          <span class="hljs-keyword">else</span> <span class="hljs-literal">false</span>
+<a id="L242"></a><span class="ln"> 242</span>        <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> upToDate <span class="hljs-keyword">then</span>
+<a id="L243"></a><span class="ln"> 243</span>          warn (sprintf <span class="hljs-string">&quot;the plugin&#39;s %s has diverged from %s. Not syncing; resolve it, then %s&quot;</span> primaryBranch remoteRef hint)
+<a id="L244"></a><span class="ln"> 244</span>          <span class="hljs-number">0</span>
+<a id="L245"></a><span class="ln"> 245</span>        <span class="hljs-keyword">else</span>
+<a id="L246"></a><span class="ln"> 246</span>          <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(versionFile, <span class="hljs-title">ReleaseRules</span>.pluginVersionFile version)
+<a id="L247"></a><span class="ln"> 247</span>          say (sprintf <span class="hljs-string">&quot;sagefs.nvim version file now says %s&quot;</span> version)
+<a id="L248"></a><span class="ln"> 248</span>          <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> runSuite ()
+<a id="L249"></a><span class="ln"> 249</span>          <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (releaseDecision result) <span class="hljs-keyword">then</span>
+<a id="L250"></a><span class="ln"> 250</span>            <span class="hljs-keyword">let</span> output <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Red</span> file <span class="hljs-symbol">-&gt;</span> file <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L251"></a><span class="ln"> 251</span>            warn (sprintf <span class="hljs-string">&quot;the plugin&#39;s busted suite is RED. Reverting the version change and leaving it unpushed. Output: %s&quot;</span> output)
+<a id="L252"></a><span class="ln"> 252</span>            git nvimDir [ <span class="hljs-string">&quot;checkout&quot;</span>; <span class="hljs-string">&quot;--&quot;</span>; <span class="hljs-string">&quot;lua/sagefs/version.lua&quot;</span> ] <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L253"></a><span class="ln"> 253</span>          <span class="hljs-keyword">else</span>
+<a id="L254"></a><span class="ln"> 254</span>            <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L255"></a><span class="ln"> 255</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">RunnerMissing</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L256"></a><span class="ln"> 256</span>              warn <span class="hljs-string">&quot;busted (with luajit and the Lua 5.1 rocks tree) is not usable on this machine, so the plugin&#39;s tests were not run here; its CI will run them on the push.&quot;</span>
+<a id="L257"></a><span class="ln"> 257</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Green</span> <span class="hljs-symbol">-&gt;</span> say <span class="hljs-string">&quot;sagefs.nvim busted suite green&quot;</span>
+<a id="L258"></a><span class="ln"> 258</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Red</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L259"></a><span class="ln"> 259</span>            <span class="hljs-keyword">let</span> message <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;chore: release v%s\n\nMatches SageFs v%s. The plugin version always equals the SageFs release it was tested against.\n&quot;</span> version version
+<a id="L260"></a><span class="ln"> 260</span>            <span class="hljs-keyword">let</span> messageFile <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetTempFileName</span>()
+<a id="L261"></a><span class="ln"> 261</span>            <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(messageFile, message)
+<a id="L262"></a><span class="ln"> 262</span>            git nvimDir [ <span class="hljs-string">&quot;commit&quot;</span>; <span class="hljs-string">&quot;--quiet&quot;</span>; <span class="hljs-string">&quot;-F&quot;</span>; messageFile; <span class="hljs-string">&quot;--&quot;</span>; <span class="hljs-string">&quot;lua/sagefs/version.lua&quot;</span> ] <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L263"></a><span class="ln"> 263</span>            <span class="hljs-title">File</span>.<span class="hljs-title">Delete</span> messageFile
+<a id="L264"></a><span class="ln"> 264</span>            <span class="hljs-keyword">if</span> gitOk nvimDir [ <span class="hljs-string">&quot;push&quot;</span>; <span class="hljs-string">&quot;--quiet&quot;</span>; remote; primaryBranch ] <span class="hljs-keyword">then</span> say (sprintf <span class="hljs-string">&quot;sagefs.nvim v%s pushed&quot;</span> version)
+<a id="L265"></a><span class="ln"> 265</span>            <span class="hljs-keyword">else</span> warn (sprintf <span class="hljs-string">&quot;committed v%s in the plugin but the push failed. Run: git -C %s push %s %s&quot;</span> version nvimDir remote primaryBranch)
+<a id="L266"></a><span class="ln"> 266</span>          <span class="hljs-number">0</span>
+<a id="L267"></a><span class="ln"> 267</span>  
+<a id="L268"></a><span class="ln"> 268</span>  <span class="hljs-comment">// ── entry ────────────────────────────────────────────────────────────────────</span>
+<a id="L269"></a><span class="ln"> 269</span>  
+<a id="L270"></a><span class="ln"> 270</span>  <span class="hljs-keyword">let</span> parse (argv<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">:</span> <span class="hljs-title">Mode</span> option <span class="hljs-symbol">=</span>
+<a id="L271"></a><span class="ln"> 271</span>    <span class="hljs-keyword">match</span> argv <span class="hljs-keyword">with</span>
+<a id="L272"></a><span class="ln"> 272</span>    <span class="hljs-symbol">|</span> [ <span class="hljs-string">&quot;--compat&quot;</span> ] <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">Compat</span>
+<a id="L273"></a><span class="ln"> 273</span>    <span class="hljs-symbol">|</span> [ <span class="hljs-string">&quot;--impact&quot;</span>; sha ] <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">Impact</span> sha)
+<a id="L274"></a><span class="ln"> 274</span>    <span class="hljs-symbol">|</span> [ <span class="hljs-string">&quot;--check&quot;</span>; v ] <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">Check</span> v)
+<a id="L275"></a><span class="ln"> 275</span>    <span class="hljs-symbol">|</span> [ v ] <span class="hljs-keyword">when</span> <span class="hljs-keyword">not</span> (v.<span class="hljs-title">StartsWith</span> <span class="hljs-string">&quot;-&quot;</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">Sync</span> v)
+<a id="L276"></a><span class="ln"> 276</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L277"></a><span class="ln"> 277</span>  
+<a id="L278"></a><span class="ln"> 278</span>  <span class="hljs-keyword">let</span> argv <span class="hljs-symbol">=</span> fsi.<span class="hljs-title">CommandLineArgs</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tail <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> a <span class="hljs-symbol">-&gt;</span> a <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-string">&quot;--&quot;</span>)
+<a id="L279"></a><span class="ln"> 279</span>  
+<a id="L280"></a><span class="ln"> 280</span>  <span class="hljs-keyword">let</span> code <span class="hljs-symbol">=</span>
+<a id="L281"></a><span class="ln"> 281</span>    <span class="hljs-keyword">match</span> parse argv <span class="hljs-keyword">with</span>
+<a id="L282"></a><span class="ln"> 282</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> <span class="hljs-title">Compat</span> <span class="hljs-symbol">-&gt;</span> compat ()
+<a id="L283"></a><span class="ln"> 283</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (<span class="hljs-title">Impact</span> sha) <span class="hljs-symbol">-&gt;</span> impact sha
+<a id="L284"></a><span class="ln"> 284</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (<span class="hljs-title">Check</span> v) <span class="hljs-symbol">-&gt;</span> check v
+<a id="L285"></a><span class="ln"> 285</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (<span class="hljs-title">Sync</span> v) <span class="hljs-symbol">-&gt;</span> sync v
+<a id="L286"></a><span class="ln"> 286</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L287"></a><span class="ln"> 287</span>      warn <span class="hljs-string">&quot;usage: dotnet fsi scripts/sync-nvim-version.fsx -- &lt;version&gt; | --check &lt;version&gt; | --compat | --impact &lt;sha&gt;&quot;</span>
+<a id="L288"></a><span class="ln"> 288</span>      <span class="hljs-number">64</span>
+<a id="L289"></a><span class="ln"> 289</span>  
+<a id="L290"></a><span class="ln"> 290</span>  exit code
+<a id="L291"></a><span class="ln"> 291</span>  
 </pre></body></html>

@@ -1,264 +1,271 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SageFs.Core/HttpOriginGuard.fs</title></head><body>
-<p><a href="../index.html">back to the school</a></p>
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Core/HttpOriginGuard.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
 <h1>SageFs.Core/HttpOriginGuard.fs</h1>
-<pre>
-<a id="L1"></a>   1  namespace SageFs.Server
-<a id="L2"></a>   2  
-<a id="L3"></a>   3  open System
-<a id="L4"></a>   4  open System.Net
-<a id="L5"></a>   5  
-<a id="L6"></a>   6  /// Origin/CSRF gate for the daemon&#39;s HTTP surfaces (MCP :37749, dashboard
-<a id="L7"></a>   7  /// :37750) and — through WorkerHttpTransport — the worker&#39;s.
-<a id="L8"></a>   8  ///
-<a id="L9"></a>   9  /// THREAT MODEL
-<a id="L10"></a>  10  /// Anything that makes the daemon or a worker evaluate F# runs code as the
-<a id="L11"></a>  11  /// logged-in user. The listeners bind loopback only (SageFsConfig.BindHost has
-<a id="L12"></a>  12  /// no non-loopback case), so the network cannot connect at all. Two kinds of
-<a id="L13"></a>  13  /// caller can:
-<a id="L14"></a>  14  ///   1. Local processes — editors, the CLI, MCP agents, curl. They already run
-<a id="L15"></a>  15  ///      as the user, so they are inside the trust boundary. They send no
-<a id="L16"></a>  16  ///      browser signals (no Origin, no Sec-Fetch-*) and pass the origin checks.
-<a id="L17"></a>  17  ///   2. Browser pages. The browser connects to loopback on behalf of ANY page
-<a id="L18"></a>  18  ///      the user has open: a remote site, a DNS-rebinding page whose hostname
-<a id="L19"></a>  19  ///      resolves to 127.0.0.1, or — the case a loopback-prefix gate misses — a
-<a id="L20"></a>  20  ///      page served from ANOTHER localhost port: an npm dev server running a
-<a id="L21"></a>  21  ///      compromised dependency, a Jupyter notebook, the user&#39;s own HotReload app.
-<a id="L22"></a>  22  ///      Every localhost port is the SAME SITE, so `Sec-Fetch-Site: same-site`
-<a id="L23"></a>  23  ///      and a loopback Origin prove nothing about who is asking.
-<a id="L24"></a>  24  ///
-<a id="L25"></a>  25  /// POLICY (fail closed on every browser signal)
-<a id="L26"></a>  26  ///   - Host must name the loopback interface (localhost, 127.0.0.0/8, ::1),
-<a id="L27"></a>  27  ///     parsed as a URI authority (IPv6 brackets, no userinfo, no path). Any
-<a id="L28"></a>  28  ///     other Host is DNS rebinding or a proxy: reject.
-<a id="L29"></a>  29  ///   - An Origin, when present, must EXACTLY equal one of the daemon&#39;s own
-<a id="L30"></a>  30  ///     origins — http://{localhost|127.0.0.1|[::1]}:{each listener port} —
-<a id="L31"></a>  31  ///     compared as parsed scheme + host + port, never by prefix. `null` and
-<a id="L32"></a>  32  ///     unparseable origins are foreign.
-<a id="L33"></a>  33  ///   - Sec-Fetch-Site same-site / cross-site with no Origin of our own: an
-<a id="L34"></a>  34  ///     unsafe method is rejected; a safe method (GET/HEAD/OPTIONS) is allowed
-<a id="L35"></a>  35  ///     for same-site (the browser&#39;s same-origin policy keeps a foreign page
-<a id="L36"></a>  36  ///     from reading the response) and rejected for cross-site. Unknown values
-<a id="L37"></a>  37  ///     are rejected. (The dashboard page POSTing to the MCP port is same-site
-<a id="L38"></a>  38  ///     AND carries an own Origin, so it passes.)
-<a id="L39"></a>  39  ///   - An unsafe method that carries a body must be Content-Type:
-<a id="L40"></a>  40  ///     application/json. text/plain, form-urlencoded and multipart are the
-<a id="L41"></a>  41  ///     CORS &quot;simple&quot; types a page may send cross-origin WITHOUT a preflight;
-<a id="L42"></a>  42  ///     requiring JSON forces a preflight, whose foreign Origin this gate
-<a id="L43"></a>  43  ///     rejects, so the real request is never sent. This also covers browsers
-<a id="L44"></a>  44  ///     that omit Origin / Sec-Fetch-* entirely — and it applies to every
-<a id="L45"></a>  45  ///     caller, so non-browser clients must label JSON bodies as JSON.
-<a id="L46"></a>  46  [&lt;RequireQualifiedAccess&gt;]
-<a id="L47"></a>  47  module HttpOriginGuard =
-<a id="L48"></a>  48  
-<a id="L49"></a>  49    /// A parsed web origin. Host is lower-case and keeps IPv6 brackets (&quot;[::1]&quot;).
-<a id="L50"></a>  50    type Origin = { Scheme: string; Host: string; Port: int }
-<a id="L51"></a>  51  
-<a id="L52"></a>  52    /// Parse an Origin header value. Only &quot;scheme://host[:port]&quot; is an origin —
-<a id="L53"></a>  53    /// no userinfo, path, query or fragment; &quot;null&quot; is not an origin.
-<a id="L54"></a>  54    let parseOrigin (raw: string) : Result&lt;Origin, string&gt; =
-<a id="L55"></a>  55      let trimmed = raw.Trim()
-<a id="L56"></a>  56      match Uri.TryCreate(trimmed, UriKind.Absolute) with
-<a id="L57"></a>  57      | true, uri -&gt;
-<a id="L58"></a>  58        match uri.Scheme with
-<a id="L59"></a>  59        | &quot;http&quot; | &quot;https&quot;
-<a id="L60"></a>  60            when uri.UserInfo = &quot;&quot; &amp;&amp; uri.PathAndQuery = &quot;/&quot; &amp;&amp; uri.Fragment = &quot;&quot;
-<a id="L61"></a>  61                 &amp;&amp; not (trimmed.EndsWith &quot;/&quot;) -&gt;
-<a id="L62"></a>  62          Ok { Scheme = uri.Scheme; Host = uri.Host.ToLowerInvariant(); Port = uri.Port }
-<a id="L63"></a>  63        | _ -&gt; Error (sprintf &quot;not a web origin: %s&quot; raw)
-<a id="L64"></a>  64      | _ -&gt; Error (sprintf &quot;not a web origin: %s&quot; raw)
-<a id="L65"></a>  65  
-<a id="L66"></a>  66    /// The host part of a Host header value, parsed as a URI authority:
-<a id="L67"></a>  67    /// &quot;[::1]:37749&quot; -&gt; &quot;[::1]&quot;, &quot;LOCALHOST:37749&quot; -&gt; &quot;localhost&quot;.
-<a id="L68"></a>  68    let private hostOfAuthority (authority: string) : Result&lt;string, string&gt; =
-<a id="L69"></a>  69      let a = authority.Trim()
-<a id="L70"></a>  70      match a with
-<a id="L71"></a>  71      | &quot;&quot; -&gt; Error &quot;empty Host&quot;
-<a id="L72"></a>  72      | _ -&gt;
-<a id="L73"></a>  73        match Uri.TryCreate(&quot;http://&quot; + a + &quot;/&quot;, UriKind.Absolute) with
-<a id="L74"></a>  74        | true, uri when uri.UserInfo = &quot;&quot; &amp;&amp; uri.PathAndQuery = &quot;/&quot; &amp;&amp; uri.Fragment = &quot;&quot; -&gt;
-<a id="L75"></a>  75          Ok (uri.Host.ToLowerInvariant())
-<a id="L76"></a>  76        | _ -&gt;
-<a id="L77"></a>  77          // An unbracketed IPv6 literal (&quot;::1&quot;) is not a URI authority.
-<a id="L78"></a>  78          match a.Contains &#39;:&#39;, a.Contains &#39;[&#39;, IPAddress.TryParse a with
-<a id="L79"></a>  79          | true, false, (true, ip) -&gt; Ok (sprintf &quot;[%s]&quot; (ip.ToString()))
-<a id="L80"></a>  80          | _ -&gt; Error (sprintf &quot;unparseable Host %s&quot; authority)
-<a id="L81"></a>  81  
-<a id="L82"></a>  82    /// A URI host names the loopback interface: &quot;localhost&quot; exactly, or a
-<a id="L83"></a>  83    /// loopback IP literal. &quot;localhost.evil.com&quot; is a DNS name, not loopback.
-<a id="L84"></a>  84    let private isLoopbackName (host: string) : bool =
-<a id="L85"></a>  85      match host with
-<a id="L86"></a>  86      | &quot;localhost&quot; -&gt; true
-<a id="L87"></a>  87      | h -&gt;
-<a id="L88"></a>  88        match IPAddress.TryParse(h.Trim(&#39;[&#39;, &#39;]&#39;)) with
-<a id="L89"></a>  89        | true, ip -&gt; IPAddress.IsLoopback ip
-<a id="L90"></a>  90        | _ -&gt; false
-<a id="L91"></a>  91  
-<a id="L92"></a>  92    /// True when a Host header value (with or without port) names loopback.
-<a id="L93"></a>  93    let isLoopbackHost (hostHeader: string) : bool =
-<a id="L94"></a>  94      match hostOfAuthority hostHeader with
-<a id="L95"></a>  95      | Ok host -&gt; isLoopbackName host
-<a id="L96"></a>  96      | Error _ -&gt; false
-<a id="L97"></a>  97  
-<a id="L98"></a>  98    /// True when an Origin header value is an origin on the loopback interface
-<a id="L99"></a>  99    /// (any port). Only the worker&#39;s DevReload stream accepts such an origin —
-<a id="L100"></a> 100    /// it is not a sufficient credential for anything that executes code.
-<a id="L101"></a> 101    let isLoopbackOrigin (origin: string) : bool =
-<a id="L102"></a> 102      match parseOrigin origin with
-<a id="L103"></a> 103      | Ok o -&gt; isLoopbackName o.Host
-<a id="L104"></a> 104      | Error _ -&gt; false
-<a id="L105"></a> 105  
-<a id="L106"></a> 106    /// The exact origins a server&#39;s own pages are served from.
-<a id="L107"></a> 107    type OwnOrigins = private { Origins: Set&lt;Origin&gt; }
-<a id="L108"></a> 108  
-<a id="L109"></a> 109    [&lt;RequireQualifiedAccess&gt;]
-<a id="L110"></a> 110    module OwnOrigins =
-<a id="L111"></a> 111  
-<a id="L112"></a> 112      /// The loopback host forms a browser can use to reach a loopback listener.
-<a id="L113"></a> 113      let loopbackHostForms = [ &quot;localhost&quot;; &quot;127.0.0.1&quot;; &quot;[::1]&quot; ]
-<a id="L114"></a> 114  
-<a id="L115"></a> 115      /// Every loopback origin of the given listener ports.
-<a id="L116"></a> 116      let ofPorts (ports: int list) : OwnOrigins =
-<a id="L117"></a> 117        { Origins =
-<a id="L118"></a> 118            set [ for port in ports do
-<a id="L119"></a> 119                    for host in loopbackHostForms -&gt;
-<a id="L120"></a> 120                      { Scheme = &quot;http&quot;; Host = host; Port = port } ] }
-<a id="L121"></a> 121  
-<a id="L122"></a> 122      let contains (own: OwnOrigins) (origin: Origin) : bool =
-<a id="L123"></a> 123        own.Origins.Contains origin
-<a id="L124"></a> 124  
-<a id="L125"></a> 125      let toList (own: OwnOrigins) : Origin list =
-<a id="L126"></a> 126        own.Origins |&gt; Set.toList
-<a id="L127"></a> 127  
-<a id="L128"></a> 128    /// Whether the request carries a body.
-<a id="L129"></a> 129    [&lt;RequireQualifiedAccess&gt;]
-<a id="L130"></a> 130    type Body =
-<a id="L131"></a> 131      | Empty
-<a id="L132"></a> 132      | Present
-<a id="L133"></a> 133  
-<a id="L134"></a> 134    /// The parts of a request the gate decides on. Header options are None when
-<a id="L135"></a> 135    /// the header is absent.
-<a id="L136"></a> 136    type Request = {
-<a id="L137"></a> 137      Method: string
-<a id="L138"></a> 138      Host: string option
-<a id="L139"></a> 139      SecFetchSite: string option
-<a id="L140"></a> 140      Origin: string option
-<a id="L141"></a> 141      ContentType: string option
-<a id="L142"></a> 142      Body: Body
-<a id="L143"></a> 143    }
-<a id="L144"></a> 144  
-<a id="L145"></a> 145    [&lt;RequireQualifiedAccess&gt;]
-<a id="L146"></a> 146    type Rejection =
-<a id="L147"></a> 147      /// Host is not the loopback interface — DNS rebinding or a proxy.
-<a id="L148"></a> 148      | ForeignHost of host: string
-<a id="L149"></a> 149      /// Origin is not one of this server&#39;s own origins.
-<a id="L150"></a> 150      | ForeignOrigin of origin: string
-<a id="L151"></a> 151      /// The browser flagged the request same-site / cross-site and it carries
-<a id="L152"></a> 152      /// no origin of our own.
-<a id="L153"></a> 153      | CrossSite of fetchSite: string
-<a id="L154"></a> 154      /// A Sec-Fetch-Site value this gate does not know.
-<a id="L155"></a> 155      | UnknownFetchSite of fetchSite: string
-<a id="L156"></a> 156      /// An unsafe request whose body is not labelled application/json.
-<a id="L157"></a> 157      | NonJsonBody of contentType: string
-<a id="L158"></a> 158  
-<a id="L159"></a> 159    [&lt;RequireQualifiedAccess&gt;]
-<a id="L160"></a> 160    module Rejection =
-<a id="L161"></a> 161  
-<a id="L162"></a> 162      let describe (rejection: Rejection) : string =
-<a id="L163"></a> 163        match rejection with
-<a id="L164"></a> 164        | Rejection.ForeignHost h -&gt;
-<a id="L165"></a> 165          sprintf &quot;Host %s is not the loopback interface&quot; h
-<a id="L166"></a> 166        | Rejection.ForeignOrigin o -&gt;
-<a id="L167"></a> 167          sprintf &quot;Origin %s is not one of this server&#39;s own origins&quot; o
-<a id="L168"></a> 168        | Rejection.CrossSite s -&gt;
-<a id="L169"></a> 169          sprintf &quot;Sec-Fetch-Site %s without an origin of this server&quot; s
-<a id="L170"></a> 170        | Rejection.UnknownFetchSite s -&gt;
-<a id="L171"></a> 171          sprintf &quot;unrecognized Sec-Fetch-Site %s&quot; s
-<a id="L172"></a> 172        | Rejection.NonJsonBody ct -&gt;
-<a id="L173"></a> 173          sprintf &quot;request body Content-Type %s is not application/json — send JSON with Content-Type: application/json&quot; ct
-<a id="L174"></a> 174  
-<a id="L175"></a> 175      /// 415 for a wrongly labelled body; 403 for everything browser-shaped.
-<a id="L176"></a> 176      let statusCode (rejection: Rejection) : int =
-<a id="L177"></a> 177        match rejection with
-<a id="L178"></a> 178        | Rejection.NonJsonBody _ -&gt; 415
-<a id="L179"></a> 179        | Rejection.ForeignHost _
-<a id="L180"></a> 180        | Rejection.ForeignOrigin _
-<a id="L181"></a> 181        | Rejection.CrossSite _
-<a id="L182"></a> 182        | Rejection.UnknownFetchSite _ -&gt; 403
-<a id="L183"></a> 183  
-<a id="L184"></a> 184    type Verdict =
-<a id="L185"></a> 185      | Allow
-<a id="L186"></a> 186      | Reject of Rejection
-<a id="L187"></a> 187  
-<a id="L188"></a> 188    [&lt;RequireQualifiedAccess&gt;]
-<a id="L189"></a> 189    type MethodKind =
-<a id="L190"></a> 190      /// GET/HEAD/OPTIONS — no side effects by HTTP contract.
-<a id="L191"></a> 191      | Safe
-<a id="L192"></a> 192      | Unsafe
-<a id="L193"></a> 193  
-<a id="L194"></a> 194    let methodKind (httpMethod: string) : MethodKind =
-<a id="L195"></a> 195      match httpMethod.Trim().ToUpperInvariant() with
-<a id="L196"></a> 196      | &quot;GET&quot; | &quot;HEAD&quot; | &quot;OPTIONS&quot; -&gt; MethodKind.Safe
-<a id="L197"></a> 197      | _ -&gt; MethodKind.Unsafe
-<a id="L198"></a> 198  
-<a id="L199"></a> 199    /// Media type application/json (parameters such as charset allowed).
-<a id="L200"></a> 200    let isJsonContentType (contentType: string) : bool =
-<a id="L201"></a> 201      contentType.Split(&#39;;&#39;).[0].Trim().ToLowerInvariant() = &quot;application/json&quot;
-<a id="L202"></a> 202  
-<a id="L203"></a> 203    [&lt;RequireQualifiedAccess&gt;]
-<a id="L204"></a> 204    type private OriginClaim =
-<a id="L205"></a> 205      | Absent
-<a id="L206"></a> 206      | Own
-<a id="L207"></a> 207      | Foreign of raw: string
-<a id="L208"></a> 208  
-<a id="L209"></a> 209    [&lt;RequireQualifiedAccess&gt;]
-<a id="L210"></a> 210    type private FetchSite =
-<a id="L211"></a> 211      | Absent
-<a id="L212"></a> 212      | SameOrigin
-<a id="L213"></a> 213      | UserInitiated
-<a id="L214"></a> 214      | SameSite of raw: string
-<a id="L215"></a> 215      | CrossSite of raw: string
-<a id="L216"></a> 216      | Unknown of raw: string
-<a id="L217"></a> 217  
-<a id="L218"></a> 218    let private fetchSiteOf (value: string option) : FetchSite =
-<a id="L219"></a> 219      match value with
-<a id="L220"></a> 220      | None -&gt; FetchSite.Absent
-<a id="L221"></a> 221      | Some raw -&gt;
-<a id="L222"></a> 222        match raw.Trim().ToLowerInvariant() with
-<a id="L223"></a> 223        | &quot;same-origin&quot; -&gt; FetchSite.SameOrigin
-<a id="L224"></a> 224        | &quot;none&quot; -&gt; FetchSite.UserInitiated
-<a id="L225"></a> 225        | &quot;same-site&quot; -&gt; FetchSite.SameSite raw
-<a id="L226"></a> 226        | &quot;cross-site&quot; -&gt; FetchSite.CrossSite raw
-<a id="L227"></a> 227        | _ -&gt; FetchSite.Unknown raw
-<a id="L228"></a> 228  
-<a id="L229"></a> 229    /// The gate decision for one request against the server&#39;s own origins.
-<a id="L230"></a> 230    let decide (own: OwnOrigins) (request: Request) : Verdict =
-<a id="L231"></a> 231      match request.Host with
-<a id="L232"></a> 232      | Some h when not (isLoopbackHost h) -&gt; Reject (Rejection.ForeignHost h)
-<a id="L233"></a> 233      | _ -&gt;
-<a id="L234"></a> 234      let claim =
-<a id="L235"></a> 235        match request.Origin with
-<a id="L236"></a> 236        | None -&gt; OriginClaim.Absent
-<a id="L237"></a> 237        | Some raw -&gt;
-<a id="L238"></a> 238          match parseOrigin raw with
-<a id="L239"></a> 239          | Ok o when OwnOrigins.contains own o -&gt; OriginClaim.Own
-<a id="L240"></a> 240          | _ -&gt; OriginClaim.Foreign raw
-<a id="L241"></a> 241      let kind = methodKind request.Method
-<a id="L242"></a> 242      let browserVerdict =
-<a id="L243"></a> 243        match claim, fetchSiteOf request.SecFetchSite, kind with
-<a id="L244"></a> 244        | OriginClaim.Foreign raw, _, _ -&gt; Reject (Rejection.ForeignOrigin raw)
-<a id="L245"></a> 245        | _, FetchSite.Unknown raw, _ -&gt; Reject (Rejection.UnknownFetchSite raw)
-<a id="L246"></a> 246        | OriginClaim.Absent, FetchSite.SameSite raw, MethodKind.Unsafe
-<a id="L247"></a> 247        | OriginClaim.Absent, FetchSite.CrossSite raw, _ -&gt; Reject (Rejection.CrossSite raw)
-<a id="L248"></a> 248        | OriginClaim.Absent, FetchSite.SameSite _, MethodKind.Safe
-<a id="L249"></a> 249        | OriginClaim.Absent, (FetchSite.Absent | FetchSite.SameOrigin | FetchSite.UserInitiated), _
-<a id="L250"></a> 250        | OriginClaim.Own, _, _ -&gt; Allow
-<a id="L251"></a> 251      match browserVerdict, kind, request.Body with
-<a id="L252"></a> 252      | Reject r, _, _ -&gt; Reject r
-<a id="L253"></a> 253      | Allow, MethodKind.Unsafe, Body.Present -&gt;
-<a id="L254"></a> 254        match request.ContentType with
-<a id="L255"></a> 255        | Some ct when isJsonContentType ct -&gt; Allow
-<a id="L256"></a> 256        | Some ct -&gt; Reject (Rejection.NonJsonBody ct)
-<a id="L257"></a> 257        | None -&gt; Reject (Rejection.NonJsonBody &quot;(none)&quot;)
-<a id="L258"></a> 258      | Allow, _, _ -&gt; Allow
-<a id="L259"></a> 259  
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Net</span>
+<a id="L5"></a><span class="ln">   5</span>  
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">/// Origin/CSRF gate for the daemon&#39;s HTTP surfaces (MCP :37749, dashboard</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">/// :37750) and — through WorkerHttpTransport — the worker&#39;s.</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">///</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">/// THREAT MODEL</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">/// Anything that makes the daemon or a worker evaluate F# runs code as the</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">/// logged-in user. The listeners bind loopback only (SageFsConfig.BindHost has</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">/// no non-loopback case), so the network cannot connect at all. Two kinds of</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">/// caller can:</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">///   1. Local processes — editors, the CLI, MCP agents, curl. They already run</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">///      as the user, so they are inside the trust boundary. They send no</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">///      browser signals (no Origin, no Sec-Fetch-*) and pass the origin checks.</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">///   2. Browser pages. The browser connects to loopback on behalf of ANY page</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">///      the user has open: a remote site, a DNS-rebinding page whose hostname</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">///      resolves to 127.0.0.1, or — the case a loopback-prefix gate misses — a</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-comment">///      page served from ANOTHER localhost port: an npm dev server running a</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">///      compromised dependency, a Jupyter notebook, the user&#39;s own HotReload app.</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">///      Every localhost port is the SAME SITE, so `Sec-Fetch-Site: same-site`</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-comment">///      and a loopback Origin prove nothing about who is asking.</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-comment">///</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-comment">/// POLICY (fail closed on every browser signal)</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-comment">///   - Host must name the loopback interface (localhost, 127.0.0.0/8, ::1),</span>
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">///     parsed as a URI authority (IPv6 brackets, no userinfo, no path). Any</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-comment">///     other Host is DNS rebinding or a proxy: reject.</span>
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-comment">///   - An Origin, when present, must EXACTLY equal one of the daemon&#39;s own</span>
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-comment">///     origins — http://{localhost|127.0.0.1|[::1]}:{each listener port} —</span>
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-comment">///     compared as parsed scheme + host + port, never by prefix. `null` and</span>
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-comment">///     unparseable origins are foreign.</span>
+<a id="L33"></a><span class="ln">  33</span>  <span class="hljs-comment">///   - Sec-Fetch-Site same-site / cross-site with no Origin of our own: an</span>
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-comment">///     unsafe method is rejected; a safe method (GET/HEAD/OPTIONS) is allowed</span>
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-comment">///     for same-site (the browser&#39;s same-origin policy keeps a foreign page</span>
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-comment">///     from reading the response) and rejected for cross-site. Unknown values</span>
+<a id="L37"></a><span class="ln">  37</span>  <span class="hljs-comment">///     are rejected. (The dashboard page POSTing to the MCP port is same-site</span>
+<a id="L38"></a><span class="ln">  38</span>  <span class="hljs-comment">///     AND carries an own Origin, so it passes.)</span>
+<a id="L39"></a><span class="ln">  39</span>  <span class="hljs-comment">///   - An unsafe method that carries a body must be Content-Type:</span>
+<a id="L40"></a><span class="ln">  40</span>  <span class="hljs-comment">///     application/json. text/plain, form-urlencoded and multipart are the</span>
+<a id="L41"></a><span class="ln">  41</span>  <span class="hljs-comment">///     CORS &quot;simple&quot; types a page may send cross-origin WITHOUT a preflight;</span>
+<a id="L42"></a><span class="ln">  42</span>  <span class="hljs-comment">///     requiring JSON forces a preflight, whose foreign Origin this gate</span>
+<a id="L43"></a><span class="ln">  43</span>  <span class="hljs-comment">///     rejects, so the real request is never sent. This also covers browsers</span>
+<a id="L44"></a><span class="ln">  44</span>  <span class="hljs-comment">///     that omit Origin / Sec-Fetch-* entirely — and it applies to every</span>
+<a id="L45"></a><span class="ln">  45</span>  <span class="hljs-comment">///     caller, so non-browser clients must label JSON bodies as JSON.</span>
+<a id="L46"></a><span class="ln">  46</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L47"></a><span class="ln">  47</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">HttpOriginGuard</span> <span class="hljs-symbol">=</span>
+<a id="L48"></a><span class="ln">  48</span>  
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-comment">/// A parsed web origin. Host is lower-case and keeps IPv6 brackets (&quot;[::1]&quot;).</span>
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Origin</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Scheme</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">Host</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">Port</span><span class="hljs-symbol">:</span> int }
+<a id="L51"></a><span class="ln">  51</span>  
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-comment">/// Parse an Origin header value. Only &quot;scheme://host[:port]&quot; is an origin —</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-comment">/// no userinfo, path, query or fragment; &quot;null&quot; is not an origin.</span>
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-keyword">let</span> parseOrigin (raw<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Origin</span>, string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L55"></a><span class="ln">  55</span>      <span class="hljs-keyword">let</span> trimmed <span class="hljs-symbol">=</span> raw.<span class="hljs-title">Trim</span>()
+<a id="L56"></a><span class="ln">  56</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Uri</span>.<span class="hljs-title">TryCreate</span>(trimmed, <span class="hljs-title">UriKind</span>.<span class="hljs-title">Absolute</span>) <span class="hljs-keyword">with</span>
+<a id="L57"></a><span class="ln">  57</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, uri <span class="hljs-symbol">-&gt;</span>
+<a id="L58"></a><span class="ln">  58</span>        <span class="hljs-keyword">match</span> uri.<span class="hljs-title">Scheme</span> <span class="hljs-keyword">with</span>
+<a id="L59"></a><span class="ln">  59</span>        <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;http&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;https&quot;</span>
+<a id="L60"></a><span class="ln">  60</span>            <span class="hljs-keyword">when</span> uri.<span class="hljs-title">UserInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">&amp;&amp;</span> uri.<span class="hljs-title">PathAndQuery</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/&quot;</span> <span class="hljs-symbol">&amp;&amp;</span> uri.<span class="hljs-title">Fragment</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L61"></a><span class="ln">  61</span>                 <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (trimmed.<span class="hljs-title">EndsWith</span> <span class="hljs-string">&quot;/&quot;</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L62"></a><span class="ln">  62</span>          <span class="hljs-title">Ok</span> { <span class="hljs-title">Scheme</span> <span class="hljs-symbol">=</span> uri.<span class="hljs-title">Scheme</span>; <span class="hljs-title">Host</span> <span class="hljs-symbol">=</span> uri.<span class="hljs-title">Host</span>.<span class="hljs-title">ToLowerInvariant</span>(); <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> uri.<span class="hljs-title">Port</span> }
+<a id="L63"></a><span class="ln">  63</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;not a web origin: %s&quot;</span> raw)
+<a id="L64"></a><span class="ln">  64</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;not a web origin: %s&quot;</span> raw)
+<a id="L65"></a><span class="ln">  65</span>  
+<a id="L66"></a><span class="ln">  66</span>    <span class="hljs-comment">/// The host part of a Host header value, parsed as a URI authority:</span>
+<a id="L67"></a><span class="ln">  67</span>    <span class="hljs-comment">/// &quot;[::1]:37749&quot; -&gt; &quot;[::1]&quot;, &quot;LOCALHOST:37749&quot; -&gt; &quot;localhost&quot;.</span>
+<a id="L68"></a><span class="ln">  68</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> hostOfAuthority (authority<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L69"></a><span class="ln">  69</span>      <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> authority.<span class="hljs-title">Trim</span>()
+<a id="L70"></a><span class="ln">  70</span>      <span class="hljs-keyword">match</span> a <span class="hljs-keyword">with</span>
+<a id="L71"></a><span class="ln">  71</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> <span class="hljs-string">&quot;empty Host&quot;</span>
+<a id="L72"></a><span class="ln">  72</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L73"></a><span class="ln">  73</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Uri</span>.<span class="hljs-title">TryCreate</span>(<span class="hljs-string">&quot;http://&quot;</span> <span class="hljs-symbol">+</span> a <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/&quot;</span>, <span class="hljs-title">UriKind</span>.<span class="hljs-title">Absolute</span>) <span class="hljs-keyword">with</span>
+<a id="L74"></a><span class="ln">  74</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, uri <span class="hljs-keyword">when</span> uri.<span class="hljs-title">UserInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">&amp;&amp;</span> uri.<span class="hljs-title">PathAndQuery</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/&quot;</span> <span class="hljs-symbol">&amp;&amp;</span> uri.<span class="hljs-title">Fragment</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L75"></a><span class="ln">  75</span>          <span class="hljs-title">Ok</span> (uri.<span class="hljs-title">Host</span>.<span class="hljs-title">ToLowerInvariant</span>())
+<a id="L76"></a><span class="ln">  76</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L77"></a><span class="ln">  77</span>          <span class="hljs-comment">// An unbracketed IPv6 literal (&quot;::1&quot;) is not a URI authority.</span>
+<a id="L78"></a><span class="ln">  78</span>          <span class="hljs-keyword">match</span> a.<span class="hljs-title">Contains</span> &#39;<span class="hljs-symbol">:</span>&#39;, a.<span class="hljs-title">Contains</span> &#39;[&#39;, <span class="hljs-title">IPAddress</span>.<span class="hljs-title">TryParse</span> a <span class="hljs-keyword">with</span>
+<a id="L79"></a><span class="ln">  79</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, <span class="hljs-literal">false</span>, (<span class="hljs-literal">true</span>, ip) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> (sprintf <span class="hljs-string">&quot;[%s]&quot;</span> (ip.<span class="hljs-title">ToString</span>()))
+<a id="L80"></a><span class="ln">  80</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;unparseable Host %s&quot;</span> authority)
+<a id="L81"></a><span class="ln">  81</span>  
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-comment">/// A URI host names the loopback interface: &quot;localhost&quot; exactly, or a</span>
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-comment">/// loopback IP literal. &quot;localhost.evil.com&quot; is a DNS name, not loopback.</span>
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> isLoopbackName (host<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L85"></a><span class="ln">  85</span>      <span class="hljs-keyword">match</span> host <span class="hljs-keyword">with</span>
+<a id="L86"></a><span class="ln">  86</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;localhost&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L87"></a><span class="ln">  87</span>      <span class="hljs-symbol">|</span> h <span class="hljs-symbol">-&gt;</span>
+<a id="L88"></a><span class="ln">  88</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">IPAddress</span>.<span class="hljs-title">TryParse</span>(h.<span class="hljs-title">Trim</span>(&#39;[&#39;, &#39;]&#39;)) <span class="hljs-keyword">with</span>
+<a id="L89"></a><span class="ln">  89</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, ip <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">IPAddress</span>.<span class="hljs-title">IsLoopback</span> ip
+<a id="L90"></a><span class="ln">  90</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L91"></a><span class="ln">  91</span>  
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-comment">/// True when a Host header value (with or without port) names loopback.</span>
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-keyword">let</span> isLoopbackHost (hostHeader<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L94"></a><span class="ln">  94</span>      <span class="hljs-keyword">match</span> hostOfAuthority hostHeader <span class="hljs-keyword">with</span>
+<a id="L95"></a><span class="ln">  95</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> host <span class="hljs-symbol">-&gt;</span> isLoopbackName host
+<a id="L96"></a><span class="ln">  96</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L97"></a><span class="ln">  97</span>  
+<a id="L98"></a><span class="ln">  98</span>    <span class="hljs-comment">/// True when an Origin header value is an origin on the loopback interface</span>
+<a id="L99"></a><span class="ln">  99</span>    <span class="hljs-comment">/// (any port). Only the worker&#39;s DevReload stream accepts such an origin —</span>
+<a id="L100"></a><span class="ln"> 100</span>    <span class="hljs-comment">/// it is not a sufficient credential for anything that executes code.</span>
+<a id="L101"></a><span class="ln"> 101</span>    <span class="hljs-keyword">let</span> isLoopbackOrigin (origin<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L102"></a><span class="ln"> 102</span>      <span class="hljs-keyword">match</span> parseOrigin origin <span class="hljs-keyword">with</span>
+<a id="L103"></a><span class="ln"> 103</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> o <span class="hljs-symbol">-&gt;</span> isLoopbackName o.<span class="hljs-title">Host</span>
+<a id="L104"></a><span class="ln"> 104</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L105"></a><span class="ln"> 105</span>  
+<a id="L106"></a><span class="ln"> 106</span>    <span class="hljs-comment">/// The exact origins a server&#39;s own pages are served from.</span>
+<a id="L107"></a><span class="ln"> 107</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">OwnOrigins</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">private</span> { <span class="hljs-title">Origins</span><span class="hljs-symbol">:</span> <span class="hljs-title">Set</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Origin</span><span class="hljs-symbol">&gt;</span> }
+<a id="L108"></a><span class="ln"> 108</span>  
+<a id="L109"></a><span class="ln"> 109</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L110"></a><span class="ln"> 110</span>    <span class="hljs-keyword">module</span> <span class="hljs-title">OwnOrigins</span> <span class="hljs-symbol">=</span>
+<a id="L111"></a><span class="ln"> 111</span>  
+<a id="L112"></a><span class="ln"> 112</span>      <span class="hljs-comment">/// The loopback host forms a browser can use to reach a loopback listener.</span>
+<a id="L113"></a><span class="ln"> 113</span>      <span class="hljs-keyword">let</span> loopbackHostForms <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;localhost&quot;</span>; <span class="hljs-string">&quot;127.0.0.1&quot;</span>; <span class="hljs-string">&quot;[::1]&quot;</span> ]
+<a id="L114"></a><span class="ln"> 114</span>  
+<a id="L115"></a><span class="ln"> 115</span>      <span class="hljs-comment">/// Every loopback origin of the given listener ports.</span>
+<a id="L116"></a><span class="ln"> 116</span>      <span class="hljs-keyword">let</span> ofPorts (ports<span class="hljs-symbol">:</span> int list) <span class="hljs-symbol">:</span> <span class="hljs-title">OwnOrigins</span> <span class="hljs-symbol">=</span>
+<a id="L117"></a><span class="ln"> 117</span>        { <span class="hljs-title">Origins</span> <span class="hljs-symbol">=</span>
+<a id="L118"></a><span class="ln"> 118</span>            set [ <span class="hljs-keyword">for</span> port <span class="hljs-keyword">in</span> ports <span class="hljs-keyword">do</span>
+<a id="L119"></a><span class="ln"> 119</span>                    <span class="hljs-keyword">for</span> host <span class="hljs-keyword">in</span> loopbackHostForms <span class="hljs-symbol">-&gt;</span>
+<a id="L120"></a><span class="ln"> 120</span>                      { <span class="hljs-title">Scheme</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;http&quot;</span>; <span class="hljs-title">Host</span> <span class="hljs-symbol">=</span> host; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> port } ] }
+<a id="L121"></a><span class="ln"> 121</span>  
+<a id="L122"></a><span class="ln"> 122</span>      <span class="hljs-keyword">let</span> contains (own<span class="hljs-symbol">:</span> <span class="hljs-title">OwnOrigins</span>) (origin<span class="hljs-symbol">:</span> <span class="hljs-title">Origin</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L123"></a><span class="ln"> 123</span>        own.<span class="hljs-title">Origins</span>.<span class="hljs-title">Contains</span> origin
+<a id="L124"></a><span class="ln"> 124</span>  
+<a id="L125"></a><span class="ln"> 125</span>      <span class="hljs-keyword">let</span> toList (own<span class="hljs-symbol">:</span> <span class="hljs-title">OwnOrigins</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Origin</span> list <span class="hljs-symbol">=</span>
+<a id="L126"></a><span class="ln"> 126</span>        own.<span class="hljs-title">Origins</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.toList
+<a id="L127"></a><span class="ln"> 127</span>  
+<a id="L128"></a><span class="ln"> 128</span>    <span class="hljs-comment">/// Whether the request carries a body.</span>
+<a id="L129"></a><span class="ln"> 129</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Body</span> <span class="hljs-symbol">=</span>
+<a id="L131"></a><span class="ln"> 131</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Empty</span>
+<a id="L132"></a><span class="ln"> 132</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Present</span>
+<a id="L133"></a><span class="ln"> 133</span>  
+<a id="L134"></a><span class="ln"> 134</span>    <span class="hljs-comment">/// The parts of a request the gate decides on. Header options are None when</span>
+<a id="L135"></a><span class="ln"> 135</span>    <span class="hljs-comment">/// the header is absent.</span>
+<a id="L136"></a><span class="ln"> 136</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Request</span> <span class="hljs-symbol">=</span> {
+<a id="L137"></a><span class="ln"> 137</span>      <span class="hljs-title">Method</span><span class="hljs-symbol">:</span> string
+<a id="L138"></a><span class="ln"> 138</span>      <span class="hljs-title">Host</span><span class="hljs-symbol">:</span> string option
+<a id="L139"></a><span class="ln"> 139</span>      <span class="hljs-title">SecFetchSite</span><span class="hljs-symbol">:</span> string option
+<a id="L140"></a><span class="ln"> 140</span>      <span class="hljs-title">Origin</span><span class="hljs-symbol">:</span> string option
+<a id="L141"></a><span class="ln"> 141</span>      <span class="hljs-title">ContentType</span><span class="hljs-symbol">:</span> string option
+<a id="L142"></a><span class="ln"> 142</span>      <span class="hljs-title">Body</span><span class="hljs-symbol">:</span> <span class="hljs-title">Body</span>
+<a id="L143"></a><span class="ln"> 143</span>    }
+<a id="L144"></a><span class="ln"> 144</span>  
+<a id="L145"></a><span class="ln"> 145</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L146"></a><span class="ln"> 146</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Rejection</span> <span class="hljs-symbol">=</span>
+<a id="L147"></a><span class="ln"> 147</span>      <span class="hljs-comment">/// Host is not the loopback interface — DNS rebinding or a proxy.</span>
+<a id="L148"></a><span class="ln"> 148</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ForeignHost</span> <span class="hljs-keyword">of</span> host<span class="hljs-symbol">:</span> string
+<a id="L149"></a><span class="ln"> 149</span>      <span class="hljs-comment">/// Origin is not one of this server&#39;s own origins.</span>
+<a id="L150"></a><span class="ln"> 150</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ForeignOrigin</span> <span class="hljs-keyword">of</span> origin<span class="hljs-symbol">:</span> string
+<a id="L151"></a><span class="ln"> 151</span>      <span class="hljs-comment">/// The browser flagged the request same-site / cross-site and it carries</span>
+<a id="L152"></a><span class="ln"> 152</span>      <span class="hljs-comment">/// no origin of our own.</span>
+<a id="L153"></a><span class="ln"> 153</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CrossSite</span> <span class="hljs-keyword">of</span> fetchSite<span class="hljs-symbol">:</span> string
+<a id="L154"></a><span class="ln"> 154</span>      <span class="hljs-comment">/// A Sec-Fetch-Site value this gate does not know.</span>
+<a id="L155"></a><span class="ln"> 155</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownFetchSite</span> <span class="hljs-keyword">of</span> fetchSite<span class="hljs-symbol">:</span> string
+<a id="L156"></a><span class="ln"> 156</span>      <span class="hljs-comment">/// An unsafe request whose body is not labelled application/json.</span>
+<a id="L157"></a><span class="ln"> 157</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NonJsonBody</span> <span class="hljs-keyword">of</span> contentType<span class="hljs-symbol">:</span> string
+<a id="L158"></a><span class="ln"> 158</span>  
+<a id="L159"></a><span class="ln"> 159</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L160"></a><span class="ln"> 160</span>    <span class="hljs-keyword">module</span> <span class="hljs-title">Rejection</span> <span class="hljs-symbol">=</span>
+<a id="L161"></a><span class="ln"> 161</span>  
+<a id="L162"></a><span class="ln"> 162</span>      <span class="hljs-keyword">let</span> describe (rejection<span class="hljs-symbol">:</span> <span class="hljs-title">Rejection</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L163"></a><span class="ln"> 163</span>        <span class="hljs-keyword">match</span> rejection <span class="hljs-keyword">with</span>
+<a id="L164"></a><span class="ln"> 164</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Rejection</span>.<span class="hljs-title">ForeignHost</span> h <span class="hljs-symbol">-&gt;</span>
+<a id="L165"></a><span class="ln"> 165</span>          sprintf <span class="hljs-string">&quot;Host %s is not the loopback interface&quot;</span> h
+<a id="L166"></a><span class="ln"> 166</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Rejection</span>.<span class="hljs-title">ForeignOrigin</span> o <span class="hljs-symbol">-&gt;</span>
+<a id="L167"></a><span class="ln"> 167</span>          sprintf <span class="hljs-string">&quot;Origin %s is not one of this server&#39;s own origins&quot;</span> o
+<a id="L168"></a><span class="ln"> 168</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Rejection</span>.<span class="hljs-title">CrossSite</span> s <span class="hljs-symbol">-&gt;</span>
+<a id="L169"></a><span class="ln"> 169</span>          sprintf <span class="hljs-string">&quot;Sec-Fetch-Site %s without an origin of this server&quot;</span> s
+<a id="L170"></a><span class="ln"> 170</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Rejection</span>.<span class="hljs-title">UnknownFetchSite</span> s <span class="hljs-symbol">-&gt;</span>
+<a id="L171"></a><span class="ln"> 171</span>          sprintf <span class="hljs-string">&quot;unrecognized Sec-Fetch-Site %s&quot;</span> s
+<a id="L172"></a><span class="ln"> 172</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Rejection</span>.<span class="hljs-title">NonJsonBody</span> ct <span class="hljs-symbol">-&gt;</span>
+<a id="L173"></a><span class="ln"> 173</span>          sprintf <span class="hljs-string">&quot;request body Content-Type %s is not application/json — send JSON with Content-Type: application/json&quot;</span> ct
+<a id="L174"></a><span class="ln"> 174</span>  
+<a id="L175"></a><span class="ln"> 175</span>      <span class="hljs-comment">/// 415 for a wrongly labelled body; 403 for everything browser-shaped.</span>
+<a id="L176"></a><span class="ln"> 176</span>      <span class="hljs-keyword">let</span> statusCode (rejection<span class="hljs-symbol">:</span> <span class="hljs-title">Rejection</span>) <span class="hljs-symbol">:</span> int <span class="hljs-symbol">=</span>
+<a id="L177"></a><span class="ln"> 177</span>        <span class="hljs-keyword">match</span> rejection <span class="hljs-keyword">with</span>
+<a id="L178"></a><span class="ln"> 178</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Rejection</span>.<span class="hljs-title">NonJsonBody</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">415</span>
+<a id="L179"></a><span class="ln"> 179</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Rejection</span>.<span class="hljs-title">ForeignHost</span> _
+<a id="L180"></a><span class="ln"> 180</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Rejection</span>.<span class="hljs-title">ForeignOrigin</span> _
+<a id="L181"></a><span class="ln"> 181</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Rejection</span>.<span class="hljs-title">CrossSite</span> _
+<a id="L182"></a><span class="ln"> 182</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Rejection</span>.<span class="hljs-title">UnknownFetchSite</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">403</span>
+<a id="L183"></a><span class="ln"> 183</span>  
+<a id="L184"></a><span class="ln"> 184</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Verdict</span> <span class="hljs-symbol">=</span>
+<a id="L185"></a><span class="ln"> 185</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Allow</span>
+<a id="L186"></a><span class="ln"> 186</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Reject</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Rejection</span>
+<a id="L187"></a><span class="ln"> 187</span>  
+<a id="L188"></a><span class="ln"> 188</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L189"></a><span class="ln"> 189</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">MethodKind</span> <span class="hljs-symbol">=</span>
+<a id="L190"></a><span class="ln"> 190</span>      <span class="hljs-comment">/// GET/HEAD/OPTIONS — no side effects by HTTP contract.</span>
+<a id="L191"></a><span class="ln"> 191</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Safe</span>
+<a id="L192"></a><span class="ln"> 192</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Unsafe</span>
+<a id="L193"></a><span class="ln"> 193</span>  
+<a id="L194"></a><span class="ln"> 194</span>    <span class="hljs-keyword">let</span> methodKind (httpMethod<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">MethodKind</span> <span class="hljs-symbol">=</span>
+<a id="L195"></a><span class="ln"> 195</span>      <span class="hljs-keyword">match</span> httpMethod.<span class="hljs-title">Trim</span>().<span class="hljs-title">ToUpperInvariant</span>() <span class="hljs-keyword">with</span>
+<a id="L196"></a><span class="ln"> 196</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;GET&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;HEAD&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;OPTIONS&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">MethodKind</span>.<span class="hljs-title">Safe</span>
+<a id="L197"></a><span class="ln"> 197</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">MethodKind</span>.<span class="hljs-title">Unsafe</span>
+<a id="L198"></a><span class="ln"> 198</span>  
+<a id="L199"></a><span class="ln"> 199</span>    <span class="hljs-comment">/// Media type application/json (parameters such as charset allowed).</span>
+<a id="L200"></a><span class="ln"> 200</span>    <span class="hljs-keyword">let</span> isJsonContentType (contentType<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L201"></a><span class="ln"> 201</span>      contentType.<span class="hljs-title">Split</span>(&#39;;&#39;).[<span class="hljs-number">0</span>].<span class="hljs-title">Trim</span>().<span class="hljs-title">ToLowerInvariant</span>() <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;application/json&quot;</span>
+<a id="L202"></a><span class="ln"> 202</span>  
+<a id="L203"></a><span class="ln"> 203</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L204"></a><span class="ln"> 204</span>    <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">OriginClaim</span> <span class="hljs-symbol">=</span>
+<a id="L205"></a><span class="ln"> 205</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Absent</span>
+<a id="L206"></a><span class="ln"> 206</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Own</span>
+<a id="L207"></a><span class="ln"> 207</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Foreign</span> <span class="hljs-keyword">of</span> raw<span class="hljs-symbol">:</span> string
+<a id="L208"></a><span class="ln"> 208</span>  
+<a id="L209"></a><span class="ln"> 209</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L210"></a><span class="ln"> 210</span>    <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">FetchSite</span> <span class="hljs-symbol">=</span>
+<a id="L211"></a><span class="ln"> 211</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Absent</span>
+<a id="L212"></a><span class="ln"> 212</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SameOrigin</span>
+<a id="L213"></a><span class="ln"> 213</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UserInitiated</span>
+<a id="L214"></a><span class="ln"> 214</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SameSite</span> <span class="hljs-keyword">of</span> raw<span class="hljs-symbol">:</span> string
+<a id="L215"></a><span class="ln"> 215</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CrossSite</span> <span class="hljs-keyword">of</span> raw<span class="hljs-symbol">:</span> string
+<a id="L216"></a><span class="ln"> 216</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Unknown</span> <span class="hljs-keyword">of</span> raw<span class="hljs-symbol">:</span> string
+<a id="L217"></a><span class="ln"> 217</span>  
+<a id="L218"></a><span class="ln"> 218</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> fetchSiteOf (value<span class="hljs-symbol">:</span> string option) <span class="hljs-symbol">:</span> <span class="hljs-title">FetchSite</span> <span class="hljs-symbol">=</span>
+<a id="L219"></a><span class="ln"> 219</span>      <span class="hljs-keyword">match</span> value <span class="hljs-keyword">with</span>
+<a id="L220"></a><span class="ln"> 220</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FetchSite</span>.<span class="hljs-title">Absent</span>
+<a id="L221"></a><span class="ln"> 221</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> raw <span class="hljs-symbol">-&gt;</span>
+<a id="L222"></a><span class="ln"> 222</span>        <span class="hljs-keyword">match</span> raw.<span class="hljs-title">Trim</span>().<span class="hljs-title">ToLowerInvariant</span>() <span class="hljs-keyword">with</span>
+<a id="L223"></a><span class="ln"> 223</span>        <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;same-origin&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span>
+<a id="L224"></a><span class="ln"> 224</span>        <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;none&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FetchSite</span>.<span class="hljs-title">UserInitiated</span>
+<a id="L225"></a><span class="ln"> 225</span>        <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;same-site&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameSite</span> raw
+<a id="L226"></a><span class="ln"> 226</span>        <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;cross-site&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FetchSite</span>.<span class="hljs-title">CrossSite</span> raw
+<a id="L227"></a><span class="ln"> 227</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FetchSite</span>.<span class="hljs-title">Unknown</span> raw
+<a id="L228"></a><span class="ln"> 228</span>  
+<a id="L229"></a><span class="ln"> 229</span>    <span class="hljs-comment">/// The gate decision for one request against the server&#39;s own origins.</span>
+<a id="L230"></a><span class="ln"> 230</span>    <span class="hljs-keyword">let</span> decide (own<span class="hljs-symbol">:</span> <span class="hljs-title">OwnOrigins</span>) (request<span class="hljs-symbol">:</span> <span class="hljs-title">Request</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Verdict</span> <span class="hljs-symbol">=</span>
+<a id="L231"></a><span class="ln"> 231</span>      <span class="hljs-keyword">match</span> request.<span class="hljs-title">Host</span> <span class="hljs-keyword">with</span>
+<a id="L232"></a><span class="ln"> 232</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> h <span class="hljs-keyword">when</span> <span class="hljs-keyword">not</span> (isLoopbackHost h) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Reject</span> (<span class="hljs-title">Rejection</span>.<span class="hljs-title">ForeignHost</span> h)
+<a id="L233"></a><span class="ln"> 233</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L234"></a><span class="ln"> 234</span>      <span class="hljs-keyword">let</span> claim <span class="hljs-symbol">=</span>
+<a id="L235"></a><span class="ln"> 235</span>        <span class="hljs-keyword">match</span> request.<span class="hljs-title">Origin</span> <span class="hljs-keyword">with</span>
+<a id="L236"></a><span class="ln"> 236</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">OriginClaim</span>.<span class="hljs-title">Absent</span>
+<a id="L237"></a><span class="ln"> 237</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> raw <span class="hljs-symbol">-&gt;</span>
+<a id="L238"></a><span class="ln"> 238</span>          <span class="hljs-keyword">match</span> parseOrigin raw <span class="hljs-keyword">with</span>
+<a id="L239"></a><span class="ln"> 239</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> o <span class="hljs-keyword">when</span> <span class="hljs-title">OwnOrigins</span>.contains own o <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">OriginClaim</span>.<span class="hljs-title">Own</span>
+<a id="L240"></a><span class="ln"> 240</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">OriginClaim</span>.<span class="hljs-title">Foreign</span> raw
+<a id="L241"></a><span class="ln"> 241</span>      <span class="hljs-keyword">let</span> kind <span class="hljs-symbol">=</span> methodKind request.<span class="hljs-title">Method</span>
+<a id="L242"></a><span class="ln"> 242</span>      <span class="hljs-keyword">let</span> browserVerdict <span class="hljs-symbol">=</span>
+<a id="L243"></a><span class="ln"> 243</span>        <span class="hljs-keyword">match</span> claim, fetchSiteOf request.<span class="hljs-title">SecFetchSite</span>, kind <span class="hljs-keyword">with</span>
+<a id="L244"></a><span class="ln"> 244</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">OriginClaim</span>.<span class="hljs-title">Foreign</span> raw, _, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Reject</span> (<span class="hljs-title">Rejection</span>.<span class="hljs-title">ForeignOrigin</span> raw)
+<a id="L245"></a><span class="ln"> 245</span>        <span class="hljs-symbol">|</span> _, <span class="hljs-title">FetchSite</span>.<span class="hljs-title">Unknown</span> raw, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Reject</span> (<span class="hljs-title">Rejection</span>.<span class="hljs-title">UnknownFetchSite</span> raw)
+<a id="L246"></a><span class="ln"> 246</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">OriginClaim</span>.<span class="hljs-title">Absent</span>, <span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameSite</span> raw, <span class="hljs-title">MethodKind</span>.<span class="hljs-title">Unsafe</span>
+<a id="L247"></a><span class="ln"> 247</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">OriginClaim</span>.<span class="hljs-title">Absent</span>, <span class="hljs-title">FetchSite</span>.<span class="hljs-title">CrossSite</span> raw, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Reject</span> (<span class="hljs-title">Rejection</span>.<span class="hljs-title">CrossSite</span> raw)
+<a id="L248"></a><span class="ln"> 248</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">OriginClaim</span>.<span class="hljs-title">Absent</span>, <span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameSite</span> _, <span class="hljs-title">MethodKind</span>.<span class="hljs-title">Safe</span>
+<a id="L249"></a><span class="ln"> 249</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">OriginClaim</span>.<span class="hljs-title">Absent</span>, (<span class="hljs-title">FetchSite</span>.<span class="hljs-title">Absent</span> <span class="hljs-symbol">|</span> <span class="hljs-title">FetchSite</span>.<span class="hljs-title">SameOrigin</span> <span class="hljs-symbol">|</span> <span class="hljs-title">FetchSite</span>.<span class="hljs-title">UserInitiated</span>), _
+<a id="L250"></a><span class="ln"> 250</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">OriginClaim</span>.<span class="hljs-title">Own</span>, _, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Allow</span>
+<a id="L251"></a><span class="ln"> 251</span>      <span class="hljs-keyword">match</span> browserVerdict, kind, request.<span class="hljs-title">Body</span> <span class="hljs-keyword">with</span>
+<a id="L252"></a><span class="ln"> 252</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Reject</span> r, _, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Reject</span> r
+<a id="L253"></a><span class="ln"> 253</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Allow</span>, <span class="hljs-title">MethodKind</span>.<span class="hljs-title">Unsafe</span>, <span class="hljs-title">Body</span>.<span class="hljs-title">Present</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L254"></a><span class="ln"> 254</span>        <span class="hljs-keyword">match</span> request.<span class="hljs-title">ContentType</span> <span class="hljs-keyword">with</span>
+<a id="L255"></a><span class="ln"> 255</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> ct <span class="hljs-keyword">when</span> isJsonContentType ct <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Allow</span>
+<a id="L256"></a><span class="ln"> 256</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> ct <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Reject</span> (<span class="hljs-title">Rejection</span>.<span class="hljs-title">NonJsonBody</span> ct)
+<a id="L257"></a><span class="ln"> 257</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Reject</span> (<span class="hljs-title">Rejection</span>.<span class="hljs-title">NonJsonBody</span> <span class="hljs-string">&quot;(none)&quot;</span>)
+<a id="L258"></a><span class="ln"> 258</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Allow</span>, _, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Allow</span>
+<a id="L259"></a><span class="ln"> 259</span>  
 </pre></body></html>

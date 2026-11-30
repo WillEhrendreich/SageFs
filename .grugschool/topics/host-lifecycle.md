@@ -2,6 +2,9 @@
 tier: 5
 concepts: request-id-routing, one-host-ending, silent-host-recovery, scoped-cancel, bounded-admission
 covers: SageFs.Core/FsiHostClient.fs, SageFs.Core/FsiHostCrash.fs
+already: You know the FSI host runs as a separate process the worker supervises.
+learns: This page reads the host client's dispatch and read loop, so you can say how a call is routed by id, how a host ends or recovers silently, and what admission bounds.
+tools: proof, grill, quiz-why
 ---
 
 # a request owns its id, its cancel, and its ending
@@ -9,7 +12,7 @@ covers: SageFs.Core/FsiHostClient.fs, SageFs.Core/FsiHostCrash.fs
 ## why
 
 one host serves many calls at once. dispatch gives each call a fresh id, puts its waiter in pending, and sends a request built with that id (SageFs.Core/FsiHostClient.fs:150#ConcurrentDictionary, SageFs.Core/FsiHostClient.fs:262#Interlocked.Increment). the read loop removes the matching waiter. it lists every Response case with no wildcard, so a new case fails compilation until somebody routes it (SageFs.Core/FsiHostClient.fs:216#compile).
-
+---
 the decisive line is SageFs.Core/FsiHostClient.fs:262#Interlocked.Increment.
 
 ```proof
@@ -48,11 +51,16 @@ sed -n '160,164p' SageFs.Core/FsiHostClient.fs
         entry.Value.TrySetResult(Gone hostEnd) |> ignore
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-host-id.svg" alt="A dispatch desk stamps ids onto a pending board, a read loop routes replies by id, and the first host end sweeps every waiter while a silence ceiling leaves a ticket in place.">
+  <figcaption>One id owns the waiter, the cancel and the ending.</figcaption>
+</figure>
+
 a silent host can still be alive. roundTripWithin races a reply against a ceiling and reports silence when the ceiling wins (SageFs.Core/FsiHostClient.fs:316#SilentHost.WaitEvent.CeilingSpent). the request stays in pending, so a debugger that lets go can still produce the real answer. every line the host sends clears the silent pulse (SageFs.Core/FsiHostClient.fs:210#SilentHost.PulseEvent.HostSpoke). the silent-host test reuses the same ticket after the host thaws (SageFs.Tests/FsiHostSilentTests.fs:134#thaws).
 
-cancel belongs to one request. the client sends Interrupt with that request's id, and an eval gets a grace before an unresponsive host is killed (SageFs.Core/FsiHostClient.fs:284#cancellationToken.Register, SageFs.Core/FsiHostClient.fs:192#EvalInterrupts.graceExpired). the host distinguishes the running eval, a queued eval and an id that already answered (SageFs.FsiHost/FsiProtocol.fs:806#planInterrupt). graceExpired kills only while the request still waits (SageFs.FsiHost/FsiProtocol.fs:818#graceExpired).
+cancel belongs to one request. the client sends Interrupt with that request's id, and an eval gets a grace before an unresponsive host is killed (SageFs.Core/FsiHostClient.fs:284#cancellationToken.Register, SageFs.Core/FsiHostClient.fs:192#EvalInterrupts.graceExpired). the host distinguishes the running eval, a queued eval and an id that already answered (SageFs.FsiHost/FsiProtocol.fs:810#planInterrupt). graceExpired kills only while the request still waits (SageFs.FsiHost/FsiProtocol.fs:822#graceExpired).
 
-admission is a separate bound. the host allows 256 waiting requests, admit refuses at capacity, and refusalResponse answers the caller with its id (SageFs.FsiHost/FsiProtocol.fs:680#EvalQueueCapacity, SageFs.FsiHost/FsiProtocol.fs:697#admitted, SageFs.FsiHost/FsiProtocol.fs:717#refusalResponse). a full queue produces a named answer instead of unbounded growth.
+admission is a separate bound. the host allows 256 waiting requests, admit refuses at capacity, and refusalResponse answers the caller with its id (SageFs.FsiHost/FsiProtocol.fs:684#EvalQueueCapacity, SageFs.FsiHost/FsiProtocol.fs:701#admitted, SageFs.FsiHost/FsiProtocol.fs:721#refusalResponse). a full queue produces a named answer instead of unbounded growth.
 
 these windows prove routing, settlement and bounded waits. they do not claim that a silent host is healthy, or that cancellation can stop native code.
 
@@ -64,13 +72,23 @@ treating a spent ceiling as a process death destroys a debugger session that can
 
 interrupting the worker thread that waits on a remote host abandons the eval. the host keeps running, and the next eval queues behind work nobody owns (SageFs.Core/FsiSession.fs:140#abandons). the eval token sends the host an Interrupt instead.
 
+<figure class="thesis-diagram">
+  <img src="art/session-seam.svg" alt="One rope carries an eval and its cancel token across a rock seam to an isolated host while a thread interrupt stops at the seam.">
+  <figcaption>The interrupt stops at the seam; the token reaches the host. The id that owns the waiter decides which side answers first.</figcaption>
+</figure>
+
 removing a pending call after its grace races a real reply. graceRanOut uses pending.TryRemove as the decision: the side that removes the id first settles the outcome (SageFs.Core/FsiHostClient.fs:192#EvalInterrupts.graceExpired).
 
-a queue that blocks the reader stops output and cancellation from reaching the host. a queue that grows without bound consumes memory while the session thread is stuck. admission refuses and answers at the boundary (SageFs.FsiHost/FsiProtocol.fs:696#producer).
+a queue that blocks the reader stops output and cancellation from reaching the host. a queue that grows without bound consumes memory while the session thread is stuck. admission refuses and answers at the boundary (SageFs.FsiHost/FsiProtocol.fs:700#producer).
 
 ## where it fits
 
-read `wire-contract` first for Request, Response and decode. then follow FsiHostClient.fs from dispatch through readLoop, roundTripWith and roundTripWithin. `session-seam` explains why a remote wait needs a host-aware cancel. `fsharp-core-rewrite` covers a different host failure, where the process lives but a project call resolves against the wrong core.
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses four stamps for identity, route, authority and state; typed refusals fall into bins beneath the path and a fan-out ledger drops a connection past its byte ceiling.">
+  <figcaption>An admission gate refuses a full queue and the read loop routes each reply by id. A silent ceiling keeps the ticket on the board while the host can still answer.</figcaption>
+</figure>
+
+read `wire-contract` first for Request, Response and decode. then follow FsiHostClient.fs from dispatch through readLoop, roundTripWith and roundTripWithin. `session-seam` explains why a remote wait needs a host-aware cancel. `fsharp-core-rewrite` covers a different host failure, where the process lives but a project call resolves against the wrong core. `work-admission-alternatives` weighs the lease that governs expensive work.
 
 ## try it
 
@@ -103,11 +121,15 @@ sed -n '305,322p' SageFs.Core/FsiHostClient.fs
     }
 ```
 
-the decisive line is SageFs.FsiHost/FsiProtocol.fs:806#planInterrupt.
+the decisive line is SageFs.FsiHost/FsiProtocol.fs:810#planInterrupt.
 
 ```proof
 sed -n '806,821p' SageFs.FsiHost/FsiProtocol.fs
 ---
+    | NothingToInterrupt
+
+  /// `running` is the id of the eval on the session thread, `queued` the ids waiting behind it, `target` the request the
+  /// interrupt names.
   let planInterrupt (running: int64 voption) (queued: int64 list) (target: int64) : Plan =
     match running, List.contains target queued with
     | ValueSome current, _ when current = target -> Plan.InterruptRunning
@@ -120,8 +142,4 @@ sed -n '806,821p' SageFs.FsiHost/FsiProtocol.fs
     | KillHost
 
   /// `stillWaiting`: the request has not been answered.
-  let graceExpired (stillWaiting: bool) : GraceVerdict =
-    match stillWaiting with
-    | true -> KillHost
-    | false -> KeepHost
 ```

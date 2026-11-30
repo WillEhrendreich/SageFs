@@ -3,9 +3,17 @@ tier: 4
 requires: one-message, effect-edge
 concepts: one-morph, browser-state-shell
 covers: SageFs/Dashboard.fs, SageFs/DashboardTypes.fs, SageFs/DashboardFragments.fs
+already: You know every daemon state change enters as one message and effects stay as data until one edge runs them.
+learns: This page reads the dashboard's shell and main region, so you can say what a morph may touch and which browser-owned state sits outside it.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # the server renders one main region, and the shell keeps the browser's state
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A dashboard shell holds banners, a connection monitor, signal canisters for output following and the clock, and the dock's own signals outside one dashed main region. An SSE arrow morphs that single region, and a native details panel beside it keeps its open attribute while a bound signal slip is crossed out.">
+  <figcaption>One main region morphs; the shell keeps what the browser owns.</figcaption>
+</figure>
 
 ## why
 
@@ -13,7 +21,12 @@ covers: SageFs/Dashboard.fs, SageFs/DashboardTypes.fs, SageFs/DashboardFragments
 
 The server builds one main region and Datastar morphs that region into place. The shell carries the scripts, banners and browser-owned signals beside it, declared once out there so no morph can reset them (`SageFs/Dashboard.fs:398#declared`). One render per push keeps the browser's diffing job small, and the signal store, not the markup, decides what a morph may touch.
 
-Output-follow state and the elapsed clock live in the shell (`SageFs/Dashboard.fs:389#OutputPinned`, `SageFs/Dashboard.fs:395#ElapsedClock.attributes`). A `<details>` element stays inside `#main`; the morph preserves its native `open` attribute (`SageFs/DashboardFragments.fs:299#NATIVE`, `SageFs/DashboardFragments.fs:306#morph-safe`). Those are the two different homes for state a morph must not reset, and each has its own proof of survival.
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-dock-pin.svg" alt="A server sheet stamps an unpinned collapsed bar and a pinned open pane; a LivePanePinned signal points at the pane the browser keeps.">
+  <figcaption>The server stamps both pin answers and one browser signal picks the open pane. The shell keeps its signals outside the region a morph replaces.</figcaption>
+</figure>
+
+Output-follow state and the elapsed clock live in the shell (`SageFs/Dashboard.fs:389#OutputPinned`, `SageFs/Dashboard.fs:395#ElapsedClock.attributes`). A `<details>` element stays inside `#main`; the morph preserves its native `open` attribute (`SageFs/DashboardFragments.fs:302#NATIVE`, `SageFs/DashboardFragments.fs:309#morph-safe`). Those are the two different homes for state a morph must not reset, and each has its own proof of survival.
 
 ## what breaks
 
@@ -26,6 +39,11 @@ Open-state handled as a bound signal fights a real summary click: the reactive b
 ## where it fits
 
 Read `sagefs-loop` first for the model and effect edge that feed the snapshots. This page is the shape every dashboard lesson renders into. `sagefs-session-target` names the session a connection watches, `sagefs-route-refusal` refuses an unnamed mutation, `sagefs-encoding-sinks` moves outside text across the render, `sagefs-theme-vars` repaints, and `sagefs-workflow-payload` sends a pick.
+
+<figure class="thesis-diagram">
+  <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon in the centre, with three workers beneath it and an isolated FSI host behind a process boundary; dotted lines carry snapshots back to the clients.">
+  <figcaption>The dashboard is one of the clients that read the daemon through HTTP and snapshots.</figcaption>
+</figure>
 
 ## try it
 
@@ -55,13 +73,21 @@ sed -n '385,401p' SageFs/Dashboard.fs
       // A notice for the first paint (`renderLanding` says why it fell back). Out here beside #main, so the stream's morph of
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/diagram-daemon-worker.svg" alt="Three clients connect by HTTP to one daemon; per-session workers sit beneath it and an isolated FSI host sits behind a process boundary, with dashed roads carrying snapshots back.">
+  <figcaption>The dashed roads carry HTTP and SSE snapshots from the daemon to each client. The dashboard is one of those clients.</figcaption>
+</figure>
+
 Open state is owned by the native element, and the morph keeps the attribute instead of a signal.
 
-the decisive line is SageFs/DashboardFragments.fs:309#defaultOpenSignals.Contains.
+the decisive line is SageFs/DashboardFragments.fs:312#defaultOpenSignals.Contains.
 
 ```proof
 sed -n '297,315p' SageFs/DashboardFragments.fs
 ---
+  // Every collapsible panel gets a stable DOM id (the Datastar way — things are
+  // targetable). Callers may pass their own id; otherwise derive one from the
+  // signal name so no panel renders id-less.
   let hasId = attrs |> List.exists (function KeyValueAttr("id", _) -> true | _ -> false)
   let idAttr = if hasId then [] else [ Attr.id signalName ]
   // Open state is owned by the NATIVE <details> element and preserved across the
@@ -78,7 +104,4 @@ sed -n '297,315p' SageFs/DashboardFragments.fs
     | true -> [ Attr.create "open" "" ]
     | false -> []
   Elem.details
-    (idAttr @ attrs @ openAttr
-     @ [ Attr.create "data-preserve-attr" "open" ])
-    children
 ```

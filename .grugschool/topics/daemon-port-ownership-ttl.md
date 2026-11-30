@@ -2,6 +2,9 @@
 tier: 4
 concepts: port-precedence, custom-port-lease, owner-start-fence, idle-ttl-liveness
 covers: SageFs.Core/DaemonPort.fs, SageFs.Core/DaemonOwnership.fs
+already: You know a port names one listening process, and the daemon, watchdog and stdio bridge must reach the same process.
+learns: This page reads DaemonPort and DaemonOwnership, so you can say how the port is resolved, when a lease needs an owner and TTL, and when an idle daemon may leave.
+tools: proof, grill, quiz-why
 ---
 
 # a daemon needs one address and a bounded life
@@ -16,17 +19,27 @@ An owner pid can be recycled. `OwnerFence.StartedAtTicks` pins the owner to one 
 
 Idle TTL asks whether anything usable remains. `shouldSelfTerminate` requires no live sessions and no clients for the full TTL (SageFs.Core/DaemonOwnership.fs:295#shouldSelfTerminate). Client freshness uses a small fixed window rather than the TTL itself (SageFs.Core/DaemonOwnership.fs:316#ttlClientActivityWindow). A faulted tombstone does not count as a usable session (SageFs.Core/DaemonOwnership.fs:329#isUsableSessionStatus). A daemon inside another checkout gets the nested-checkout default when no owner or TTL was supplied (SageFs.Core/DaemonOwnership.fs:278#Timeouts.nestedCheckoutDaemonTtl).
 
+<figure class="thesis-diagram">
+  <img src="art/sagefs-boot.svg" alt="A stack of saved-settings sheets and one port rule plug into a stone gate in the top-level do, while help and version leave by a side path.">
+  <figcaption>A port rule and saved settings feed one startup gate. `resolveWith` applies that precedence before ownership is weighed.</figcaption>
+</figure>
+
 These are the numbers that govern the mechanism, and they are the ones a prediction needs:
 
 | number | value | where |
 | --- | --- | --- |
 | port precedence | `--mcp-port` → `SAGEFS_MCP_PORT` → saved setting → default | SageFs.Core/DaemonPort.fs:3#SAGEFS_MCP_PORT |
 | default ports | 37749 for MCP, 37750 for the dashboard | SageFs.Core/SageFsConfig.fs:53#DefaultMcpPort, SageFs.Core/SageFsConfig.fs:57#DefaultDashboardPort |
-| nested-checkout TTL default | 30 minutes | SageFs.Core/Timeouts.fs:957#nestedCheckoutDaemonTtl |
-| client freshness window | `min` of the TTL and 2 minutes | SageFs.Core/DaemonOwnership.fs:317#agentActivityFresh, SageFs.Core/Timeouts.fs:531#agentActivityFresh |
-| idle-TTL check cadence | 4 checks per TTL, interval clamped to 1 to 30 seconds | SageFs.Core/Timeouts.fs:818#ttlChecksPerTtl |
+| nested-checkout TTL default | 30 minutes | SageFs.Core/Timeouts.fs:961#nestedCheckoutDaemonTtl |
+| client freshness window | `min` of the TTL and 2 minutes | SageFs.Core/DaemonOwnership.fs:317#agentActivityFresh, SageFs.Core/Timeouts.fs:535#agentActivityFresh |
+| idle-TTL check cadence | 4 checks per TTL, interval clamped to 1 to 30 seconds | SageFs.Core/Timeouts.fs:822#ttlChecksPerTtl |
 
 The freshness row is the one to reason from. The window is capped at `Timeouts.agentActivityFresh`, the same 2 minutes the cohort reaper uses, and capped at the TTL itself so a short custom TTL never sits under a longer window (SageFs.Core/DaemonOwnership.fs:317#agentActivityFresh). The check cadence row is why a TTL-governed daemon exits close to its deadline: with 4 checks per TTL, the longest a healthy idle daemon overshoots is about a quarter of the TTL.
+
+<figure class="thesis-diagram">
+  <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon machine in the centre; dashed lines carry HTTP and SSE snapshots from the daemon to the clients, and a jagged boundary holds an isolated FSI host.">
+  <figcaption>Three client slips feed one daemon machine, with three worker terminals below it and an isolated host beyond a jagged boundary.</figcaption>
+</figure>
 
 ## what breaks
 

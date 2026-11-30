@@ -1,1610 +1,1618 @@
-namespace SageFs
-
-open System
-open System.Diagnostics
-open System.IO
-open System.Threading
-open SageFs.WorkerProtocol
-open SageFs.Utils
-open SageFs.ProjectLoading
-
-/// ROLE: Erlang-style supervisor for FSI worker sub-processes via MailboxProcessor.
-///   SessionCommand DU serializes all mutations through a single agent loop.
-///   Immutable QuerySnapshot published after each command for lock-free CQRS reads.
-/// Weight: Chesterton's fence — actor serialization prevents FSI worker threading bugs.
-/// Assumes (2026-03): All write operations go through the MailboxProcessor loop.
-///   CQRS snapshot bypass added 2026-01 so reads (dashboard, SSE) never block behind
-///   slow writes (dotnet build ~30s). See SessionManagerCqrsTests for the problem demo.
-/// Invalidates-when: Worker processes become thread-safe, making mailbox serialization
-///   unnecessary. Or when read latency < 5ms without CQRS (measure, don't guess).
-/// Danger: Adding reads inside the mailbox loop — causes p99 > 200ms during slow writes.
-///   Spawning workers outside the agent — races on ManagerState.Sessions map.
-module SessionManager =
-
-  type SpawnedWorker = WorkerSpawn.SpawnedWorker
-
-  type ManagedSession = {
-    Info: SessionInfo
-    Process: Process
-    Proxy: SessionProxy
-    /// Worker HTTP base URL for direct endpoint access.
-    WorkerBaseUrl: string
-    /// Original spawn target — needed for restart. `Bare` is explicit here;
-    /// there is no empty target list meaning discovery.
-    Targets: SessionProjectTarget list
-    WorkingDir: string
-    AutoOpenNamespaces: bool
-    /// Session workflow — preserved across restarts and standby swaps.
-    Workflow: WorkflowTypes.SessionWorkflow
-    /// Per-session restart tracking.
-    RestartState: RestartPolicy.State
-    /// The generation of the Run or Stop that last claimed the session's app
-    /// (its state is Info.App). This mailbox is the app's single owner.
-    AppGeneration: AppRun.RunGeneration
-    /// Classification of all projects loaded in this session.
-    ProjectRoles: ClassifiedProject list
-    /// Identity `(assemblyVersion, originalBuildWriteTimeUtc)` of the session
-    /// project's own SageFs.Core build adopted into this worker at spawn, or
-    /// `None` when the session does not self-host SageFs.Core. Compared against
-    /// the newest build on disk to surface the self-host staleness signal.
-    AdoptedCore: (string * DateTime) option
-  }
-
-  [<RequireQualifiedAccess>]
-  type SessionCommand =
-    | CreateSession of
-        targets: SessionProjectTarget list *
-        workingDir: string *
-        autoOpenNamespaces: bool *
-        workflow: WorkflowTypes.SessionWorkflow *
-        AsyncReplyChannel<Result<SessionInfo, SageFsError>>
-    /// Answered at once: the session leaves the registry and its workers leave on a side thread (WorkerReaper).
-    | StopSession of
-        SessionId *
-        AsyncReplyChannel<Result<unit, SageFsError>>
-    /// Internal: a stopped session's worker has been seen leaving, or outliving its kill.
-    | WorkerReaped of SessionId * workerPid: int * WorkerReaper.Fate
-    /// Answered when none of the session's stopped workers is still exiting (at once if none ever was).
-    | AwaitWorkersGone of SessionId * AsyncReplyChannel<WorkerReaper.Settled>
-    | RestartSession of
-        SessionId *
-        plan: RestartPlan *
-        AsyncReplyChannel<Result<string, SageFsError>>
-    /// Internal: a cold rebuild started off the mailbox loop has finished.
-    /// The carrying reply channel is replied to here so the original caller
-    /// still receives the FINAL restart result (Ok respawn / Error) without
-    /// ever blocking the loop on `dotnet build`.
-    | RebuildCompleted of
-        SessionId *
-        buildResult: Result<string, SageFsError> *
-        AsyncReplyChannel<Result<string, SageFsError>>
-    | GetSession of
-        SessionId *
-        AsyncReplyChannel<ManagedSession option>
-    | ListSessions of
-        AsyncReplyChannel<SessionInfo list>
-    | TouchSession of SessionId
-    | WorkerExited of SessionId * workerPid: int * exitCode: int
-    | WorkerReady of SessionId * workerPid: int * baseUrl: string * SessionProxy
-    | WorkerTestDiscovery of SessionId * TestDiscoveryReport
-    /// Ask the session's Ready worker for its tests and maps again, without the watchdog. Answered once the asks are sent.
-    | RefetchLiveTestingState of SessionId * AsyncReplyChannel<Result<unit, WorkerPostReady.RefetchRefusal>>
-    /// A refetch's answer, tagged with the worker asked; dropped unless that worker still serves.
-    | LiveTestingStateRefetched of SessionId * askedWorkerPid: int * WorkerPostReady.RefetchOrigin * WorkerPostReady.RefetchedState
-    /// What came of bringing a worker's host up to the build on disk: the worker's answer, and for `Leveled` only once the
-    /// tests and maps were fetched again. Tagged with the worker asked; an answer from one that no longer serves is dropped.
-    | LevelAnswered of SessionId * askedWorkerPid: int * LevelAnswer
-    /// A hard reset of the worker's own FSI host resolved Ok, whoever asked for it (seen on the session's proxy).
-    | HostRebuilt of SessionId * workerPid: int
-    | WorkerSpawnFailed of SessionId * workerPid: int * string
-    /// A worker went silent for longer than its attempt was given. Not a crash: the manager decides, by
-    /// `StartEscalation`, whether to start it again with MORE patience or to give up and say what it waited for.
-    /// The string is the tail of the worker's stderr, kept to explain a give-up.
-    | WorkerStartTimedOut of SessionId * workerPid: int * StartTimeout * stderrTail: string
-    | ScheduleRestart of SessionId
-    | StopAll of AsyncReplyChannel<unit>
-    | WorkerWarmupProgress of SessionId * progress: string
-    /// One APP_OUTPUT= / APP_ERROR= line of a run_app'd app, routed to the session output
-    /// stream so the pane shows a running console/game app (#82), with the stream it came from.
-    | WorkerAppOutput of SessionId * stream: SageFs.AppOutput.Stream * line: string
-    /// The worker said what a save did (its `/__sagefs__/reload` stream), so the
-    /// session records it and every surface reads it from there.
-    | ReloadObserved of SessionId * SessionReload
-    | UpdateSessionStatus of SessionId * WorkerProtocol.SessionLifecycleStatus
-    /// A worker's ready poll saw Ready; it carries the worker's pid and its classified projects.
-    | WorkerReportedReady of SessionId * workerPid: int * ClassifiedProject list
-    /// A worker's ready poll saw it fault during warmup, with the worker's own reason.
-    | WorkerReportedFaulted of SessionId * workerPid: int * reason: string
-    /// Run App: the owner decides whether the run may begin and how it starts.
-    | ClaimRun of SessionId * project: string * AsyncReplyChannel<Result<AppRun.RunClaim, SageFsError>>
-    /// Stop App: takes a new generation so no earlier run's step can land after it.
-    | ClaimStop of SessionId * AsyncReplyChannel<Result<AppRun.StopClaim, SageFsError>>
-    /// One step of a run, applied only while its generation owns the app.
-    | AdvanceRun of SessionId * AppRun.RunGeneration * AppRun.AppRunState * AsyncReplyChannel<AppRun.StepOutcome>
-    | EndAppRun of SessionId * AppRun.RunGeneration * runId: string * AppRun.AppRunState * AsyncReplyChannel<AppRun.RunEnd>
-    /// Answered when the session is Ready (or has failed) — parked until then.
-    | AwaitReady of SessionId * AsyncReplyChannel<Result<unit, SageFsError>>
-    | SwitchWorkflow of SessionId * WorkflowTypes.SessionWorkflow * AsyncReplyChannel<Result<string, SageFsError>>
-
-  type ManagerState = {
-    Sessions: Map<SessionId, ManagedSession>
-    RestartPolicy: RestartPolicy.Policy
-    /// Per-session warmup progress from worker stdout (e.g., "2/4 Scanned 12 files").
-    /// Cleared when WorkerReady is received or session is removed.
-    WarmupProgress: Map<SessionId, string>
-    /// Sessions with a cold `dotnet build` currently running OFF the mailbox
-    /// loop (started by RestartSession rebuild=true). The owner records the
-    /// original reply channel so the mailbox stays free while the build runs
-    /// and the caller is answered when RebuildCompleted arrives. Rejects a
-    /// second hard reset and suppresses crash-recovery respawns for the same
-    /// session while present.
-    RebuildsInFlight: Map<SessionId, AsyncReplyChannel<Result<string, SageFsError>>>
-    /// Spawn-first restart in progress (rebuild=false): the NEW worker has been
-    /// spawned and is warming up; the OLD worker is still serving and is parked
-    /// here so it can be retired when the new worker reports Ready. The old
-    /// worker's exit event must be inert against the registered session (its
-    /// pid no longer matches once WorkerReady commits the swap).
-    PendingSwap: Map<SessionId, ManagedSession>
-    /// Callers waiting for a session to become Ready, settled after every step.
-    ReadyWaiters: Map<SessionId, AsyncReplyChannel<Result<unit, SageFsError>> list>
-    /// Stopped sessions whose workers are still leaving. Not in `Sessions` (a stopped session is not listed); a pid stays
-    /// here until its process is seen gone.
-    Reaping: WorkerReaper.Book<AsyncReplyChannel<WorkerReaper.Settled>>
-    /// Replacements held back until their old worker is gone: a session whose startup profile runs at load (#179).
-    Respawns: RespawnAfterReap.Book<ManagedSession>
-    /// Sessions with a level, or the fetch after a rebuilt host, out to the worker of this pid. Keyed by the pid so that a
-    /// replaced worker's entry never counts against its successor.
-    Levels: Map<SessionId, int>
-  }
-
-  module ManagerState =
-    let empty = {
-      Sessions = Map.empty
-      RestartPolicy = RestartPolicy.defaultPolicy
-      WarmupProgress = Map.empty
-      RebuildsInFlight = Map.empty
-      PendingSwap = Map.empty
-      ReadyWaiters = Map.empty
-      Reaping = WorkerReaper.empty
-      Respawns = RespawnAfterReap.empty
-      Levels = Map.empty
-    }
-
-    let addSession id session state =
-      { state with Sessions = Map.add id session state.Sessions }
-
-    let removeSession id state =
-      { state with
-          Sessions = Map.remove id state.Sessions
-          WarmupProgress = Map.remove id state.WarmupProgress
-          RebuildsInFlight = Map.remove id state.RebuildsInFlight
-          PendingSwap = Map.remove id state.PendingSwap
-          Respawns = RespawnAfterReap.drop id state.Respawns }
-
-    let tryGetSession id state =
-      Map.tryFind id state.Sessions
-
-    let allInfos state =
-      state.Sessions
-      |> Map.toList
-      |> List.map (fun (_, s) -> s.Info)
-
-    let tryGetRebuildChannel id state =
-      Map.tryFind id state.RebuildsInFlight
-
-    let setRebuildInFlight id reply state =
-      { state with RebuildsInFlight = Map.add id reply state.RebuildsInFlight }
-
-    let clearRebuildInFlight id state =
-      { state with RebuildsInFlight = Map.remove id state.RebuildsInFlight }
-
-    /// Record what a rebuild did on the session itself, so every reader sees it.
-    let recordRebuild id (outcome: RebuildOutcome) state =
-      match tryGetSession id state with
-      | Some session -> addSession id { session with Info = { session.Info with Rebuild = LastRebuild.Latest outcome } } state
-      | None -> state
-
-    let setPendingSwap id oldSession state =
-      { state with PendingSwap = Map.add id oldSession state.PendingSwap }
-
-    let clearPendingSwap id state =
-      { state with PendingSwap = Map.remove id state.PendingSwap }
-
-    let tryGetPendingSwap id state =
-      Map.tryFind id state.PendingSwap
-
-    /// Find an existing session with the same working directory and project
-    /// set. Uniqueness is enforced HERE at the single owner (the mailbox) —
-    /// the CQRS advisory guard in Mcp.fs is check-then-act and cannot prevent
-    /// two concurrent create_session calls from both passing it.
-    let tryFindDuplicate (targets: SessionProjectTarget list) (workingDir: string) state =
-      state.Sessions
-      |> Map.toList
-      |> List.tryFind (fun (_, s) ->
-        let sameDir =
-          String.Equals(s.Info.WorkingDirectory, workingDir, StringComparison.OrdinalIgnoreCase)
-        sameDir && SessionProjectTarget.same s.Targets targets)
-      |> Option.map fst
-
-  /// Immutable snapshot of ManagerState for lock-free CQRS reads.
-  /// Published after every command — reads go here, never to the mailbox.
-  type QuerySnapshot = {
-    Sessions: Map<SessionId, SessionInfo>
-    /// Per-session warmup progress (e.g., "2/4 Scanned 12 files").
-    WarmupProgress: Map<SessionId, string>
-    /// Per-session worker HTTP base URLs (for hot-reload proxy, etc.).
-    WorkerBaseUrls: Map<SessionId, string>
-    /// Per-session identity `(assemblyVersion, originalBuildWriteTimeUtc)` of
-    /// the SageFs.Core build adopted into the worker at spawn — present only
-    /// for sessions that self-host SageFs.Core. Compared against the newest
-    /// build on disk to surface the self-host staleness affordance.
-    AdoptedCore: Map<SessionId, string * DateTime>
-    /// The manager's own health (a wedged or restarting loop), for the
-    /// daemon-level health surface. Healthy unless the supervisor said otherwise.
-    SupervisorHealth: SupervisorHealth
-  }
-
-  module QuerySnapshot =
-    let fromState (state: ManagerState) : QuerySnapshot =
-      let sessions =
-        state.Sessions
-        |> Map.map (fun _id ms -> ms.Info)
-      let workerUrls =
-        state.Sessions
-        |> Map.fold (fun acc id ms ->
-          match ms.WorkerBaseUrl.Length > 0 with
-          | true -> Map.add id ms.WorkerBaseUrl acc
-          | false -> acc) Map.empty
-      let adoptedCore =
-        state.Sessions
-        |> Map.fold (fun acc id ms ->
-          match ms.AdoptedCore with
-          | Some identity -> Map.add id identity acc
-          | None -> acc) Map.empty
-      { Sessions = sessions; WarmupProgress = state.WarmupProgress; WorkerBaseUrls = workerUrls; AdoptedCore = adoptedCore
-        SupervisorHealth = SupervisorHealth.Healthy }
-
-    let tryGetSession (id: SessionId) (snap: QuerySnapshot) : SessionInfo option =
-      snap.Sessions |> Map.tryFind id
-
-    let allSessions (snap: QuerySnapshot) : SessionInfo list =
-      snap.Sessions |> Map.toList |> List.map snd
-
-    let empty = { Sessions = Map.empty; WarmupProgress = Map.empty; WorkerBaseUrls = Map.empty; AdoptedCore = Map.empty; SupervisorHealth = SupervisorHealth.Healthy }
-
-  type SessionManagerRuntime = {
-    StartWorkerProcess: SessionId -> SessionProjectTarget list -> string -> bool -> WorkflowTypes.SessionWorkflow -> (int -> int -> unit) -> Result<SpawnedWorker, SageFsError>
-    AwaitWorkerPort: SessionId -> Process -> MailboxProcessor<SessionCommand> -> CancellationToken -> StartBudget -> unit
-    StopWorker: ManagedSession -> Async<unit>
-    RunBuildAsync: string list -> string -> Async<Result<string, SageFsError>>
-    /// What this machine has taught SageFs about how long a start takes: read for the first attempt's
-    /// patience, written when a start finishes. `StartLedger.closed` knows nothing and writes nothing.
-    Ledger: Ledger
-  }
-
-  /// A proxy that rejects calls while the worker is still starting up.
-  let pendingProxy : SessionProxy =
-    fun _msg -> async {
-      return WorkerResponse.WorkerError (SageFsError.WorkerSpawnFailed "Session is still starting up")
-    }
-
-  let startWorkerProcess = WorkerSpawn.startWorkerProcess
-
-  let private runOnDedicatedThread = WorkerSpawn.runOnDedicatedThread
-
-  /// Watch a starting worker (WorkerStartup.await does the reading and the timing) and post what it
-  /// reports back to the agent: progress, a port (WorkerReady), a spawn failure, or a START TIMEOUT, which
-  /// the agent retries with more patience instead of the restart policy repeating it identically.
-  /// Runs completely off the agent loop: it never blocks the MailboxProcessor.
-  let awaitWorkerPort
-    (ledger: Ledger)
-    (sessionId: SessionId)
-    (proc: Process)
-    (inbox: MailboxProcessor<SessionCommand>)
-    (ct: CancellationToken)
-    (budget: StartBudget)
-    =
-    WorkerStartup.await ledger proc ct budget
-      { OnProgress = fun payload -> inbox.Post(SessionCommand.WorkerWarmupProgress(sessionId, payload))
-        OnReady = fun workerPid baseUrl -> inbox.Post(SessionCommand.WorkerReady(sessionId, workerPid, baseUrl, HttpWorkerClient.httpProxy baseUrl))
-        OnSpawnFailed = fun workerPid reason -> inbox.Post(SessionCommand.WorkerSpawnFailed(sessionId, workerPid, reason))
-        OnStartTimedOut = fun workerPid timeout tail -> inbox.Post(SessionCommand.WorkerStartTimedOut(sessionId, workerPid, timeout, tail))
-        OnAppOutput = fun stream line -> inbox.Post(SessionCommand.WorkerAppOutput(sessionId, stream, line)) }
-
-  /// Stop a worker: Shutdown with a bounded wait, then kill the process tree (see WorkerStop.stopProcess).
-  let stopWorker (session: ManagedSession) = WorkerStop.stopProcess session.Process session.Proxy
-
-  let killWorkerPids = WorkerSpawn.killWorkerPids
-
-  let private appSlotOf (session: ManagedSession) : AppRun.AppSlot =
-    { Generation = session.AppGeneration; State = session.Info.App }
-
-  let private withAppSlot (slot: AppRun.AppSlot) (session: ManagedSession) : ManagedSession =
-    { session with AppGeneration = slot.Generation; Info = { session.Info with App = slot.State } }
-
-  let private faultedTombstoneWith (reason: FaultReason) (session: ManagedSession) =
-    { session with
-        Proxy = pendingProxy
-        WorkerBaseUrl = ""
-        Info =
-          { session.Info with
-              Status = SessionLifecycleStatus.Faulted reason
-              LastActivity = DateTime.UtcNow } }
-
-  let private faultedTombstone (message: string) (session: ManagedSession) =
-    faultedTombstoneWith (FaultReason.report message) session
-
-  /// How WorkerReadyCommit.plan reads and updates a session. A committed swap
-  /// retires the old worker, and any app it hosted with it.
-  let private readyOps : WorkerReadyCommit.SessionOps<ManagedSession> =
-    { WorkerPid = fun s -> SessionLifecycleStatus.workerPid s.Info.Status
-      Install =
-        fun transport s ->
-          let app =
-            match transport.Continuity with
-            | WorkerReadyCommit.WorkerContinuity.ReplacesWorker -> AppRun.acrossWorkerRestart s.Info.App
-            | WorkerReadyCommit.WorkerContinuity.SameWorker -> s.Info.App
-          { s with
-              Proxy = transport.Proxy
-              WorkerBaseUrl = transport.BaseUrl
-              Info =
-                { s.Info with
-                    Status = SessionLifecycleStatus.Starting { Pid = transport.WorkerPid; Port = transport.Port }
-                    App = app } } }
-
-  let internal defaultRuntime = {
-    StartWorkerProcess = startWorkerProcess
-    AwaitWorkerPort = awaitWorkerPort StartLedger.shared
-    StopWorker = stopWorker
-    RunBuildAsync = SessionBuild.runBuildAsync
-    Ledger = StartLedger.shared
-  }
-
-  /// Create the supervisor MailboxProcessor, with an alarm for its own trouble.
-  /// Returns (mailbox, readSnapshot) where readSnapshot is a lock-free CQRS query function.
-  let internal createWithAlarm
-    (runtime: SessionManagerRuntime)
-    (ct: CancellationToken)
-    (callbacks: SessionManagerCallbacks) =
-    let onSessionProgressChanged = callbacks.OnSessionProgressChanged
-    let onTestDiscovery = callbacks.OnTestDiscovery
-    let onInstrumentationMaps = callbacks.OnInstrumentationMaps
-    let onSessionReady = callbacks.OnSessionReady
-    let onWarmupProgress = callbacks.OnWarmupProgress
-    let onSessionFaulted = callbacks.OnSessionFaulted
-    let onAppOutput = callbacks.OnAppOutput
-    let snapshotRef = ref QuerySnapshot.empty
-    // Republish with the new health by compare-and-swap, so the watchdog thread never overwrites a newer loop snapshot.
-    let publishHealth (health: SupervisorHealth) =
-      let rec swap () =
-        let current = snapshotRef.Value
-        match obj.ReferenceEquals(Interlocked.CompareExchange(snapshotRef, { current with SupervisorHealth = health }, current), current) with
-        | true -> ()
-        | false -> swap ()
-      swap ()
-    let beat = SupervisorWatchdog.Beat((fun () -> DateTime.UtcNow), callbacks.Watchdog, callbacks.OnSupervisorAlarm, (fun health -> callbacks.OnSupervisorHealth health; publishHealth health))
-    // default policy: "true iff Restarting"; every other SessionLifecycleStatus
-    // (present or future) is false by definition, so no new case is silently absorbed.
-    let isRestarting = function SessionLifecycleStatus.Restarting _ -> true | _ -> false
-    /// Spawn a cold replacement worker for a session whose old worker was
-    /// already stopped. Used by the plain rebuild=false restart (inline) and by
-    /// the RebuildCompleted handler (off-mailbox build). Returns the next state
-    /// plus the spawn outcome; the caller replies to its own channel (Ok with
-    /// the "Hard reset complete" message, or the raw spawn SageFsError).
-    let spawnColdReplacement
-      (id: SessionId)
-      (session: ManagedSession)
-      (inbox: MailboxProcessor<SessionCommand>)
-      (span: System.Diagnostics.Activity)
-      (state: ManagerState)
-      (budget: StartBudget)
-      : ManagerState * Result<unit, SageFsError> =
-      let onExited workerPid exitCode = inbox.Post(SessionCommand.WorkerExited(id, workerPid, exitCode))
-      let session = { session with Info = { session.Info with Rebuild = ManagerState.tryGetSession id state |> Option.map (fun registered -> registered.Info.Rebuild) |> Option.defaultValue session.Info.Rebuild } } // parked copy's rebuild is stale (#186); the new session and a tombstone both read it
-      match runtime.StartWorkerProcess id session.Targets session.WorkingDir session.AutoOpenNamespaces session.Workflow onExited with
-      | Ok spawned ->
-        let proc = spawned.Process
-        let info : SessionInfo = {
-          Id = id
-          Name = session.Info.Name
-          Projects = SessionProjectTarget.paths session.Targets
-          WorkingDirectory = session.WorkingDir
-          SolutionRoot = session.Info.SolutionRoot
-          CreatedAt = session.Info.CreatedAt
-          LastActivity = DateTime.UtcNow
-          Status = SessionLifecycleStatus.Starting { Pid = proc.Id; Port = None }
-          Workflow = session.Workflow
-          ActiveProject = session.Info.ActiveProject
-          ProjectRoles = session.ProjectRoles
-          App = AppRun.acrossWorkerRestart session.Info.App
-          Rebuild = session.Info.Rebuild
-          Reload = SessionReload.NoReloadYet; Freshness = ReplFreshness.InSync
-        }
-        let restarted = {
-          Info = info
-          Process = proc
-          Proxy = pendingProxy
-          WorkerBaseUrl = ""
-          Targets = session.Targets
-          WorkingDir = session.WorkingDir
-          AutoOpenNamespaces = session.AutoOpenNamespaces
-          Workflow = session.Workflow
-          RestartState = session.RestartState
-          AppGeneration = session.AppGeneration
-          ProjectRoles = session.ProjectRoles
-          AdoptedCore = spawned.AdoptedCore
-        }
-        let newState = ManagerState.addSession id restarted state
-        Instrumentation.sessionsRestarted.Add(1L)
-        Instrumentation.coldRestarts.Add(1L)
-        Instrumentation.succeedSpan span
-        runtime.AwaitWorkerPort id proc inbox ct budget
-        (newState, Ok ())
-      | Error err ->
-        let reason = SageFsError.describe err
-        let tombstone = faultedTombstone reason session
-        let newState = ManagerState.addSession id tombstone state
-        onSessionReady id
-        onSessionFaulted id reason
-        Instrumentation.failSpan span (sprintf "%A" err)
-        (newState, Error err)
-    let mailbox = MailboxProcessor<SessionCommand>.Start((fun inbox ->
-      let publishSnapshot (state: ManagerState) =
-        let next = { QuerySnapshot.fromState state with SupervisorHealth = beat.Health }
-        SnapshotChange.announce callbacks.OnSessionsChanged (System.Threading.Interlocked.Exchange(snapshotRef, next)).Sessions next.Sessions
-      // Hand `workers` to the reaper (a dedicated thread each) and note their pids in the book. Nothing here waits for a
-      // worker: the loop returns as soon as the threads are started, and each worker's fate comes back as WorkerReaped.
-      let reapAside (id: SessionId) (workers: ManagedSession list) (state: ManagerState) : ManagerState =
-        let targets = workers |> List.map (fun w -> WorkerReaper.targetOf w.Process (runtime.StopWorker w))
-        WorkerReaper.reapOnDedicatedThreads id (fun pid fate -> inbox.Post(SessionCommand.WorkerReaped(id, pid, fate))) targets
-        { state with Reaping = WorkerReaper.start id (targets |> List.map (fun t -> t.Pid)) state.Reaping }
-      let workerExited (id: SessionId) workerPid exitCode = inbox.Post(SessionCommand.WorkerExited(id, workerPid, exitCode))
-
-      /// Single dispatch step of the mailbox loop, wrapped in the supervise step.
-      /// Keeps the giant existing match; callers must end with `return state` for
-      /// the untouched case and `return nextState` after a transition.
-      // Spawn-first restart: start the replacement worker (with `workflow`)
-      // BEFORE stopping the old one, so the old worker keeps serving while the
-      // new one warms up, and a spawn failure leaves the session untouched —
-      // still Ready, old worker serving, its true workflow still recorded. The
-      // old worker is parked in PendingSwap and retired when the new worker
-      // reports Ready (see the WorkerReady commit point).
-      let spawnFirst
-        (state: ManagerState)
-        (id: SessionId)
-        (session: ManagedSession)
-        (workflow: WorkflowTypes.SessionWorkflow)
-        (reply: AsyncReplyChannel<Result<string, SageFsError>>)
-        (acceptedMessage: string)
-        (span: Activity)
-        : ManagerState * Result<unit, SageFsError> =
-        // A startup profile may bind the app's port at load, so its old worker leaves first and the replacement is
-        // parked until the reaper reports it gone (RespawnAfterReap, #179).
-        match RespawnAfterReap.sequencingFor session.Targets session.WorkingDir session.ProjectRoles with
-        | RespawnAfterReap.Sequencing.ReapThenSpawn script ->
-          Log.info "[SessionManager] session %s runs %s at load: its old worker leaves before the replacement starts" (SessionId.value id) script
-          let restarting =
-            { session with
-                Proxy = pendingProxy
-                WorkerBaseUrl = ""
-                Workflow = workflow
-                Info = { session.Info with Status = SessionLifecycleStatus.Restarting PreviousWorker.ColdStart; Workflow = workflow; LastActivity = DateTime.UtcNow } }
-          reply.Reply(Ok acceptedMessage)
-          Instrumentation.succeedSpan span
-          let leaving = session :: (ManagerState.tryGetPendingSwap id state |> Option.toList)
-          let parked = reapAside id leaving (ManagerState.clearPendingSwap id state) |> ManagerState.addSession id restarting
-          { parked with WarmupProgress = Map.remove id state.WarmupProgress; Respawns = RespawnAfterReap.park id restarting state.Respawns }, Ok ()
-        | RespawnAfterReap.Sequencing.SpawnFirst ->
-        Instrumentation.tagSpan span [ "restart.decision", box "spawn_first" ]
-        match runtime.StartWorkerProcess id session.Targets session.WorkingDir session.AutoOpenNamespaces workflow (workerExited id) with
-        | Error err ->
-          Log.warn "[SessionManager] replacement worker for session %s could not start; the current worker keeps serving: %s" (SessionId.value id) (SageFsError.describe err)
-          reply.Reply(Error err)
-          Instrumentation.failSpan span (SageFsError.describe err)
-          state, Result.Error err
-        | Ok spawned ->
-          let proc = spawned.Process
-          // Registry continuity (P7): the session stays registered for the
-          // whole restart, marked Restarting with a pending proxy. The old
-          // worker's pid stays on Info.WorkerPid until the swap commits, so
-          // its real exit during warmup is ignored by the stale-pid guard (P2).
-          // The fresh spawn re-adopted the newest SageFs.Core on disk, so the
-          // session's AdoptedCore is updated now; the WorkerReady commit
-          // (`{ session with ... }`) then inherits this fresh value.
-          //
-          // Process MUST become the fresh spawn here: `session` (this
-          // record's pre-update value) is what a LATER swap parks in
-          // PendingSwap to retire. Leaving `.Process` stale here made a
-          // second consecutive swap retire an already-dead process and leak
-          // the real outgoing worker.
-          let restarting =
-            { session with
-                Process = proc
-                Proxy = pendingProxy
-                WorkerBaseUrl = ""
-                Workflow = workflow
-                AdoptedCore = spawned.AdoptedCore
-                Info =
-                  { session.Info with
-                      Status = SessionLifecycleStatus.Restarting (PreviousWorker.ofPid (SessionLifecycleStatus.workerPid session.Info.Status))
-                      Workflow = workflow
-                      Reload = SessionReload.afterWorkerSwap session.Info.Reload; Freshness = ReplFreshness.afterWorkerSwap session.Info.Freshness
-                      LastActivity = DateTime.UtcNow } }
-          let newState =
-            ManagerState.setPendingSwap id session
-              { ManagerState.addSession id restarting state with
-                  WarmupProgress = Map.remove id state.WarmupProgress }
-          runtime.AwaitWorkerPort id proc inbox ct (StartTimeoutDecision.firstStartBudget runtime.Ledger)
-          reply.Reply(Ok acceptedMessage)
-          Instrumentation.sessionsRestarted.Add(1L)
-          Instrumentation.succeedSpan span
-          newState, Ok ()
-
-      // Start the ready-poll watchdog and the two post-ready fetches for a
-      // worker whose transport was just installed (see WorkerPostReady).
-      let postReady (id: SessionId) (workerPid: int) (proxy: SessionProxy) =
-        WorkerPostReady.launch
-          { Outcomes =
-              { OnReady = fun projects -> inbox.Post(SessionCommand.WorkerReportedReady(id, workerPid, projects))
-                OnFaulted = fun reason -> inbox.Post(SessionCommand.WorkerReportedFaulted(id, workerPid, reason))
-                OnTimedOut =
-                  fun reason ->
-                    inbox.Post(SessionCommand.UpdateSessionStatus(id, SessionLifecycleStatus.Faulted (FaultReason.report reason)))
-                    onSessionFaulted id reason }
-            Fetches =
-              { Label = SessionId.value id
-                Proxy = proxy
-                Cancel = ct
-                OnDiscoveryResponse = fun resp -> inbox.Post(SessionCommand.WorkerTestDiscovery(id, TestDiscoveryReport.ofResponse resp))
-                OnDiscoveryFailed = fun msg -> inbox.Post(SessionCommand.WorkerTestDiscovery(id, TestDiscoveryReport.DiscoveryFailed msg))
-                PublishInstrumentationMaps = onInstrumentationMaps id } }
-
-      // The same two fetches, on demand and without the watchdog. Answers come back through the mailbox tagged with
-      // the pid asked, so one that outlives its worker is dropped there.
-      let refetch (id: SessionId) (workerPid: int) (proxy: SessionProxy) =
-        WorkerPostReady.launchFetches
-          (WorkerPostReady.Fetches.answeringWith (SessionId.value id) proxy ct (fun answer -> inbox.Post(SessionCommand.LiveTestingStateRefetched(id, workerPid, WorkerPostReady.RefetchOrigin.OfReadyWorker, answer))))
-
-      // Off the loop: ask the worker to level (or take it that something else just did) and fetch again (`LevelingFlow.work`),
-      // then answer through the mailbox with the pid asked.
-      let startLevelWork (id: SessionId) (workerPid: int) (proxy: SessionProxy) (levelWork: LevelWork) =
-        let onFetched answered = inbox.Post(SessionCommand.LiveTestingStateRefetched(id, workerPid, WorkerPostReady.RefetchOrigin.AfterLevel, answered))
-        let work = LevelingFlow.work (SessionId.value id) proxy levelWork onFetched
-        Async.Start(async { let! answer = work in inbox.Post(SessionCommand.LevelAnswered(id, workerPid, answer)) }, ct)
-
-      // Move a session's freshness on, and send a level ask if the new state wants one. The one place that starts a level.
-      let settleLeveling (id: SessionId) (session: ManagedSession) (freshness: ReplFreshness) (state: ManagerState) : ManagerState =
-        let standing = WorkerPostReady.RefetchGate.levelStanding (callbacks.WhoDrives id) session.Info.Status (ManagerState.tryGetPendingSwap id state |> WorkerReadyCommit.ParkedSwap.ofOption)
-        let nextFreshness, start = ReplFreshness.beginLeveling freshness standing (LevelingFlow.flightOf state.Levels id session.Info.Status)
-        let moved = ManagerState.addSession id { session with Info = { session.Info with Freshness = nextFreshness } } state
-        match start with
-        | LevelStart.StartLevel pid ->
-          startLevelWork id pid session.Proxy LevelWork.AskWorker
-          { moved with Levels = Map.add id pid moved.Levels }
-        | LevelStart.NoStart -> moved
-
-      // Answer callers parked by AwaitReady once their session is Ready or can
-      // no longer become Ready — whichever step caused it.
-      // ReadyWait is the one decision: a session that is Ready while a rebuild runs is not ready for
-      // a caller waiting on that rebuild.
-      // Settled callers are answered through `readyAnswers`, not on the spot: they hear after the snapshot that says why is published.
-      let readyAnswers = ResizeArray<AsyncReplyChannel<Result<unit, SageFsError>> * Result<unit, SageFsError>>()
-      let holdAnswer waiter result = readyAnswers.Add((waiter, result))
-      let settleReadyWaiters (state: ManagerState) : ManagerState =
-        let find id = ManagerState.tryGetSession id state |> Option.map (fun s -> s.Info.Status, s.Info.Rebuild) |> ValueOption.ofOption
-        { state with ReadyWaiters = ReadyWait.settle holdAnswer find state.ReadyWaiters }
-
-      // The rebuild's outcome on the session. One that ends badly answers the callers parked through
-      // it with the build's own error: the old worker keeps serving, so the status alone would read Ready.
-      let endRebuild (id: SessionId) (outcome: RebuildOutcome) (state: ManagerState) : ManagerState =
-        let recorded = ManagerState.recordRebuild id outcome state
-        { recorded with ReadyWaiters = ReadyWait.settleAfterRebuild holdAnswer id outcome recorded.ReadyWaiters }
-
-      // A swap that was PUT BACK: the old worker resumes serving, the pending entry goes, and the
-      // rebuild ENDS as FailedStillServing. Both revert paths do exactly this, and the outcome is
-      // the whole point of the helper: without it the session keeps reporting `Rebuilding` while
-      // the old worker serves it the whole time, so no later run can ever be certified
-      // (`run_tests` answers `PassedWhileRebuilding` for the rest of the session's life).
-      let endRevertedSwap (id: SessionId) (error: SageFsError) (oldSession: ManagedSession) (state: ManagerState) : ManagerState =
-        let reverted =
-          endRebuild
-            id
-            (RebuildOutcome.FailedStillServing (error, DateTime.UtcNow))
-            (ManagerState.clearPendingSwap id
-              { ManagerState.addSession id oldSession state with
-                  WarmupProgress = Map.remove id state.WarmupProgress })
-        onSessionReady id
-        reverted
-
-      let lastGoodState = ref ManagerState.empty
-      // publishSnapshot is a fire-and-forget notification; a throwing snapshot
-      // projection must never take the whole supervisor down with it.
-      let publishSnapshotSafe (state: ManagerState) =
-        try publishSnapshot state
-        with ex -> Log.warn "[SessionManager] publishSnapshot threw (continuing): %s" ex.Message
-      // settleReadyWaiters is a state transform; if it throws, keep the
-      // post-command state rather than letting the loop die.
-      let settleReadyWaitersSafe (state: ManagerState) =
-        try settleReadyWaiters state
-        with ex ->
-          Log.warn "[SessionManager] settleReadyWaiters threw (keeping state'): %s" ex.Message
-          state
-      let rec loop (state: ManagerState) = async {
-        lastGoodState.Value <- state
-        let! cmd = inbox.Receive()
-        readyAnswers.Clear()
-        beat.BeginCommand (cmd.GetType().Name)
-        callbacks.OnCommandStart (cmd.GetType().Name)
-        let! state' = superviseStep state cmd
-        SessionRemoval.report callbacks.OnSessionRemoved state.Sessions state'.Sessions
-        let settled = settleReadyWaitersSafe state'
-        publishSnapshotSafe settled // BEFORE anyone is woken: a caller woken by a failed rebuild must find the failure on the record
-        ReadyWait.deliver readyAnswers (fun waiter result -> waiter.Reply result) (fun ex -> Log.warn "[SessionManager] a parked caller could not be answered (continuing): %s" ex.Message)
-        return! loop settled
-      }
-      and step (state: ManagerState) (cmd: SessionCommand) : Async<ManagerState> = async {
-        match cmd with
-        | SessionCommand.CreateSession(targets, workingDir, autoOpenNamespaces, workflow, reply) ->
-          // Enforce one session per (target, workingDir) AT THE OWNER — the
-          // mailbox is the only place that can make this atomic. Two
-          // concurrent create_session calls both passing the CQRS advisory
-          // guard would otherwise spawn duplicate workers, breaking the
-          // "Multiple sessions match workingDirectory" routing invariant.
-          match SessionProjectTarget.validate targets, ManagerState.tryFindDuplicate targets workingDir state with
-          | Error reason, _ ->
-            reply.Reply(Error (SageFsError.SessionCreationFailed reason))
-            return state
-          | Ok (), Some existingId ->
-            reply.Reply(Error (SageFsError.DuplicateSession (SessionId.value existingId, workingDir)))
-            return state
-          | Ok (), None ->
-            let projects = SessionProjectTarget.paths targets
-            // Refuse a project SageFs's FSI host cannot load — e.g. .NET
-            // Framework — HERE, at the single owner of session creation, so
-            // every on-ramp (MCP, HTTP, dashboard) inherits the refusal for
-            // free instead of spawning a worker doomed to a misleading
-            // "not built" / "names no framework version" RuntimeCompat error.
-            // Conservative by construction: ProjectCompatibility.findUnhostable
-            // only returns Some for a CONFIDENTLY unhostable project; anything
-            // unreadable or unrecognised is None and falls through unchanged.
-            match ProjectCompatibility.findUnhostable (SessionProjectTarget.projects targets) with
-            | Some(project, targetFrameworks, reason) ->
-              reply.Reply(Error(SageFsError.ProjectFrameworkNotHostable(project, targetFrameworks, reason)))
-              return state
-            | None ->
-              let sessionId = SessionId.newId()
-              let span = Instrumentation.startSpan Instrumentation.sessionSource "session.create"
-                           [("session.id", box sessionId); ("session.projects", box (String.concat "," projects)); ("session.working_dir", box workingDir)]
-              match runtime.StartWorkerProcess sessionId targets workingDir autoOpenNamespaces workflow (workerExited sessionId) with
-              | Ok spawned ->
-                let proc = spawned.Process
-                // Register session immediately with pending proxy — don't block
-                let info : SessionInfo = {
-                  Id = sessionId
-                  Name = None
-                  Projects = projects
-                  WorkingDirectory = workingDir
-                  SolutionRoot = SessionInfo.findSolutionRoot workingDir
-                  CreatedAt = DateTime.UtcNow
-                  LastActivity = DateTime.UtcNow
-                  Status = SessionLifecycleStatus.Starting { Pid = proc.Id; Port = None }
-                  Workflow = workflow
-                  ActiveProject = None
-                  ProjectRoles = []
-                  App = AppRun.AppRunState.NotRunning
-                  Rebuild = LastRebuild.NeverRebuilt
-                  Reload = SessionReload.NoReloadYet; Freshness = ReplFreshness.InSync
-                }
-                let managed = {
-                  Info = info
-                  Process = proc
-                  Proxy = pendingProxy
-                  WorkerBaseUrl = ""
-                  Targets = targets
-                  WorkingDir = workingDir
-                  AutoOpenNamespaces = autoOpenNamespaces
-                  Workflow = workflow
-                  RestartState = RestartPolicy.emptyState
-                  AppGeneration = AppRun.AppSlot.initial.Generation
-                  ProjectRoles = []
-                  AdoptedCore = spawned.AdoptedCore
-                }
-                let newState = ManagerState.addSession sessionId managed state
-                reply.Reply(Ok info)
-                Instrumentation.sessionsCreated.Add(1L)
-                Instrumentation.activeSessions.Add(1L)
-                Instrumentation.succeedSpan span
-                // Port discovery runs off the agent loop
-                runtime.AwaitWorkerPort sessionId proc inbox ct (StartTimeoutDecision.firstStartBudget runtime.Ledger)
-                // On a machine that starts slowly, say so now, so the wait is expected and has a size.
-                match StartTimeoutDecision.noticeProgress 1 (StartEscalation.notice Timeouts.machineTier (runtime.Ledger.History StartStage.WorkerPort)) with
-                | "" -> return newState
-                | payload ->
-                  onWarmupProgress sessionId payload
-                  return { newState with WarmupProgress = Map.add sessionId payload newState.WarmupProgress }
-              | Error err ->
-                reply.Reply(Error err)
-                Instrumentation.failSpan span (sprintf "%A" err)
-                return state
-
-        | SessionCommand.StopSession(id, reply) ->
-          let span = Instrumentation.startSpan Instrumentation.sessionSource "session.stop" [("session.id", box id)]
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            // "Stopped" is the registry no longer listing the session, and that is what the caller is told. "Worker gone"
-            // is the book no longer holding its pid. The workers (the current one and a parked replacement) leave on side
-            // threads, so a 5 s stop never holds this loop; a caller that needs them gone parks on AwaitWorkersGone.
-            let workers = session :: (ManagerState.tryGetPendingSwap id state |> Option.toList)
-            let newState = reapAside id workers (ManagerState.removeSession id state)
-            reply.Reply(Ok(SessionOptionsRegistry.release id)) // the options the session started with go with it
-            Instrumentation.sessionsStopped.Add(1L)
-            Instrumentation.activeSessions.Add(-1L)
-            Instrumentation.succeedSpan span
-            return newState
-          | None ->
-            reply.Reply(Error (SageFsError.SessionNotFound (SessionId.value id)))
-            Instrumentation.failSpan span (sprintf "Session %s not found" (SessionId.value id))
-            return state
-
-        | SessionCommand.WorkerReaped(id, workerPid, fate) ->
-          let reaping, answers = WorkerReaper.finish id workerPid fate state.Reaping
-          WorkerReaper.answerAll answers
-          let reaped = { state with Reaping = reaping }
-          // The last old worker of a session whose replacement is parked has left: the replacement starts now.
-          let respawn (session: ManagedSession) (book: RespawnAfterReap.Book<ManagedSession>) =
-            fst (spawnColdReplacement id session inbox (Instrumentation.startSpan Instrumentation.sessionSource "session.respawn_after_reap" [("session.id", box id)]) { reaped with Respawns = book } (StartTimeoutDecision.firstStartBudget runtime.Ledger))
-          match RespawnAfterReap.verdict id (WorkerReaper.standing id reaping) reaped.Respawns with
-          | RespawnAfterReap.Verdict.NothingParked, _
-          | RespawnAfterReap.Verdict.StillWaiting _, _ -> return reaped
-          | RespawnAfterReap.Verdict.SpawnNow session, book -> return respawn session book
-          | RespawnAfterReap.Verdict.SpawnDespiteSurvivors (session, pids), book ->
-            Log.warn "[SessionManager] session %s: old worker pid%s %A outlived its kill and may still hold the app's port; starting the replacement anyway" (SessionId.value id) (match pids with [ _ ] -> "" | _ -> "s") pids
-            return respawn session book
-
-        | SessionCommand.AwaitWorkersGone(id, reply) ->
-          let reaping, standing = WorkerReaper.await id reply state.Reaping
-          WorkerReaper.answerIfSettled reply standing
-          return { state with Reaping = reaping }
-
-        | SessionCommand.RestartSession(id, plan, reply) ->
-          let span = Instrumentation.startSpan Instrumentation.sessionSource "session.restart"
-                       [("session.id", box id); ("restart.plan", box plan)]
-          match ManagerState.tryGetSession id state with
-          | Some session when ManagerState.tryGetRebuildChannel id state |> Option.isSome || RespawnAfterReap.isParked id state.Respawns ->
-            // Reject another hard reset while a cold rebuild of this session is
-            // still in flight (started by a previous RestartSession). The
-            // RebuildCompleted handler is the single respawn point, so an
-            // accepted second reset would otherwise double-spawn the worker.
-            reply.Reply(Error (SageFsError.HardResetFailed RestartRefusal.alreadyInProgress))
-            Instrumentation.failSpan span RestartRefusal.alreadyInProgress
-            return state
-          | Some session ->
-            // A unit scope still rebuilds — SageFs rebuilds a PROJECT, so there
-            // is no narrower build today. `Migrate` respawns too, and stays
-            // distinct because it keeps live state. See `RestartPlan.Migrate`.
-            let rebuild =
-              match plan with
-              | SageFs.RestartPlan.Rebuild _ -> true
-              | SageFs.RestartPlan.RespawnOnly
-              | SageFs.RestartPlan.Migrate _ -> false
-
-            match rebuild with
-            | false ->
-              return fst (spawnFirst state id session session.Workflow reply "Hard reset accepted — replacement worker spawning." span)
-            | true ->
-              // rebuild=true runs `dotnet build` OFF the mailbox loop so other
-              // session operations (list/create/stop) stay responsive for the
-              // whole build. The caller's reply channel is parked in state and
-              // NOT answered yet — the FINAL Ok/Error is delivered when
-              // RebuildCompleted is processed (the mailbox is the single respawn
-              // point).
-              let buildInBackground stateInFlight =
-                Async.Start(async {
-                  let! buildResult = SessionBuild.answeringAlways (fun () -> runtime.RunBuildAsync (SessionProjectTarget.paths session.Targets) session.WorkingDir)
-                  inbox.Post(SessionCommand.RebuildCompleted(id, buildResult, reply))
-                }, ct)
-                stateInFlight
-              match SessionLifecycleStatus.workerPid session.Info.Status with
-              | Some _ ->
-                // Build first: the live worker keeps serving the last good build
-                // for the whole build, so a build that fails (a typo mid-edit)
-                // never costs the user a working session. Only a good build swaps
-                // in the replacement, spawn-first. The worker loads shadow
-                // copies, so the build never fights it for file locks.
-                Instrumentation.tagSpan span [ "restart.decision", box "build_first" ]
-                Instrumentation.succeedSpan span
-                return buildInBackground (ManagerState.recordRebuild id (RebuildOutcome.InProgress DateTime.UtcNow) (ManagerState.setRebuildInFlight id reply state))
-              | None ->
-              // No live worker (faulted or stopped): nothing to keep serving.
-              Instrumentation.tagSpan span [ "restart.decision", box "cold_restart" ]
-              // The old worker leaves on a side thread while the build runs: nothing here waits for it.
-              // INVARIANT (registry preservation): a session undergoing a hard reset
-              // stays registered for the whole restart, marked `Restarting`, so no
-              // reader can observe a missing session mid-restart — that previously
-              // produced "Session is no longer running. Use create_session" guidance
-              // and duplicate-session churn. WorkerPid is cleared so the old worker's
-              // real exit event is ignored by the WorkerExited stale-pid guard.
-              // Mirrors the crash-recovery path (ExitOutcome.RestartAfter → Restarting).
-              let stateAfterStop =
-                let restarting =
-                  { session with
-                      Info = { session.Info with Status = SessionLifecycleStatus.Restarting PreviousWorker.ColdStart }
-                      Proxy = pendingProxy
-                      WorkerBaseUrl = "" }
-                let afterMark = ManagerState.addSession id restarting (reapAside id [ session ] state)
-                { afterMark with
-                    WarmupProgress = Map.remove id afterMark.WarmupProgress }
-              Instrumentation.succeedSpan span
-              return buildInBackground (ManagerState.recordRebuild id (RebuildOutcome.InProgress DateTime.UtcNow) (ManagerState.setRebuildInFlight id reply stateAfterStop))
-          | None ->
-            reply.Reply(Error (SageFsError.SessionNotFound (SessionId.value id)))
-            Instrumentation.failSpan span (sprintf "Session %s not found" (SessionId.value id))
-            return state
-
-        | SessionCommand.RebuildCompleted(id, buildResult, reply) ->
-          // Single respawn point for an off-mailbox cold rebuild. The session is
-          // still registered as Restarting (registry-preservation invariant) with
-          // the rebuild flag cleared and the original caller's channel parked.
-          let rebuildSpan =
-            Instrumentation.startSpan Instrumentation.sessionSource "session.rebuild_completed"
-              [("session.id", box id)]
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            let stateCleared = ManagerState.clearRebuildInFlight id state
-            match buildResult, SessionLifecycleStatus.workerPid session.Info.Status with
-            | Error err, Some _ ->
-              // The live worker still serves the last good build: the failure is
-              // the caller's to show, not a reason to kill a working session.
-              let msg = SageFsError.describe err
-              Log.warn "[SessionManager] rebuild for session %s failed; the previous build keeps serving: %s" (SessionId.value id) msg
-              reply.Reply(Error err)
-              Instrumentation.failSpan rebuildSpan msg
-              return endRebuild id (RebuildOutcome.FailedStillServing (err, DateTime.UtcNow)) stateCleared
-            | Ok _buildMsg, Some _ ->
-              // The build is good; whether the replacement starts decides the outcome.
-              let swapped, spawn = spawnFirst stateCleared id session session.Workflow reply "Hard reset complete — worker respawning with fresh assemblies." rebuildSpan
-              match spawn with
-              | Ok () -> return endRebuild id (RebuildOutcome.Succeeded DateTime.UtcNow) swapped
-              | Error spawnErr -> return endRebuild id (RebuildOutcome.FailedStillServing (spawnErr, DateTime.UtcNow)) swapped
-            | Error err, None ->
-              // No worker to fall back to → faulted tombstone that says why.
-              let msg = SageFsError.describe err
-              Log.warn "[SessionManager] rebuild for session %s failed and no worker is serving it: %s" (SessionId.value id) msg
-              let tombstone = faultedTombstone msg session
-              let newState = endRebuild id (RebuildOutcome.FailedNotServing (err, DateTime.UtcNow)) (ManagerState.addSession id tombstone stateCleared)
-              reply.Reply(Error err)
-              onSessionReady id
-              onSessionFaulted id msg
-              Instrumentation.failSpan rebuildSpan msg
-              return newState
-            | Ok _buildMsg, None ->
-              let newState, spawnResult = spawnColdReplacement id session inbox rebuildSpan stateCleared (StartTimeoutDecision.firstStartBudget runtime.Ledger)
-              match spawnResult with
-              | Ok () ->
-                reply.Reply(Ok "Hard reset complete — worker respawning with fresh assemblies.")
-                return endRebuild id (RebuildOutcome.Succeeded DateTime.UtcNow) newState
-              | Error err ->
-                reply.Reply(Error err)
-                return endRebuild id (RebuildOutcome.FailedNotServing (err, DateTime.UtcNow)) newState
-          | None ->
-            // Session was stopped while the build ran (StopSession/StopAll
-            // removed it and cleared the in-flight flag). Answer the carried
-            // channel so the caller never hangs, then leave state untouched.
-            reply.Reply(Error (SageFsError.SessionNotFound (SessionId.value id)))
-            Instrumentation.failSpan rebuildSpan (sprintf "Session %s no longer registered" (SessionId.value id))
-            return state
-
-        | SessionCommand.GetSession(id, reply) ->
-          reply.Reply(ManagerState.tryGetSession id state)
-          return state
-
-        | SessionCommand.ListSessions reply ->
-          // Return CQRS snapshot directly — no live HTTP calls inside the mailbox.
-          // Status is kept current by the poll-until-Ready loop on WorkerReady.
-          // Danger: Adding reads inside the mailbox loop causes p99 > 200ms during slow writes.
-          reply.Reply(ManagerState.allInfos state)
-          return state
-
-        | SessionCommand.TouchSession id ->
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            let updated =
-              { session with
-                  Info =
-                    { session.Info with
-                        LastActivity = DateTime.UtcNow } }
-            let newState = ManagerState.addSession id updated state
-            return newState
-          | None ->
-            return state
-
-        | SessionCommand.WorkerReady(id, workerPid, baseUrl, proxy) ->
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            // The decision (pid guard, then transport, then retirement, in that
-            // order) is WorkerReadyCommit.plan; this arm only applies it.
-            let withoutWarmup (s: ManagerState) = { s with WarmupProgress = Map.remove id s.WarmupProgress }
-            match WorkerReadyCommit.plan readyOps session (ManagerState.tryGetPendingSwap id state |> WorkerReadyCommit.ParkedSwap.ofOption) baseUrl proxy workerPid with
-            | WorkerReadyCommit.Plan.IgnoreStale ->
-              Log.warn "[SessionManager] Ignoring stale WorkerReady for session %s (event pid %d != current pid)" (SessionId.value id) workerPid
-              return state
-            | WorkerReadyCommit.Plan.RejectTransport(msg, rejected) ->
-              // `session` is the replacement, so this reaps the bad worker.
-              do! runtime.StopWorker session
-              match rejected with
-              | WorkerReadyCommit.Rejected.RestoreOld oldSession ->
-                // Same contract as RevertSwap: the old worker keeps serving. A
-                // tombstone here would orphan it and swallow its crash.
-                Log.warn "[SessionManager] Replacement worker for session %s reported an unusable transport; reverting to the still-serving old worker: %s" (SessionId.value id) msg
-                let newState = ManagerState.clearPendingSwap id (withoutWarmup (ManagerState.addSession id oldSession state))
-                onSessionReady id
-                return newState
-              | WorkerReadyCommit.Rejected.NoSwapParked ->
-                let newState = withoutWarmup (ManagerState.addSession id (faultedTombstone msg session) state)
-                onSessionReady id
-                onSessionFaulted id msg
-                return newState
-            | WorkerReadyCommit.Plan.Commit committed ->
-                // Commit point: the registry points at the NEW pid before the old
-                // worker is retired, so the old worker's exit is stale/inert (P2).
-                // Whoever resets this worker's FSI host in place, the manager hears of it: a rebuilt host is a level one.
-                let installed = { committed.Updated with Proxy = SessionProxy.observingHostRebuilds (fun () -> inbox.Post(SessionCommand.HostRebuilt(id, workerPid))) proxy }
-                let stateAfterInstall = withoutWarmup (ManagerState.addSession id installed state)
-                let newState =
-                  match committed.RetireOld with
-                  | WorkerReadyCommit.RetireOld.Retire oldSession ->
-                    WorkerReadyCommit.retireOnDedicatedThread runtime.StopWorker id oldSession
-                    ManagerState.clearPendingSwap id stateAfterInstall
-                  | WorkerReadyCommit.RetireOld.NothingParked -> stateAfterInstall
-                onSessionReady id
-                postReady id workerPid proxy
-                return newState
-          | None ->
-            // Session was stopped before port discovery completed — ignore
-            return state
-
-        | SessionCommand.WorkerTestDiscovery(id, report) ->
-          onTestDiscovery id report
-          return state
-        | SessionCommand.RefetchLiveTestingState(id, reply) ->
-          match ManagerState.tryGetSession id state with
-          | None -> reply.Reply(Error WorkerPostReady.RefetchRefusal.NoSuchSession)
-          | Some session ->
-            match WorkerPostReady.RefetchGate.decide session.Info.Status (ManagerState.tryGetPendingSwap id state |> WorkerReadyCommit.ParkedSwap.ofOption) with
-            | Ok handle ->
-              refetch id handle.Pid session.Proxy
-              reply.Reply(Ok ())
-            | Error refusal ->
-              Log.warn "[SessionManager] Not refetching live-testing state for session %s: %s" (SessionId.value id) (WorkerPostReady.RefetchRefusal.describe refusal)
-              reply.Reply(Error refusal)
-          return state
-        | SessionCommand.LiveTestingStateRefetched(id, askedWorkerPid, origin, fetched) ->
-          let serving = ManagerState.tryGetSession id state |> Option.map (fun s -> s.Info.Status, ManagerState.tryGetPendingSwap id state |> WorkerReadyCommit.ParkedSwap.ofOption)
-          match WorkerPostReady.RefetchGate.judgeRefetch origin askedWorkerPid serving, fetched with
-          | WorkerPostReady.ReplyFate.Current, WorkerPostReady.RefetchedState.Discovery response -> onTestDiscovery id (TestDiscoveryReport.ofResponse response)
-          | WorkerPostReady.ReplyFate.Current, WorkerPostReady.RefetchedState.DiscoveryFailed reason -> onTestDiscovery id (TestDiscoveryReport.DiscoveryFailed reason)
-          | WorkerPostReady.ReplyFate.Current, WorkerPostReady.RefetchedState.InstrumentationMaps maps -> onInstrumentationMaps id maps
-          | WorkerPostReady.ReplyFate.Stale, _ ->
-            Log.warn "[SessionManager] Dropping a refetched answer (%A) from worker pid %d for session %s: it is no longer the session's serving worker" origin askedWorkerPid (SessionId.value id)
-          return state
-
-        | SessionCommand.WorkerSpawnFailed(id, workerPid, msg) ->
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            // The pid decision is the single source of truth in WorkerEventGuard,
-            // shared with WorkerReady/WorkerExited. RevertSwap: a spawn-first
-            // restart is in progress and the failure is for the NEW (pending)
-            // worker — its pid differs from the registered session's pid (still
-            // the OLD, still-serving worker) — so fail-closed (P3/P4) by reverting
-            // the swap: restore the old session and clear the pending entry.
-            // IgnoreStale: a straggler spawn-failure from a replaced worker (a
-            // hard reset killed the old process while its awaitWorkerPort task was
-            // still reading stdout; on EOF it posts WorkerSpawnFailed, which would
-            // tombstone the FRESH worker). Fault: the current worker failed.
-            let currentPid = SessionLifecycleStatus.workerPid session.Info.Status
-            let pendingSwapPid =
-              ManagerState.tryGetPendingSwap id state
-              |> Option.bind (fun oldSession -> SessionLifecycleStatus.workerPid oldSession.Info.Status)
-            match WorkerEventGuard.classifySpawnFailed currentPid pendingSwapPid workerPid with
-            | WorkerEventGuard.SpawnFailedDecision.RevertSwap ->
-              match ManagerState.tryGetPendingSwap id state with
-              | Some oldSession ->
-                Log.warn "[SessionManager] Replacement worker spawn failed for session %s; reverting to the still-serving old worker: %s" (SessionId.value id) msg
-                return endRevertedSwap id (SageFsError.WorkerSpawnFailed msg) oldSession state
-              | None ->
-                // Unreachable: RevertSwap is only returned when a swap is pending.
-                Log.warn "[SessionManager] Worker spawn failed for session %s: %s" (SessionId.value id) msg
-                let updated = faultedTombstone msg session
-                let newState = ManagerState.addSession id updated state
-                onSessionReady id
-                onSessionFaulted id msg
-                return newState
-            | WorkerEventGuard.SpawnFailedDecision.IgnoreStale ->
-              Log.warn "[SessionManager] Ignoring stale WorkerSpawnFailed for session %s (event pid %d != current pid %A)" (SessionId.value id) workerPid currentPid
-              return state
-            | WorkerEventGuard.SpawnFailedDecision.Fault ->
-              Log.warn "[SessionManager] Worker spawn failed for session %s: %s" (SessionId.value id) msg
-              let updated = faultedTombstone msg session
-              let newState = ManagerState.addSession id updated state
-              onSessionReady id  // notify clients of Faulted state change
-              onSessionFaulted id msg
-              return newState
-          | None ->
-            return state
-
-        | SessionCommand.WorkerStartTimedOut(id, workerPid, timeout, stderrTail) ->
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            let currentPid = SessionLifecycleStatus.workerPid session.Info.Status
-            let pendingSwapPid =
-              ManagerState.tryGetPendingSwap id state
-              |> Option.bind (fun oldSession -> SessionLifecycleStatus.workerPid oldSession.Info.Status)
-            // The same pid guard as WorkerSpawnFailed: only the worker the session is waiting on may decide
-            // anything about it. What to do is StartTimeoutDecision's; this only carries it out.
-            let guard = WorkerEventGuard.classifySpawnFailed currentPid pendingSwapPid workerPid
-            match StartTimeoutDecision.decide Timeouts.machineTier (runtime.Ledger.History timeout.Stage) guard timeout stderrTail with
-            | StartTimeoutDecision.Decision.Ignore ->
-              Log.warn "[SessionManager] Ignoring stale start timeout for session %s (event pid %d != current pid %A)" (SessionId.value id) workerPid currentPid
-              return state
-            | StartTimeoutDecision.Decision.RevertSwap ->
-              match ManagerState.tryGetPendingSwap id state with
-              | Some oldSession ->
-                Log.warn "[SessionManager] Replacement worker for session %s was silent for %.0fs; reverting to the still-serving old worker" (SessionId.value id) timeout.Budget.Inactivity.TotalSeconds
-                // The live case this helper exists for: under load a replacement stayed silent for
-                // its whole allowance, the swap went back, and the session reported `Rebuilding`
-                // for the rest of its life because nothing ended the rebuild.
-                return
-                  endRevertedSwap
-                    id
-                    (SageFsError.WorkerTimeout(
-                      SessionId.value id,
-                      StartStage.describe timeout.Stage,
-                      timeout.Budget.Inactivity.TotalSeconds
-                    ))
-                    oldSession
-                    state
-              | None -> return state
-            | StartTimeoutDecision.Decision.Retry (budget, progress) ->
-              Log.warn "[SessionManager] Session %s: the worker was silent for %.0fs, %.0fs in all (attempt %d of %d); starting it again and allowing %.0fs of silence" (SessionId.value id) timeout.Budget.Inactivity.TotalSeconds timeout.Waited.TotalSeconds timeout.Budget.Attempt StartEscalation.MaxAttempts budget.Inactivity.TotalSeconds
-              let retried, spawned = spawnColdReplacement id session inbox (Instrumentation.startSpan Instrumentation.sessionSource "session.start_retry" [("session.id", box id)]) state budget
-              match spawned with
-              | Ok () ->
-                onWarmupProgress id progress
-                return { retried with WarmupProgress = Map.add id progress retried.WarmupProgress }
-              | Error _ -> return retried // spawnColdReplacement already recorded the failure and told the callbacks
-            | StartTimeoutDecision.Decision.GiveUp (reason, message) ->
-              Log.warn "[SessionManager] Session %s could not start: %s" (SessionId.value id) message
-              onSessionReady id
-              onSessionFaulted id message
-              return ManagerState.addSession id (faultedTombstoneWith reason session) state
-          | None -> return state
-
-        | SessionCommand.WorkerExited(id, workerPid, exitCode) ->
-          let span = Instrumentation.startSpan Instrumentation.sessionSource "worker.exited"
-                       [("session.id", box id); ("worker.pid", box workerPid); ("exit_code", box exitCode)]
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            // During a spawn-first restart (pending swap), the OLD worker's exit
-            // is expected — it is being retired once the new worker reports
-            // Ready (or the swap reverts). Treat its exit as inert so it can
-            // never be mistaken for a real crash of the registered session.
-            // Stale exits from an already-replaced worker (e.g. after
-            // RestartSession) and synthetic NotifyWorkerDied events (workerPid
-            // = -1) are inert too. The pid decision is the single source of
-            // truth in WorkerEventGuard, shared with WorkerReady/WorkerSpawnFailed.
-            let currentPid = SessionLifecycleStatus.workerPid session.Info.Status
-            let pendingSwapPid =
-              ManagerState.tryGetPendingSwap id state
-              |> Option.bind (fun oldSession -> SessionLifecycleStatus.workerPid oldSession.Info.Status)
-            let markStaleSpan () =
-              Instrumentation.tagSpan span [ "stale_event", box true ]
-              Instrumentation.succeedSpan span
-            match WorkerEventGuard.classifyExited currentPid pendingSwapPid workerPid with
-            | WorkerEventGuard.ExitDecision.IgnoreRetired ->
-              Log.warn "[SessionManager] Ignoring retired worker exit for session %s during spawn-first restart (pid %d)" (SessionId.value id) workerPid
-              markStaleSpan ()
-              return state
-            | WorkerEventGuard.ExitDecision.IgnoreStale ->
-              markStaleSpan ()
-              return state
-            | WorkerEventGuard.ExitDecision.Apply ->
-            let outcome =
-              SessionLifecycle.onWorkerExitedJittered
-                (SessionLifecycle.jitterSeedFor (SessionId.value id) DateTime.UtcNow)
-                state.RestartPolicy
-                session.RestartState
-                exitCode
-                DateTime.UtcNow
-            let newStatus = SessionLifecycle.statusAfterExit (Some workerPid) outcome
-            match outcome with
-            | SessionLifecycle.ExitOutcome.Graceful ->
-              Instrumentation.tagSpan span [ "outcome", box "graceful" ]
-              Instrumentation.activeSessions.Add(-1L)
-              Instrumentation.succeedSpan span
-              let newState = ManagerState.removeSession id state
-              return newState
-            | SessionLifecycle.ExitOutcome.Abandoned _ ->
-              Instrumentation.tagSpan span [ "outcome", box "abandoned" ]
-              Instrumentation.activeSessions.Add(-1L)
-              Instrumentation.succeedSpan span
-              let reason = sprintf "Worker process exited with code %d (abandoned after max retries)" exitCode
-              let tombstone = faultedTombstone reason session
-              let newState = ManagerState.addSession id tombstone state
-              onSessionReady id
-              onSessionFaulted id reason
-              return newState
-            | SessionLifecycle.ExitOutcome.RestartAfter(delay, newRestartState) ->
-              Instrumentation.tagSpan span [ "outcome", box "restart_scheduled"; "restart.delay_ms", box delay.TotalMilliseconds ]
-              Instrumentation.succeedSpan span
-              let updated =
-                { session with
-                    Proxy = pendingProxy
-                    WorkerBaseUrl = ""
-                    RestartState = newRestartState
-                    Info = { session.Info with Status = newStatus } }
-              let newState = ManagerState.addSession id updated state
-              Async.Start(async {
-                do! Async.Sleep(int delay.TotalMilliseconds)
-                inbox.Post(SessionCommand.ScheduleRestart id)
-              }, ct)
-              return newState
-          | None ->
-            Instrumentation.succeedSpan span
-            return state
-
-        | SessionCommand.ScheduleRestart id ->
-          let recoverySpan =
-            Instrumentation.startSpan Instrumentation.sessionSource "session.crash_recovery"
-              [("session.id", box id)]
-          match ManagerState.tryGetSession id state with
-          // Crash-recovery must NOT respawn while a cold rebuild of the same
-          // session is in flight — the RebuildCompleted handler is the single
-          // respawn point, and a worker spawned here would be orphaned/raced by
-          // the rebuild's own replacement.
-          | Some session when isRestarting session.Info.Status
-                              && (ManagerState.tryGetRebuildChannel id state |> Option.isSome || RespawnAfterReap.isParked id state.Respawns) ->
-            // Rebuild in flight: do nothing. The off-mailbox build completion
-            // owns the respawn. The timer that fired us will not re-fire (the
-            // WorkerExited that scheduled it belonged to the pre-rebuild worker).
-            Instrumentation.tagSpan recoverySpan [ "recovery.outcome", box "deferred_to_rebuild" ]
-            Instrumentation.succeedSpan recoverySpan
-            return state
-          | Some session when isRestarting session.Info.Status ->
-            match runtime.StartWorkerProcess id session.Targets session.WorkingDir session.AutoOpenNamespaces session.Workflow (workerExited id) with
-            | Ok spawned ->
-              let proc = spawned.Process
-              let restarted =
-                { session with
-                    Process = proc
-                    Proxy = pendingProxy
-                    WorkerBaseUrl = ""
-                    AdoptedCore = spawned.AdoptedCore
-                    Info =
-                      { session.Info with
-                          Status = SessionLifecycleStatus.Starting { Pid = proc.Id; Port = None }
-                          LastActivity = DateTime.UtcNow } }
-              let newState = ManagerState.addSession id restarted state
-              runtime.AwaitWorkerPort id proc inbox ct (StartTimeoutDecision.firstStartBudget runtime.Ledger)
-              Instrumentation.tagSpan recoverySpan [ "recovery.outcome", box "restarted" ]
-              Instrumentation.succeedSpan recoverySpan
-              return newState
-            | Error err ->
-              // Spawn failed — treat as another crash
-              let outcome =
-                SessionLifecycle.onWorkerExitedJittered
-                  (SessionLifecycle.jitterSeedFor (SessionId.value id) DateTime.UtcNow)
-                  state.RestartPolicy
-                  session.RestartState
-                  1
-                  DateTime.UtcNow
-              match outcome with
-              | SessionLifecycle.ExitOutcome.Abandoned _ ->
-                Instrumentation.tagSpan recoverySpan [ "recovery.outcome", box "abandoned" ]
-                Instrumentation.succeedSpan recoverySpan
-                let reason = SageFsError.describe err
-                let tombstone = faultedTombstone reason session
-                let newState = ManagerState.addSession id tombstone state
-                onSessionReady id
-                onSessionFaulted id reason
-                return newState
-              | SessionLifecycle.ExitOutcome.Graceful ->
-                Instrumentation.tagSpan recoverySpan [ "recovery.outcome", box "graceful" ]
-                Instrumentation.succeedSpan recoverySpan
-                let newState = ManagerState.removeSession id state
-                return newState
-              | SessionLifecycle.ExitOutcome.RestartAfter(delay, newRestartState) ->
-                Instrumentation.tagSpan recoverySpan [ "recovery.outcome", box "retry_scheduled"; "recovery.retry_delay_ms", box delay.TotalMilliseconds ]
-                Instrumentation.succeedSpan recoverySpan
-                let updated =
-                  { session with
-                      Proxy = pendingProxy
-                      WorkerBaseUrl = ""
-                      RestartState = newRestartState }
-                let newState = ManagerState.addSession id updated state
-                Async.Start(async {
-                  do! Async.Sleep(int delay.TotalMilliseconds)
-                  inbox.Post(SessionCommand.ScheduleRestart id)
-                }, ct)
-                return newState
-          | _ ->
-            Instrumentation.succeedSpan recoverySpan
-            return state
-
-        | SessionCommand.StopAll reply ->
-          // Graceful shutdown of all sessions — run in parallel to avoid N×5s
-          // sequential timeout during shutdown.
-          let sessionTasks =
-            [ for KeyValue(_, session) in state.Sessions -> runtime.StopWorker session
-              for KeyValue(_, session) in state.PendingSwap -> runtime.StopWorker session ]
-          do! sessionTasks |> Async.Parallel |> Async.Ignore
-          reply.Reply(())
-          return ManagerState.empty
-
-        | SessionCommand.WorkerWarmupProgress(id, progress) ->
-          let newState =
-            { state with WarmupProgress = Map.add id progress state.WarmupProgress }
-          onSessionProgressChanged ()
-          onWarmupProgress id progress
-          return newState
-
-        | SessionCommand.WorkerAppOutput(id, stream, line) ->
-          onAppOutput id stream line  // route a running app's stdout/stderr to session output (#82)
-          return state
-
-        | SessionCommand.ReloadObserved(id, reload) ->
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            // A save that puts the REPL behind its app also starts bringing it level, when that loses nothing.
-            let observed = { session with Info = { session.Info with Reload = reload } }
-            return settleLeveling id observed (ReplFreshness.observe session.Info.Freshness reload) state
-          | None -> return state
-
-        | SessionCommand.LevelAnswered(id, askedPid, answer) ->
-          match ManagerState.tryGetSession id state with
-          | None -> return state
-          | Some session ->
-            let withoutFlight = { state with Levels = LevelingFlow.landed state.Levels id askedPid }
-            match LevelingFlow.onAnswer askedPid session.Info.Status session.Info.Freshness answer with
-            | LevelingFlow.AnswerStep.Drop ->
-              Log.warn "[SessionManager] Dropping a level answer from worker pid %d for session %s: it is no longer the session's worker" askedPid (SessionId.value id)
-              return withoutFlight
-            | LevelingFlow.AnswerStep.Settle answered ->
-              Log.info "[SessionManager] Level answer for session %s: %A, the REPL is now %s" (SessionId.value id) answer (ReplFreshness.describe answered)
-              // A save that landed while this ran reopened the gap, and asks again.
-              let settled = settleLeveling id session answered withoutFlight
-              onSessionProgressChanged ()
-              return settled
-
-        | SessionCommand.HostRebuilt(id, workerPid) ->
-          match ManagerState.tryGetSession id state with
-          | Some session when SessionLifecycleStatus.workerPid session.Info.Status = Some workerPid && ReplFreshness.afterHostRebuilt session.Info.Freshness <> session.Info.Freshness ->
-            // The host is new and the daemon does not hold its tests and maps yet: fetch them, and say level when they are here.
-            startLevelWork id workerPid session.Proxy LevelWork.WorkerRebuiltItself
-            let moved = ManagerState.addSession id { session with Info = { session.Info with Freshness = ReplFreshness.afterHostRebuilt session.Info.Freshness } } state
-            return { moved with Levels = Map.add id workerPid moved.Levels }
-          | Some _
-          | None -> return state
-
-        | SessionCommand.UpdateSessionStatus(id, newStatus) ->
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            // An Unexplained fault says nothing about why, so it must not replace a
-            // reason the session already carries. With none to keep it stands as
-            // given: the fault is real, the cause unknown, and nobody guesses one.
-            let resolvedStatus =
-              match newStatus, SessionLifecycleStatus.faultReason session.Info.Status with
-              | SessionLifecycleStatus.Faulted (FaultReason.Unexplained _), Some ((FaultReason.Reported _ | FaultReason.StartTimedOut _) as kept) ->
-                SessionLifecycleStatus.Faulted kept
-              // default policy: every other SessionLifecycleStatus is used
-              // verbatim — the only special case this command handles is a
-              // fault that gives no reason while one is already on record; any
-              // other status (present or future) is a plain pass-through by
-              // definition, never a decision that needs re-review.
-              | _ -> newStatus
-            let updated =
-              { session with Info = { session.Info with Status = resolvedStatus } }
-            let newState = ManagerState.addSession id updated state
-            onSessionProgressChanged ()
-            return newState
-          | None ->
-            return state
-        | SessionCommand.WorkerReportedFaulted(id, workerPid, reason) ->
-          // Only the session's current worker may fault it (see WorkerReportedReady).
-          match ManagerState.tryGetSession id state, ManagerState.tryGetPendingSwap id state with
-          | Some session, None when SessionLifecycleStatus.workerPid session.Info.Status = Some workerPid ->
-            Log.warn "[SessionManager] Worker for session %s faulted during warmup: %s" (SessionId.value id) reason
-            let newState = ManagerState.addSession id (faultedTombstone reason session) state
-            onSessionFaulted id reason
-            onSessionProgressChanged ()
-            return newState
-          | _ ->
-            Log.warn "[SessionManager] Ignoring a fault from worker pid %d for session %s: it is no longer the session's worker" workerPid (SessionId.value id)
-            return state
-        | SessionCommand.WorkerReportedReady(id, workerPid, roles) ->
-          // Only the session's current worker may declare it Ready: a ready poll
-          // that outlives a spawn-first swap is reporting for the retired worker,
-          // and its Ready would release AwaitReady into a session with no worker.
-          let current =
-            match ManagerState.tryGetSession id state, ManagerState.tryGetPendingSwap id state with
-            | Some session, None when SessionLifecycleStatus.workerPid session.Info.Status = Some workerPid -> Some session
-            | _ -> None
-          // Earned Ready: a named target must actually resolve; Bare is
-          // intentionally empty. `SessionProjectTarget` makes the old
-          // empty-list ambiguity unrepresentable at the create boundary.
-          match current with
-          | None ->
-            Log.warn "[SessionManager] Ignoring Ready from worker pid %d for session %s: it is no longer the session's worker" workerPid (SessionId.value id)
-            return state
-          | Some session ->
-          match ProjectResolution.classify session.Targets roles.Length with
-          | ProjectResolution.RequestedButUnresolved requested ->
-            let reason = ProjectResolution.unresolvedReason requested
-            Log.warn "[SessionManager] Session %s reported Ready but resolved none of its requested projects: %s" (SessionId.value id) reason
-            let newState = ManagerState.addSession id (faultedTombstone reason session) state
-            onSessionFaulted id reason
-            onSessionProgressChanged ()
-            return newState
-          | ProjectResolution.NoneRequested
-          | ProjectResolution.Resolved ->
-            let handle : WorkerHandle = { Pid = workerPid; Port = SessionLifecycleStatus.workerPort session.Info.Status }
-            // What this machine takes from spawning a worker to a session that can evaluate. A process that
-            // has already gone has no start time to read; then there is nothing to learn.
-            StartLedger.recordReady runtime.Ledger session.Process
-            let updated =
-              { session with
-                  ProjectRoles = roles
-                  Info = { session.Info with Status = SessionLifecycleStatus.Ready handle; ProjectRoles = roles } }
-            let newState = ManagerState.addSession id updated state
-            onSessionProgressChanged ()
-            WorkerPostReady.startHealthProbe
-              (SessionId.value id)
-              workerPid
-              session.Proxy
-              (fun () -> Map.tryFind id snapshotRef.Value.Sessions |> Option.map (fun info -> info.Status))
-              (fun status -> inbox.Post(SessionCommand.UpdateSessionStatus(id, status)))
-              (fun () -> inbox.Post(SessionCommand.WorkerExited(id, -1, -1)))
-              ct
-            return newState
-        // The app's single owner: every Run, Stop and run step is decided here,
-        // against the state and generation this mailbox holds (AppRun.AppSlot).
-        | SessionCommand.ClaimRun(id, project, reply) ->
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            let phase = AppRunOrchestration.startPhaseFor session.Info.Status session.Workflow
-            let claim, slot = AppRun.AppSlot.claimRun project phase DateTime.UtcNow (appSlotOf session)
-            reply.Reply(Ok claim)
-            onSessionProgressChanged ()
-            return ManagerState.addSession id (withAppSlot slot session) state
-          | None ->
-            reply.Reply(Error (SageFsError.SessionNotFound (SessionId.value id)))
-            return state
-        | SessionCommand.ClaimStop(id, reply) ->
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            let claim, slot = AppRun.AppSlot.claimStop (appSlotOf session)
-            reply.Reply(Ok claim)
-            onSessionProgressChanged ()
-            return ManagerState.addSession id (withAppSlot slot session) state
-          | None ->
-            reply.Reply(Error (SageFsError.SessionNotFound (SessionId.value id)))
-            return state
-        | SessionCommand.AdvanceRun(id, generation, next, reply) ->
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            let outcome, slot = AppRun.AppSlot.advance generation next (appSlotOf session)
-            reply.Reply outcome
-            match outcome with
-            | AppRun.StepOutcome.Applied ->
-              // The project that last ran is the one Run picks next time.
-              // default policy: ActiveProject only moves when the app is
-              // actually Running — AppRunState is a 9-case DU (NotRunning/
-              // Starting/Exited/Crashed/CouldNotStart/RestartRequired/
-              // BuildFailed/LostTrack besides Running) and every one of them
-              // means "nothing new is running," so keeping the existing
-              // ActiveProject is the correct default for any of them,
-              // present or future.
-              let activeProject =
-                match next with
-                | AppRun.AppRunState.Running app -> Some app.Project
-                | _ -> session.Info.ActiveProject
-              let updated = withAppSlot slot session
-              onSessionProgressChanged ()
-              return ManagerState.addSession id { updated with Info = { updated.Info with ActiveProject = activeProject } } state
-            | AppRun.StepOutcome.Stale _ -> return state
-          | None ->
-            reply.Reply(AppRun.StepOutcome.Stale AppRun.AppRunState.NotRunning)
-            return state
-        | SessionCommand.EndAppRun(id, generation, runId, final, reply) ->
-          match ManagerState.tryGetSession id state with
-          | Some session ->
-            let ended, slot = AppRun.AppSlot.endRun generation runId final (appSlotOf session)
-            reply.Reply ended
-            onSessionProgressChanged ()
-            return ManagerState.addSession id (withAppSlot slot session) state
-          | None ->
-            reply.Reply AppRun.RunEnd.NotCurrent
-            return state
-        | SessionCommand.AwaitReady(id, reply) ->
-          // Parked here and settled after every step (settleReadyWaiters), so
-          // any path that makes the session Ready or fails it answers the caller.
-          let waiting = state.ReadyWaiters |> Map.tryFind id |> Option.defaultValue []
-          return { state with ReadyWaiters = Map.add id (reply :: waiting) state.ReadyWaiters }
-        | SessionCommand.SwitchWorkflow(id, workflow, reply) ->
-          match ManagerState.tryGetSession id state with
-          | Some session when session.Workflow = workflow ->
-            reply.Reply(Ok (sprintf "Session is already in %A mode" workflow))
-            return state
-          | Some _ when ManagerState.tryGetRebuildChannel id state |> Option.isSome ->
-            reply.Reply(Error (SageFsError.HardResetFailed "A rebuild is in progress for this session. → Switch the workflow after it finishes."))
-            return state
-          | Some session ->
-            // The workflow only takes effect in a fresh worker (hot reload
-            // installs at worker start): restart spawn-first INTO it. The new
-            // workflow is recorded only if that spawn succeeds, so a failed
-            // switch never claims a workflow the serving worker does not have.
-            let span =
-              Instrumentation.startSpan Instrumentation.sessionSource "session.switch_workflow" [("session.id", box id)]
-            let newState, _ = spawnFirst state id session workflow reply "Hard reset accepted — replacement worker spawning." span
-            onSessionProgressChanged ()
-            return newState
-          | None ->
-            reply.Reply(Error (SageFsError.SessionNotFound (WorkerProtocol.SessionId.value id)))
-            return state
-      }
-      /// Supervision wrapper: an UNEXPECTED exception escaping a handler must
-      /// not kill the mailbox (that would orphan every session — no snapshot
-      /// updates, no stops, no restarts). Handlers that legitimately report
-      /// failure do so through reply.Reply(Error ...) (the fail-closed path);
-      /// this wrapper is only the backstop for bugs/transient faults. The loop
-      /// continues with the last known good state so the CQRS snapshot stays
-      /// consistent and nothing is silently orphaned.
-      and superviseStep (state: ManagerState) (cmd: SessionCommand) : Async<ManagerState> = async {
-        try
-          let! next = step state cmd
-          beat.CommandSucceeded()
-          return next
-        with
-        | :? OperationCanceledException -> return! raise (OperationCanceledException())
-        | ex ->
-          Log.error "[SessionManager] Unhandled exception processing command %A, continuing with previous state: %s\n%s"
-            (cmd.GetType().Name) ex.Message (if isNull ex.StackTrace then "" else ex.StackTrace)
-          Instrumentation.actorErrors.Add(
-            1L,
-            System.Collections.Generic.KeyValuePair("actor.name", "session-manager" :> obj))
-          beat.CommandFailed (cmd.GetType().Name)
-          // Fail-closed: if the crashing handler owned a reply channel, answer
-          // it with a SageFsError so the caller never hangs forever waiting on
-          // a mailbox that has moved on. Each reply is guarded: a handler that
-          // already replied before throwing must not let the guard reply throw
-          // (that would kill the mailbox, defeating the supervision).
-          let tryReply (ch: AsyncReplyChannel<_>) (value: _) =
-            try ch.Reply(value) with _ -> ()
-          match cmd with
-          | SessionCommand.StopSession(id, reply) ->
-            tryReply reply (Error (SageFsError.SessionStopFailed (SessionId.value id, ex.Message)))
-          | SessionCommand.AwaitWorkersGone(_, reply) ->
-            tryReply reply (WorkerReaper.Settled.Unknown ex.Message)
-          | SessionCommand.RestartSession(id, _, reply) ->
-            tryReply reply (Error (SageFsError.HardResetFailed (sprintf "Hard reset failed: %s" ex.Message)))
-          | SessionCommand.CreateSession(_, _, _, _, reply) ->
-            tryReply reply (Error (SageFsError.SessionCreationFailed ex.Message))
-          | SessionCommand.RebuildCompleted(id, _, reply) ->
-            // The parked channel and the carried channel are the same object in
-            // the normal flow; answer whichever is still unresolved, exactly once.
-            match ManagerState.tryGetRebuildChannel id state with
-            | Some parked -> tryReply parked (Error (SageFsError.HardResetFailed (sprintf "Hard reset failed: %s" ex.Message)))
-            | None -> tryReply reply (Error (SageFsError.HardResetFailed (sprintf "Hard reset failed: %s" ex.Message)))
-          | SessionCommand.GetSession(id, reply) ->
-            tryReply reply (ManagerState.tryGetSession id state)
-          | SessionCommand.ListSessions reply ->
-            tryReply reply (ManagerState.allInfos state)
-          | SessionCommand.StopAll reply ->
-            tryReply reply ()
-          | SessionCommand.AwaitReady(_, reply) ->
-            tryReply reply (Error (SageFsError.Unexpected ex))
-          | SessionCommand.RefetchLiveTestingState(_, reply) ->
-            tryReply reply (Error (WorkerPostReady.RefetchRefusal.WorkerNotReady (SessionLifecycleStatus.Faulted (FaultReason.report ex.Message))))
-          | SessionCommand.ClaimRun(_, _, reply) ->
-            tryReply reply (Error (SageFsError.Unexpected ex))
-          | SessionCommand.ClaimStop(_, reply) ->
-            tryReply reply (Error (SageFsError.Unexpected ex))
-          | SessionCommand.AdvanceRun(id, _, _, reply) ->
-            let current =
-              ManagerState.tryGetSession id state
-              |> Option.map (fun s -> s.Info.App)
-              |> Option.defaultValue AppRun.AppRunState.NotRunning
-            tryReply reply (AppRun.StepOutcome.Stale current)
-          | SessionCommand.EndAppRun(_, _, _, _, reply) ->
-            tryReply reply AppRun.RunEnd.NotCurrent
-          // SwitchWorkflow carries a reply channel (AsyncReplyChannel<Result<
-          // string, SageFsError>>) and MUST be answered on a crash — an
-          // exception in its handler (it spawn-first restarts the worker into
-          // the new workflow) otherwise left the caller hanging forever, unlike
-          // every other reply-carrying command above. Fail closed with the same
-          // HardResetFailed shape the handler's own error paths use, since a
-          // workflow switch IS a restart (roast-7 §5 follow-up).
-          | SessionCommand.SwitchWorkflow(_, _, reply) ->
-            tryReply reply (Error (SageFsError.HardResetFailed (sprintf "Workflow switch failed: %s" ex.Message)))
-          // Every command below carries no reply channel to guard.
-          | SessionCommand.TouchSession _
-          | SessionCommand.WorkerReaped _
-          | SessionCommand.WorkerExited _
-          | SessionCommand.WorkerReady _
-          | SessionCommand.WorkerTestDiscovery _
-          | SessionCommand.LiveTestingStateRefetched _
-          | SessionCommand.WorkerSpawnFailed _
-          | SessionCommand.WorkerStartTimedOut _
-          | SessionCommand.ScheduleRestart _
-          | SessionCommand.WorkerWarmupProgress _
-          | SessionCommand.WorkerAppOutput _
-          | SessionCommand.ReloadObserved _
-          | SessionCommand.LevelAnswered _
-          | SessionCommand.HostRebuilt _
-          | SessionCommand.UpdateSessionStatus _
-          | SessionCommand.WorkerReportedReady _
-          | SessionCommand.WorkerReportedFaulted _ -> ()
-          return state
-      }
-      // Supervise the supervisor: per-message superviseStep + the guarded
-      // scaffolding above mean the loop should only ever exit on cancellation.
-      // But if anything unforeseen still escapes, restart from the last-good
-      // state (sessions preserved) rather than orphaning every session forever.
-      let rec supervise () = async {
-        try
-          return! loop lastGoodState.Value
-        with
-        | :? OperationCanceledException -> ()  // cancellation stops the supervisor, as intended
-        | ex ->
-          Log.error "[SessionManager] Mailbox loop threw unexpectedly; restarting from last-good state (sessions preserved): %s\n%s" ex.Message (if isNull ex.StackTrace then "" else ex.StackTrace)
-          Instrumentation.actorErrors.Add(1L, System.Collections.Generic.KeyValuePair("actor.name", "session-manager-loop" :> obj))
-          beat.LoopRestarted()
-          return! supervise ()
-      }
-      beat.Run ct
-      supervise ()
-    ), cancellationToken = ct)
-    (mailbox, fun () -> snapshotRef.Value)
-
-  let internal createWith
-    (runtime: SessionManagerRuntime)
-    (ct: CancellationToken)
-    (onSessionProgressChanged: unit -> unit)
-    (onTestDiscovery: SessionId -> TestDiscoveryReport -> unit)
-    (onInstrumentationMaps: SessionId -> Features.LiveTesting.InstrumentationMap array -> unit)
-    (onSessionReady: SessionId -> unit)
-    (onWarmupProgress: SessionId -> string -> unit)
-    (onSessionFaulted: SessionId -> string -> unit)
-    (onAppOutput: SessionId -> SageFs.AppOutput.Stream -> string -> unit) =
-    createWithAlarm runtime ct
-      { SessionManagerCallbacks.silent with
-          OnSessionProgressChanged = onSessionProgressChanged
-          OnTestDiscovery = onTestDiscovery
-          OnInstrumentationMaps = onInstrumentationMaps
-          OnSessionReady = onSessionReady
-          OnWarmupProgress = onWarmupProgress
-          OnSessionFaulted = onSessionFaulted
-          OnAppOutput = onAppOutput }
-
-  let create
-    (ct: CancellationToken)
-    (onSessionProgressChanged: unit -> unit)
-    (onTestDiscovery: SessionId -> TestDiscoveryReport -> unit)
-    (onInstrumentationMaps: SessionId -> Features.LiveTesting.InstrumentationMap array -> unit)
-    (onSessionReady: SessionId -> unit)
-    (onWarmupProgress: SessionId -> string -> unit)
-    (onSessionFaulted: SessionId -> string -> unit)
-    (onAppOutput: SessionId -> SageFs.AppOutput.Stream -> string -> unit) =
-    createWith
-      defaultRuntime
-      ct
-      onSessionProgressChanged
-      onTestDiscovery
-      onInstrumentationMaps
-      onSessionReady
-      onWarmupProgress
-      onSessionFaulted
-      onAppOutput
-
-  /// The daemon entry point that also wants the supervisor's alarms.
-  let createMonitored (ct: CancellationToken) (callbacks: SessionManagerCallbacks) =
-    createWithAlarm defaultRuntime ct callbacks
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Core/SessionManager.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/SessionManager.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Utils</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProjectLoading</span>
+<a id="L10"></a><span class="ln">  10</span>  
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">/// ROLE: Erlang-style supervisor for FSI worker sub-processes via MailboxProcessor.</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">///   SessionCommand DU serializes all mutations through a single agent loop.</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">///   Immutable QuerySnapshot published after each command for lock-free CQRS reads.</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">/// Weight: Chesterton&#39;s fence — actor serialization prevents FSI worker threading bugs.</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// Assumes (2026-03): All write operations go through the MailboxProcessor loop.</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">///   CQRS snapshot bypass added 2026-01 so reads (dashboard, SSE) never block behind</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">///   slow writes (dotnet build ~30s). See SessionManagerCqrsTests for the problem demo.</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">/// Invalidates-when: Worker processes become thread-safe, making mailbox serialization</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">///   unnecessary. Or when read latency &lt; 5ms without CQRS (measure, don&#39;t guess).</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-comment">/// Danger: Adding reads inside the mailbox loop — causes p99 &gt; 200ms during slow writes.</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">///   Spawning workers outside the agent — races on ManagerState.Sessions map.</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SessionManager</span> <span class="hljs-symbol">=</span>
+<a id="L23"></a><span class="ln">  23</span>  
+<a id="L24"></a><span class="ln">  24</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">SpawnedWorker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerSpawn</span>.<span class="hljs-title">SpawnedWorker</span>
+<a id="L25"></a><span class="ln">  25</span>  
+<a id="L26"></a><span class="ln">  26</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">ManagedSession</span> <span class="hljs-symbol">=</span> {
+<a id="L27"></a><span class="ln">  27</span>      <span class="hljs-title">Info</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionInfo</span>
+<a id="L28"></a><span class="ln">  28</span>      <span class="hljs-title">Process</span><span class="hljs-symbol">:</span> <span class="hljs-title">Process</span>
+<a id="L29"></a><span class="ln">  29</span>      <span class="hljs-title">Proxy</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionProxy</span>
+<a id="L30"></a><span class="ln">  30</span>      <span class="hljs-comment">/// Worker HTTP base URL for direct endpoint access.</span>
+<a id="L31"></a><span class="ln">  31</span>      <span class="hljs-title">WorkerBaseUrl</span><span class="hljs-symbol">:</span> string
+<a id="L32"></a><span class="ln">  32</span>      <span class="hljs-comment">/// Original spawn target — needed for restart. `Bare` is explicit here;</span>
+<a id="L33"></a><span class="ln">  33</span>      <span class="hljs-comment">/// there is no empty target list meaning discovery.</span>
+<a id="L34"></a><span class="ln">  34</span>      <span class="hljs-title">Targets</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionProjectTarget</span> list
+<a id="L35"></a><span class="ln">  35</span>      <span class="hljs-title">WorkingDir</span><span class="hljs-symbol">:</span> string
+<a id="L36"></a><span class="ln">  36</span>      <span class="hljs-title">AutoOpenNamespaces</span><span class="hljs-symbol">:</span> bool
+<a id="L37"></a><span class="ln">  37</span>      <span class="hljs-comment">/// Session workflow — preserved across restarts and standby swaps.</span>
+<a id="L38"></a><span class="ln">  38</span>      <span class="hljs-title">Workflow</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>
+<a id="L39"></a><span class="ln">  39</span>      <span class="hljs-comment">/// Per-session restart tracking.</span>
+<a id="L40"></a><span class="ln">  40</span>      <span class="hljs-title">RestartState</span><span class="hljs-symbol">:</span> <span class="hljs-title">RestartPolicy</span>.<span class="hljs-title">State</span>
+<a id="L41"></a><span class="ln">  41</span>      <span class="hljs-comment">/// The generation of the Run or Stop that last claimed the session&#39;s app</span>
+<a id="L42"></a><span class="ln">  42</span>      <span class="hljs-comment">/// (its state is Info.App). This mailbox is the app&#39;s single owner.</span>
+<a id="L43"></a><span class="ln">  43</span>      <span class="hljs-title">AppGeneration</span><span class="hljs-symbol">:</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">RunGeneration</span>
+<a id="L44"></a><span class="ln">  44</span>      <span class="hljs-comment">/// Classification of all projects loaded in this session.</span>
+<a id="L45"></a><span class="ln">  45</span>      <span class="hljs-title">ProjectRoles</span><span class="hljs-symbol">:</span> <span class="hljs-title">ClassifiedProject</span> list
+<a id="L46"></a><span class="ln">  46</span>      <span class="hljs-comment">/// Identity `(assemblyVersion, originalBuildWriteTimeUtc)` of the session</span>
+<a id="L47"></a><span class="ln">  47</span>      <span class="hljs-comment">/// project&#39;s own SageFs.Core build adopted into this worker at spawn, or</span>
+<a id="L48"></a><span class="ln">  48</span>      <span class="hljs-comment">/// `None` when the session does not self-host SageFs.Core. Compared against</span>
+<a id="L49"></a><span class="ln">  49</span>      <span class="hljs-comment">/// the newest build on disk to surface the self-host staleness signal.</span>
+<a id="L50"></a><span class="ln">  50</span>      <span class="hljs-title">AdoptedCore</span><span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> <span class="hljs-title">DateTime</span>) option
+<a id="L51"></a><span class="ln">  51</span>    }
+<a id="L52"></a><span class="ln">  52</span>  
+<a id="L53"></a><span class="ln">  53</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">SessionCommand</span> <span class="hljs-symbol">=</span>
+<a id="L55"></a><span class="ln">  55</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CreateSession</span> <span class="hljs-keyword">of</span>
+<a id="L56"></a><span class="ln">  56</span>          targets<span class="hljs-symbol">:</span> <span class="hljs-title">SessionProjectTarget</span> list <span class="hljs-symbol">*</span>
+<a id="L57"></a><span class="ln">  57</span>          workingDir<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span>
+<a id="L58"></a><span class="ln">  58</span>          autoOpenNamespaces<span class="hljs-symbol">:</span> bool <span class="hljs-symbol">*</span>
+<a id="L59"></a><span class="ln">  59</span>          workflow<span class="hljs-symbol">:</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span> <span class="hljs-symbol">*</span>
+<a id="L60"></a><span class="ln">  60</span>          <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionInfo</span>, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L61"></a><span class="ln">  61</span>      <span class="hljs-comment">/// Answered at once: the session leaves the registry and its workers leave on a side thread (WorkerReaper).</span>
+<a id="L62"></a><span class="ln">  62</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StopSession</span> <span class="hljs-keyword">of</span>
+<a id="L63"></a><span class="ln">  63</span>          <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span>
+<a id="L64"></a><span class="ln">  64</span>          <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L65"></a><span class="ln">  65</span>      <span class="hljs-comment">/// Internal: a stopped session&#39;s worker has been seen leaving, or outliving its kill.</span>
+<a id="L66"></a><span class="ln">  66</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReaped</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> workerPid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> <span class="hljs-title">WorkerReaper</span>.<span class="hljs-title">Fate</span>
+<a id="L67"></a><span class="ln">  67</span>      <span class="hljs-comment">/// Answered when none of the session&#39;s stopped workers is still exiting (at once if none ever was).</span>
+<a id="L68"></a><span class="ln">  68</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AwaitWorkersGone</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerReaper</span>.<span class="hljs-title">Settled</span><span class="hljs-symbol">&gt;</span>
+<a id="L69"></a><span class="ln">  69</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RestartSession</span> <span class="hljs-keyword">of</span>
+<a id="L70"></a><span class="ln">  70</span>          <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span>
+<a id="L71"></a><span class="ln">  71</span>          plan<span class="hljs-symbol">:</span> <span class="hljs-title">RestartPlan</span> <span class="hljs-symbol">*</span>
+<a id="L72"></a><span class="ln">  72</span>          <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L73"></a><span class="ln">  73</span>      <span class="hljs-comment">/// Internal: a cold rebuild started off the mailbox loop has finished.</span>
+<a id="L74"></a><span class="ln">  74</span>      <span class="hljs-comment">/// The carrying reply channel is replied to here so the original caller</span>
+<a id="L75"></a><span class="ln">  75</span>      <span class="hljs-comment">/// still receives the FINAL restart result (Ok respawn / Error) without</span>
+<a id="L76"></a><span class="ln">  76</span>      <span class="hljs-comment">/// ever blocking the loop on `dotnet build`.</span>
+<a id="L77"></a><span class="ln">  77</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RebuildCompleted</span> <span class="hljs-keyword">of</span>
+<a id="L78"></a><span class="ln">  78</span>          <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span>
+<a id="L79"></a><span class="ln">  79</span>          buildResult<span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">*</span>
+<a id="L80"></a><span class="ln">  80</span>          <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L81"></a><span class="ln">  81</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">GetSession</span> <span class="hljs-keyword">of</span>
+<a id="L82"></a><span class="ln">  82</span>          <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span>
+<a id="L83"></a><span class="ln">  83</span>          <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ManagedSession</span> option<span class="hljs-symbol">&gt;</span>
+<a id="L84"></a><span class="ln">  84</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ListSessions</span> <span class="hljs-keyword">of</span>
+<a id="L85"></a><span class="ln">  85</span>          <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionInfo</span> list<span class="hljs-symbol">&gt;</span>
+<a id="L86"></a><span class="ln">  86</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">TouchSession</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span>
+<a id="L87"></a><span class="ln">  87</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerExited</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> workerPid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> exitCode<span class="hljs-symbol">:</span> int
+<a id="L88"></a><span class="ln">  88</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReady</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> workerPid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> baseUrl<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">SessionProxy</span>
+<a id="L89"></a><span class="ln">  89</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerTestDiscovery</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> <span class="hljs-title">TestDiscoveryReport</span>
+<a id="L90"></a><span class="ln">  90</span>      <span class="hljs-comment">/// Ask the session&#39;s Ready worker for its tests and maps again, without the watchdog. Answered once the asks are sent.</span>
+<a id="L91"></a><span class="ln">  91</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RefetchLiveTestingState</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchRefusal</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L92"></a><span class="ln">  92</span>      <span class="hljs-comment">/// A refetch&#39;s answer, tagged with the worker asked; dropped unless that worker still serves.</span>
+<a id="L93"></a><span class="ln">  93</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LiveTestingStateRefetched</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> askedWorkerPid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchOrigin</span> <span class="hljs-symbol">*</span> <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchedState</span>
+<a id="L94"></a><span class="ln">  94</span>      <span class="hljs-comment">/// What came of bringing a worker&#39;s host up to the build on disk: the worker&#39;s answer, and for `Leveled` only once the</span>
+<a id="L95"></a><span class="ln">  95</span>      <span class="hljs-comment">/// tests and maps were fetched again. Tagged with the worker asked; an answer from one that no longer serves is dropped.</span>
+<a id="L96"></a><span class="ln">  96</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LevelAnswered</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> askedWorkerPid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> <span class="hljs-title">LevelAnswer</span>
+<a id="L97"></a><span class="ln">  97</span>      <span class="hljs-comment">/// A hard reset of the worker&#39;s own FSI host resolved Ok, whoever asked for it (seen on the session&#39;s proxy).</span>
+<a id="L98"></a><span class="ln">  98</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HostRebuilt</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> workerPid<span class="hljs-symbol">:</span> int
+<a id="L99"></a><span class="ln">  99</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerSpawnFailed</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> workerPid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> string
+<a id="L100"></a><span class="ln"> 100</span>      <span class="hljs-comment">/// A worker went silent for longer than its attempt was given. Not a crash: the manager decides, by</span>
+<a id="L101"></a><span class="ln"> 101</span>      <span class="hljs-comment">/// `StartEscalation`, whether to start it again with MORE patience or to give up and say what it waited for.</span>
+<a id="L102"></a><span class="ln"> 102</span>      <span class="hljs-comment">/// The string is the tail of the worker&#39;s stderr, kept to explain a give-up.</span>
+<a id="L103"></a><span class="ln"> 103</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerStartTimedOut</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> workerPid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> <span class="hljs-title">StartTimeout</span> <span class="hljs-symbol">*</span> stderrTail<span class="hljs-symbol">:</span> string
+<a id="L104"></a><span class="ln"> 104</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ScheduleRestart</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span>
+<a id="L105"></a><span class="ln"> 105</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StopAll</span> <span class="hljs-keyword">of</span> <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>
+<a id="L106"></a><span class="ln"> 106</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerWarmupProgress</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> progress<span class="hljs-symbol">:</span> string
+<a id="L107"></a><span class="ln"> 107</span>      <span class="hljs-comment">/// One APP_OUTPUT= / APP_ERROR= line of a run_app&#39;d app, routed to the session output</span>
+<a id="L108"></a><span class="ln"> 108</span>      <span class="hljs-comment">/// stream so the pane shows a running console/game app (#82), with the stream it came from.</span>
+<a id="L109"></a><span class="ln"> 109</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerAppOutput</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> stream<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppOutput</span>.<span class="hljs-title">Stream</span> <span class="hljs-symbol">*</span> line<span class="hljs-symbol">:</span> string
+<a id="L110"></a><span class="ln"> 110</span>      <span class="hljs-comment">/// The worker said what a save did (its `/__sagefs__/reload` stream), so the</span>
+<a id="L111"></a><span class="ln"> 111</span>      <span class="hljs-comment">/// session records it and every surface reads it from there.</span>
+<a id="L112"></a><span class="ln"> 112</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadObserved</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> <span class="hljs-title">SessionReload</span>
+<a id="L113"></a><span class="ln"> 113</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UpdateSessionStatus</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>
+<a id="L114"></a><span class="ln"> 114</span>      <span class="hljs-comment">/// A worker&#39;s ready poll saw Ready; it carries the worker&#39;s pid and its classified projects.</span>
+<a id="L115"></a><span class="ln"> 115</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReportedReady</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> workerPid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> <span class="hljs-title">ClassifiedProject</span> list
+<a id="L116"></a><span class="ln"> 116</span>      <span class="hljs-comment">/// A worker&#39;s ready poll saw it fault during warmup, with the worker&#39;s own reason.</span>
+<a id="L117"></a><span class="ln"> 117</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReportedFaulted</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> workerPid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> reason<span class="hljs-symbol">:</span> string
+<a id="L118"></a><span class="ln"> 118</span>      <span class="hljs-comment">/// Run App: the owner decides whether the run may begin and how it starts.</span>
+<a id="L119"></a><span class="ln"> 119</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ClaimRun</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> project<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">AppRun</span>.<span class="hljs-title">RunClaim</span>, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L120"></a><span class="ln"> 120</span>      <span class="hljs-comment">/// Stop App: takes a new generation so no earlier run&#39;s step can land after it.</span>
+<a id="L121"></a><span class="ln"> 121</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ClaimStop</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">AppRun</span>.<span class="hljs-title">StopClaim</span>, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L122"></a><span class="ln"> 122</span>      <span class="hljs-comment">/// One step of a run, applied only while its generation owns the app.</span>
+<a id="L123"></a><span class="ln"> 123</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AdvanceRun</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">RunGeneration</span> <span class="hljs-symbol">*</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span> <span class="hljs-symbol">*</span> <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">AppRun</span>.<span class="hljs-title">StepOutcome</span><span class="hljs-symbol">&gt;</span>
+<a id="L124"></a><span class="ln"> 124</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EndAppRun</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">RunGeneration</span> <span class="hljs-symbol">*</span> runId<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span> <span class="hljs-symbol">*</span> <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">AppRun</span>.<span class="hljs-title">RunEnd</span><span class="hljs-symbol">&gt;</span>
+<a id="L125"></a><span class="ln"> 125</span>      <span class="hljs-comment">/// Answered when the session is Ready (or has failed) — parked until then.</span>
+<a id="L126"></a><span class="ln"> 126</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AwaitReady</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L127"></a><span class="ln"> 127</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SwitchWorkflow</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">*</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span> <span class="hljs-symbol">*</span> <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L128"></a><span class="ln"> 128</span>  
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">ManagerState</span> <span class="hljs-symbol">=</span> {
+<a id="L130"></a><span class="ln"> 130</span>      <span class="hljs-title">Sessions</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionId</span>, <span class="hljs-title">ManagedSession</span><span class="hljs-symbol">&gt;</span>
+<a id="L131"></a><span class="ln"> 131</span>      <span class="hljs-title">RestartPolicy</span><span class="hljs-symbol">:</span> <span class="hljs-title">RestartPolicy</span>.<span class="hljs-title">Policy</span>
+<a id="L132"></a><span class="ln"> 132</span>      <span class="hljs-comment">/// Per-session warmup progress from worker stdout (e.g., &quot;2/4 Scanned 12 files&quot;).</span>
+<a id="L133"></a><span class="ln"> 133</span>      <span class="hljs-comment">/// Cleared when WorkerReady is received or session is removed.</span>
+<a id="L134"></a><span class="ln"> 134</span>      <span class="hljs-title">WarmupProgress</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionId</span>, string<span class="hljs-symbol">&gt;</span>
+<a id="L135"></a><span class="ln"> 135</span>      <span class="hljs-comment">/// Sessions with a cold `dotnet build` currently running OFF the mailbox</span>
+<a id="L136"></a><span class="ln"> 136</span>      <span class="hljs-comment">/// loop (started by RestartSession rebuild=true). The owner records the</span>
+<a id="L137"></a><span class="ln"> 137</span>      <span class="hljs-comment">/// original reply channel so the mailbox stays free while the build runs</span>
+<a id="L138"></a><span class="ln"> 138</span>      <span class="hljs-comment">/// and the caller is answered when RebuildCompleted arrives. Rejects a</span>
+<a id="L139"></a><span class="ln"> 139</span>      <span class="hljs-comment">/// second hard reset and suppresses crash-recovery respawns for the same</span>
+<a id="L140"></a><span class="ln"> 140</span>      <span class="hljs-comment">/// session while present.</span>
+<a id="L141"></a><span class="ln"> 141</span>      <span class="hljs-title">RebuildsInFlight</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionId</span>, <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;&gt;</span>
+<a id="L142"></a><span class="ln"> 142</span>      <span class="hljs-comment">/// Spawn-first restart in progress (rebuild=false): the NEW worker has been</span>
+<a id="L143"></a><span class="ln"> 143</span>      <span class="hljs-comment">/// spawned and is warming up; the OLD worker is still serving and is parked</span>
+<a id="L144"></a><span class="ln"> 144</span>      <span class="hljs-comment">/// here so it can be retired when the new worker reports Ready. The old</span>
+<a id="L145"></a><span class="ln"> 145</span>      <span class="hljs-comment">/// worker&#39;s exit event must be inert against the registered session (its</span>
+<a id="L146"></a><span class="ln"> 146</span>      <span class="hljs-comment">/// pid no longer matches once WorkerReady commits the swap).</span>
+<a id="L147"></a><span class="ln"> 147</span>      <span class="hljs-title">PendingSwap</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionId</span>, <span class="hljs-title">ManagedSession</span><span class="hljs-symbol">&gt;</span>
+<a id="L148"></a><span class="ln"> 148</span>      <span class="hljs-comment">/// Callers waiting for a session to become Ready, settled after every step.</span>
+<a id="L149"></a><span class="ln"> 149</span>      <span class="hljs-title">ReadyWaiters</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionId</span>, <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span> list<span class="hljs-symbol">&gt;</span>
+<a id="L150"></a><span class="ln"> 150</span>      <span class="hljs-comment">/// Stopped sessions whose workers are still leaving. Not in `Sessions` (a stopped session is not listed); a pid stays</span>
+<a id="L151"></a><span class="ln"> 151</span>      <span class="hljs-comment">/// here until its process is seen gone.</span>
+<a id="L152"></a><span class="ln"> 152</span>      <span class="hljs-title">Reaping</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerReaper</span>.<span class="hljs-title">Book</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerReaper</span>.<span class="hljs-title">Settled</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L153"></a><span class="ln"> 153</span>      <span class="hljs-comment">/// Replacements held back until their old worker is gone: a session whose startup profile runs at load (#179).</span>
+<a id="L154"></a><span class="ln"> 154</span>      <span class="hljs-title">Respawns</span><span class="hljs-symbol">:</span> <span class="hljs-title">RespawnAfterReap</span>.<span class="hljs-title">Book</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ManagedSession</span><span class="hljs-symbol">&gt;</span>
+<a id="L155"></a><span class="ln"> 155</span>      <span class="hljs-comment">/// Sessions with a level, or the fetch after a rebuilt host, out to the worker of this pid. Keyed by the pid so that a</span>
+<a id="L156"></a><span class="ln"> 156</span>      <span class="hljs-comment">/// replaced worker&#39;s entry never counts against its successor.</span>
+<a id="L157"></a><span class="ln"> 157</span>      <span class="hljs-title">Levels</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionId</span>, int<span class="hljs-symbol">&gt;</span>
+<a id="L158"></a><span class="ln"> 158</span>    }
+<a id="L159"></a><span class="ln"> 159</span>  
+<a id="L160"></a><span class="ln"> 160</span>    <span class="hljs-keyword">module</span> <span class="hljs-title">ManagerState</span> <span class="hljs-symbol">=</span>
+<a id="L161"></a><span class="ln"> 161</span>      <span class="hljs-keyword">let</span> empty <span class="hljs-symbol">=</span> {
+<a id="L162"></a><span class="ln"> 162</span>        <span class="hljs-title">Sessions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty
+<a id="L163"></a><span class="ln"> 163</span>        <span class="hljs-title">RestartPolicy</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RestartPolicy</span>.defaultPolicy
+<a id="L164"></a><span class="ln"> 164</span>        <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty
+<a id="L165"></a><span class="ln"> 165</span>        <span class="hljs-title">RebuildsInFlight</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty
+<a id="L166"></a><span class="ln"> 166</span>        <span class="hljs-title">PendingSwap</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty
+<a id="L167"></a><span class="ln"> 167</span>        <span class="hljs-title">ReadyWaiters</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty
+<a id="L168"></a><span class="ln"> 168</span>        <span class="hljs-title">Reaping</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerReaper</span>.empty
+<a id="L169"></a><span class="ln"> 169</span>        <span class="hljs-title">Respawns</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RespawnAfterReap</span>.empty
+<a id="L170"></a><span class="ln"> 170</span>        <span class="hljs-title">Levels</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty
+<a id="L171"></a><span class="ln"> 171</span>      }
+<a id="L172"></a><span class="ln"> 172</span>  
+<a id="L173"></a><span class="ln"> 173</span>      <span class="hljs-keyword">let</span> addSession id session state <span class="hljs-symbol">=</span>
+<a id="L174"></a><span class="ln"> 174</span>        { state <span class="hljs-keyword">with</span> <span class="hljs-title">Sessions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add id session state.<span class="hljs-title">Sessions</span> }
+<a id="L175"></a><span class="ln"> 175</span>  
+<a id="L176"></a><span class="ln"> 176</span>      <span class="hljs-keyword">let</span> removeSession id state <span class="hljs-symbol">=</span>
+<a id="L177"></a><span class="ln"> 177</span>        { state <span class="hljs-keyword">with</span>
+<a id="L178"></a><span class="ln"> 178</span>            <span class="hljs-title">Sessions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove id state.<span class="hljs-title">Sessions</span>
+<a id="L179"></a><span class="ln"> 179</span>            <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove id state.<span class="hljs-title">WarmupProgress</span>
+<a id="L180"></a><span class="ln"> 180</span>            <span class="hljs-title">RebuildsInFlight</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove id state.<span class="hljs-title">RebuildsInFlight</span>
+<a id="L181"></a><span class="ln"> 181</span>            <span class="hljs-title">PendingSwap</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove id state.<span class="hljs-title">PendingSwap</span>
+<a id="L182"></a><span class="ln"> 182</span>            <span class="hljs-title">Respawns</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RespawnAfterReap</span>.drop id state.<span class="hljs-title">Respawns</span> }
+<a id="L183"></a><span class="ln"> 183</span>  
+<a id="L184"></a><span class="ln"> 184</span>      <span class="hljs-keyword">let</span> tryGetSession id state <span class="hljs-symbol">=</span>
+<a id="L185"></a><span class="ln"> 185</span>        <span class="hljs-title">Map</span>.tryFind id state.<span class="hljs-title">Sessions</span>
+<a id="L186"></a><span class="ln"> 186</span>  
+<a id="L187"></a><span class="ln"> 187</span>      <span class="hljs-keyword">let</span> allInfos state <span class="hljs-symbol">=</span>
+<a id="L188"></a><span class="ln"> 188</span>        state.<span class="hljs-title">Sessions</span>
+<a id="L189"></a><span class="ln"> 189</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList
+<a id="L190"></a><span class="ln"> 190</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (_, s) <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Info</span>)
+<a id="L191"></a><span class="ln"> 191</span>  
+<a id="L192"></a><span class="ln"> 192</span>      <span class="hljs-keyword">let</span> tryGetRebuildChannel id state <span class="hljs-symbol">=</span>
+<a id="L193"></a><span class="ln"> 193</span>        <span class="hljs-title">Map</span>.tryFind id state.<span class="hljs-title">RebuildsInFlight</span>
+<a id="L194"></a><span class="ln"> 194</span>  
+<a id="L195"></a><span class="ln"> 195</span>      <span class="hljs-keyword">let</span> setRebuildInFlight id reply state <span class="hljs-symbol">=</span>
+<a id="L196"></a><span class="ln"> 196</span>        { state <span class="hljs-keyword">with</span> <span class="hljs-title">RebuildsInFlight</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add id reply state.<span class="hljs-title">RebuildsInFlight</span> }
+<a id="L197"></a><span class="ln"> 197</span>  
+<a id="L198"></a><span class="ln"> 198</span>      <span class="hljs-keyword">let</span> clearRebuildInFlight id state <span class="hljs-symbol">=</span>
+<a id="L199"></a><span class="ln"> 199</span>        { state <span class="hljs-keyword">with</span> <span class="hljs-title">RebuildsInFlight</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove id state.<span class="hljs-title">RebuildsInFlight</span> }
+<a id="L200"></a><span class="ln"> 200</span>  
+<a id="L201"></a><span class="ln"> 201</span>      <span class="hljs-comment">/// Record what a rebuild did on the session itself, so every reader sees it.</span>
+<a id="L202"></a><span class="ln"> 202</span>      <span class="hljs-keyword">let</span> recordRebuild id (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">RebuildOutcome</span>) state <span class="hljs-symbol">=</span>
+<a id="L203"></a><span class="ln"> 203</span>        <span class="hljs-keyword">match</span> tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L204"></a><span class="ln"> 204</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span> addSession id { session <span class="hljs-keyword">with</span> <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">Latest</span> outcome } } state
+<a id="L205"></a><span class="ln"> 205</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> state
+<a id="L206"></a><span class="ln"> 206</span>  
+<a id="L207"></a><span class="ln"> 207</span>      <span class="hljs-keyword">let</span> setPendingSwap id oldSession state <span class="hljs-symbol">=</span>
+<a id="L208"></a><span class="ln"> 208</span>        { state <span class="hljs-keyword">with</span> <span class="hljs-title">PendingSwap</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add id oldSession state.<span class="hljs-title">PendingSwap</span> }
+<a id="L209"></a><span class="ln"> 209</span>  
+<a id="L210"></a><span class="ln"> 210</span>      <span class="hljs-keyword">let</span> clearPendingSwap id state <span class="hljs-symbol">=</span>
+<a id="L211"></a><span class="ln"> 211</span>        { state <span class="hljs-keyword">with</span> <span class="hljs-title">PendingSwap</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove id state.<span class="hljs-title">PendingSwap</span> }
+<a id="L212"></a><span class="ln"> 212</span>  
+<a id="L213"></a><span class="ln"> 213</span>      <span class="hljs-keyword">let</span> tryGetPendingSwap id state <span class="hljs-symbol">=</span>
+<a id="L214"></a><span class="ln"> 214</span>        <span class="hljs-title">Map</span>.tryFind id state.<span class="hljs-title">PendingSwap</span>
+<a id="L215"></a><span class="ln"> 215</span>  
+<a id="L216"></a><span class="ln"> 216</span>      <span class="hljs-comment">/// Find an existing session with the same working directory and project</span>
+<a id="L217"></a><span class="ln"> 217</span>      <span class="hljs-comment">/// set. Uniqueness is enforced HERE at the single owner (the mailbox) —</span>
+<a id="L218"></a><span class="ln"> 218</span>      <span class="hljs-comment">/// the CQRS advisory guard in Mcp.fs is check-then-act and cannot prevent</span>
+<a id="L219"></a><span class="ln"> 219</span>      <span class="hljs-comment">/// two concurrent create_session calls from both passing it.</span>
+<a id="L220"></a><span class="ln"> 220</span>      <span class="hljs-keyword">let</span> tryFindDuplicate (targets<span class="hljs-symbol">:</span> <span class="hljs-title">SessionProjectTarget</span> list) (workingDir<span class="hljs-symbol">:</span> string) state <span class="hljs-symbol">=</span>
+<a id="L221"></a><span class="ln"> 221</span>        state.<span class="hljs-title">Sessions</span>
+<a id="L222"></a><span class="ln"> 222</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList
+<a id="L223"></a><span class="ln"> 223</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> (_, s) <span class="hljs-symbol">-&gt;</span>
+<a id="L224"></a><span class="ln"> 224</span>          <span class="hljs-keyword">let</span> sameDir <span class="hljs-symbol">=</span>
+<a id="L225"></a><span class="ln"> 225</span>            <span class="hljs-title">String</span>.<span class="hljs-title">Equals</span>(s.<span class="hljs-title">Info</span>.<span class="hljs-title">WorkingDirectory</span>, workingDir, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">OrdinalIgnoreCase</span>)
+<a id="L226"></a><span class="ln"> 226</span>          sameDir <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">SessionProjectTarget</span>.same s.<span class="hljs-title">Targets</span> targets)
+<a id="L227"></a><span class="ln"> 227</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map fst
+<a id="L228"></a><span class="ln"> 228</span>  
+<a id="L229"></a><span class="ln"> 229</span>    <span class="hljs-comment">/// Immutable snapshot of ManagerState for lock-free CQRS reads.</span>
+<a id="L230"></a><span class="ln"> 230</span>    <span class="hljs-comment">/// Published after every command — reads go here, never to the mailbox.</span>
+<a id="L231"></a><span class="ln"> 231</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">QuerySnapshot</span> <span class="hljs-symbol">=</span> {
+<a id="L232"></a><span class="ln"> 232</span>      <span class="hljs-title">Sessions</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionId</span>, <span class="hljs-title">SessionInfo</span><span class="hljs-symbol">&gt;</span>
+<a id="L233"></a><span class="ln"> 233</span>      <span class="hljs-comment">/// Per-session warmup progress (e.g., &quot;2/4 Scanned 12 files&quot;).</span>
+<a id="L234"></a><span class="ln"> 234</span>      <span class="hljs-title">WarmupProgress</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionId</span>, string<span class="hljs-symbol">&gt;</span>
+<a id="L235"></a><span class="ln"> 235</span>      <span class="hljs-comment">/// Per-session worker HTTP base URLs (for hot-reload proxy, etc.).</span>
+<a id="L236"></a><span class="ln"> 236</span>      <span class="hljs-title">WorkerBaseUrls</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionId</span>, string<span class="hljs-symbol">&gt;</span>
+<a id="L237"></a><span class="ln"> 237</span>      <span class="hljs-comment">/// Per-session identity `(assemblyVersion, originalBuildWriteTimeUtc)` of</span>
+<a id="L238"></a><span class="ln"> 238</span>      <span class="hljs-comment">/// the SageFs.Core build adopted into the worker at spawn — present only</span>
+<a id="L239"></a><span class="ln"> 239</span>      <span class="hljs-comment">/// for sessions that self-host SageFs.Core. Compared against the newest</span>
+<a id="L240"></a><span class="ln"> 240</span>      <span class="hljs-comment">/// build on disk to surface the self-host staleness affordance.</span>
+<a id="L241"></a><span class="ln"> 241</span>      <span class="hljs-title">AdoptedCore</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionId</span>, string <span class="hljs-symbol">*</span> <span class="hljs-title">DateTime</span><span class="hljs-symbol">&gt;</span>
+<a id="L242"></a><span class="ln"> 242</span>      <span class="hljs-comment">/// The manager&#39;s own health (a wedged or restarting loop), for the</span>
+<a id="L243"></a><span class="ln"> 243</span>      <span class="hljs-comment">/// daemon-level health surface. Healthy unless the supervisor said otherwise.</span>
+<a id="L244"></a><span class="ln"> 244</span>      <span class="hljs-title">SupervisorHealth</span><span class="hljs-symbol">:</span> <span class="hljs-title">SupervisorHealth</span>
+<a id="L245"></a><span class="ln"> 245</span>    }
+<a id="L246"></a><span class="ln"> 246</span>  
+<a id="L247"></a><span class="ln"> 247</span>    <span class="hljs-keyword">module</span> <span class="hljs-title">QuerySnapshot</span> <span class="hljs-symbol">=</span>
+<a id="L248"></a><span class="ln"> 248</span>      <span class="hljs-keyword">let</span> fromState (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">QuerySnapshot</span> <span class="hljs-symbol">=</span>
+<a id="L249"></a><span class="ln"> 249</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span>
+<a id="L250"></a><span class="ln"> 250</span>          state.<span class="hljs-title">Sessions</span>
+<a id="L251"></a><span class="ln"> 251</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.map (<span class="hljs-keyword">fun</span> _id ms <span class="hljs-symbol">-&gt;</span> ms.<span class="hljs-title">Info</span>)
+<a id="L252"></a><span class="ln"> 252</span>        <span class="hljs-keyword">let</span> workerUrls <span class="hljs-symbol">=</span>
+<a id="L253"></a><span class="ln"> 253</span>          state.<span class="hljs-title">Sessions</span>
+<a id="L254"></a><span class="ln"> 254</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.fold (<span class="hljs-keyword">fun</span> acc id ms <span class="hljs-symbol">-&gt;</span>
+<a id="L255"></a><span class="ln"> 255</span>            <span class="hljs-keyword">match</span> ms.<span class="hljs-title">WorkerBaseUrl</span>.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span> <span class="hljs-keyword">with</span>
+<a id="L256"></a><span class="ln"> 256</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Map</span>.add id ms.<span class="hljs-title">WorkerBaseUrl</span> acc
+<a id="L257"></a><span class="ln"> 257</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> acc) <span class="hljs-title">Map</span>.empty
+<a id="L258"></a><span class="ln"> 258</span>        <span class="hljs-keyword">let</span> adoptedCore <span class="hljs-symbol">=</span>
+<a id="L259"></a><span class="ln"> 259</span>          state.<span class="hljs-title">Sessions</span>
+<a id="L260"></a><span class="ln"> 260</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.fold (<span class="hljs-keyword">fun</span> acc id ms <span class="hljs-symbol">-&gt;</span>
+<a id="L261"></a><span class="ln"> 261</span>            <span class="hljs-keyword">match</span> ms.<span class="hljs-title">AdoptedCore</span> <span class="hljs-keyword">with</span>
+<a id="L262"></a><span class="ln"> 262</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> identity <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Map</span>.add id identity acc
+<a id="L263"></a><span class="ln"> 263</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> acc) <span class="hljs-title">Map</span>.empty
+<a id="L264"></a><span class="ln"> 264</span>        { <span class="hljs-title">Sessions</span> <span class="hljs-symbol">=</span> sessions; <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> state.<span class="hljs-title">WarmupProgress</span>; <span class="hljs-title">WorkerBaseUrls</span> <span class="hljs-symbol">=</span> workerUrls; <span class="hljs-title">AdoptedCore</span> <span class="hljs-symbol">=</span> adoptedCore
+<a id="L265"></a><span class="ln"> 265</span>          <span class="hljs-title">SupervisorHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SupervisorHealth</span>.<span class="hljs-title">Healthy</span> }
+<a id="L266"></a><span class="ln"> 266</span>  
+<a id="L267"></a><span class="ln"> 267</span>      <span class="hljs-keyword">let</span> tryGetSession (id<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>) (snap<span class="hljs-symbol">:</span> <span class="hljs-title">QuerySnapshot</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">SessionInfo</span> option <span class="hljs-symbol">=</span>
+<a id="L268"></a><span class="ln"> 268</span>        snap.<span class="hljs-title">Sessions</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind id
+<a id="L269"></a><span class="ln"> 269</span>  
+<a id="L270"></a><span class="ln"> 270</span>      <span class="hljs-keyword">let</span> allSessions (snap<span class="hljs-symbol">:</span> <span class="hljs-title">QuerySnapshot</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">SessionInfo</span> list <span class="hljs-symbol">=</span>
+<a id="L271"></a><span class="ln"> 271</span>        snap.<span class="hljs-title">Sessions</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map snd
+<a id="L272"></a><span class="ln"> 272</span>  
+<a id="L273"></a><span class="ln"> 273</span>      <span class="hljs-keyword">let</span> empty <span class="hljs-symbol">=</span> { <span class="hljs-title">Sessions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty; <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty; <span class="hljs-title">WorkerBaseUrls</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty; <span class="hljs-title">AdoptedCore</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty; <span class="hljs-title">SupervisorHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SupervisorHealth</span>.<span class="hljs-title">Healthy</span> }
+<a id="L274"></a><span class="ln"> 274</span>  
+<a id="L275"></a><span class="ln"> 275</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">SessionManagerRuntime</span> <span class="hljs-symbol">=</span> {
+<a id="L276"></a><span class="ln"> 276</span>      <span class="hljs-title">StartWorkerProcess</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionProjectTarget</span> list <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> bool <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span> <span class="hljs-symbol">-&gt;</span> (int <span class="hljs-symbol">-&gt;</span> int <span class="hljs-symbol">-&gt;</span> unit) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SpawnedWorker</span>, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span>
+<a id="L277"></a><span class="ln"> 277</span>      <span class="hljs-title">AwaitWorkerPort</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Process</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">MailboxProcessor</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionCommand</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CancellationToken</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">StartBudget</span> <span class="hljs-symbol">-&gt;</span> unit
+<a id="L278"></a><span class="ln"> 278</span>      <span class="hljs-title">StopWorker</span><span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>
+<a id="L279"></a><span class="ln"> 279</span>      <span class="hljs-title">RunBuildAsync</span><span class="hljs-symbol">:</span> string list <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L280"></a><span class="ln"> 280</span>      <span class="hljs-comment">/// What this machine has taught SageFs about how long a start takes: read for the first attempt&#39;s</span>
+<a id="L281"></a><span class="ln"> 281</span>      <span class="hljs-comment">/// patience, written when a start finishes. `StartLedger.closed` knows nothing and writes nothing.</span>
+<a id="L282"></a><span class="ln"> 282</span>      <span class="hljs-title">Ledger</span><span class="hljs-symbol">:</span> <span class="hljs-title">Ledger</span>
+<a id="L283"></a><span class="ln"> 283</span>    }
+<a id="L284"></a><span class="ln"> 284</span>  
+<a id="L285"></a><span class="ln"> 285</span>    <span class="hljs-comment">/// A proxy that rejects calls while the worker is still starting up.</span>
+<a id="L286"></a><span class="ln"> 286</span>    <span class="hljs-keyword">let</span> pendingProxy <span class="hljs-symbol">:</span> <span class="hljs-title">SessionProxy</span> <span class="hljs-symbol">=</span>
+<a id="L287"></a><span class="ln"> 287</span>      <span class="hljs-keyword">fun</span> _msg <span class="hljs-symbol">-&gt;</span> async {
+<a id="L288"></a><span class="ln"> 288</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">WorkerError</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">WorkerSpawnFailed</span> <span class="hljs-string">&quot;Session is still starting up&quot;</span>)
+<a id="L289"></a><span class="ln"> 289</span>      }
+<a id="L290"></a><span class="ln"> 290</span>  
+<a id="L291"></a><span class="ln"> 291</span>    <span class="hljs-keyword">let</span> startWorkerProcess <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerSpawn</span>.startWorkerProcess
+<a id="L292"></a><span class="ln"> 292</span>  
+<a id="L293"></a><span class="ln"> 293</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> runOnDedicatedThread <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerSpawn</span>.runOnDedicatedThread
+<a id="L294"></a><span class="ln"> 294</span>  
+<a id="L295"></a><span class="ln"> 295</span>    <span class="hljs-comment">/// Watch a starting worker (WorkerStartup.await does the reading and the timing) and post what it</span>
+<a id="L296"></a><span class="ln"> 296</span>    <span class="hljs-comment">/// reports back to the agent: progress, a port (WorkerReady), a spawn failure, or a START TIMEOUT, which</span>
+<a id="L297"></a><span class="ln"> 297</span>    <span class="hljs-comment">/// the agent retries with more patience instead of the restart policy repeating it identically.</span>
+<a id="L298"></a><span class="ln"> 298</span>    <span class="hljs-comment">/// Runs completely off the agent loop: it never blocks the MailboxProcessor.</span>
+<a id="L299"></a><span class="ln"> 299</span>    <span class="hljs-keyword">let</span> awaitWorkerPort
+<a id="L300"></a><span class="ln"> 300</span>      (ledger<span class="hljs-symbol">:</span> <span class="hljs-title">Ledger</span>)
+<a id="L301"></a><span class="ln"> 301</span>      (sessionId<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>)
+<a id="L302"></a><span class="ln"> 302</span>      (proc<span class="hljs-symbol">:</span> <span class="hljs-title">Process</span>)
+<a id="L303"></a><span class="ln"> 303</span>      (inbox<span class="hljs-symbol">:</span> <span class="hljs-title">MailboxProcessor</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionCommand</span><span class="hljs-symbol">&gt;</span>)
+<a id="L304"></a><span class="ln"> 304</span>      (ct<span class="hljs-symbol">:</span> <span class="hljs-title">CancellationToken</span>)
+<a id="L305"></a><span class="ln"> 305</span>      (budget<span class="hljs-symbol">:</span> <span class="hljs-title">StartBudget</span>)
+<a id="L306"></a><span class="ln"> 306</span>      <span class="hljs-symbol">=</span>
+<a id="L307"></a><span class="ln"> 307</span>      <span class="hljs-title">WorkerStartup</span>.await ledger proc ct budget
+<a id="L308"></a><span class="ln"> 308</span>        { <span class="hljs-title">OnProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> payload <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerWarmupProgress</span>(sessionId, payload))
+<a id="L309"></a><span class="ln"> 309</span>          <span class="hljs-title">OnReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> workerPid baseUrl <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReady</span>(sessionId, workerPid, baseUrl, <span class="hljs-title">HttpWorkerClient</span>.httpProxy baseUrl))
+<a id="L310"></a><span class="ln"> 310</span>          <span class="hljs-title">OnSpawnFailed</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> workerPid reason <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerSpawnFailed</span>(sessionId, workerPid, reason))
+<a id="L311"></a><span class="ln"> 311</span>          <span class="hljs-title">OnStartTimedOut</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> workerPid timeout tail <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerStartTimedOut</span>(sessionId, workerPid, timeout, tail))
+<a id="L312"></a><span class="ln"> 312</span>          <span class="hljs-title">OnAppOutput</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> stream line <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerAppOutput</span>(sessionId, stream, line)) }
+<a id="L313"></a><span class="ln"> 313</span>  
+<a id="L314"></a><span class="ln"> 314</span>    <span class="hljs-comment">/// Stop a worker: Shutdown with a bounded wait, then kill the process tree (see WorkerStop.stopProcess).</span>
+<a id="L315"></a><span class="ln"> 315</span>    <span class="hljs-keyword">let</span> stopWorker (session<span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span>) <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerStop</span>.stopProcess session.<span class="hljs-title">Process</span> session.<span class="hljs-title">Proxy</span>
+<a id="L316"></a><span class="ln"> 316</span>  
+<a id="L317"></a><span class="ln"> 317</span>    <span class="hljs-keyword">let</span> killWorkerPids <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerSpawn</span>.killWorkerPids
+<a id="L318"></a><span class="ln"> 318</span>  
+<a id="L319"></a><span class="ln"> 319</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> appSlotOf (session<span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppSlot</span> <span class="hljs-symbol">=</span>
+<a id="L320"></a><span class="ln"> 320</span>      { <span class="hljs-title">Generation</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">AppGeneration</span>; <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">Info</span>.<span class="hljs-title">App</span> }
+<a id="L321"></a><span class="ln"> 321</span>  
+<a id="L322"></a><span class="ln"> 322</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> withAppSlot (slot<span class="hljs-symbol">:</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppSlot</span>) (session<span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span> <span class="hljs-symbol">=</span>
+<a id="L323"></a><span class="ln"> 323</span>      { session <span class="hljs-keyword">with</span> <span class="hljs-title">AppGeneration</span> <span class="hljs-symbol">=</span> slot.<span class="hljs-title">Generation</span>; <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> slot.<span class="hljs-title">State</span> } }
+<a id="L324"></a><span class="ln"> 324</span>  
+<a id="L325"></a><span class="ln"> 325</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> faultedTombstoneWith (reason<span class="hljs-symbol">:</span> <span class="hljs-title">FaultReason</span>) (session<span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span>) <span class="hljs-symbol">=</span>
+<a id="L326"></a><span class="ln"> 326</span>      { session <span class="hljs-keyword">with</span>
+<a id="L327"></a><span class="ln"> 327</span>          <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> pendingProxy
+<a id="L328"></a><span class="ln"> 328</span>          <span class="hljs-title">WorkerBaseUrl</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L329"></a><span class="ln"> 329</span>          <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span>
+<a id="L330"></a><span class="ln"> 330</span>            { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span>
+<a id="L331"></a><span class="ln"> 331</span>                <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Faulted</span> reason
+<a id="L332"></a><span class="ln"> 332</span>                <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> } }
+<a id="L333"></a><span class="ln"> 333</span>  
+<a id="L334"></a><span class="ln"> 334</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> faultedTombstone (message<span class="hljs-symbol">:</span> string) (session<span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span>) <span class="hljs-symbol">=</span>
+<a id="L335"></a><span class="ln"> 335</span>      faultedTombstoneWith (<span class="hljs-title">FaultReason</span>.report message) session
+<a id="L336"></a><span class="ln"> 336</span>  
+<a id="L337"></a><span class="ln"> 337</span>    <span class="hljs-comment">/// How WorkerReadyCommit.plan reads and updates a session. A committed swap</span>
+<a id="L338"></a><span class="ln"> 338</span>    <span class="hljs-comment">/// retires the old worker, and any app it hosted with it.</span>
+<a id="L339"></a><span class="ln"> 339</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> readyOps <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">SessionOps</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ManagedSession</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L340"></a><span class="ln"> 340</span>      { <span class="hljs-title">WorkerPid</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPid s.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>
+<a id="L341"></a><span class="ln"> 341</span>        <span class="hljs-title">Install</span> <span class="hljs-symbol">=</span>
+<a id="L342"></a><span class="ln"> 342</span>          <span class="hljs-keyword">fun</span> transport s <span class="hljs-symbol">-&gt;</span>
+<a id="L343"></a><span class="ln"> 343</span>            <span class="hljs-keyword">let</span> app <span class="hljs-symbol">=</span>
+<a id="L344"></a><span class="ln"> 344</span>              <span class="hljs-keyword">match</span> transport.<span class="hljs-title">Continuity</span> <span class="hljs-keyword">with</span>
+<a id="L345"></a><span class="ln"> 345</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">WorkerContinuity</span>.<span class="hljs-title">ReplacesWorker</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AppRun</span>.acrossWorkerRestart s.<span class="hljs-title">Info</span>.<span class="hljs-title">App</span>
+<a id="L346"></a><span class="ln"> 346</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">WorkerContinuity</span>.<span class="hljs-title">SameWorker</span> <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Info</span>.<span class="hljs-title">App</span>
+<a id="L347"></a><span class="ln"> 347</span>            { s <span class="hljs-keyword">with</span>
+<a id="L348"></a><span class="ln"> 348</span>                <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> transport.<span class="hljs-title">Proxy</span>
+<a id="L349"></a><span class="ln"> 349</span>                <span class="hljs-title">WorkerBaseUrl</span> <span class="hljs-symbol">=</span> transport.<span class="hljs-title">BaseUrl</span>
+<a id="L350"></a><span class="ln"> 350</span>                <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span>
+<a id="L351"></a><span class="ln"> 351</span>                  { s.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span>
+<a id="L352"></a><span class="ln"> 352</span>                      <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Starting</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> transport.<span class="hljs-title">WorkerPid</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> transport.<span class="hljs-title">Port</span> }
+<a id="L353"></a><span class="ln"> 353</span>                      <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> app } } }
+<a id="L354"></a><span class="ln"> 354</span>  
+<a id="L355"></a><span class="ln"> 355</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">internal</span> defaultRuntime <span class="hljs-symbol">=</span> {
+<a id="L356"></a><span class="ln"> 356</span>      <span class="hljs-title">StartWorkerProcess</span> <span class="hljs-symbol">=</span> startWorkerProcess
+<a id="L357"></a><span class="ln"> 357</span>      <span class="hljs-title">AwaitWorkerPort</span> <span class="hljs-symbol">=</span> awaitWorkerPort <span class="hljs-title">StartLedger</span>.shared
+<a id="L358"></a><span class="ln"> 358</span>      <span class="hljs-title">StopWorker</span> <span class="hljs-symbol">=</span> stopWorker
+<a id="L359"></a><span class="ln"> 359</span>      <span class="hljs-title">RunBuildAsync</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionBuild</span>.runBuildAsync
+<a id="L360"></a><span class="ln"> 360</span>      <span class="hljs-title">Ledger</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StartLedger</span>.shared
+<a id="L361"></a><span class="ln"> 361</span>    }
+<a id="L362"></a><span class="ln"> 362</span>  
+<a id="L363"></a><span class="ln"> 363</span>    <span class="hljs-comment">/// Create the supervisor MailboxProcessor, with an alarm for its own trouble.</span>
+<a id="L364"></a><span class="ln"> 364</span>    <span class="hljs-comment">/// Returns (mailbox, readSnapshot) where readSnapshot is a lock-free CQRS query function.</span>
+<a id="L365"></a><span class="ln"> 365</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">internal</span> createWithAlarm
+<a id="L366"></a><span class="ln"> 366</span>      (runtime<span class="hljs-symbol">:</span> <span class="hljs-title">SessionManagerRuntime</span>)
+<a id="L367"></a><span class="ln"> 367</span>      (ct<span class="hljs-symbol">:</span> <span class="hljs-title">CancellationToken</span>)
+<a id="L368"></a><span class="ln"> 368</span>      (callbacks<span class="hljs-symbol">:</span> <span class="hljs-title">SessionManagerCallbacks</span>) <span class="hljs-symbol">=</span>
+<a id="L369"></a><span class="ln"> 369</span>      <span class="hljs-keyword">let</span> onSessionProgressChanged <span class="hljs-symbol">=</span> callbacks.<span class="hljs-title">OnSessionProgressChanged</span>
+<a id="L370"></a><span class="ln"> 370</span>      <span class="hljs-keyword">let</span> onTestDiscovery <span class="hljs-symbol">=</span> callbacks.<span class="hljs-title">OnTestDiscovery</span>
+<a id="L371"></a><span class="ln"> 371</span>      <span class="hljs-keyword">let</span> onInstrumentationMaps <span class="hljs-symbol">=</span> callbacks.<span class="hljs-title">OnInstrumentationMaps</span>
+<a id="L372"></a><span class="ln"> 372</span>      <span class="hljs-keyword">let</span> onSessionReady <span class="hljs-symbol">=</span> callbacks.<span class="hljs-title">OnSessionReady</span>
+<a id="L373"></a><span class="ln"> 373</span>      <span class="hljs-keyword">let</span> onWarmupProgress <span class="hljs-symbol">=</span> callbacks.<span class="hljs-title">OnWarmupProgress</span>
+<a id="L374"></a><span class="ln"> 374</span>      <span class="hljs-keyword">let</span> onSessionFaulted <span class="hljs-symbol">=</span> callbacks.<span class="hljs-title">OnSessionFaulted</span>
+<a id="L375"></a><span class="ln"> 375</span>      <span class="hljs-keyword">let</span> onAppOutput <span class="hljs-symbol">=</span> callbacks.<span class="hljs-title">OnAppOutput</span>
+<a id="L376"></a><span class="ln"> 376</span>      <span class="hljs-keyword">let</span> snapshotRef <span class="hljs-symbol">=</span> ref <span class="hljs-title">QuerySnapshot</span>.empty
+<a id="L377"></a><span class="ln"> 377</span>      <span class="hljs-comment">// Republish with the new health by compare-and-swap, so the watchdog thread never overwrites a newer loop snapshot.</span>
+<a id="L378"></a><span class="ln"> 378</span>      <span class="hljs-keyword">let</span> publishHealth (health<span class="hljs-symbol">:</span> <span class="hljs-title">SupervisorHealth</span>) <span class="hljs-symbol">=</span>
+<a id="L379"></a><span class="ln"> 379</span>        <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> swap () <span class="hljs-symbol">=</span>
+<a id="L380"></a><span class="ln"> 380</span>          <span class="hljs-keyword">let</span> current <span class="hljs-symbol">=</span> snapshotRef.<span class="hljs-title">Value</span>
+<a id="L381"></a><span class="ln"> 381</span>          <span class="hljs-keyword">match</span> obj.<span class="hljs-title">ReferenceEquals</span>(<span class="hljs-title">Interlocked</span>.<span class="hljs-title">CompareExchange</span>(snapshotRef, { current <span class="hljs-keyword">with</span> <span class="hljs-title">SupervisorHealth</span> <span class="hljs-symbol">=</span> health }, current), current) <span class="hljs-keyword">with</span>
+<a id="L382"></a><span class="ln"> 382</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L383"></a><span class="ln"> 383</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> swap ()
+<a id="L384"></a><span class="ln"> 384</span>        swap ()
+<a id="L385"></a><span class="ln"> 385</span>      <span class="hljs-keyword">let</span> beat <span class="hljs-symbol">=</span> <span class="hljs-title">SupervisorWatchdog</span>.<span class="hljs-title">Beat</span>((<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>), callbacks.<span class="hljs-title">Watchdog</span>, callbacks.<span class="hljs-title">OnSupervisorAlarm</span>, (<span class="hljs-keyword">fun</span> health <span class="hljs-symbol">-&gt;</span> callbacks.<span class="hljs-title">OnSupervisorHealth</span> health; publishHealth health))
+<a id="L386"></a><span class="ln"> 386</span>      <span class="hljs-comment">// default policy: &quot;true iff Restarting&quot;; every other SessionLifecycleStatus</span>
+<a id="L387"></a><span class="ln"> 387</span>      <span class="hljs-comment">// (present or future) is false by definition, so no new case is silently absorbed.</span>
+<a id="L388"></a><span class="ln"> 388</span>      <span class="hljs-keyword">let</span> isRestarting <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Restarting</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L389"></a><span class="ln"> 389</span>      <span class="hljs-comment">/// Spawn a cold replacement worker for a session whose old worker was</span>
+<a id="L390"></a><span class="ln"> 390</span>      <span class="hljs-comment">/// already stopped. Used by the plain rebuild=false restart (inline) and by</span>
+<a id="L391"></a><span class="ln"> 391</span>      <span class="hljs-comment">/// the RebuildCompleted handler (off-mailbox build). Returns the next state</span>
+<a id="L392"></a><span class="ln"> 392</span>      <span class="hljs-comment">/// plus the spawn outcome; the caller replies to its own channel (Ok with</span>
+<a id="L393"></a><span class="ln"> 393</span>      <span class="hljs-comment">/// the &quot;Hard reset complete&quot; message, or the raw spawn SageFsError).</span>
+<a id="L394"></a><span class="ln"> 394</span>      <span class="hljs-keyword">let</span> spawnColdReplacement
+<a id="L395"></a><span class="ln"> 395</span>        (id<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>)
+<a id="L396"></a><span class="ln"> 396</span>        (session<span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span>)
+<a id="L397"></a><span class="ln"> 397</span>        (inbox<span class="hljs-symbol">:</span> <span class="hljs-title">MailboxProcessor</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionCommand</span><span class="hljs-symbol">&gt;</span>)
+<a id="L398"></a><span class="ln"> 398</span>        (span<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Activity</span>)
+<a id="L399"></a><span class="ln"> 399</span>        (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>)
+<a id="L400"></a><span class="ln"> 400</span>        (budget<span class="hljs-symbol">:</span> <span class="hljs-title">StartBudget</span>)
+<a id="L401"></a><span class="ln"> 401</span>        <span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L402"></a><span class="ln"> 402</span>        <span class="hljs-keyword">let</span> onExited workerPid exitCode <span class="hljs-symbol">=</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerExited</span>(id, workerPid, exitCode))
+<a id="L403"></a><span class="ln"> 403</span>        <span class="hljs-keyword">let</span> session <span class="hljs-symbol">=</span> { session <span class="hljs-keyword">with</span> <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> registered <span class="hljs-symbol">-&gt;</span> registered.<span class="hljs-title">Info</span>.<span class="hljs-title">Rebuild</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue session.<span class="hljs-title">Info</span>.<span class="hljs-title">Rebuild</span> } } <span class="hljs-comment">// parked copy&#39;s rebuild is stale (#186); the new session and a tombstone both read it</span>
+<a id="L404"></a><span class="ln"> 404</span>        <span class="hljs-keyword">match</span> runtime.<span class="hljs-title">StartWorkerProcess</span> id session.<span class="hljs-title">Targets</span> session.<span class="hljs-title">WorkingDir</span> session.<span class="hljs-title">AutoOpenNamespaces</span> session.<span class="hljs-title">Workflow</span> onExited <span class="hljs-keyword">with</span>
+<a id="L405"></a><span class="ln"> 405</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> spawned <span class="hljs-symbol">-&gt;</span>
+<a id="L406"></a><span class="ln"> 406</span>          <span class="hljs-keyword">let</span> proc <span class="hljs-symbol">=</span> spawned.<span class="hljs-title">Process</span>
+<a id="L407"></a><span class="ln"> 407</span>          <span class="hljs-keyword">let</span> info <span class="hljs-symbol">:</span> <span class="hljs-title">SessionInfo</span> <span class="hljs-symbol">=</span> {
+<a id="L408"></a><span class="ln"> 408</span>            <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id
+<a id="L409"></a><span class="ln"> 409</span>            <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">Info</span>.<span class="hljs-title">Name</span>
+<a id="L410"></a><span class="ln"> 410</span>            <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionProjectTarget</span>.paths session.<span class="hljs-title">Targets</span>
+<a id="L411"></a><span class="ln"> 411</span>            <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">WorkingDir</span>
+<a id="L412"></a><span class="ln"> 412</span>            <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">Info</span>.<span class="hljs-title">SolutionRoot</span>
+<a id="L413"></a><span class="ln"> 413</span>            <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">Info</span>.<span class="hljs-title">CreatedAt</span>
+<a id="L414"></a><span class="ln"> 414</span>            <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L415"></a><span class="ln"> 415</span>            <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Starting</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> proc.<span class="hljs-title">Id</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L416"></a><span class="ln"> 416</span>            <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">Workflow</span>
+<a id="L417"></a><span class="ln"> 417</span>            <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">Info</span>.<span class="hljs-title">ActiveProject</span>
+<a id="L418"></a><span class="ln"> 418</span>            <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">ProjectRoles</span>
+<a id="L419"></a><span class="ln"> 419</span>            <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">AppRun</span>.acrossWorkerRestart session.<span class="hljs-title">Info</span>.<span class="hljs-title">App</span>
+<a id="L420"></a><span class="ln"> 420</span>            <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">Info</span>.<span class="hljs-title">Rebuild</span>
+<a id="L421"></a><span class="ln"> 421</span>            <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span>
+<a id="L422"></a><span class="ln"> 422</span>          }
+<a id="L423"></a><span class="ln"> 423</span>          <span class="hljs-keyword">let</span> restarted <span class="hljs-symbol">=</span> {
+<a id="L424"></a><span class="ln"> 424</span>            <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> info
+<a id="L425"></a><span class="ln"> 425</span>            <span class="hljs-title">Process</span> <span class="hljs-symbol">=</span> proc
+<a id="L426"></a><span class="ln"> 426</span>            <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> pendingProxy
+<a id="L427"></a><span class="ln"> 427</span>            <span class="hljs-title">WorkerBaseUrl</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L428"></a><span class="ln"> 428</span>            <span class="hljs-title">Targets</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">Targets</span>
+<a id="L429"></a><span class="ln"> 429</span>            <span class="hljs-title">WorkingDir</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">WorkingDir</span>
+<a id="L430"></a><span class="ln"> 430</span>            <span class="hljs-title">AutoOpenNamespaces</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">AutoOpenNamespaces</span>
+<a id="L431"></a><span class="ln"> 431</span>            <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">Workflow</span>
+<a id="L432"></a><span class="ln"> 432</span>            <span class="hljs-title">RestartState</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">RestartState</span>
+<a id="L433"></a><span class="ln"> 433</span>            <span class="hljs-title">AppGeneration</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">AppGeneration</span>
+<a id="L434"></a><span class="ln"> 434</span>            <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> session.<span class="hljs-title">ProjectRoles</span>
+<a id="L435"></a><span class="ln"> 435</span>            <span class="hljs-title">AdoptedCore</span> <span class="hljs-symbol">=</span> spawned.<span class="hljs-title">AdoptedCore</span>
+<a id="L436"></a><span class="ln"> 436</span>          }
+<a id="L437"></a><span class="ln"> 437</span>          <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id restarted state
+<a id="L438"></a><span class="ln"> 438</span>          <span class="hljs-title">Instrumentation</span>.sessionsRestarted.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>)
+<a id="L439"></a><span class="ln"> 439</span>          <span class="hljs-title">Instrumentation</span>.coldRestarts.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>)
+<a id="L440"></a><span class="ln"> 440</span>          <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L441"></a><span class="ln"> 441</span>          runtime.<span class="hljs-title">AwaitWorkerPort</span> id proc inbox ct budget
+<a id="L442"></a><span class="ln"> 442</span>          (newState, <span class="hljs-title">Ok</span> ())
+<a id="L443"></a><span class="ln"> 443</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L444"></a><span class="ln"> 444</span>          <span class="hljs-keyword">let</span> reason <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsError</span>.describe err
+<a id="L445"></a><span class="ln"> 445</span>          <span class="hljs-keyword">let</span> tombstone <span class="hljs-symbol">=</span> faultedTombstone reason session
+<a id="L446"></a><span class="ln"> 446</span>          <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id tombstone state
+<a id="L447"></a><span class="ln"> 447</span>          onSessionReady id
+<a id="L448"></a><span class="ln"> 448</span>          onSessionFaulted id reason
+<a id="L449"></a><span class="ln"> 449</span>          <span class="hljs-title">Instrumentation</span>.failSpan span (sprintf <span class="hljs-string">&quot;%A&quot;</span> err)
+<a id="L450"></a><span class="ln"> 450</span>          (newState, <span class="hljs-title">Error</span> err)
+<a id="L451"></a><span class="ln"> 451</span>      <span class="hljs-keyword">let</span> mailbox <span class="hljs-symbol">=</span> <span class="hljs-title">MailboxProcessor</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SessionCommand</span><span class="hljs-symbol">&gt;</span>.<span class="hljs-title">Start</span>((<span class="hljs-keyword">fun</span> inbox <span class="hljs-symbol">-&gt;</span>
+<a id="L452"></a><span class="ln"> 452</span>        <span class="hljs-keyword">let</span> publishSnapshot (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) <span class="hljs-symbol">=</span>
+<a id="L453"></a><span class="ln"> 453</span>          <span class="hljs-keyword">let</span> next <span class="hljs-symbol">=</span> { <span class="hljs-title">QuerySnapshot</span>.fromState state <span class="hljs-keyword">with</span> <span class="hljs-title">SupervisorHealth</span> <span class="hljs-symbol">=</span> beat.<span class="hljs-title">Health</span> }
+<a id="L454"></a><span class="ln"> 454</span>          <span class="hljs-title">SnapshotChange</span>.announce callbacks.<span class="hljs-title">OnSessionsChanged</span> (<span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Interlocked</span>.<span class="hljs-title">Exchange</span>(snapshotRef, next)).<span class="hljs-title">Sessions</span> next.<span class="hljs-title">Sessions</span>
+<a id="L455"></a><span class="ln"> 455</span>        <span class="hljs-comment">// Hand `workers` to the reaper (a dedicated thread each) and note their pids in the book. Nothing here waits for a</span>
+<a id="L456"></a><span class="ln"> 456</span>        <span class="hljs-comment">// worker: the loop returns as soon as the threads are started, and each worker&#39;s fate comes back as WorkerReaped.</span>
+<a id="L457"></a><span class="ln"> 457</span>        <span class="hljs-keyword">let</span> reapAside (id<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>) (workers<span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span> list) (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span> <span class="hljs-symbol">=</span>
+<a id="L458"></a><span class="ln"> 458</span>          <span class="hljs-keyword">let</span> targets <span class="hljs-symbol">=</span> workers <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> w <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WorkerReaper</span>.targetOf w.<span class="hljs-title">Process</span> (runtime.<span class="hljs-title">StopWorker</span> w))
+<a id="L459"></a><span class="ln"> 459</span>          <span class="hljs-title">WorkerReaper</span>.reapOnDedicatedThreads id (<span class="hljs-keyword">fun</span> pid fate <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReaped</span>(id, pid, fate))) targets
+<a id="L460"></a><span class="ln"> 460</span>          { state <span class="hljs-keyword">with</span> <span class="hljs-title">Reaping</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerReaper</span>.start id (targets <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> t <span class="hljs-symbol">-&gt;</span> t.<span class="hljs-title">Pid</span>)) state.<span class="hljs-title">Reaping</span> }
+<a id="L461"></a><span class="ln"> 461</span>        <span class="hljs-keyword">let</span> workerExited (id<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>) workerPid exitCode <span class="hljs-symbol">=</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerExited</span>(id, workerPid, exitCode))
+<a id="L462"></a><span class="ln"> 462</span>  
+<a id="L463"></a><span class="ln"> 463</span>        <span class="hljs-comment">/// Single dispatch step of the mailbox loop, wrapped in the supervise step.</span>
+<a id="L464"></a><span class="ln"> 464</span>        <span class="hljs-comment">/// Keeps the giant existing match; callers must end with `return state` for</span>
+<a id="L465"></a><span class="ln"> 465</span>        <span class="hljs-comment">/// the untouched case and `return nextState` after a transition.</span>
+<a id="L466"></a><span class="ln"> 466</span>        <span class="hljs-comment">// Spawn-first restart: start the replacement worker (with `workflow`)</span>
+<a id="L467"></a><span class="ln"> 467</span>        <span class="hljs-comment">// BEFORE stopping the old one, so the old worker keeps serving while the</span>
+<a id="L468"></a><span class="ln"> 468</span>        <span class="hljs-comment">// new one warms up, and a spawn failure leaves the session untouched —</span>
+<a id="L469"></a><span class="ln"> 469</span>        <span class="hljs-comment">// still Ready, old worker serving, its true workflow still recorded. The</span>
+<a id="L470"></a><span class="ln"> 470</span>        <span class="hljs-comment">// old worker is parked in PendingSwap and retired when the new worker</span>
+<a id="L471"></a><span class="ln"> 471</span>        <span class="hljs-comment">// reports Ready (see the WorkerReady commit point).</span>
+<a id="L472"></a><span class="ln"> 472</span>        <span class="hljs-keyword">let</span> spawnFirst
+<a id="L473"></a><span class="ln"> 473</span>          (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>)
+<a id="L474"></a><span class="ln"> 474</span>          (id<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>)
+<a id="L475"></a><span class="ln"> 475</span>          (session<span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span>)
+<a id="L476"></a><span class="ln"> 476</span>          (workflow<span class="hljs-symbol">:</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>)
+<a id="L477"></a><span class="ln"> 477</span>          (reply<span class="hljs-symbol">:</span> <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>)
+<a id="L478"></a><span class="ln"> 478</span>          (acceptedMessage<span class="hljs-symbol">:</span> string)
+<a id="L479"></a><span class="ln"> 479</span>          (span<span class="hljs-symbol">:</span> <span class="hljs-title">Activity</span>)
+<a id="L480"></a><span class="ln"> 480</span>          <span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L481"></a><span class="ln"> 481</span>          <span class="hljs-comment">// A startup profile may bind the app&#39;s port at load, so its old worker leaves first and the replacement is</span>
+<a id="L482"></a><span class="ln"> 482</span>          <span class="hljs-comment">// parked until the reaper reports it gone (RespawnAfterReap, #179).</span>
+<a id="L483"></a><span class="ln"> 483</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">RespawnAfterReap</span>.sequencingFor session.<span class="hljs-title">Targets</span> session.<span class="hljs-title">WorkingDir</span> session.<span class="hljs-title">ProjectRoles</span> <span class="hljs-keyword">with</span>
+<a id="L484"></a><span class="ln"> 484</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RespawnAfterReap</span>.<span class="hljs-title">Sequencing</span>.<span class="hljs-title">ReapThenSpawn</span> script <span class="hljs-symbol">-&gt;</span>
+<a id="L485"></a><span class="ln"> 485</span>            <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[SessionManager] session %s runs %s at load: its old worker leaves before the replacement starts&quot;</span> (<span class="hljs-title">SessionId</span>.value id) script
+<a id="L486"></a><span class="ln"> 486</span>            <span class="hljs-keyword">let</span> restarting <span class="hljs-symbol">=</span>
+<a id="L487"></a><span class="ln"> 487</span>              { session <span class="hljs-keyword">with</span>
+<a id="L488"></a><span class="ln"> 488</span>                  <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> pendingProxy
+<a id="L489"></a><span class="ln"> 489</span>                  <span class="hljs-title">WorkerBaseUrl</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L490"></a><span class="ln"> 490</span>                  <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> workflow
+<a id="L491"></a><span class="ln"> 491</span>                  <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Restarting</span> <span class="hljs-title">PreviousWorker</span>.<span class="hljs-title">ColdStart</span>; <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> workflow; <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> } }
+<a id="L492"></a><span class="ln"> 492</span>            reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Ok</span> acceptedMessage)
+<a id="L493"></a><span class="ln"> 493</span>            <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L494"></a><span class="ln"> 494</span>            <span class="hljs-keyword">let</span> leaving <span class="hljs-symbol">=</span> session <span class="hljs-symbol">::</span> (<span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.toList)
+<a id="L495"></a><span class="ln"> 495</span>            <span class="hljs-keyword">let</span> parked <span class="hljs-symbol">=</span> reapAside id leaving (<span class="hljs-title">ManagerState</span>.clearPendingSwap id state) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">ManagerState</span>.addSession id restarting
+<a id="L496"></a><span class="ln"> 496</span>            { parked <span class="hljs-keyword">with</span> <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove id state.<span class="hljs-title">WarmupProgress</span>; <span class="hljs-title">Respawns</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RespawnAfterReap</span>.park id restarting state.<span class="hljs-title">Respawns</span> }, <span class="hljs-title">Ok</span> ()
+<a id="L497"></a><span class="ln"> 497</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RespawnAfterReap</span>.<span class="hljs-title">Sequencing</span>.<span class="hljs-title">SpawnFirst</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L498"></a><span class="ln"> 498</span>          <span class="hljs-title">Instrumentation</span>.tagSpan span [ <span class="hljs-string">&quot;restart.decision&quot;</span>, box <span class="hljs-string">&quot;spawn_first&quot;</span> ]
+<a id="L499"></a><span class="ln"> 499</span>          <span class="hljs-keyword">match</span> runtime.<span class="hljs-title">StartWorkerProcess</span> id session.<span class="hljs-title">Targets</span> session.<span class="hljs-title">WorkingDir</span> session.<span class="hljs-title">AutoOpenNamespaces</span> workflow (workerExited id) <span class="hljs-keyword">with</span>
+<a id="L500"></a><span class="ln"> 500</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L501"></a><span class="ln"> 501</span>            <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] replacement worker for session %s could not start; the current worker keeps serving: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) (<span class="hljs-title">SageFsError</span>.describe err)
+<a id="L502"></a><span class="ln"> 502</span>            reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> err)
+<a id="L503"></a><span class="ln"> 503</span>            <span class="hljs-title">Instrumentation</span>.failSpan span (<span class="hljs-title">SageFsError</span>.describe err)
+<a id="L504"></a><span class="ln"> 504</span>            state, <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> err
+<a id="L505"></a><span class="ln"> 505</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> spawned <span class="hljs-symbol">-&gt;</span>
+<a id="L506"></a><span class="ln"> 506</span>            <span class="hljs-keyword">let</span> proc <span class="hljs-symbol">=</span> spawned.<span class="hljs-title">Process</span>
+<a id="L507"></a><span class="ln"> 507</span>            <span class="hljs-comment">// Registry continuity (P7): the session stays registered for the</span>
+<a id="L508"></a><span class="ln"> 508</span>            <span class="hljs-comment">// whole restart, marked Restarting with a pending proxy. The old</span>
+<a id="L509"></a><span class="ln"> 509</span>            <span class="hljs-comment">// worker&#39;s pid stays on Info.WorkerPid until the swap commits, so</span>
+<a id="L510"></a><span class="ln"> 510</span>            <span class="hljs-comment">// its real exit during warmup is ignored by the stale-pid guard (P2).</span>
+<a id="L511"></a><span class="ln"> 511</span>            <span class="hljs-comment">// The fresh spawn re-adopted the newest SageFs.Core on disk, so the</span>
+<a id="L512"></a><span class="ln"> 512</span>            <span class="hljs-comment">// session&#39;s AdoptedCore is updated now; the WorkerReady commit</span>
+<a id="L513"></a><span class="ln"> 513</span>            <span class="hljs-comment">// (`{ session with ... }`) then inherits this fresh value.</span>
+<a id="L514"></a><span class="ln"> 514</span>            <span class="hljs-comment">//</span>
+<a id="L515"></a><span class="ln"> 515</span>            <span class="hljs-comment">// Process MUST become the fresh spawn here: `session` (this</span>
+<a id="L516"></a><span class="ln"> 516</span>            <span class="hljs-comment">// record&#39;s pre-update value) is what a LATER swap parks in</span>
+<a id="L517"></a><span class="ln"> 517</span>            <span class="hljs-comment">// PendingSwap to retire. Leaving `.Process` stale here made a</span>
+<a id="L518"></a><span class="ln"> 518</span>            <span class="hljs-comment">// second consecutive swap retire an already-dead process and leak</span>
+<a id="L519"></a><span class="ln"> 519</span>            <span class="hljs-comment">// the real outgoing worker.</span>
+<a id="L520"></a><span class="ln"> 520</span>            <span class="hljs-keyword">let</span> restarting <span class="hljs-symbol">=</span>
+<a id="L521"></a><span class="ln"> 521</span>              { session <span class="hljs-keyword">with</span>
+<a id="L522"></a><span class="ln"> 522</span>                  <span class="hljs-title">Process</span> <span class="hljs-symbol">=</span> proc
+<a id="L523"></a><span class="ln"> 523</span>                  <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> pendingProxy
+<a id="L524"></a><span class="ln"> 524</span>                  <span class="hljs-title">WorkerBaseUrl</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L525"></a><span class="ln"> 525</span>                  <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> workflow
+<a id="L526"></a><span class="ln"> 526</span>                  <span class="hljs-title">AdoptedCore</span> <span class="hljs-symbol">=</span> spawned.<span class="hljs-title">AdoptedCore</span>
+<a id="L527"></a><span class="ln"> 527</span>                  <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span>
+<a id="L528"></a><span class="ln"> 528</span>                    { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span>
+<a id="L529"></a><span class="ln"> 529</span>                        <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Restarting</span> (<span class="hljs-title">PreviousWorker</span>.ofPid (<span class="hljs-title">SessionLifecycleStatus</span>.workerPid session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>))
+<a id="L530"></a><span class="ln"> 530</span>                        <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> workflow
+<a id="L531"></a><span class="ln"> 531</span>                        <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.afterWorkerSwap session.<span class="hljs-title">Info</span>.<span class="hljs-title">Reload</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ReplFreshness</span>.afterWorkerSwap session.<span class="hljs-title">Info</span>.<span class="hljs-title">Freshness</span>
+<a id="L532"></a><span class="ln"> 532</span>                        <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> } }
+<a id="L533"></a><span class="ln"> 533</span>            <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span>
+<a id="L534"></a><span class="ln"> 534</span>              <span class="hljs-title">ManagerState</span>.setPendingSwap id session
+<a id="L535"></a><span class="ln"> 535</span>                { <span class="hljs-title">ManagerState</span>.addSession id restarting state <span class="hljs-keyword">with</span>
+<a id="L536"></a><span class="ln"> 536</span>                    <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove id state.<span class="hljs-title">WarmupProgress</span> }
+<a id="L537"></a><span class="ln"> 537</span>            runtime.<span class="hljs-title">AwaitWorkerPort</span> id proc inbox ct (<span class="hljs-title">StartTimeoutDecision</span>.firstStartBudget runtime.<span class="hljs-title">Ledger</span>)
+<a id="L538"></a><span class="ln"> 538</span>            reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Ok</span> acceptedMessage)
+<a id="L539"></a><span class="ln"> 539</span>            <span class="hljs-title">Instrumentation</span>.sessionsRestarted.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>)
+<a id="L540"></a><span class="ln"> 540</span>            <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L541"></a><span class="ln"> 541</span>            newState, <span class="hljs-title">Ok</span> ()
+<a id="L542"></a><span class="ln"> 542</span>  
+<a id="L543"></a><span class="ln"> 543</span>        <span class="hljs-comment">// Start the ready-poll watchdog and the two post-ready fetches for a</span>
+<a id="L544"></a><span class="ln"> 544</span>        <span class="hljs-comment">// worker whose transport was just installed (see WorkerPostReady).</span>
+<a id="L545"></a><span class="ln"> 545</span>        <span class="hljs-keyword">let</span> postReady (id<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>) (workerPid<span class="hljs-symbol">:</span> int) (proxy<span class="hljs-symbol">:</span> <span class="hljs-title">SessionProxy</span>) <span class="hljs-symbol">=</span>
+<a id="L546"></a><span class="ln"> 546</span>          <span class="hljs-title">WorkerPostReady</span>.launch
+<a id="L547"></a><span class="ln"> 547</span>            { <span class="hljs-title">Outcomes</span> <span class="hljs-symbol">=</span>
+<a id="L548"></a><span class="ln"> 548</span>                { <span class="hljs-title">OnReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> projects <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReportedReady</span>(id, workerPid, projects))
+<a id="L549"></a><span class="ln"> 549</span>                  <span class="hljs-title">OnFaulted</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> reason <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReportedFaulted</span>(id, workerPid, reason))
+<a id="L550"></a><span class="ln"> 550</span>                  <span class="hljs-title">OnTimedOut</span> <span class="hljs-symbol">=</span>
+<a id="L551"></a><span class="ln"> 551</span>                    <span class="hljs-keyword">fun</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L552"></a><span class="ln"> 552</span>                      inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">UpdateSessionStatus</span>(id, <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Faulted</span> (<span class="hljs-title">FaultReason</span>.report reason)))
+<a id="L553"></a><span class="ln"> 553</span>                      onSessionFaulted id reason }
+<a id="L554"></a><span class="ln"> 554</span>              <span class="hljs-title">Fetches</span> <span class="hljs-symbol">=</span>
+<a id="L555"></a><span class="ln"> 555</span>                { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionId</span>.value id
+<a id="L556"></a><span class="ln"> 556</span>                  <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> proxy
+<a id="L557"></a><span class="ln"> 557</span>                  <span class="hljs-title">Cancel</span> <span class="hljs-symbol">=</span> ct
+<a id="L558"></a><span class="ln"> 558</span>                  <span class="hljs-title">OnDiscoveryResponse</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> resp <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerTestDiscovery</span>(id, <span class="hljs-title">TestDiscoveryReport</span>.ofResponse resp))
+<a id="L559"></a><span class="ln"> 559</span>                  <span class="hljs-title">OnDiscoveryFailed</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> msg <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerTestDiscovery</span>(id, <span class="hljs-title">TestDiscoveryReport</span>.<span class="hljs-title">DiscoveryFailed</span> msg))
+<a id="L560"></a><span class="ln"> 560</span>                  <span class="hljs-title">PublishInstrumentationMaps</span> <span class="hljs-symbol">=</span> onInstrumentationMaps id } }
+<a id="L561"></a><span class="ln"> 561</span>  
+<a id="L562"></a><span class="ln"> 562</span>        <span class="hljs-comment">// The same two fetches, on demand and without the watchdog. Answers come back through the mailbox tagged with</span>
+<a id="L563"></a><span class="ln"> 563</span>        <span class="hljs-comment">// the pid asked, so one that outlives its worker is dropped there.</span>
+<a id="L564"></a><span class="ln"> 564</span>        <span class="hljs-keyword">let</span> refetch (id<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>) (workerPid<span class="hljs-symbol">:</span> int) (proxy<span class="hljs-symbol">:</span> <span class="hljs-title">SessionProxy</span>) <span class="hljs-symbol">=</span>
+<a id="L565"></a><span class="ln"> 565</span>          <span class="hljs-title">WorkerPostReady</span>.launchFetches
+<a id="L566"></a><span class="ln"> 566</span>            (<span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">Fetches</span>.answeringWith (<span class="hljs-title">SessionId</span>.value id) proxy ct (<span class="hljs-keyword">fun</span> answer <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">LiveTestingStateRefetched</span>(id, workerPid, <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchOrigin</span>.<span class="hljs-title">OfReadyWorker</span>, answer))))
+<a id="L567"></a><span class="ln"> 567</span>  
+<a id="L568"></a><span class="ln"> 568</span>        <span class="hljs-comment">// Off the loop: ask the worker to level (or take it that something else just did) and fetch again (`LevelingFlow.work`),</span>
+<a id="L569"></a><span class="ln"> 569</span>        <span class="hljs-comment">// then answer through the mailbox with the pid asked.</span>
+<a id="L570"></a><span class="ln"> 570</span>        <span class="hljs-keyword">let</span> startLevelWork (id<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>) (workerPid<span class="hljs-symbol">:</span> int) (proxy<span class="hljs-symbol">:</span> <span class="hljs-title">SessionProxy</span>) (levelWork<span class="hljs-symbol">:</span> <span class="hljs-title">LevelWork</span>) <span class="hljs-symbol">=</span>
+<a id="L571"></a><span class="ln"> 571</span>          <span class="hljs-keyword">let</span> onFetched answered <span class="hljs-symbol">=</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">LiveTestingStateRefetched</span>(id, workerPid, <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchOrigin</span>.<span class="hljs-title">AfterLevel</span>, answered))
+<a id="L572"></a><span class="ln"> 572</span>          <span class="hljs-keyword">let</span> work <span class="hljs-symbol">=</span> <span class="hljs-title">LevelingFlow</span>.work (<span class="hljs-title">SessionId</span>.value id) proxy levelWork onFetched
+<a id="L573"></a><span class="ln"> 573</span>          <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span>(async { <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> answer <span class="hljs-symbol">=</span> work <span class="hljs-keyword">in</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">LevelAnswered</span>(id, workerPid, answer)) }, ct)
+<a id="L574"></a><span class="ln"> 574</span>  
+<a id="L575"></a><span class="ln"> 575</span>        <span class="hljs-comment">// Move a session&#39;s freshness on, and send a level ask if the new state wants one. The one place that starts a level.</span>
+<a id="L576"></a><span class="ln"> 576</span>        <span class="hljs-keyword">let</span> settleLeveling (id<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>) (session<span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span>) (freshness<span class="hljs-symbol">:</span> <span class="hljs-title">ReplFreshness</span>) (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span> <span class="hljs-symbol">=</span>
+<a id="L577"></a><span class="ln"> 577</span>          <span class="hljs-keyword">let</span> standing <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchGate</span>.levelStanding (callbacks.<span class="hljs-title">WhoDrives</span> id) session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> (<span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">ParkedSwap</span>.ofOption)
+<a id="L578"></a><span class="ln"> 578</span>          <span class="hljs-keyword">let</span> nextFreshness, start <span class="hljs-symbol">=</span> <span class="hljs-title">ReplFreshness</span>.beginLeveling freshness standing (<span class="hljs-title">LevelingFlow</span>.flightOf state.<span class="hljs-title">Levels</span> id session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>)
+<a id="L579"></a><span class="ln"> 579</span>          <span class="hljs-keyword">let</span> moved <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id { session <span class="hljs-keyword">with</span> <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> nextFreshness } } state
+<a id="L580"></a><span class="ln"> 580</span>          <span class="hljs-keyword">match</span> start <span class="hljs-keyword">with</span>
+<a id="L581"></a><span class="ln"> 581</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">LevelStart</span>.<span class="hljs-title">StartLevel</span> pid <span class="hljs-symbol">-&gt;</span>
+<a id="L582"></a><span class="ln"> 582</span>            startLevelWork id pid session.<span class="hljs-title">Proxy</span> <span class="hljs-title">LevelWork</span>.<span class="hljs-title">AskWorker</span>
+<a id="L583"></a><span class="ln"> 583</span>            { moved <span class="hljs-keyword">with</span> <span class="hljs-title">Levels</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add id pid moved.<span class="hljs-title">Levels</span> }
+<a id="L584"></a><span class="ln"> 584</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">LevelStart</span>.<span class="hljs-title">NoStart</span> <span class="hljs-symbol">-&gt;</span> moved
+<a id="L585"></a><span class="ln"> 585</span>  
+<a id="L586"></a><span class="ln"> 586</span>        <span class="hljs-comment">// Answer callers parked by AwaitReady once their session is Ready or can</span>
+<a id="L587"></a><span class="ln"> 587</span>        <span class="hljs-comment">// no longer become Ready — whichever step caused it.</span>
+<a id="L588"></a><span class="ln"> 588</span>        <span class="hljs-comment">// ReadyWait is the one decision: a session that is Ready while a rebuild runs is not ready for</span>
+<a id="L589"></a><span class="ln"> 589</span>        <span class="hljs-comment">// a caller waiting on that rebuild.</span>
+<a id="L590"></a><span class="ln"> 590</span>        <span class="hljs-comment">// Settled callers are answered through `readyAnswers`, not on the spot: they hear after the snapshot that says why is published.</span>
+<a id="L591"></a><span class="ln"> 591</span>        <span class="hljs-keyword">let</span> readyAnswers <span class="hljs-symbol">=</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>()
+<a id="L592"></a><span class="ln"> 592</span>        <span class="hljs-keyword">let</span> holdAnswer waiter result <span class="hljs-symbol">=</span> readyAnswers.<span class="hljs-title">Add</span>((waiter, result))
+<a id="L593"></a><span class="ln"> 593</span>        <span class="hljs-keyword">let</span> settleReadyWaiters (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span> <span class="hljs-symbol">=</span>
+<a id="L594"></a><span class="ln"> 594</span>          <span class="hljs-keyword">let</span> find id <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>, s.<span class="hljs-title">Info</span>.<span class="hljs-title">Rebuild</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">ValueOption</span>.ofOption
+<a id="L595"></a><span class="ln"> 595</span>          { state <span class="hljs-keyword">with</span> <span class="hljs-title">ReadyWaiters</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ReadyWait</span>.settle holdAnswer find state.<span class="hljs-title">ReadyWaiters</span> }
+<a id="L596"></a><span class="ln"> 596</span>  
+<a id="L597"></a><span class="ln"> 597</span>        <span class="hljs-comment">// The rebuild&#39;s outcome on the session. One that ends badly answers the callers parked through</span>
+<a id="L598"></a><span class="ln"> 598</span>        <span class="hljs-comment">// it with the build&#39;s own error: the old worker keeps serving, so the status alone would read Ready.</span>
+<a id="L599"></a><span class="ln"> 599</span>        <span class="hljs-keyword">let</span> endRebuild (id<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>) (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">RebuildOutcome</span>) (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span> <span class="hljs-symbol">=</span>
+<a id="L600"></a><span class="ln"> 600</span>          <span class="hljs-keyword">let</span> recorded <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.recordRebuild id outcome state
+<a id="L601"></a><span class="ln"> 601</span>          { recorded <span class="hljs-keyword">with</span> <span class="hljs-title">ReadyWaiters</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ReadyWait</span>.settleAfterRebuild holdAnswer id outcome recorded.<span class="hljs-title">ReadyWaiters</span> }
+<a id="L602"></a><span class="ln"> 602</span>  
+<a id="L603"></a><span class="ln"> 603</span>        <span class="hljs-comment">// A swap that was PUT BACK: the old worker resumes serving, the pending entry goes, and the</span>
+<a id="L604"></a><span class="ln"> 604</span>        <span class="hljs-comment">// rebuild ENDS as FailedStillServing. Both revert paths do exactly this, and the outcome is</span>
+<a id="L605"></a><span class="ln"> 605</span>        <span class="hljs-comment">// the whole point of the helper: without it the session keeps reporting `Rebuilding` while</span>
+<a id="L606"></a><span class="ln"> 606</span>        <span class="hljs-comment">// the old worker serves it the whole time, so no later run can ever be certified</span>
+<a id="L607"></a><span class="ln"> 607</span>        <span class="hljs-comment">// (`run_tests` answers `PassedWhileRebuilding` for the rest of the session&#39;s life).</span>
+<a id="L608"></a><span class="ln"> 608</span>        <span class="hljs-keyword">let</span> endRevertedSwap (id<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span>) (error<span class="hljs-symbol">:</span> <span class="hljs-title">SageFsError</span>) (oldSession<span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span>) (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span> <span class="hljs-symbol">=</span>
+<a id="L609"></a><span class="ln"> 609</span>          <span class="hljs-keyword">let</span> reverted <span class="hljs-symbol">=</span>
+<a id="L610"></a><span class="ln"> 610</span>            endRebuild
+<a id="L611"></a><span class="ln"> 611</span>              id
+<a id="L612"></a><span class="ln"> 612</span>              (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">FailedStillServing</span> (error, <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>))
+<a id="L613"></a><span class="ln"> 613</span>              (<span class="hljs-title">ManagerState</span>.clearPendingSwap id
+<a id="L614"></a><span class="ln"> 614</span>                { <span class="hljs-title">ManagerState</span>.addSession id oldSession state <span class="hljs-keyword">with</span>
+<a id="L615"></a><span class="ln"> 615</span>                    <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove id state.<span class="hljs-title">WarmupProgress</span> })
+<a id="L616"></a><span class="ln"> 616</span>          onSessionReady id
+<a id="L617"></a><span class="ln"> 617</span>          reverted
+<a id="L618"></a><span class="ln"> 618</span>  
+<a id="L619"></a><span class="ln"> 619</span>        <span class="hljs-keyword">let</span> lastGoodState <span class="hljs-symbol">=</span> ref <span class="hljs-title">ManagerState</span>.empty
+<a id="L620"></a><span class="ln"> 620</span>        <span class="hljs-comment">// publishSnapshot is a fire-and-forget notification; a throwing snapshot</span>
+<a id="L621"></a><span class="ln"> 621</span>        <span class="hljs-comment">// projection must never take the whole supervisor down with it.</span>
+<a id="L622"></a><span class="ln"> 622</span>        <span class="hljs-keyword">let</span> publishSnapshotSafe (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) <span class="hljs-symbol">=</span>
+<a id="L623"></a><span class="ln"> 623</span>          <span class="hljs-keyword">try</span> publishSnapshot state
+<a id="L624"></a><span class="ln"> 624</span>          <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] publishSnapshot threw (continuing): %s&quot;</span> ex.<span class="hljs-title">Message</span>
+<a id="L625"></a><span class="ln"> 625</span>        <span class="hljs-comment">// settleReadyWaiters is a state transform; if it throws, keep the</span>
+<a id="L626"></a><span class="ln"> 626</span>        <span class="hljs-comment">// post-command state rather than letting the loop die.</span>
+<a id="L627"></a><span class="ln"> 627</span>        <span class="hljs-keyword">let</span> settleReadyWaitersSafe (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) <span class="hljs-symbol">=</span>
+<a id="L628"></a><span class="ln"> 628</span>          <span class="hljs-keyword">try</span> settleReadyWaiters state
+<a id="L629"></a><span class="ln"> 629</span>          <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L630"></a><span class="ln"> 630</span>            <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] settleReadyWaiters threw (keeping state&#39;): %s&quot;</span> ex.<span class="hljs-title">Message</span>
+<a id="L631"></a><span class="ln"> 631</span>            state
+<a id="L632"></a><span class="ln"> 632</span>        <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> loop (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) <span class="hljs-symbol">=</span> async {
+<a id="L633"></a><span class="ln"> 633</span>          lastGoodState.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> state
+<a id="L634"></a><span class="ln"> 634</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> cmd <span class="hljs-symbol">=</span> inbox.<span class="hljs-title">Receive</span>()
+<a id="L635"></a><span class="ln"> 635</span>          readyAnswers.<span class="hljs-title">Clear</span>()
+<a id="L636"></a><span class="ln"> 636</span>          beat.<span class="hljs-title">BeginCommand</span> (cmd.<span class="hljs-title">GetType</span>().<span class="hljs-title">Name</span>)
+<a id="L637"></a><span class="ln"> 637</span>          callbacks.<span class="hljs-title">OnCommandStart</span> (cmd.<span class="hljs-title">GetType</span>().<span class="hljs-title">Name</span>)
+<a id="L638"></a><span class="ln"> 638</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> state&#39; <span class="hljs-symbol">=</span> superviseStep state cmd
+<a id="L639"></a><span class="ln"> 639</span>          <span class="hljs-title">SessionRemoval</span>.report callbacks.<span class="hljs-title">OnSessionRemoved</span> state.<span class="hljs-title">Sessions</span> state&#39;.<span class="hljs-title">Sessions</span>
+<a id="L640"></a><span class="ln"> 640</span>          <span class="hljs-keyword">let</span> settled <span class="hljs-symbol">=</span> settleReadyWaitersSafe state&#39;
+<a id="L641"></a><span class="ln"> 641</span>          publishSnapshotSafe settled <span class="hljs-comment">// BEFORE anyone is woken: a caller woken by a failed rebuild must find the failure on the record</span>
+<a id="L642"></a><span class="ln"> 642</span>          <span class="hljs-title">ReadyWait</span>.deliver readyAnswers (<span class="hljs-keyword">fun</span> waiter result <span class="hljs-symbol">-&gt;</span> waiter.<span class="hljs-title">Reply</span> result) (<span class="hljs-keyword">fun</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] a parked caller could not be answered (continuing): %s&quot;</span> ex.<span class="hljs-title">Message</span>)
+<a id="L643"></a><span class="ln"> 643</span>          <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> loop settled
+<a id="L644"></a><span class="ln"> 644</span>        }
+<a id="L645"></a><span class="ln"> 645</span>        <span class="hljs-keyword">and</span> step (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) (cmd<span class="hljs-symbol">:</span> <span class="hljs-title">SessionCommand</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ManagerState</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> async {
+<a id="L646"></a><span class="ln"> 646</span>          <span class="hljs-keyword">match</span> cmd <span class="hljs-keyword">with</span>
+<a id="L647"></a><span class="ln"> 647</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">CreateSession</span>(targets, workingDir, autoOpenNamespaces, workflow, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L648"></a><span class="ln"> 648</span>            <span class="hljs-comment">// Enforce one session per (target, workingDir) AT THE OWNER — the</span>
+<a id="L649"></a><span class="ln"> 649</span>            <span class="hljs-comment">// mailbox is the only place that can make this atomic. Two</span>
+<a id="L650"></a><span class="ln"> 650</span>            <span class="hljs-comment">// concurrent create_session calls both passing the CQRS advisory</span>
+<a id="L651"></a><span class="ln"> 651</span>            <span class="hljs-comment">// guard would otherwise spawn duplicate workers, breaking the</span>
+<a id="L652"></a><span class="ln"> 652</span>            <span class="hljs-comment">// &quot;Multiple sessions match workingDirectory&quot; routing invariant.</span>
+<a id="L653"></a><span class="ln"> 653</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">SessionProjectTarget</span>.validate targets, <span class="hljs-title">ManagerState</span>.tryFindDuplicate targets workingDir state <span class="hljs-keyword">with</span>
+<a id="L654"></a><span class="ln"> 654</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> reason, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L655"></a><span class="ln"> 655</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionCreationFailed</span> reason))
+<a id="L656"></a><span class="ln"> 656</span>              <span class="hljs-keyword">return</span> state
+<a id="L657"></a><span class="ln"> 657</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> (), <span class="hljs-title">Some</span> existingId <span class="hljs-symbol">-&gt;</span>
+<a id="L658"></a><span class="ln"> 658</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">DuplicateSession</span> (<span class="hljs-title">SessionId</span>.value existingId, workingDir)))
+<a id="L659"></a><span class="ln"> 659</span>              <span class="hljs-keyword">return</span> state
+<a id="L660"></a><span class="ln"> 660</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> (), <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L661"></a><span class="ln"> 661</span>              <span class="hljs-keyword">let</span> projects <span class="hljs-symbol">=</span> <span class="hljs-title">SessionProjectTarget</span>.paths targets
+<a id="L662"></a><span class="ln"> 662</span>              <span class="hljs-comment">// Refuse a project SageFs&#39;s FSI host cannot load — e.g. .NET</span>
+<a id="L663"></a><span class="ln"> 663</span>              <span class="hljs-comment">// Framework — HERE, at the single owner of session creation, so</span>
+<a id="L664"></a><span class="ln"> 664</span>              <span class="hljs-comment">// every on-ramp (MCP, HTTP, dashboard) inherits the refusal for</span>
+<a id="L665"></a><span class="ln"> 665</span>              <span class="hljs-comment">// free instead of spawning a worker doomed to a misleading</span>
+<a id="L666"></a><span class="ln"> 666</span>              <span class="hljs-comment">// &quot;not built&quot; / &quot;names no framework version&quot; RuntimeCompat error.</span>
+<a id="L667"></a><span class="ln"> 667</span>              <span class="hljs-comment">// Conservative by construction: ProjectCompatibility.findUnhostable</span>
+<a id="L668"></a><span class="ln"> 668</span>              <span class="hljs-comment">// only returns Some for a CONFIDENTLY unhostable project; anything</span>
+<a id="L669"></a><span class="ln"> 669</span>              <span class="hljs-comment">// unreadable or unrecognised is None and falls through unchanged.</span>
+<a id="L670"></a><span class="ln"> 670</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">ProjectCompatibility</span>.findUnhostable (<span class="hljs-title">SessionProjectTarget</span>.projects targets) <span class="hljs-keyword">with</span>
+<a id="L671"></a><span class="ln"> 671</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span>(project, targetFrameworks, reason) <span class="hljs-symbol">-&gt;</span>
+<a id="L672"></a><span class="ln"> 672</span>                reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span>(<span class="hljs-title">SageFsError</span>.<span class="hljs-title">ProjectFrameworkNotHostable</span>(project, targetFrameworks, reason)))
+<a id="L673"></a><span class="ln"> 673</span>                <span class="hljs-keyword">return</span> state
+<a id="L674"></a><span class="ln"> 674</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L675"></a><span class="ln"> 675</span>                <span class="hljs-keyword">let</span> sessionId <span class="hljs-symbol">=</span> <span class="hljs-title">SessionId</span>.newId()
+<a id="L676"></a><span class="ln"> 676</span>                <span class="hljs-keyword">let</span> span <span class="hljs-symbol">=</span> <span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.sessionSource <span class="hljs-string">&quot;session.create&quot;</span>
+<a id="L677"></a><span class="ln"> 677</span>                             [(<span class="hljs-string">&quot;session.id&quot;</span>, box sessionId); (<span class="hljs-string">&quot;session.projects&quot;</span>, box (<span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;,&quot;</span> projects)); (<span class="hljs-string">&quot;session.working_dir&quot;</span>, box workingDir)]
+<a id="L678"></a><span class="ln"> 678</span>                <span class="hljs-keyword">match</span> runtime.<span class="hljs-title">StartWorkerProcess</span> sessionId targets workingDir autoOpenNamespaces workflow (workerExited sessionId) <span class="hljs-keyword">with</span>
+<a id="L679"></a><span class="ln"> 679</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> spawned <span class="hljs-symbol">-&gt;</span>
+<a id="L680"></a><span class="ln"> 680</span>                  <span class="hljs-keyword">let</span> proc <span class="hljs-symbol">=</span> spawned.<span class="hljs-title">Process</span>
+<a id="L681"></a><span class="ln"> 681</span>                  <span class="hljs-comment">// Register session immediately with pending proxy — don&#39;t block</span>
+<a id="L682"></a><span class="ln"> 682</span>                  <span class="hljs-keyword">let</span> info <span class="hljs-symbol">:</span> <span class="hljs-title">SessionInfo</span> <span class="hljs-symbol">=</span> {
+<a id="L683"></a><span class="ln"> 683</span>                    <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> sessionId
+<a id="L684"></a><span class="ln"> 684</span>                    <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L685"></a><span class="ln"> 685</span>                    <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> projects
+<a id="L686"></a><span class="ln"> 686</span>                    <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> workingDir
+<a id="L687"></a><span class="ln"> 687</span>                    <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionInfo</span>.findSolutionRoot workingDir
+<a id="L688"></a><span class="ln"> 688</span>                    <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L689"></a><span class="ln"> 689</span>                    <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L690"></a><span class="ln"> 690</span>                    <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Starting</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> proc.<span class="hljs-title">Id</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L691"></a><span class="ln"> 691</span>                    <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> workflow
+<a id="L692"></a><span class="ln"> 692</span>                    <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L693"></a><span class="ln"> 693</span>                    <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []
+<a id="L694"></a><span class="ln"> 694</span>                    <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>
+<a id="L695"></a><span class="ln"> 695</span>                    <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>
+<a id="L696"></a><span class="ln"> 696</span>                    <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span>
+<a id="L697"></a><span class="ln"> 697</span>                  }
+<a id="L698"></a><span class="ln"> 698</span>                  <span class="hljs-keyword">let</span> managed <span class="hljs-symbol">=</span> {
+<a id="L699"></a><span class="ln"> 699</span>                    <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> info
+<a id="L700"></a><span class="ln"> 700</span>                    <span class="hljs-title">Process</span> <span class="hljs-symbol">=</span> proc
+<a id="L701"></a><span class="ln"> 701</span>                    <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> pendingProxy
+<a id="L702"></a><span class="ln"> 702</span>                    <span class="hljs-title">WorkerBaseUrl</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L703"></a><span class="ln"> 703</span>                    <span class="hljs-title">Targets</span> <span class="hljs-symbol">=</span> targets
+<a id="L704"></a><span class="ln"> 704</span>                    <span class="hljs-title">WorkingDir</span> <span class="hljs-symbol">=</span> workingDir
+<a id="L705"></a><span class="ln"> 705</span>                    <span class="hljs-title">AutoOpenNamespaces</span> <span class="hljs-symbol">=</span> autoOpenNamespaces
+<a id="L706"></a><span class="ln"> 706</span>                    <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> workflow
+<a id="L707"></a><span class="ln"> 707</span>                    <span class="hljs-title">RestartState</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RestartPolicy</span>.emptyState
+<a id="L708"></a><span class="ln"> 708</span>                    <span class="hljs-title">AppGeneration</span> <span class="hljs-symbol">=</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppSlot</span>.initial.<span class="hljs-title">Generation</span>
+<a id="L709"></a><span class="ln"> 709</span>                    <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []
+<a id="L710"></a><span class="ln"> 710</span>                    <span class="hljs-title">AdoptedCore</span> <span class="hljs-symbol">=</span> spawned.<span class="hljs-title">AdoptedCore</span>
+<a id="L711"></a><span class="ln"> 711</span>                  }
+<a id="L712"></a><span class="ln"> 712</span>                  <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession sessionId managed state
+<a id="L713"></a><span class="ln"> 713</span>                  reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Ok</span> info)
+<a id="L714"></a><span class="ln"> 714</span>                  <span class="hljs-title">Instrumentation</span>.sessionsCreated.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>)
+<a id="L715"></a><span class="ln"> 715</span>                  <span class="hljs-title">Instrumentation</span>.activeSessions.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>)
+<a id="L716"></a><span class="ln"> 716</span>                  <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L717"></a><span class="ln"> 717</span>                  <span class="hljs-comment">// Port discovery runs off the agent loop</span>
+<a id="L718"></a><span class="ln"> 718</span>                  runtime.<span class="hljs-title">AwaitWorkerPort</span> sessionId proc inbox ct (<span class="hljs-title">StartTimeoutDecision</span>.firstStartBudget runtime.<span class="hljs-title">Ledger</span>)
+<a id="L719"></a><span class="ln"> 719</span>                  <span class="hljs-comment">// On a machine that starts slowly, say so now, so the wait is expected and has a size.</span>
+<a id="L720"></a><span class="ln"> 720</span>                  <span class="hljs-keyword">match</span> <span class="hljs-title">StartTimeoutDecision</span>.noticeProgress <span class="hljs-number">1</span> (<span class="hljs-title">StartEscalation</span>.notice <span class="hljs-title">Timeouts</span>.machineTier (runtime.<span class="hljs-title">Ledger</span>.<span class="hljs-title">History</span> <span class="hljs-title">StartStage</span>.<span class="hljs-title">WorkerPort</span>)) <span class="hljs-keyword">with</span>
+<a id="L721"></a><span class="ln"> 721</span>                  <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> newState
+<a id="L722"></a><span class="ln"> 722</span>                  <span class="hljs-symbol">|</span> payload <span class="hljs-symbol">-&gt;</span>
+<a id="L723"></a><span class="ln"> 723</span>                    onWarmupProgress sessionId payload
+<a id="L724"></a><span class="ln"> 724</span>                    <span class="hljs-keyword">return</span> { newState <span class="hljs-keyword">with</span> <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add sessionId payload newState.<span class="hljs-title">WarmupProgress</span> }
+<a id="L725"></a><span class="ln"> 725</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L726"></a><span class="ln"> 726</span>                  reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> err)
+<a id="L727"></a><span class="ln"> 727</span>                  <span class="hljs-title">Instrumentation</span>.failSpan span (sprintf <span class="hljs-string">&quot;%A&quot;</span> err)
+<a id="L728"></a><span class="ln"> 728</span>                  <span class="hljs-keyword">return</span> state
+<a id="L729"></a><span class="ln"> 729</span>  
+<a id="L730"></a><span class="ln"> 730</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">StopSession</span>(id, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L731"></a><span class="ln"> 731</span>            <span class="hljs-keyword">let</span> span <span class="hljs-symbol">=</span> <span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.sessionSource <span class="hljs-string">&quot;session.stop&quot;</span> [(<span class="hljs-string">&quot;session.id&quot;</span>, box id)]
+<a id="L732"></a><span class="ln"> 732</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L733"></a><span class="ln"> 733</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L734"></a><span class="ln"> 734</span>              <span class="hljs-comment">// &quot;Stopped&quot; is the registry no longer listing the session, and that is what the caller is told. &quot;Worker gone&quot;</span>
+<a id="L735"></a><span class="ln"> 735</span>              <span class="hljs-comment">// is the book no longer holding its pid. The workers (the current one and a parked replacement) leave on side</span>
+<a id="L736"></a><span class="ln"> 736</span>              <span class="hljs-comment">// threads, so a 5 s stop never holds this loop; a caller that needs them gone parks on AwaitWorkersGone.</span>
+<a id="L737"></a><span class="ln"> 737</span>              <span class="hljs-keyword">let</span> workers <span class="hljs-symbol">=</span> session <span class="hljs-symbol">::</span> (<span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.toList)
+<a id="L738"></a><span class="ln"> 738</span>              <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> reapAside id workers (<span class="hljs-title">ManagerState</span>.removeSession id state)
+<a id="L739"></a><span class="ln"> 739</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Ok</span>(<span class="hljs-title">SessionOptionsRegistry</span>.release id)) <span class="hljs-comment">// the options the session started with go with it</span>
+<a id="L740"></a><span class="ln"> 740</span>              <span class="hljs-title">Instrumentation</span>.sessionsStopped.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>)
+<a id="L741"></a><span class="ln"> 741</span>              <span class="hljs-title">Instrumentation</span>.activeSessions.<span class="hljs-title">Add</span>(<span class="hljs-symbol">-</span><span class="hljs-number">1L</span>)
+<a id="L742"></a><span class="ln"> 742</span>              <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L743"></a><span class="ln"> 743</span>              <span class="hljs-keyword">return</span> newState
+<a id="L744"></a><span class="ln"> 744</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L745"></a><span class="ln"> 745</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> (<span class="hljs-title">SessionId</span>.value id)))
+<a id="L746"></a><span class="ln"> 746</span>              <span class="hljs-title">Instrumentation</span>.failSpan span (sprintf <span class="hljs-string">&quot;Session %s not found&quot;</span> (<span class="hljs-title">SessionId</span>.value id))
+<a id="L747"></a><span class="ln"> 747</span>              <span class="hljs-keyword">return</span> state
+<a id="L748"></a><span class="ln"> 748</span>  
+<a id="L749"></a><span class="ln"> 749</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReaped</span>(id, workerPid, fate) <span class="hljs-symbol">-&gt;</span>
+<a id="L750"></a><span class="ln"> 750</span>            <span class="hljs-keyword">let</span> reaping, answers <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerReaper</span>.finish id workerPid fate state.<span class="hljs-title">Reaping</span>
+<a id="L751"></a><span class="ln"> 751</span>            <span class="hljs-title">WorkerReaper</span>.answerAll answers
+<a id="L752"></a><span class="ln"> 752</span>            <span class="hljs-keyword">let</span> reaped <span class="hljs-symbol">=</span> { state <span class="hljs-keyword">with</span> <span class="hljs-title">Reaping</span> <span class="hljs-symbol">=</span> reaping }
+<a id="L753"></a><span class="ln"> 753</span>            <span class="hljs-comment">// The last old worker of a session whose replacement is parked has left: the replacement starts now.</span>
+<a id="L754"></a><span class="ln"> 754</span>            <span class="hljs-keyword">let</span> respawn (session<span class="hljs-symbol">:</span> <span class="hljs-title">ManagedSession</span>) (book<span class="hljs-symbol">:</span> <span class="hljs-title">RespawnAfterReap</span>.<span class="hljs-title">Book</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ManagedSession</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L755"></a><span class="ln"> 755</span>              fst (spawnColdReplacement id session inbox (<span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.sessionSource <span class="hljs-string">&quot;session.respawn_after_reap&quot;</span> [(<span class="hljs-string">&quot;session.id&quot;</span>, box id)]) { reaped <span class="hljs-keyword">with</span> <span class="hljs-title">Respawns</span> <span class="hljs-symbol">=</span> book } (<span class="hljs-title">StartTimeoutDecision</span>.firstStartBudget runtime.<span class="hljs-title">Ledger</span>))
+<a id="L756"></a><span class="ln"> 756</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">RespawnAfterReap</span>.verdict id (<span class="hljs-title">WorkerReaper</span>.standing id reaping) reaped.<span class="hljs-title">Respawns</span> <span class="hljs-keyword">with</span>
+<a id="L757"></a><span class="ln"> 757</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">RespawnAfterReap</span>.<span class="hljs-title">Verdict</span>.<span class="hljs-title">NothingParked</span>, _
+<a id="L758"></a><span class="ln"> 758</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">RespawnAfterReap</span>.<span class="hljs-title">Verdict</span>.<span class="hljs-title">StillWaiting</span> _, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> reaped
+<a id="L759"></a><span class="ln"> 759</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">RespawnAfterReap</span>.<span class="hljs-title">Verdict</span>.<span class="hljs-title">SpawnNow</span> session, book <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> respawn session book
+<a id="L760"></a><span class="ln"> 760</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">RespawnAfterReap</span>.<span class="hljs-title">Verdict</span>.<span class="hljs-title">SpawnDespiteSurvivors</span> (session, pids), book <span class="hljs-symbol">-&gt;</span>
+<a id="L761"></a><span class="ln"> 761</span>              <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] session %s: old worker pid%s %A outlived its kill and may still hold the app&#39;s port; starting the replacement anyway&quot;</span> (<span class="hljs-title">SessionId</span>.value id) (<span class="hljs-keyword">match</span> pids <span class="hljs-keyword">with</span> [ _ ] <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;s&quot;</span>) pids
+<a id="L762"></a><span class="ln"> 762</span>              <span class="hljs-keyword">return</span> respawn session book
+<a id="L763"></a><span class="ln"> 763</span>  
+<a id="L764"></a><span class="ln"> 764</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">AwaitWorkersGone</span>(id, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L765"></a><span class="ln"> 765</span>            <span class="hljs-keyword">let</span> reaping, standing <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerReaper</span>.await id reply state.<span class="hljs-title">Reaping</span>
+<a id="L766"></a><span class="ln"> 766</span>            <span class="hljs-title">WorkerReaper</span>.answerIfSettled reply standing
+<a id="L767"></a><span class="ln"> 767</span>            <span class="hljs-keyword">return</span> { state <span class="hljs-keyword">with</span> <span class="hljs-title">Reaping</span> <span class="hljs-symbol">=</span> reaping }
+<a id="L768"></a><span class="ln"> 768</span>  
+<a id="L769"></a><span class="ln"> 769</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">RestartSession</span>(id, plan, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L770"></a><span class="ln"> 770</span>            <span class="hljs-keyword">let</span> span <span class="hljs-symbol">=</span> <span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.sessionSource <span class="hljs-string">&quot;session.restart&quot;</span>
+<a id="L771"></a><span class="ln"> 771</span>                         [(<span class="hljs-string">&quot;session.id&quot;</span>, box id); (<span class="hljs-string">&quot;restart.plan&quot;</span>, box plan)]
+<a id="L772"></a><span class="ln"> 772</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L773"></a><span class="ln"> 773</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-keyword">when</span> <span class="hljs-title">ManagerState</span>.tryGetRebuildChannel id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.isSome <span class="hljs-symbol">||</span> <span class="hljs-title">RespawnAfterReap</span>.isParked id state.<span class="hljs-title">Respawns</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L774"></a><span class="ln"> 774</span>              <span class="hljs-comment">// Reject another hard reset while a cold rebuild of this session is</span>
+<a id="L775"></a><span class="ln"> 775</span>              <span class="hljs-comment">// still in flight (started by a previous RestartSession). The</span>
+<a id="L776"></a><span class="ln"> 776</span>              <span class="hljs-comment">// RebuildCompleted handler is the single respawn point, so an</span>
+<a id="L777"></a><span class="ln"> 777</span>              <span class="hljs-comment">// accepted second reset would otherwise double-spawn the worker.</span>
+<a id="L778"></a><span class="ln"> 778</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetRefused</span> <span class="hljs-title">RestartRefusal</span>.<span class="hljs-title">AlreadyInProgress</span>))
+<a id="L779"></a><span class="ln"> 779</span>              <span class="hljs-title">Instrumentation</span>.failSpan span (<span class="hljs-title">SageFsError</span>.describe (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetRefused</span> <span class="hljs-title">RestartRefusal</span>.<span class="hljs-title">AlreadyInProgress</span>))
+<a id="L780"></a><span class="ln"> 780</span>              <span class="hljs-keyword">return</span> state
+<a id="L781"></a><span class="ln"> 781</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L782"></a><span class="ln"> 782</span>              <span class="hljs-comment">// respawn-only means no build; rebuild is the other plan.</span>
+<a id="L783"></a><span class="ln"> 783</span>              <span class="hljs-keyword">let</span> rebuild <span class="hljs-symbol">=</span>
+<a id="L784"></a><span class="ln"> 784</span>                <span class="hljs-keyword">match</span> plan <span class="hljs-keyword">with</span>
+<a id="L785"></a><span class="ln"> 785</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">RestartPlan</span>.<span class="hljs-title">Rebuild</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L786"></a><span class="ln"> 786</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">RestartPlan</span>.<span class="hljs-title">RespawnOnly</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L787"></a><span class="ln"> 787</span>  
+<a id="L788"></a><span class="ln"> 788</span>              <span class="hljs-keyword">match</span> rebuild <span class="hljs-keyword">with</span>
+<a id="L789"></a><span class="ln"> 789</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L790"></a><span class="ln"> 790</span>                <span class="hljs-keyword">return</span> fst (spawnFirst state id session session.<span class="hljs-title">Workflow</span> reply <span class="hljs-string">&quot;Hard reset accepted — replacement worker spawning.&quot;</span> span)
+<a id="L791"></a><span class="ln"> 791</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L792"></a><span class="ln"> 792</span>                <span class="hljs-comment">// rebuild=true runs `dotnet build` OFF the mailbox loop so other</span>
+<a id="L793"></a><span class="ln"> 793</span>                <span class="hljs-comment">// session operations (list/create/stop) stay responsive for the</span>
+<a id="L794"></a><span class="ln"> 794</span>                <span class="hljs-comment">// whole build. The caller&#39;s reply channel is parked in state and</span>
+<a id="L795"></a><span class="ln"> 795</span>                <span class="hljs-comment">// NOT answered yet — the FINAL Ok/Error is delivered when</span>
+<a id="L796"></a><span class="ln"> 796</span>                <span class="hljs-comment">// RebuildCompleted is processed (the mailbox is the single respawn</span>
+<a id="L797"></a><span class="ln"> 797</span>                <span class="hljs-comment">// point).</span>
+<a id="L798"></a><span class="ln"> 798</span>                <span class="hljs-keyword">let</span> buildInBackground stateInFlight <span class="hljs-symbol">=</span>
+<a id="L799"></a><span class="ln"> 799</span>                  <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span>(async {
+<a id="L800"></a><span class="ln"> 800</span>                    <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> buildResult <span class="hljs-symbol">=</span> <span class="hljs-title">SessionBuild</span>.answeringAlways (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> runtime.<span class="hljs-title">RunBuildAsync</span> (<span class="hljs-title">SessionProjectTarget</span>.paths session.<span class="hljs-title">Targets</span>) session.<span class="hljs-title">WorkingDir</span>)
+<a id="L801"></a><span class="ln"> 801</span>                    inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">RebuildCompleted</span>(id, buildResult, reply))
+<a id="L802"></a><span class="ln"> 802</span>                  }, ct)
+<a id="L803"></a><span class="ln"> 803</span>                  stateInFlight
+<a id="L804"></a><span class="ln"> 804</span>                <span class="hljs-keyword">match</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPid session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> <span class="hljs-keyword">with</span>
+<a id="L805"></a><span class="ln"> 805</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L806"></a><span class="ln"> 806</span>                  <span class="hljs-comment">// Build first: the live worker keeps serving the last good build</span>
+<a id="L807"></a><span class="ln"> 807</span>                  <span class="hljs-comment">// for the whole build, so a build that fails (a typo mid-edit)</span>
+<a id="L808"></a><span class="ln"> 808</span>                  <span class="hljs-comment">// never costs the user a working session. Only a good build swaps</span>
+<a id="L809"></a><span class="ln"> 809</span>                  <span class="hljs-comment">// in the replacement, spawn-first. The worker loads shadow</span>
+<a id="L810"></a><span class="ln"> 810</span>                  <span class="hljs-comment">// copies, so the build never fights it for file locks.</span>
+<a id="L811"></a><span class="ln"> 811</span>                  <span class="hljs-title">Instrumentation</span>.tagSpan span [ <span class="hljs-string">&quot;restart.decision&quot;</span>, box <span class="hljs-string">&quot;build_first&quot;</span> ]
+<a id="L812"></a><span class="ln"> 812</span>                  <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L813"></a><span class="ln"> 813</span>                  <span class="hljs-keyword">return</span> buildInBackground (<span class="hljs-title">ManagerState</span>.recordRebuild id (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">InProgress</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>) (<span class="hljs-title">ManagerState</span>.setRebuildInFlight id reply state))
+<a id="L814"></a><span class="ln"> 814</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L815"></a><span class="ln"> 815</span>                <span class="hljs-comment">// No live worker (faulted or stopped): nothing to keep serving.</span>
+<a id="L816"></a><span class="ln"> 816</span>                <span class="hljs-title">Instrumentation</span>.tagSpan span [ <span class="hljs-string">&quot;restart.decision&quot;</span>, box <span class="hljs-string">&quot;cold_restart&quot;</span> ]
+<a id="L817"></a><span class="ln"> 817</span>                <span class="hljs-comment">// The old worker leaves on a side thread while the build runs: nothing here waits for it.</span>
+<a id="L818"></a><span class="ln"> 818</span>                <span class="hljs-comment">// INVARIANT (registry preservation): a session undergoing a hard reset</span>
+<a id="L819"></a><span class="ln"> 819</span>                <span class="hljs-comment">// stays registered for the whole restart, marked `Restarting`, so no</span>
+<a id="L820"></a><span class="ln"> 820</span>                <span class="hljs-comment">// reader can observe a missing session mid-restart — that previously</span>
+<a id="L821"></a><span class="ln"> 821</span>                <span class="hljs-comment">// produced &quot;Session is no longer running. Use create_session&quot; guidance</span>
+<a id="L822"></a><span class="ln"> 822</span>                <span class="hljs-comment">// and duplicate-session churn. WorkerPid is cleared so the old worker&#39;s</span>
+<a id="L823"></a><span class="ln"> 823</span>                <span class="hljs-comment">// real exit event is ignored by the WorkerExited stale-pid guard.</span>
+<a id="L824"></a><span class="ln"> 824</span>                <span class="hljs-comment">// Mirrors the crash-recovery path (ExitOutcome.RestartAfter → Restarting).</span>
+<a id="L825"></a><span class="ln"> 825</span>                <span class="hljs-keyword">let</span> stateAfterStop <span class="hljs-symbol">=</span>
+<a id="L826"></a><span class="ln"> 826</span>                  <span class="hljs-keyword">let</span> restarting <span class="hljs-symbol">=</span>
+<a id="L827"></a><span class="ln"> 827</span>                    { session <span class="hljs-keyword">with</span>
+<a id="L828"></a><span class="ln"> 828</span>                        <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Restarting</span> <span class="hljs-title">PreviousWorker</span>.<span class="hljs-title">ColdStart</span> }
+<a id="L829"></a><span class="ln"> 829</span>                        <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> pendingProxy
+<a id="L830"></a><span class="ln"> 830</span>                        <span class="hljs-title">WorkerBaseUrl</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> }
+<a id="L831"></a><span class="ln"> 831</span>                  <span class="hljs-keyword">let</span> afterMark <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id restarting (reapAside id [ session ] state)
+<a id="L832"></a><span class="ln"> 832</span>                  { afterMark <span class="hljs-keyword">with</span>
+<a id="L833"></a><span class="ln"> 833</span>                      <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove id afterMark.<span class="hljs-title">WarmupProgress</span> }
+<a id="L834"></a><span class="ln"> 834</span>                <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L835"></a><span class="ln"> 835</span>                <span class="hljs-keyword">return</span> buildInBackground (<span class="hljs-title">ManagerState</span>.recordRebuild id (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">InProgress</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>) (<span class="hljs-title">ManagerState</span>.setRebuildInFlight id reply stateAfterStop))
+<a id="L836"></a><span class="ln"> 836</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L837"></a><span class="ln"> 837</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> (<span class="hljs-title">SessionId</span>.value id)))
+<a id="L838"></a><span class="ln"> 838</span>              <span class="hljs-title">Instrumentation</span>.failSpan span (sprintf <span class="hljs-string">&quot;Session %s not found&quot;</span> (<span class="hljs-title">SessionId</span>.value id))
+<a id="L839"></a><span class="ln"> 839</span>              <span class="hljs-keyword">return</span> state
+<a id="L840"></a><span class="ln"> 840</span>  
+<a id="L841"></a><span class="ln"> 841</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">RebuildCompleted</span>(id, buildResult, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L842"></a><span class="ln"> 842</span>            <span class="hljs-comment">// Single respawn point for an off-mailbox cold rebuild. The session is</span>
+<a id="L843"></a><span class="ln"> 843</span>            <span class="hljs-comment">// still registered as Restarting (registry-preservation invariant) with</span>
+<a id="L844"></a><span class="ln"> 844</span>            <span class="hljs-comment">// the rebuild flag cleared and the original caller&#39;s channel parked.</span>
+<a id="L845"></a><span class="ln"> 845</span>            <span class="hljs-keyword">let</span> rebuildSpan <span class="hljs-symbol">=</span>
+<a id="L846"></a><span class="ln"> 846</span>              <span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.sessionSource <span class="hljs-string">&quot;session.rebuild_completed&quot;</span>
+<a id="L847"></a><span class="ln"> 847</span>                [(<span class="hljs-string">&quot;session.id&quot;</span>, box id)]
+<a id="L848"></a><span class="ln"> 848</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L849"></a><span class="ln"> 849</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L850"></a><span class="ln"> 850</span>              <span class="hljs-keyword">let</span> stateCleared <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.clearRebuildInFlight id state
+<a id="L851"></a><span class="ln"> 851</span>              <span class="hljs-keyword">match</span> buildResult, <span class="hljs-title">SessionLifecycleStatus</span>.workerPid session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> <span class="hljs-keyword">with</span>
+<a id="L852"></a><span class="ln"> 852</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err, <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L853"></a><span class="ln"> 853</span>                <span class="hljs-comment">// The live worker still serves the last good build: the failure is</span>
+<a id="L854"></a><span class="ln"> 854</span>                <span class="hljs-comment">// the caller&#39;s to show, not a reason to kill a working session.</span>
+<a id="L855"></a><span class="ln"> 855</span>                <span class="hljs-keyword">let</span> msg <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsError</span>.describe err
+<a id="L856"></a><span class="ln"> 856</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] rebuild for session %s failed; the previous build keeps serving: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) msg
+<a id="L857"></a><span class="ln"> 857</span>                reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> err)
+<a id="L858"></a><span class="ln"> 858</span>                <span class="hljs-title">Instrumentation</span>.failSpan rebuildSpan msg
+<a id="L859"></a><span class="ln"> 859</span>                <span class="hljs-keyword">return</span> endRebuild id (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">FailedStillServing</span> (err, <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>)) stateCleared
+<a id="L860"></a><span class="ln"> 860</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> _buildMsg, <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L861"></a><span class="ln"> 861</span>                <span class="hljs-comment">// The build is good; whether the replacement starts decides the outcome.</span>
+<a id="L862"></a><span class="ln"> 862</span>                <span class="hljs-keyword">let</span> swapped, spawn <span class="hljs-symbol">=</span> spawnFirst stateCleared id session session.<span class="hljs-title">Workflow</span> reply <span class="hljs-string">&quot;Hard reset complete — worker respawning with fresh assemblies.&quot;</span> rebuildSpan
+<a id="L863"></a><span class="ln"> 863</span>                <span class="hljs-keyword">match</span> spawn <span class="hljs-keyword">with</span>
+<a id="L864"></a><span class="ln"> 864</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> endRebuild id (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">Succeeded</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>) swapped
+<a id="L865"></a><span class="ln"> 865</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> spawnErr <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> endRebuild id (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">FailedStillServing</span> (spawnErr, <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>)) swapped
+<a id="L866"></a><span class="ln"> 866</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err, <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L867"></a><span class="ln"> 867</span>                <span class="hljs-comment">// No worker to fall back to → faulted tombstone that says why.</span>
+<a id="L868"></a><span class="ln"> 868</span>                <span class="hljs-keyword">let</span> msg <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsError</span>.describe err
+<a id="L869"></a><span class="ln"> 869</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] rebuild for session %s failed and no worker is serving it: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) msg
+<a id="L870"></a><span class="ln"> 870</span>                <span class="hljs-keyword">let</span> tombstone <span class="hljs-symbol">=</span> faultedTombstone msg session
+<a id="L871"></a><span class="ln"> 871</span>                <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> endRebuild id (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">FailedNotServing</span> (err, <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>)) (<span class="hljs-title">ManagerState</span>.addSession id tombstone stateCleared)
+<a id="L872"></a><span class="ln"> 872</span>                reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> err)
+<a id="L873"></a><span class="ln"> 873</span>                onSessionReady id
+<a id="L874"></a><span class="ln"> 874</span>                onSessionFaulted id msg
+<a id="L875"></a><span class="ln"> 875</span>                <span class="hljs-title">Instrumentation</span>.failSpan rebuildSpan msg
+<a id="L876"></a><span class="ln"> 876</span>                <span class="hljs-keyword">return</span> newState
+<a id="L877"></a><span class="ln"> 877</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> _buildMsg, <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L878"></a><span class="ln"> 878</span>                <span class="hljs-keyword">let</span> newState, spawnResult <span class="hljs-symbol">=</span> spawnColdReplacement id session inbox rebuildSpan stateCleared (<span class="hljs-title">StartTimeoutDecision</span>.firstStartBudget runtime.<span class="hljs-title">Ledger</span>)
+<a id="L879"></a><span class="ln"> 879</span>                <span class="hljs-keyword">match</span> spawnResult <span class="hljs-keyword">with</span>
+<a id="L880"></a><span class="ln"> 880</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L881"></a><span class="ln"> 881</span>                  reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;Hard reset complete — worker respawning with fresh assemblies.&quot;</span>)
+<a id="L882"></a><span class="ln"> 882</span>                  <span class="hljs-keyword">return</span> endRebuild id (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">Succeeded</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>) newState
+<a id="L883"></a><span class="ln"> 883</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L884"></a><span class="ln"> 884</span>                  reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> err)
+<a id="L885"></a><span class="ln"> 885</span>                  <span class="hljs-keyword">return</span> endRebuild id (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">FailedNotServing</span> (err, <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>)) newState
+<a id="L886"></a><span class="ln"> 886</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L887"></a><span class="ln"> 887</span>              <span class="hljs-comment">// Session was stopped while the build ran (StopSession/StopAll</span>
+<a id="L888"></a><span class="ln"> 888</span>              <span class="hljs-comment">// removed it and cleared the in-flight flag). Answer the carried</span>
+<a id="L889"></a><span class="ln"> 889</span>              <span class="hljs-comment">// channel so the caller never hangs, then leave state untouched.</span>
+<a id="L890"></a><span class="ln"> 890</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> (<span class="hljs-title">SessionId</span>.value id)))
+<a id="L891"></a><span class="ln"> 891</span>              <span class="hljs-title">Instrumentation</span>.failSpan rebuildSpan (sprintf <span class="hljs-string">&quot;Session %s no longer registered&quot;</span> (<span class="hljs-title">SessionId</span>.value id))
+<a id="L892"></a><span class="ln"> 892</span>              <span class="hljs-keyword">return</span> state
+<a id="L893"></a><span class="ln"> 893</span>  
+<a id="L894"></a><span class="ln"> 894</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">GetSession</span>(id, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L895"></a><span class="ln"> 895</span>            reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">ManagerState</span>.tryGetSession id state)
+<a id="L896"></a><span class="ln"> 896</span>            <span class="hljs-keyword">return</span> state
+<a id="L897"></a><span class="ln"> 897</span>  
+<a id="L898"></a><span class="ln"> 898</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ListSessions</span> reply <span class="hljs-symbol">-&gt;</span>
+<a id="L899"></a><span class="ln"> 899</span>            <span class="hljs-comment">// Return CQRS snapshot directly — no live HTTP calls inside the mailbox.</span>
+<a id="L900"></a><span class="ln"> 900</span>            <span class="hljs-comment">// Status is kept current by the poll-until-Ready loop on WorkerReady.</span>
+<a id="L901"></a><span class="ln"> 901</span>            <span class="hljs-comment">// Danger: Adding reads inside the mailbox loop causes p99 &gt; 200ms during slow writes.</span>
+<a id="L902"></a><span class="ln"> 902</span>            reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">ManagerState</span>.allInfos state)
+<a id="L903"></a><span class="ln"> 903</span>            <span class="hljs-keyword">return</span> state
+<a id="L904"></a><span class="ln"> 904</span>  
+<a id="L905"></a><span class="ln"> 905</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">TouchSession</span> id <span class="hljs-symbol">-&gt;</span>
+<a id="L906"></a><span class="ln"> 906</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L907"></a><span class="ln"> 907</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L908"></a><span class="ln"> 908</span>              <span class="hljs-keyword">let</span> updated <span class="hljs-symbol">=</span>
+<a id="L909"></a><span class="ln"> 909</span>                { session <span class="hljs-keyword">with</span>
+<a id="L910"></a><span class="ln"> 910</span>                    <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span>
+<a id="L911"></a><span class="ln"> 911</span>                      { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span>
+<a id="L912"></a><span class="ln"> 912</span>                          <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> } }
+<a id="L913"></a><span class="ln"> 913</span>              <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id updated state
+<a id="L914"></a><span class="ln"> 914</span>              <span class="hljs-keyword">return</span> newState
+<a id="L915"></a><span class="ln"> 915</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L916"></a><span class="ln"> 916</span>              <span class="hljs-keyword">return</span> state
+<a id="L917"></a><span class="ln"> 917</span>  
+<a id="L918"></a><span class="ln"> 918</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReady</span>(id, workerPid, baseUrl, proxy) <span class="hljs-symbol">-&gt;</span>
+<a id="L919"></a><span class="ln"> 919</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L920"></a><span class="ln"> 920</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L921"></a><span class="ln"> 921</span>              <span class="hljs-comment">// The decision (pid guard, then transport, then retirement, in that</span>
+<a id="L922"></a><span class="ln"> 922</span>              <span class="hljs-comment">// order) is WorkerReadyCommit.plan; this arm only applies it.</span>
+<a id="L923"></a><span class="ln"> 923</span>              <span class="hljs-keyword">let</span> withoutWarmup (s<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) <span class="hljs-symbol">=</span> { s <span class="hljs-keyword">with</span> <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.remove id s.<span class="hljs-title">WarmupProgress</span> }
+<a id="L924"></a><span class="ln"> 924</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">WorkerReadyCommit</span>.plan readyOps session (<span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">ParkedSwap</span>.ofOption) baseUrl proxy workerPid <span class="hljs-keyword">with</span>
+<a id="L925"></a><span class="ln"> 925</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">Plan</span>.<span class="hljs-title">IgnoreStale</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L926"></a><span class="ln"> 926</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Ignoring stale WorkerReady for session %s (event pid %d != current pid)&quot;</span> (<span class="hljs-title">SessionId</span>.value id) workerPid
+<a id="L927"></a><span class="ln"> 927</span>                <span class="hljs-keyword">return</span> state
+<a id="L928"></a><span class="ln"> 928</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">Plan</span>.<span class="hljs-title">RejectTransport</span>(msg, rejected) <span class="hljs-symbol">-&gt;</span>
+<a id="L929"></a><span class="ln"> 929</span>                <span class="hljs-comment">// `session` is the replacement, so this reaps the bad worker.</span>
+<a id="L930"></a><span class="ln"> 930</span>                <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> runtime.<span class="hljs-title">StopWorker</span> session
+<a id="L931"></a><span class="ln"> 931</span>                <span class="hljs-keyword">match</span> rejected <span class="hljs-keyword">with</span>
+<a id="L932"></a><span class="ln"> 932</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">Rejected</span>.<span class="hljs-title">RestoreOld</span> oldSession <span class="hljs-symbol">-&gt;</span>
+<a id="L933"></a><span class="ln"> 933</span>                  <span class="hljs-comment">// Same contract as RevertSwap: the old worker keeps serving. A</span>
+<a id="L934"></a><span class="ln"> 934</span>                  <span class="hljs-comment">// tombstone here would orphan it and swallow its crash.</span>
+<a id="L935"></a><span class="ln"> 935</span>                  <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Replacement worker for session %s reported an unusable transport; reverting to the still-serving old worker: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) msg
+<a id="L936"></a><span class="ln"> 936</span>                  <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.clearPendingSwap id (withoutWarmup (<span class="hljs-title">ManagerState</span>.addSession id oldSession state))
+<a id="L937"></a><span class="ln"> 937</span>                  onSessionReady id
+<a id="L938"></a><span class="ln"> 938</span>                  <span class="hljs-keyword">return</span> newState
+<a id="L939"></a><span class="ln"> 939</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">Rejected</span>.<span class="hljs-title">NoSwapParked</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L940"></a><span class="ln"> 940</span>                  <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> withoutWarmup (<span class="hljs-title">ManagerState</span>.addSession id (faultedTombstone msg session) state)
+<a id="L941"></a><span class="ln"> 941</span>                  onSessionReady id
+<a id="L942"></a><span class="ln"> 942</span>                  onSessionFaulted id msg
+<a id="L943"></a><span class="ln"> 943</span>                  <span class="hljs-keyword">return</span> newState
+<a id="L944"></a><span class="ln"> 944</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">Plan</span>.<span class="hljs-title">Commit</span> committed <span class="hljs-symbol">-&gt;</span>
+<a id="L945"></a><span class="ln"> 945</span>                  <span class="hljs-comment">// Commit point: the registry points at the NEW pid before the old</span>
+<a id="L946"></a><span class="ln"> 946</span>                  <span class="hljs-comment">// worker is retired, so the old worker&#39;s exit is stale/inert (P2).</span>
+<a id="L947"></a><span class="ln"> 947</span>                  <span class="hljs-comment">// Whoever resets this worker&#39;s FSI host in place, the manager hears of it: a rebuilt host is a level one.</span>
+<a id="L948"></a><span class="ln"> 948</span>                  <span class="hljs-keyword">let</span> installed <span class="hljs-symbol">=</span> { committed.<span class="hljs-title">Updated</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionProxy</span>.observingHostRebuilds (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">HostRebuilt</span>(id, workerPid))) proxy }
+<a id="L949"></a><span class="ln"> 949</span>                  <span class="hljs-keyword">let</span> stateAfterInstall <span class="hljs-symbol">=</span> withoutWarmup (<span class="hljs-title">ManagerState</span>.addSession id installed state)
+<a id="L950"></a><span class="ln"> 950</span>                  <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span>
+<a id="L951"></a><span class="ln"> 951</span>                    <span class="hljs-keyword">match</span> committed.<span class="hljs-title">RetireOld</span> <span class="hljs-keyword">with</span>
+<a id="L952"></a><span class="ln"> 952</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">RetireOld</span>.<span class="hljs-title">Retire</span> oldSession <span class="hljs-symbol">-&gt;</span>
+<a id="L953"></a><span class="ln"> 953</span>                      <span class="hljs-title">WorkerReadyCommit</span>.retireOnDedicatedThread runtime.<span class="hljs-title">StopWorker</span> id oldSession
+<a id="L954"></a><span class="ln"> 954</span>                      <span class="hljs-title">ManagerState</span>.clearPendingSwap id stateAfterInstall
+<a id="L955"></a><span class="ln"> 955</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">RetireOld</span>.<span class="hljs-title">NothingParked</span> <span class="hljs-symbol">-&gt;</span> stateAfterInstall
+<a id="L956"></a><span class="ln"> 956</span>                  onSessionReady id
+<a id="L957"></a><span class="ln"> 957</span>                  postReady id workerPid proxy
+<a id="L958"></a><span class="ln"> 958</span>                  <span class="hljs-keyword">return</span> newState
+<a id="L959"></a><span class="ln"> 959</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L960"></a><span class="ln"> 960</span>              <span class="hljs-comment">// Session was stopped before port discovery completed — ignore</span>
+<a id="L961"></a><span class="ln"> 961</span>              <span class="hljs-keyword">return</span> state
+<a id="L962"></a><span class="ln"> 962</span>  
+<a id="L963"></a><span class="ln"> 963</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerTestDiscovery</span>(id, report) <span class="hljs-symbol">-&gt;</span>
+<a id="L964"></a><span class="ln"> 964</span>            onTestDiscovery id report
+<a id="L965"></a><span class="ln"> 965</span>            <span class="hljs-keyword">return</span> state
+<a id="L966"></a><span class="ln"> 966</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">RefetchLiveTestingState</span>(id, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L967"></a><span class="ln"> 967</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L968"></a><span class="ln"> 968</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchRefusal</span>.<span class="hljs-title">NoSuchSession</span>)
+<a id="L969"></a><span class="ln"> 969</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L970"></a><span class="ln"> 970</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchGate</span>.decide session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> (<span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">ParkedSwap</span>.ofOption) <span class="hljs-keyword">with</span>
+<a id="L971"></a><span class="ln"> 971</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> handle <span class="hljs-symbol">-&gt;</span>
+<a id="L972"></a><span class="ln"> 972</span>                refetch id handle.<span class="hljs-title">Pid</span> session.<span class="hljs-title">Proxy</span>
+<a id="L973"></a><span class="ln"> 973</span>                reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Ok</span> ())
+<a id="L974"></a><span class="ln"> 974</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span>
+<a id="L975"></a><span class="ln"> 975</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Not refetching live-testing state for session %s: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) (<span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchRefusal</span>.describe refusal)
+<a id="L976"></a><span class="ln"> 976</span>                reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> refusal)
+<a id="L977"></a><span class="ln"> 977</span>            <span class="hljs-keyword">return</span> state
+<a id="L978"></a><span class="ln"> 978</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">LiveTestingStateRefetched</span>(id, askedWorkerPid, origin, fetched) <span class="hljs-symbol">-&gt;</span>
+<a id="L979"></a><span class="ln"> 979</span>            <span class="hljs-keyword">let</span> serving <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>, <span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">WorkerReadyCommit</span>.<span class="hljs-title">ParkedSwap</span>.ofOption)
+<a id="L980"></a><span class="ln"> 980</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchGate</span>.judgeRefetch origin askedWorkerPid serving, fetched <span class="hljs-keyword">with</span>
+<a id="L981"></a><span class="ln"> 981</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">ReplyFate</span>.<span class="hljs-title">Current</span>, <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchedState</span>.<span class="hljs-title">Discovery</span> response <span class="hljs-symbol">-&gt;</span> onTestDiscovery id (<span class="hljs-title">TestDiscoveryReport</span>.ofResponse response)
+<a id="L982"></a><span class="ln"> 982</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">ReplyFate</span>.<span class="hljs-title">Current</span>, <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchedState</span>.<span class="hljs-title">DiscoveryFailed</span> reason <span class="hljs-symbol">-&gt;</span> onTestDiscovery id (<span class="hljs-title">TestDiscoveryReport</span>.<span class="hljs-title">DiscoveryFailed</span> reason)
+<a id="L983"></a><span class="ln"> 983</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">ReplyFate</span>.<span class="hljs-title">Current</span>, <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchedState</span>.<span class="hljs-title">InstrumentationMaps</span> maps <span class="hljs-symbol">-&gt;</span> onInstrumentationMaps id maps
+<a id="L984"></a><span class="ln"> 984</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">ReplyFate</span>.<span class="hljs-title">Stale</span>, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L985"></a><span class="ln"> 985</span>              <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Dropping a refetched answer (%A) from worker pid %d for session %s: it is no longer the session&#39;s serving worker&quot;</span> origin askedWorkerPid (<span class="hljs-title">SessionId</span>.value id)
+<a id="L986"></a><span class="ln"> 986</span>            <span class="hljs-keyword">return</span> state
+<a id="L987"></a><span class="ln"> 987</span>  
+<a id="L988"></a><span class="ln"> 988</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerSpawnFailed</span>(id, workerPid, msg) <span class="hljs-symbol">-&gt;</span>
+<a id="L989"></a><span class="ln"> 989</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L990"></a><span class="ln"> 990</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L991"></a><span class="ln"> 991</span>              <span class="hljs-comment">// The pid decision is the single source of truth in WorkerEventGuard,</span>
+<a id="L992"></a><span class="ln"> 992</span>              <span class="hljs-comment">// shared with WorkerReady/WorkerExited. RevertSwap: a spawn-first</span>
+<a id="L993"></a><span class="ln"> 993</span>              <span class="hljs-comment">// restart is in progress and the failure is for the NEW (pending)</span>
+<a id="L994"></a><span class="ln"> 994</span>              <span class="hljs-comment">// worker — its pid differs from the registered session&#39;s pid (still</span>
+<a id="L995"></a><span class="ln"> 995</span>              <span class="hljs-comment">// the OLD, still-serving worker) — so fail-closed (P3/P4) by reverting</span>
+<a id="L996"></a><span class="ln"> 996</span>              <span class="hljs-comment">// the swap: restore the old session and clear the pending entry.</span>
+<a id="L997"></a><span class="ln"> 997</span>              <span class="hljs-comment">// IgnoreStale: a straggler spawn-failure from a replaced worker (a</span>
+<a id="L998"></a><span class="ln"> 998</span>              <span class="hljs-comment">// hard reset killed the old process while its awaitWorkerPort task was</span>
+<a id="L999"></a><span class="ln"> 999</span>              <span class="hljs-comment">// still reading stdout; on EOF it posts WorkerSpawnFailed, which would</span>
+<a id="L1000"></a><span class="ln">1000</span>              <span class="hljs-comment">// tombstone the FRESH worker). Fault: the current worker failed.</span>
+<a id="L1001"></a><span class="ln">1001</span>              <span class="hljs-keyword">let</span> currentPid <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPid session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>
+<a id="L1002"></a><span class="ln">1002</span>              <span class="hljs-keyword">let</span> pendingSwapPid <span class="hljs-symbol">=</span>
+<a id="L1003"></a><span class="ln">1003</span>                <span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state
+<a id="L1004"></a><span class="ln">1004</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> oldSession <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPid oldSession.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>)
+<a id="L1005"></a><span class="ln">1005</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">WorkerEventGuard</span>.classifySpawnFailed currentPid pendingSwapPid workerPid <span class="hljs-keyword">with</span>
+<a id="L1006"></a><span class="ln">1006</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerEventGuard</span>.<span class="hljs-title">SpawnFailedDecision</span>.<span class="hljs-title">RevertSwap</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1007"></a><span class="ln">1007</span>                <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state <span class="hljs-keyword">with</span>
+<a id="L1008"></a><span class="ln">1008</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> oldSession <span class="hljs-symbol">-&gt;</span>
+<a id="L1009"></a><span class="ln">1009</span>                  <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Replacement worker spawn failed for session %s; reverting to the still-serving old worker: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) msg
+<a id="L1010"></a><span class="ln">1010</span>                  <span class="hljs-keyword">return</span> endRevertedSwap id (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">WorkerSpawnFailed</span> msg) oldSession state
+<a id="L1011"></a><span class="ln">1011</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1012"></a><span class="ln">1012</span>                  <span class="hljs-comment">// Unreachable: RevertSwap is only returned when a swap is pending.</span>
+<a id="L1013"></a><span class="ln">1013</span>                  <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Worker spawn failed for session %s: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) msg
+<a id="L1014"></a><span class="ln">1014</span>                  <span class="hljs-keyword">let</span> updated <span class="hljs-symbol">=</span> faultedTombstone msg session
+<a id="L1015"></a><span class="ln">1015</span>                  <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id updated state
+<a id="L1016"></a><span class="ln">1016</span>                  onSessionReady id
+<a id="L1017"></a><span class="ln">1017</span>                  onSessionFaulted id msg
+<a id="L1018"></a><span class="ln">1018</span>                  <span class="hljs-keyword">return</span> newState
+<a id="L1019"></a><span class="ln">1019</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerEventGuard</span>.<span class="hljs-title">SpawnFailedDecision</span>.<span class="hljs-title">IgnoreStale</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1020"></a><span class="ln">1020</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Ignoring stale WorkerSpawnFailed for session %s (event pid %d != current pid %A)&quot;</span> (<span class="hljs-title">SessionId</span>.value id) workerPid currentPid
+<a id="L1021"></a><span class="ln">1021</span>                <span class="hljs-keyword">return</span> state
+<a id="L1022"></a><span class="ln">1022</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerEventGuard</span>.<span class="hljs-title">SpawnFailedDecision</span>.<span class="hljs-title">Fault</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1023"></a><span class="ln">1023</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Worker spawn failed for session %s: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) msg
+<a id="L1024"></a><span class="ln">1024</span>                <span class="hljs-keyword">let</span> updated <span class="hljs-symbol">=</span> faultedTombstone msg session
+<a id="L1025"></a><span class="ln">1025</span>                <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id updated state
+<a id="L1026"></a><span class="ln">1026</span>                onSessionReady id  <span class="hljs-comment">// notify clients of Faulted state change</span>
+<a id="L1027"></a><span class="ln">1027</span>                onSessionFaulted id msg
+<a id="L1028"></a><span class="ln">1028</span>                <span class="hljs-keyword">return</span> newState
+<a id="L1029"></a><span class="ln">1029</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1030"></a><span class="ln">1030</span>              <span class="hljs-keyword">return</span> state
+<a id="L1031"></a><span class="ln">1031</span>  
+<a id="L1032"></a><span class="ln">1032</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerStartTimedOut</span>(id, workerPid, timeout, stderrTail) <span class="hljs-symbol">-&gt;</span>
+<a id="L1033"></a><span class="ln">1033</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1034"></a><span class="ln">1034</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1035"></a><span class="ln">1035</span>              <span class="hljs-keyword">let</span> currentPid <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPid session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>
+<a id="L1036"></a><span class="ln">1036</span>              <span class="hljs-keyword">let</span> pendingSwapPid <span class="hljs-symbol">=</span>
+<a id="L1037"></a><span class="ln">1037</span>                <span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state
+<a id="L1038"></a><span class="ln">1038</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> oldSession <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPid oldSession.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>)
+<a id="L1039"></a><span class="ln">1039</span>              <span class="hljs-comment">// The same pid guard as WorkerSpawnFailed: only the worker the session is waiting on may decide</span>
+<a id="L1040"></a><span class="ln">1040</span>              <span class="hljs-comment">// anything about it. What to do is StartTimeoutDecision&#39;s; this only carries it out.</span>
+<a id="L1041"></a><span class="ln">1041</span>              <span class="hljs-keyword">let</span> guard <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerEventGuard</span>.classifySpawnFailed currentPid pendingSwapPid workerPid
+<a id="L1042"></a><span class="ln">1042</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">StartTimeoutDecision</span>.decide <span class="hljs-title">Timeouts</span>.machineTier (runtime.<span class="hljs-title">Ledger</span>.<span class="hljs-title">History</span> timeout.<span class="hljs-title">Stage</span>) guard timeout stderrTail <span class="hljs-keyword">with</span>
+<a id="L1043"></a><span class="ln">1043</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">StartTimeoutDecision</span>.<span class="hljs-title">Decision</span>.<span class="hljs-title">Ignore</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1044"></a><span class="ln">1044</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Ignoring stale start timeout for session %s (event pid %d != current pid %A)&quot;</span> (<span class="hljs-title">SessionId</span>.value id) workerPid currentPid
+<a id="L1045"></a><span class="ln">1045</span>                <span class="hljs-keyword">return</span> state
+<a id="L1046"></a><span class="ln">1046</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">StartTimeoutDecision</span>.<span class="hljs-title">Decision</span>.<span class="hljs-title">RevertSwap</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1047"></a><span class="ln">1047</span>                <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state <span class="hljs-keyword">with</span>
+<a id="L1048"></a><span class="ln">1048</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> oldSession <span class="hljs-symbol">-&gt;</span>
+<a id="L1049"></a><span class="ln">1049</span>                  <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Replacement worker for session %s was silent for %.0fs; reverting to the still-serving old worker&quot;</span> (<span class="hljs-title">SessionId</span>.value id) timeout.<span class="hljs-title">Budget</span>.<span class="hljs-title">Inactivity</span>.<span class="hljs-title">TotalSeconds</span>
+<a id="L1050"></a><span class="ln">1050</span>                  <span class="hljs-comment">// The live case this helper exists for: under load a replacement stayed silent for</span>
+<a id="L1051"></a><span class="ln">1051</span>                  <span class="hljs-comment">// its whole allowance, the swap went back, and the session reported `Rebuilding`</span>
+<a id="L1052"></a><span class="ln">1052</span>                  <span class="hljs-comment">// for the rest of its life because nothing ended the rebuild.</span>
+<a id="L1053"></a><span class="ln">1053</span>                  <span class="hljs-keyword">return</span>
+<a id="L1054"></a><span class="ln">1054</span>                    endRevertedSwap
+<a id="L1055"></a><span class="ln">1055</span>                      id
+<a id="L1056"></a><span class="ln">1056</span>                      (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">WorkerTimeout</span>(
+<a id="L1057"></a><span class="ln">1057</span>                        <span class="hljs-title">SessionId</span>.value id,
+<a id="L1058"></a><span class="ln">1058</span>                        <span class="hljs-title">StartStage</span>.describe timeout.<span class="hljs-title">Stage</span>,
+<a id="L1059"></a><span class="ln">1059</span>                        timeout.<span class="hljs-title">Budget</span>.<span class="hljs-title">Inactivity</span>.<span class="hljs-title">TotalSeconds</span>
+<a id="L1060"></a><span class="ln">1060</span>                      ))
+<a id="L1061"></a><span class="ln">1061</span>                      oldSession
+<a id="L1062"></a><span class="ln">1062</span>                      state
+<a id="L1063"></a><span class="ln">1063</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> state
+<a id="L1064"></a><span class="ln">1064</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">StartTimeoutDecision</span>.<span class="hljs-title">Decision</span>.<span class="hljs-title">Retry</span> (budget, progress) <span class="hljs-symbol">-&gt;</span>
+<a id="L1065"></a><span class="ln">1065</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Session %s: the worker was silent for %.0fs, %.0fs in all (attempt %d of %d); starting it again and allowing %.0fs of silence&quot;</span> (<span class="hljs-title">SessionId</span>.value id) timeout.<span class="hljs-title">Budget</span>.<span class="hljs-title">Inactivity</span>.<span class="hljs-title">TotalSeconds</span> timeout.<span class="hljs-title">Waited</span>.<span class="hljs-title">TotalSeconds</span> timeout.<span class="hljs-title">Budget</span>.<span class="hljs-title">Attempt</span> <span class="hljs-title">StartEscalation</span>.<span class="hljs-title">MaxAttempts</span> budget.<span class="hljs-title">Inactivity</span>.<span class="hljs-title">TotalSeconds</span>
+<a id="L1066"></a><span class="ln">1066</span>                <span class="hljs-keyword">let</span> retried, spawned <span class="hljs-symbol">=</span> spawnColdReplacement id session inbox (<span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.sessionSource <span class="hljs-string">&quot;session.start_retry&quot;</span> [(<span class="hljs-string">&quot;session.id&quot;</span>, box id)]) state budget
+<a id="L1067"></a><span class="ln">1067</span>                <span class="hljs-keyword">match</span> spawned <span class="hljs-keyword">with</span>
+<a id="L1068"></a><span class="ln">1068</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L1069"></a><span class="ln">1069</span>                  onWarmupProgress id progress
+<a id="L1070"></a><span class="ln">1070</span>                  <span class="hljs-keyword">return</span> { retried <span class="hljs-keyword">with</span> <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add id progress retried.<span class="hljs-title">WarmupProgress</span> }
+<a id="L1071"></a><span class="ln">1071</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> retried <span class="hljs-comment">// spawnColdReplacement already recorded the failure and told the callbacks</span>
+<a id="L1072"></a><span class="ln">1072</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">StartTimeoutDecision</span>.<span class="hljs-title">Decision</span>.<span class="hljs-title">GiveUp</span> (reason, message) <span class="hljs-symbol">-&gt;</span>
+<a id="L1073"></a><span class="ln">1073</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Session %s could not start: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) message
+<a id="L1074"></a><span class="ln">1074</span>                onSessionReady id
+<a id="L1075"></a><span class="ln">1075</span>                onSessionFaulted id message
+<a id="L1076"></a><span class="ln">1076</span>                <span class="hljs-keyword">return</span> <span class="hljs-title">ManagerState</span>.addSession id (faultedTombstoneWith reason session) state
+<a id="L1077"></a><span class="ln">1077</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> state
+<a id="L1078"></a><span class="ln">1078</span>  
+<a id="L1079"></a><span class="ln">1079</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerExited</span>(id, workerPid, exitCode) <span class="hljs-symbol">-&gt;</span>
+<a id="L1080"></a><span class="ln">1080</span>            <span class="hljs-keyword">let</span> span <span class="hljs-symbol">=</span> <span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.sessionSource <span class="hljs-string">&quot;worker.exited&quot;</span>
+<a id="L1081"></a><span class="ln">1081</span>                         [(<span class="hljs-string">&quot;session.id&quot;</span>, box id); (<span class="hljs-string">&quot;worker.pid&quot;</span>, box workerPid); (<span class="hljs-string">&quot;exit_code&quot;</span>, box exitCode)]
+<a id="L1082"></a><span class="ln">1082</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1083"></a><span class="ln">1083</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1084"></a><span class="ln">1084</span>              <span class="hljs-comment">// During a spawn-first restart (pending swap), the OLD worker&#39;s exit</span>
+<a id="L1085"></a><span class="ln">1085</span>              <span class="hljs-comment">// is expected — it is being retired once the new worker reports</span>
+<a id="L1086"></a><span class="ln">1086</span>              <span class="hljs-comment">// Ready (or the swap reverts). Treat its exit as inert so it can</span>
+<a id="L1087"></a><span class="ln">1087</span>              <span class="hljs-comment">// never be mistaken for a real crash of the registered session.</span>
+<a id="L1088"></a><span class="ln">1088</span>              <span class="hljs-comment">// Stale exits from an already-replaced worker (e.g. after</span>
+<a id="L1089"></a><span class="ln">1089</span>              <span class="hljs-comment">// RestartSession) and synthetic NotifyWorkerDied events (workerPid</span>
+<a id="L1090"></a><span class="ln">1090</span>              <span class="hljs-comment">// = -1) are inert too. The pid decision is the single source of</span>
+<a id="L1091"></a><span class="ln">1091</span>              <span class="hljs-comment">// truth in WorkerEventGuard, shared with WorkerReady/WorkerSpawnFailed.</span>
+<a id="L1092"></a><span class="ln">1092</span>              <span class="hljs-keyword">let</span> currentPid <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPid session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>
+<a id="L1093"></a><span class="ln">1093</span>              <span class="hljs-keyword">let</span> pendingSwapPid <span class="hljs-symbol">=</span>
+<a id="L1094"></a><span class="ln">1094</span>                <span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state
+<a id="L1095"></a><span class="ln">1095</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> oldSession <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPid oldSession.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>)
+<a id="L1096"></a><span class="ln">1096</span>              <span class="hljs-keyword">let</span> markStaleSpan () <span class="hljs-symbol">=</span>
+<a id="L1097"></a><span class="ln">1097</span>                <span class="hljs-title">Instrumentation</span>.tagSpan span [ <span class="hljs-string">&quot;stale_event&quot;</span>, box <span class="hljs-literal">true</span> ]
+<a id="L1098"></a><span class="ln">1098</span>                <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L1099"></a><span class="ln">1099</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">WorkerEventGuard</span>.classifyExited currentPid pendingSwapPid workerPid <span class="hljs-keyword">with</span>
+<a id="L1100"></a><span class="ln">1100</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerEventGuard</span>.<span class="hljs-title">ExitDecision</span>.<span class="hljs-title">IgnoreRetired</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1101"></a><span class="ln">1101</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Ignoring retired worker exit for session %s during spawn-first restart (pid %d)&quot;</span> (<span class="hljs-title">SessionId</span>.value id) workerPid
+<a id="L1102"></a><span class="ln">1102</span>                markStaleSpan ()
+<a id="L1103"></a><span class="ln">1103</span>                <span class="hljs-keyword">return</span> state
+<a id="L1104"></a><span class="ln">1104</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerEventGuard</span>.<span class="hljs-title">ExitDecision</span>.<span class="hljs-title">IgnoreStale</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1105"></a><span class="ln">1105</span>                markStaleSpan ()
+<a id="L1106"></a><span class="ln">1106</span>                <span class="hljs-keyword">return</span> state
+<a id="L1107"></a><span class="ln">1107</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerEventGuard</span>.<span class="hljs-title">ExitDecision</span>.<span class="hljs-title">Apply</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1108"></a><span class="ln">1108</span>              <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span>
+<a id="L1109"></a><span class="ln">1109</span>                <span class="hljs-title">SessionLifecycle</span>.onWorkerExitedJittered
+<a id="L1110"></a><span class="ln">1110</span>                  (<span class="hljs-title">SessionLifecycle</span>.jitterSeedFor (<span class="hljs-title">SessionId</span>.value id) <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>)
+<a id="L1111"></a><span class="ln">1111</span>                  state.<span class="hljs-title">RestartPolicy</span>
+<a id="L1112"></a><span class="ln">1112</span>                  session.<span class="hljs-title">RestartState</span>
+<a id="L1113"></a><span class="ln">1113</span>                  exitCode
+<a id="L1114"></a><span class="ln">1114</span>                  <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1115"></a><span class="ln">1115</span>              <span class="hljs-keyword">let</span> newStatus <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycle</span>.statusAfterExit (<span class="hljs-title">Some</span> workerPid) outcome
+<a id="L1116"></a><span class="ln">1116</span>              <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L1117"></a><span class="ln">1117</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycle</span>.<span class="hljs-title">ExitOutcome</span>.<span class="hljs-title">Graceful</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1118"></a><span class="ln">1118</span>                <span class="hljs-title">Instrumentation</span>.tagSpan span [ <span class="hljs-string">&quot;outcome&quot;</span>, box <span class="hljs-string">&quot;graceful&quot;</span> ]
+<a id="L1119"></a><span class="ln">1119</span>                <span class="hljs-title">Instrumentation</span>.activeSessions.<span class="hljs-title">Add</span>(<span class="hljs-symbol">-</span><span class="hljs-number">1L</span>)
+<a id="L1120"></a><span class="ln">1120</span>                <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L1121"></a><span class="ln">1121</span>                <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.removeSession id state
+<a id="L1122"></a><span class="ln">1122</span>                <span class="hljs-keyword">return</span> newState
+<a id="L1123"></a><span class="ln">1123</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycle</span>.<span class="hljs-title">ExitOutcome</span>.<span class="hljs-title">Abandoned</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1124"></a><span class="ln">1124</span>                <span class="hljs-title">Instrumentation</span>.tagSpan span [ <span class="hljs-string">&quot;outcome&quot;</span>, box <span class="hljs-string">&quot;abandoned&quot;</span> ]
+<a id="L1125"></a><span class="ln">1125</span>                <span class="hljs-title">Instrumentation</span>.activeSessions.<span class="hljs-title">Add</span>(<span class="hljs-symbol">-</span><span class="hljs-number">1L</span>)
+<a id="L1126"></a><span class="ln">1126</span>                <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L1127"></a><span class="ln">1127</span>                <span class="hljs-keyword">let</span> reason <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;Worker process exited with code %d (abandoned after max retries)&quot;</span> exitCode
+<a id="L1128"></a><span class="ln">1128</span>                <span class="hljs-keyword">let</span> tombstone <span class="hljs-symbol">=</span> faultedTombstone reason session
+<a id="L1129"></a><span class="ln">1129</span>                <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id tombstone state
+<a id="L1130"></a><span class="ln">1130</span>                onSessionReady id
+<a id="L1131"></a><span class="ln">1131</span>                onSessionFaulted id reason
+<a id="L1132"></a><span class="ln">1132</span>                <span class="hljs-keyword">return</span> newState
+<a id="L1133"></a><span class="ln">1133</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycle</span>.<span class="hljs-title">ExitOutcome</span>.<span class="hljs-title">RestartAfter</span>(delay, newRestartState) <span class="hljs-symbol">-&gt;</span>
+<a id="L1134"></a><span class="ln">1134</span>                <span class="hljs-title">Instrumentation</span>.tagSpan span [ <span class="hljs-string">&quot;outcome&quot;</span>, box <span class="hljs-string">&quot;restart_scheduled&quot;</span>; <span class="hljs-string">&quot;restart.delay_ms&quot;</span>, box delay.<span class="hljs-title">TotalMilliseconds</span> ]
+<a id="L1135"></a><span class="ln">1135</span>                <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L1136"></a><span class="ln">1136</span>                <span class="hljs-keyword">let</span> updated <span class="hljs-symbol">=</span>
+<a id="L1137"></a><span class="ln">1137</span>                  { session <span class="hljs-keyword">with</span>
+<a id="L1138"></a><span class="ln">1138</span>                      <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> pendingProxy
+<a id="L1139"></a><span class="ln">1139</span>                      <span class="hljs-title">WorkerBaseUrl</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L1140"></a><span class="ln">1140</span>                      <span class="hljs-title">RestartState</span> <span class="hljs-symbol">=</span> newRestartState
+<a id="L1141"></a><span class="ln">1141</span>                      <span class="hljs-comment">// The app died with this worker; mark it gone now, not after the restart delay.</span>
+<a id="L1142"></a><span class="ln">1142</span>                      <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">AppRun</span>.acrossWorkerRestart session.<span class="hljs-title">Info</span>.<span class="hljs-title">App</span>; <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> newStatus } }
+<a id="L1143"></a><span class="ln">1143</span>                <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id updated state
+<a id="L1144"></a><span class="ln">1144</span>                <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span>(async {
+<a id="L1145"></a><span class="ln">1145</span>                  <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Sleep</span>(int delay.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L1146"></a><span class="ln">1146</span>                  inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ScheduleRestart</span> id)
+<a id="L1147"></a><span class="ln">1147</span>                }, ct)
+<a id="L1148"></a><span class="ln">1148</span>                <span class="hljs-keyword">return</span> newState
+<a id="L1149"></a><span class="ln">1149</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1150"></a><span class="ln">1150</span>              <span class="hljs-title">Instrumentation</span>.succeedSpan span
+<a id="L1151"></a><span class="ln">1151</span>              <span class="hljs-keyword">return</span> state
+<a id="L1152"></a><span class="ln">1152</span>  
+<a id="L1153"></a><span class="ln">1153</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ScheduleRestart</span> id <span class="hljs-symbol">-&gt;</span>
+<a id="L1154"></a><span class="ln">1154</span>            <span class="hljs-keyword">let</span> recoverySpan <span class="hljs-symbol">=</span>
+<a id="L1155"></a><span class="ln">1155</span>              <span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.sessionSource <span class="hljs-string">&quot;session.crash_recovery&quot;</span>
+<a id="L1156"></a><span class="ln">1156</span>                [(<span class="hljs-string">&quot;session.id&quot;</span>, box id)]
+<a id="L1157"></a><span class="ln">1157</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1158"></a><span class="ln">1158</span>            <span class="hljs-comment">// Crash-recovery must NOT respawn while a cold rebuild of the same</span>
+<a id="L1159"></a><span class="ln">1159</span>            <span class="hljs-comment">// session is in flight — the RebuildCompleted handler is the single</span>
+<a id="L1160"></a><span class="ln">1160</span>            <span class="hljs-comment">// respawn point, and a worker spawned here would be orphaned/raced by</span>
+<a id="L1161"></a><span class="ln">1161</span>            <span class="hljs-comment">// the rebuild&#39;s own replacement.</span>
+<a id="L1162"></a><span class="ln">1162</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-keyword">when</span> isRestarting session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span>
+<a id="L1163"></a><span class="ln">1163</span>                                <span class="hljs-symbol">&amp;&amp;</span> (<span class="hljs-title">ManagerState</span>.tryGetRebuildChannel id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.isSome <span class="hljs-symbol">||</span> <span class="hljs-title">RespawnAfterReap</span>.isParked id state.<span class="hljs-title">Respawns</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L1164"></a><span class="ln">1164</span>              <span class="hljs-comment">// Rebuild in flight: do nothing. The off-mailbox build completion</span>
+<a id="L1165"></a><span class="ln">1165</span>              <span class="hljs-comment">// owns the respawn. The timer that fired us will not re-fire (the</span>
+<a id="L1166"></a><span class="ln">1166</span>              <span class="hljs-comment">// WorkerExited that scheduled it belonged to the pre-rebuild worker).</span>
+<a id="L1167"></a><span class="ln">1167</span>              <span class="hljs-title">Instrumentation</span>.tagSpan recoverySpan [ <span class="hljs-string">&quot;recovery.outcome&quot;</span>, box <span class="hljs-string">&quot;deferred_to_rebuild&quot;</span> ]
+<a id="L1168"></a><span class="ln">1168</span>              <span class="hljs-title">Instrumentation</span>.succeedSpan recoverySpan
+<a id="L1169"></a><span class="ln">1169</span>              <span class="hljs-keyword">return</span> state
+<a id="L1170"></a><span class="ln">1170</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-keyword">when</span> isRestarting session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1171"></a><span class="ln">1171</span>              <span class="hljs-keyword">match</span> runtime.<span class="hljs-title">StartWorkerProcess</span> id session.<span class="hljs-title">Targets</span> session.<span class="hljs-title">WorkingDir</span> session.<span class="hljs-title">AutoOpenNamespaces</span> session.<span class="hljs-title">Workflow</span> (workerExited id) <span class="hljs-keyword">with</span>
+<a id="L1172"></a><span class="ln">1172</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> spawned <span class="hljs-symbol">-&gt;</span>
+<a id="L1173"></a><span class="ln">1173</span>                <span class="hljs-keyword">let</span> proc <span class="hljs-symbol">=</span> spawned.<span class="hljs-title">Process</span>
+<a id="L1174"></a><span class="ln">1174</span>                <span class="hljs-keyword">let</span> restarted <span class="hljs-symbol">=</span>
+<a id="L1175"></a><span class="ln">1175</span>                  { session <span class="hljs-keyword">with</span>
+<a id="L1176"></a><span class="ln">1176</span>                      <span class="hljs-title">Process</span> <span class="hljs-symbol">=</span> proc
+<a id="L1177"></a><span class="ln">1177</span>                      <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> pendingProxy
+<a id="L1178"></a><span class="ln">1178</span>                      <span class="hljs-title">WorkerBaseUrl</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L1179"></a><span class="ln">1179</span>                      <span class="hljs-title">AdoptedCore</span> <span class="hljs-symbol">=</span> spawned.<span class="hljs-title">AdoptedCore</span>
+<a id="L1180"></a><span class="ln">1180</span>                      <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">AppRun</span>.acrossWorkerRestart session.<span class="hljs-title">Info</span>.<span class="hljs-title">App</span>; <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Starting</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> proc.<span class="hljs-title">Id</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }; <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> } }
+<a id="L1181"></a><span class="ln">1181</span>                <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id restarted state
+<a id="L1182"></a><span class="ln">1182</span>                runtime.<span class="hljs-title">AwaitWorkerPort</span> id proc inbox ct (<span class="hljs-title">StartTimeoutDecision</span>.firstStartBudget runtime.<span class="hljs-title">Ledger</span>)
+<a id="L1183"></a><span class="ln">1183</span>                <span class="hljs-title">Instrumentation</span>.tagSpan recoverySpan [ <span class="hljs-string">&quot;recovery.outcome&quot;</span>, box <span class="hljs-string">&quot;restarted&quot;</span> ]
+<a id="L1184"></a><span class="ln">1184</span>                <span class="hljs-title">Instrumentation</span>.succeedSpan recoverySpan
+<a id="L1185"></a><span class="ln">1185</span>                <span class="hljs-keyword">return</span> newState
+<a id="L1186"></a><span class="ln">1186</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L1187"></a><span class="ln">1187</span>                <span class="hljs-comment">// Spawn failed — treat as another crash</span>
+<a id="L1188"></a><span class="ln">1188</span>                <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span>
+<a id="L1189"></a><span class="ln">1189</span>                  <span class="hljs-title">SessionLifecycle</span>.onWorkerExitedJittered
+<a id="L1190"></a><span class="ln">1190</span>                    (<span class="hljs-title">SessionLifecycle</span>.jitterSeedFor (<span class="hljs-title">SessionId</span>.value id) <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>)
+<a id="L1191"></a><span class="ln">1191</span>                    state.<span class="hljs-title">RestartPolicy</span>
+<a id="L1192"></a><span class="ln">1192</span>                    session.<span class="hljs-title">RestartState</span>
+<a id="L1193"></a><span class="ln">1193</span>                    <span class="hljs-number">1</span>
+<a id="L1194"></a><span class="ln">1194</span>                    <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1195"></a><span class="ln">1195</span>                <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L1196"></a><span class="ln">1196</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycle</span>.<span class="hljs-title">ExitOutcome</span>.<span class="hljs-title">Abandoned</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1197"></a><span class="ln">1197</span>                  <span class="hljs-title">Instrumentation</span>.tagSpan recoverySpan [ <span class="hljs-string">&quot;recovery.outcome&quot;</span>, box <span class="hljs-string">&quot;abandoned&quot;</span> ]
+<a id="L1198"></a><span class="ln">1198</span>                  <span class="hljs-title">Instrumentation</span>.succeedSpan recoverySpan
+<a id="L1199"></a><span class="ln">1199</span>                  <span class="hljs-keyword">let</span> reason <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsError</span>.describe err
+<a id="L1200"></a><span class="ln">1200</span>                  <span class="hljs-keyword">let</span> tombstone <span class="hljs-symbol">=</span> faultedTombstone reason session
+<a id="L1201"></a><span class="ln">1201</span>                  <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id tombstone state
+<a id="L1202"></a><span class="ln">1202</span>                  onSessionReady id
+<a id="L1203"></a><span class="ln">1203</span>                  onSessionFaulted id reason
+<a id="L1204"></a><span class="ln">1204</span>                  <span class="hljs-keyword">return</span> newState
+<a id="L1205"></a><span class="ln">1205</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycle</span>.<span class="hljs-title">ExitOutcome</span>.<span class="hljs-title">Graceful</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1206"></a><span class="ln">1206</span>                  <span class="hljs-title">Instrumentation</span>.tagSpan recoverySpan [ <span class="hljs-string">&quot;recovery.outcome&quot;</span>, box <span class="hljs-string">&quot;graceful&quot;</span> ]
+<a id="L1207"></a><span class="ln">1207</span>                  <span class="hljs-title">Instrumentation</span>.succeedSpan recoverySpan
+<a id="L1208"></a><span class="ln">1208</span>                  <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.removeSession id state
+<a id="L1209"></a><span class="ln">1209</span>                  <span class="hljs-keyword">return</span> newState
+<a id="L1210"></a><span class="ln">1210</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycle</span>.<span class="hljs-title">ExitOutcome</span>.<span class="hljs-title">RestartAfter</span>(delay, newRestartState) <span class="hljs-symbol">-&gt;</span>
+<a id="L1211"></a><span class="ln">1211</span>                  <span class="hljs-title">Instrumentation</span>.tagSpan recoverySpan [ <span class="hljs-string">&quot;recovery.outcome&quot;</span>, box <span class="hljs-string">&quot;retry_scheduled&quot;</span>; <span class="hljs-string">&quot;recovery.retry_delay_ms&quot;</span>, box delay.<span class="hljs-title">TotalMilliseconds</span> ]
+<a id="L1212"></a><span class="ln">1212</span>                  <span class="hljs-title">Instrumentation</span>.succeedSpan recoverySpan
+<a id="L1213"></a><span class="ln">1213</span>                  <span class="hljs-keyword">let</span> updated <span class="hljs-symbol">=</span>
+<a id="L1214"></a><span class="ln">1214</span>                    { session <span class="hljs-keyword">with</span>
+<a id="L1215"></a><span class="ln">1215</span>                        <span class="hljs-title">Proxy</span> <span class="hljs-symbol">=</span> pendingProxy
+<a id="L1216"></a><span class="ln">1216</span>                        <span class="hljs-title">WorkerBaseUrl</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L1217"></a><span class="ln">1217</span>                        <span class="hljs-title">RestartState</span> <span class="hljs-symbol">=</span> newRestartState }
+<a id="L1218"></a><span class="ln">1218</span>                  <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id updated state
+<a id="L1219"></a><span class="ln">1219</span>                  <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span>(async {
+<a id="L1220"></a><span class="ln">1220</span>                    <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Sleep</span>(int delay.<span class="hljs-title">TotalMilliseconds</span>)
+<a id="L1221"></a><span class="ln">1221</span>                    inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ScheduleRestart</span> id)
+<a id="L1222"></a><span class="ln">1222</span>                  }, ct)
+<a id="L1223"></a><span class="ln">1223</span>                  <span class="hljs-keyword">return</span> newState
+<a id="L1224"></a><span class="ln">1224</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1225"></a><span class="ln">1225</span>              <span class="hljs-title">Instrumentation</span>.succeedSpan recoverySpan
+<a id="L1226"></a><span class="ln">1226</span>              <span class="hljs-keyword">return</span> state
+<a id="L1227"></a><span class="ln">1227</span>  
+<a id="L1228"></a><span class="ln">1228</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">StopAll</span> reply <span class="hljs-symbol">-&gt;</span>
+<a id="L1229"></a><span class="ln">1229</span>            <span class="hljs-comment">// Graceful shutdown of all sessions — run in parallel to avoid N&#215;5s</span>
+<a id="L1230"></a><span class="ln">1230</span>            <span class="hljs-comment">// sequential timeout during shutdown.</span>
+<a id="L1231"></a><span class="ln">1231</span>            <span class="hljs-keyword">let</span> sessionTasks <span class="hljs-symbol">=</span>
+<a id="L1232"></a><span class="ln">1232</span>              [ <span class="hljs-keyword">for</span> <span class="hljs-title">KeyValue</span>(_, session) <span class="hljs-keyword">in</span> state.<span class="hljs-title">Sessions</span> <span class="hljs-symbol">-&gt;</span> runtime.<span class="hljs-title">StopWorker</span> session
+<a id="L1233"></a><span class="ln">1233</span>                <span class="hljs-keyword">for</span> <span class="hljs-title">KeyValue</span>(_, session) <span class="hljs-keyword">in</span> state.<span class="hljs-title">PendingSwap</span> <span class="hljs-symbol">-&gt;</span> runtime.<span class="hljs-title">StopWorker</span> session ]
+<a id="L1234"></a><span class="ln">1234</span>            <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> sessionTasks <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Parallel</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Ignore</span>
+<a id="L1235"></a><span class="ln">1235</span>            reply.<span class="hljs-title">Reply</span>(())
+<a id="L1236"></a><span class="ln">1236</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">ManagerState</span>.empty
+<a id="L1237"></a><span class="ln">1237</span>  
+<a id="L1238"></a><span class="ln">1238</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerWarmupProgress</span>(id, progress) <span class="hljs-symbol">-&gt;</span>
+<a id="L1239"></a><span class="ln">1239</span>            <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span>
+<a id="L1240"></a><span class="ln">1240</span>              { state <span class="hljs-keyword">with</span> <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add id progress state.<span class="hljs-title">WarmupProgress</span> }
+<a id="L1241"></a><span class="ln">1241</span>            onSessionProgressChanged ()
+<a id="L1242"></a><span class="ln">1242</span>            onWarmupProgress id progress
+<a id="L1243"></a><span class="ln">1243</span>            <span class="hljs-keyword">return</span> newState
+<a id="L1244"></a><span class="ln">1244</span>  
+<a id="L1245"></a><span class="ln">1245</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerAppOutput</span>(id, stream, line) <span class="hljs-symbol">-&gt;</span>
+<a id="L1246"></a><span class="ln">1246</span>            onAppOutput id stream line  <span class="hljs-comment">// route a running app&#39;s stdout/stderr to session output (#82)</span>
+<a id="L1247"></a><span class="ln">1247</span>            <span class="hljs-keyword">return</span> state
+<a id="L1248"></a><span class="ln">1248</span>  
+<a id="L1249"></a><span class="ln">1249</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ReloadObserved</span>(id, reload) <span class="hljs-symbol">-&gt;</span>
+<a id="L1250"></a><span class="ln">1250</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1251"></a><span class="ln">1251</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1252"></a><span class="ln">1252</span>              <span class="hljs-comment">// A save that puts the REPL behind its app also starts bringing it level, when that loses nothing.</span>
+<a id="L1253"></a><span class="ln">1253</span>              <span class="hljs-keyword">let</span> observed <span class="hljs-symbol">=</span> { session <span class="hljs-keyword">with</span> <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> reload } }
+<a id="L1254"></a><span class="ln">1254</span>              <span class="hljs-keyword">return</span> settleLeveling id observed (<span class="hljs-title">ReplFreshness</span>.observe session.<span class="hljs-title">Info</span>.<span class="hljs-title">Freshness</span> reload) state
+<a id="L1255"></a><span class="ln">1255</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> state
+<a id="L1256"></a><span class="ln">1256</span>  
+<a id="L1257"></a><span class="ln">1257</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">LevelAnswered</span>(id, askedPid, answer) <span class="hljs-symbol">-&gt;</span>
+<a id="L1258"></a><span class="ln">1258</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1259"></a><span class="ln">1259</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> state
+<a id="L1260"></a><span class="ln">1260</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1261"></a><span class="ln">1261</span>              <span class="hljs-keyword">let</span> withoutFlight <span class="hljs-symbol">=</span> { state <span class="hljs-keyword">with</span> <span class="hljs-title">Levels</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LevelingFlow</span>.landed state.<span class="hljs-title">Levels</span> id askedPid }
+<a id="L1262"></a><span class="ln">1262</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">LevelingFlow</span>.onAnswer askedPid session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> session.<span class="hljs-title">Info</span>.<span class="hljs-title">Freshness</span> answer <span class="hljs-keyword">with</span>
+<a id="L1263"></a><span class="ln">1263</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">LevelingFlow</span>.<span class="hljs-title">AnswerStep</span>.<span class="hljs-title">Drop</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1264"></a><span class="ln">1264</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Dropping a level answer from worker pid %d for session %s: it is no longer the session&#39;s worker&quot;</span> askedPid (<span class="hljs-title">SessionId</span>.value id)
+<a id="L1265"></a><span class="ln">1265</span>                <span class="hljs-keyword">return</span> withoutFlight
+<a id="L1266"></a><span class="ln">1266</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">LevelingFlow</span>.<span class="hljs-title">AnswerStep</span>.<span class="hljs-title">Settle</span> answered <span class="hljs-symbol">-&gt;</span>
+<a id="L1267"></a><span class="ln">1267</span>                <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;[SessionManager] Level answer for session %s: %A, the REPL is now %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) answer (<span class="hljs-title">ReplFreshness</span>.describe answered)
+<a id="L1268"></a><span class="ln">1268</span>                <span class="hljs-comment">// A save that landed while this ran reopened the gap, and asks again.</span>
+<a id="L1269"></a><span class="ln">1269</span>                <span class="hljs-keyword">let</span> settled <span class="hljs-symbol">=</span> settleLeveling id session answered withoutFlight
+<a id="L1270"></a><span class="ln">1270</span>                onSessionProgressChanged ()
+<a id="L1271"></a><span class="ln">1271</span>                <span class="hljs-keyword">return</span> settled
+<a id="L1272"></a><span class="ln">1272</span>  
+<a id="L1273"></a><span class="ln">1273</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">HostRebuilt</span>(id, workerPid) <span class="hljs-symbol">-&gt;</span>
+<a id="L1274"></a><span class="ln">1274</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1275"></a><span class="ln">1275</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-keyword">when</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPid session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> workerPid <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">ReplFreshness</span>.afterHostRebuilt session.<span class="hljs-title">Info</span>.<span class="hljs-title">Freshness</span> <span class="hljs-symbol">&lt;&gt;</span> session.<span class="hljs-title">Info</span>.<span class="hljs-title">Freshness</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1276"></a><span class="ln">1276</span>              <span class="hljs-comment">// The host is new and the daemon does not hold its tests and maps yet: fetch them, and say level when they are here.</span>
+<a id="L1277"></a><span class="ln">1277</span>              startLevelWork id workerPid session.<span class="hljs-title">Proxy</span> <span class="hljs-title">LevelWork</span>.<span class="hljs-title">WorkerRebuiltItself</span>
+<a id="L1278"></a><span class="ln">1278</span>              <span class="hljs-keyword">let</span> moved <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id { session <span class="hljs-keyword">with</span> <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ReplFreshness</span>.afterHostRebuilt session.<span class="hljs-title">Info</span>.<span class="hljs-title">Freshness</span> } } state
+<a id="L1279"></a><span class="ln">1279</span>              <span class="hljs-keyword">return</span> { moved <span class="hljs-keyword">with</span> <span class="hljs-title">Levels</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add id workerPid moved.<span class="hljs-title">Levels</span> }
+<a id="L1280"></a><span class="ln">1280</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _
+<a id="L1281"></a><span class="ln">1281</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> state
+<a id="L1282"></a><span class="ln">1282</span>  
+<a id="L1283"></a><span class="ln">1283</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">UpdateSessionStatus</span>(id, newStatus) <span class="hljs-symbol">-&gt;</span>
+<a id="L1284"></a><span class="ln">1284</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1285"></a><span class="ln">1285</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1286"></a><span class="ln">1286</span>              <span class="hljs-comment">// An Unexplained fault says nothing about why, so it must not replace a</span>
+<a id="L1287"></a><span class="ln">1287</span>              <span class="hljs-comment">// reason the session already carries. With none to keep it stands as</span>
+<a id="L1288"></a><span class="ln">1288</span>              <span class="hljs-comment">// given: the fault is real, the cause unknown, and nobody guesses one.</span>
+<a id="L1289"></a><span class="ln">1289</span>              <span class="hljs-keyword">let</span> resolvedStatus <span class="hljs-symbol">=</span>
+<a id="L1290"></a><span class="ln">1290</span>                <span class="hljs-keyword">match</span> newStatus, <span class="hljs-title">SessionLifecycleStatus</span>.faultReason session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> <span class="hljs-keyword">with</span>
+<a id="L1291"></a><span class="ln">1291</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Faulted</span> (<span class="hljs-title">FaultReason</span>.<span class="hljs-title">Unexplained</span> _), <span class="hljs-title">Some</span> ((<span class="hljs-title">FaultReason</span>.<span class="hljs-title">Reported</span> _ <span class="hljs-symbol">|</span> <span class="hljs-title">FaultReason</span>.<span class="hljs-title">StartTimedOut</span> _) <span class="hljs-keyword">as</span> kept) <span class="hljs-symbol">-&gt;</span>
+<a id="L1292"></a><span class="ln">1292</span>                  <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Faulted</span> kept
+<a id="L1293"></a><span class="ln">1293</span>                <span class="hljs-comment">// default policy: every other SessionLifecycleStatus is used</span>
+<a id="L1294"></a><span class="ln">1294</span>                <span class="hljs-comment">// verbatim — the only special case this command handles is a</span>
+<a id="L1295"></a><span class="ln">1295</span>                <span class="hljs-comment">// fault that gives no reason while one is already on record; any</span>
+<a id="L1296"></a><span class="ln">1296</span>                <span class="hljs-comment">// other status (present or future) is a plain pass-through by</span>
+<a id="L1297"></a><span class="ln">1297</span>                <span class="hljs-comment">// definition, never a decision that needs re-review.</span>
+<a id="L1298"></a><span class="ln">1298</span>                <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> newStatus
+<a id="L1299"></a><span class="ln">1299</span>              <span class="hljs-keyword">let</span> updated <span class="hljs-symbol">=</span>
+<a id="L1300"></a><span class="ln">1300</span>                { session <span class="hljs-keyword">with</span> <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> resolvedStatus } }
+<a id="L1301"></a><span class="ln">1301</span>              <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id updated state
+<a id="L1302"></a><span class="ln">1302</span>              onSessionProgressChanged ()
+<a id="L1303"></a><span class="ln">1303</span>              <span class="hljs-keyword">return</span> newState
+<a id="L1304"></a><span class="ln">1304</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1305"></a><span class="ln">1305</span>              <span class="hljs-keyword">return</span> state
+<a id="L1306"></a><span class="ln">1306</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReportedFaulted</span>(id, workerPid, reason) <span class="hljs-symbol">-&gt;</span>
+<a id="L1307"></a><span class="ln">1307</span>            <span class="hljs-comment">// Only the session&#39;s current worker may fault it (see WorkerReportedReady).</span>
+<a id="L1308"></a><span class="ln">1308</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state, <span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state <span class="hljs-keyword">with</span>
+<a id="L1309"></a><span class="ln">1309</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session, <span class="hljs-title">None</span> <span class="hljs-keyword">when</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPid session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> workerPid <span class="hljs-symbol">-&gt;</span>
+<a id="L1310"></a><span class="ln">1310</span>              <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Worker for session %s faulted during warmup: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) reason
+<a id="L1311"></a><span class="ln">1311</span>              <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id (faultedTombstone reason session) state
+<a id="L1312"></a><span class="ln">1312</span>              onSessionFaulted id reason
+<a id="L1313"></a><span class="ln">1313</span>              onSessionProgressChanged ()
+<a id="L1314"></a><span class="ln">1314</span>              <span class="hljs-keyword">return</span> newState
+<a id="L1315"></a><span class="ln">1315</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1316"></a><span class="ln">1316</span>              <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Ignoring a fault from worker pid %d for session %s: it is no longer the session&#39;s worker&quot;</span> workerPid (<span class="hljs-title">SessionId</span>.value id)
+<a id="L1317"></a><span class="ln">1317</span>              <span class="hljs-keyword">return</span> state
+<a id="L1318"></a><span class="ln">1318</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReportedReady</span>(id, workerPid, roles) <span class="hljs-symbol">-&gt;</span>
+<a id="L1319"></a><span class="ln">1319</span>            <span class="hljs-comment">// Only the session&#39;s current worker may declare it Ready: a ready poll</span>
+<a id="L1320"></a><span class="ln">1320</span>            <span class="hljs-comment">// that outlives a spawn-first swap is reporting for the retired worker,</span>
+<a id="L1321"></a><span class="ln">1321</span>            <span class="hljs-comment">// and its Ready would release AwaitReady into a session with no worker.</span>
+<a id="L1322"></a><span class="ln">1322</span>            <span class="hljs-keyword">let</span> current <span class="hljs-symbol">=</span>
+<a id="L1323"></a><span class="ln">1323</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state, <span class="hljs-title">ManagerState</span>.tryGetPendingSwap id state <span class="hljs-keyword">with</span>
+<a id="L1324"></a><span class="ln">1324</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session, <span class="hljs-title">None</span> <span class="hljs-keyword">when</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPid session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> workerPid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session
+<a id="L1325"></a><span class="ln">1325</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1326"></a><span class="ln">1326</span>            <span class="hljs-comment">// Earned Ready: a named target must actually resolve; Bare is</span>
+<a id="L1327"></a><span class="ln">1327</span>            <span class="hljs-comment">// intentionally empty. `SessionProjectTarget` makes the old</span>
+<a id="L1328"></a><span class="ln">1328</span>            <span class="hljs-comment">// empty-list ambiguity unrepresentable at the create boundary.</span>
+<a id="L1329"></a><span class="ln">1329</span>            <span class="hljs-keyword">match</span> current <span class="hljs-keyword">with</span>
+<a id="L1330"></a><span class="ln">1330</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1331"></a><span class="ln">1331</span>              <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Ignoring Ready from worker pid %d for session %s: it is no longer the session&#39;s worker&quot;</span> workerPid (<span class="hljs-title">SessionId</span>.value id)
+<a id="L1332"></a><span class="ln">1332</span>              <span class="hljs-keyword">return</span> state
+<a id="L1333"></a><span class="ln">1333</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1334"></a><span class="ln">1334</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ProjectResolution</span>.classify session.<span class="hljs-title">Targets</span> roles.<span class="hljs-title">Length</span> <span class="hljs-keyword">with</span>
+<a id="L1335"></a><span class="ln">1335</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">ProjectResolution</span>.<span class="hljs-title">RequestedButUnresolved</span> requested <span class="hljs-symbol">-&gt;</span>
+<a id="L1336"></a><span class="ln">1336</span>              <span class="hljs-keyword">let</span> reason <span class="hljs-symbol">=</span> <span class="hljs-title">ProjectResolution</span>.unresolvedReason requested
+<a id="L1337"></a><span class="ln">1337</span>              <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[SessionManager] Session %s reported Ready but resolved none of its requested projects: %s&quot;</span> (<span class="hljs-title">SessionId</span>.value id) reason
+<a id="L1338"></a><span class="ln">1338</span>              <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id (faultedTombstone reason session) state
+<a id="L1339"></a><span class="ln">1339</span>              onSessionFaulted id reason
+<a id="L1340"></a><span class="ln">1340</span>              onSessionProgressChanged ()
+<a id="L1341"></a><span class="ln">1341</span>              <span class="hljs-keyword">return</span> newState
+<a id="L1342"></a><span class="ln">1342</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">ProjectResolution</span>.<span class="hljs-title">NoneRequested</span>
+<a id="L1343"></a><span class="ln">1343</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">ProjectResolution</span>.<span class="hljs-title">Resolved</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1344"></a><span class="ln">1344</span>              <span class="hljs-keyword">let</span> handle <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerHandle</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> workerPid; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.workerPort session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> }
+<a id="L1345"></a><span class="ln">1345</span>              <span class="hljs-comment">// What this machine takes from spawning a worker to a session that can evaluate. A process that</span>
+<a id="L1346"></a><span class="ln">1346</span>              <span class="hljs-comment">// has already gone has no start time to read; then there is nothing to learn.</span>
+<a id="L1347"></a><span class="ln">1347</span>              <span class="hljs-title">StartLedger</span>.recordReady runtime.<span class="hljs-title">Ledger</span> session.<span class="hljs-title">Process</span>
+<a id="L1348"></a><span class="ln">1348</span>              <span class="hljs-keyword">let</span> updated <span class="hljs-symbol">=</span>
+<a id="L1349"></a><span class="ln">1349</span>                { session <span class="hljs-keyword">with</span>
+<a id="L1350"></a><span class="ln">1350</span>                    <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> roles
+<a id="L1351"></a><span class="ln">1351</span>                    <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { session.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> handle; <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> roles } }
+<a id="L1352"></a><span class="ln">1352</span>              <span class="hljs-keyword">let</span> newState <span class="hljs-symbol">=</span> <span class="hljs-title">ManagerState</span>.addSession id updated state
+<a id="L1353"></a><span class="ln">1353</span>              onSessionProgressChanged ()
+<a id="L1354"></a><span class="ln">1354</span>              <span class="hljs-title">WorkerPostReady</span>.startHealthProbe
+<a id="L1355"></a><span class="ln">1355</span>                (<span class="hljs-title">SessionId</span>.value id)
+<a id="L1356"></a><span class="ln">1356</span>                workerPid
+<a id="L1357"></a><span class="ln">1357</span>                session.<span class="hljs-title">Proxy</span>
+<a id="L1358"></a><span class="ln">1358</span>                (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Map</span>.tryFind id snapshotRef.<span class="hljs-title">Value</span>.<span class="hljs-title">Sessions</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> info <span class="hljs-symbol">-&gt;</span> info.<span class="hljs-title">Status</span>))
+<a id="L1359"></a><span class="ln">1359</span>                (<span class="hljs-keyword">fun</span> status <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">UpdateSessionStatus</span>(id, status)))
+<a id="L1360"></a><span class="ln">1360</span>                (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> inbox.<span class="hljs-title">Post</span>(<span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerExited</span>(id, <span class="hljs-symbol">-</span><span class="hljs-number">1</span>, <span class="hljs-symbol">-</span><span class="hljs-number">1</span>)))
+<a id="L1361"></a><span class="ln">1361</span>                ct
+<a id="L1362"></a><span class="ln">1362</span>              <span class="hljs-keyword">return</span> newState
+<a id="L1363"></a><span class="ln">1363</span>          <span class="hljs-comment">// The app&#39;s single owner: every Run, Stop and run step is decided here,</span>
+<a id="L1364"></a><span class="ln">1364</span>          <span class="hljs-comment">// against the state and generation this mailbox holds (AppRun.AppSlot).</span>
+<a id="L1365"></a><span class="ln">1365</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ClaimRun</span>(id, project, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1366"></a><span class="ln">1366</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1367"></a><span class="ln">1367</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1368"></a><span class="ln">1368</span>              <span class="hljs-keyword">let</span> phase <span class="hljs-symbol">=</span> <span class="hljs-title">AppRunOrchestration</span>.startPhaseFor session.<span class="hljs-title">Info</span>.<span class="hljs-title">Status</span> session.<span class="hljs-title">Workflow</span>
+<a id="L1369"></a><span class="ln">1369</span>              <span class="hljs-keyword">let</span> claim, slot <span class="hljs-symbol">=</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppSlot</span>.claimRun project phase <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> (appSlotOf session)
+<a id="L1370"></a><span class="ln">1370</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Ok</span> claim)
+<a id="L1371"></a><span class="ln">1371</span>              onSessionProgressChanged ()
+<a id="L1372"></a><span class="ln">1372</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">ManagerState</span>.addSession id (withAppSlot slot session) state
+<a id="L1373"></a><span class="ln">1373</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1374"></a><span class="ln">1374</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> (<span class="hljs-title">SessionId</span>.value id)))
+<a id="L1375"></a><span class="ln">1375</span>              <span class="hljs-keyword">return</span> state
+<a id="L1376"></a><span class="ln">1376</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ClaimStop</span>(id, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1377"></a><span class="ln">1377</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1378"></a><span class="ln">1378</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1379"></a><span class="ln">1379</span>              <span class="hljs-keyword">let</span> claim, slot <span class="hljs-symbol">=</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppSlot</span>.claimStop (appSlotOf session)
+<a id="L1380"></a><span class="ln">1380</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Ok</span> claim)
+<a id="L1381"></a><span class="ln">1381</span>              onSessionProgressChanged ()
+<a id="L1382"></a><span class="ln">1382</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">ManagerState</span>.addSession id (withAppSlot slot session) state
+<a id="L1383"></a><span class="ln">1383</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1384"></a><span class="ln">1384</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> (<span class="hljs-title">SessionId</span>.value id)))
+<a id="L1385"></a><span class="ln">1385</span>              <span class="hljs-keyword">return</span> state
+<a id="L1386"></a><span class="ln">1386</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">AdvanceRun</span>(id, generation, next, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1387"></a><span class="ln">1387</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1388"></a><span class="ln">1388</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1389"></a><span class="ln">1389</span>              <span class="hljs-keyword">let</span> outcome, slot <span class="hljs-symbol">=</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppSlot</span>.advance generation next (appSlotOf session)
+<a id="L1390"></a><span class="ln">1390</span>              reply.<span class="hljs-title">Reply</span> outcome
+<a id="L1391"></a><span class="ln">1391</span>              <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L1392"></a><span class="ln">1392</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">StepOutcome</span>.<span class="hljs-title">Applied</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1393"></a><span class="ln">1393</span>                <span class="hljs-comment">// The project that last ran is the one Run picks next time.</span>
+<a id="L1394"></a><span class="ln">1394</span>                <span class="hljs-comment">// default policy: ActiveProject only moves when the app is</span>
+<a id="L1395"></a><span class="ln">1395</span>                <span class="hljs-comment">// actually Running — AppRunState is a 9-case DU (NotRunning/</span>
+<a id="L1396"></a><span class="ln">1396</span>                <span class="hljs-comment">// Starting/Exited/Crashed/CouldNotStart/RestartRequired/</span>
+<a id="L1397"></a><span class="ln">1397</span>                <span class="hljs-comment">// BuildFailed/LostTrack besides Running) and every one of them</span>
+<a id="L1398"></a><span class="ln">1398</span>                <span class="hljs-comment">// means &quot;nothing new is running,&quot; so keeping the existing</span>
+<a id="L1399"></a><span class="ln">1399</span>                <span class="hljs-comment">// ActiveProject is the correct default for any of them,</span>
+<a id="L1400"></a><span class="ln">1400</span>                <span class="hljs-comment">// present or future.</span>
+<a id="L1401"></a><span class="ln">1401</span>                <span class="hljs-keyword">let</span> activeProject <span class="hljs-symbol">=</span>
+<a id="L1402"></a><span class="ln">1402</span>                  <span class="hljs-keyword">match</span> next <span class="hljs-keyword">with</span>
+<a id="L1403"></a><span class="ln">1403</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">Running</span> app <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> app.<span class="hljs-title">Project</span>
+<a id="L1404"></a><span class="ln">1404</span>                  <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> session.<span class="hljs-title">Info</span>.<span class="hljs-title">ActiveProject</span>
+<a id="L1405"></a><span class="ln">1405</span>                <span class="hljs-keyword">let</span> updated <span class="hljs-symbol">=</span> withAppSlot slot session
+<a id="L1406"></a><span class="ln">1406</span>                onSessionProgressChanged ()
+<a id="L1407"></a><span class="ln">1407</span>                <span class="hljs-keyword">return</span> <span class="hljs-title">ManagerState</span>.addSession id { updated <span class="hljs-keyword">with</span> <span class="hljs-title">Info</span> <span class="hljs-symbol">=</span> { updated.<span class="hljs-title">Info</span> <span class="hljs-keyword">with</span> <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> activeProject } } state
+<a id="L1408"></a><span class="ln">1408</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">StepOutcome</span>.<span class="hljs-title">Stale</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> state
+<a id="L1409"></a><span class="ln">1409</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1410"></a><span class="ln">1410</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">AppRun</span>.<span class="hljs-title">StepOutcome</span>.<span class="hljs-title">Stale</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>)
+<a id="L1411"></a><span class="ln">1411</span>              <span class="hljs-keyword">return</span> state
+<a id="L1412"></a><span class="ln">1412</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">EndAppRun</span>(id, generation, runId, final, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1413"></a><span class="ln">1413</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1414"></a><span class="ln">1414</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1415"></a><span class="ln">1415</span>              <span class="hljs-keyword">let</span> ended, slot <span class="hljs-symbol">=</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppSlot</span>.endRun generation runId final (appSlotOf session)
+<a id="L1416"></a><span class="ln">1416</span>              reply.<span class="hljs-title">Reply</span> ended
+<a id="L1417"></a><span class="ln">1417</span>              onSessionProgressChanged ()
+<a id="L1418"></a><span class="ln">1418</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">ManagerState</span>.addSession id (withAppSlot slot session) state
+<a id="L1419"></a><span class="ln">1419</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1420"></a><span class="ln">1420</span>              reply.<span class="hljs-title">Reply</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">RunEnd</span>.<span class="hljs-title">NotCurrent</span>
+<a id="L1421"></a><span class="ln">1421</span>              <span class="hljs-keyword">return</span> state
+<a id="L1422"></a><span class="ln">1422</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">AwaitReady</span>(id, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1423"></a><span class="ln">1423</span>            <span class="hljs-comment">// Parked here and settled after every step (settleReadyWaiters), so</span>
+<a id="L1424"></a><span class="ln">1424</span>            <span class="hljs-comment">// any path that makes the session Ready or fails it answers the caller.</span>
+<a id="L1425"></a><span class="ln">1425</span>            <span class="hljs-keyword">let</span> waiting <span class="hljs-symbol">=</span> state.<span class="hljs-title">ReadyWaiters</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind id <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue []
+<a id="L1426"></a><span class="ln">1426</span>            <span class="hljs-keyword">return</span> { state <span class="hljs-keyword">with</span> <span class="hljs-title">ReadyWaiters</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add id (reply <span class="hljs-symbol">::</span> waiting) state.<span class="hljs-title">ReadyWaiters</span> }
+<a id="L1427"></a><span class="ln">1427</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">SwitchWorkflow</span>(id, workflow, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1428"></a><span class="ln">1428</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetSession id state <span class="hljs-keyword">with</span>
+<a id="L1429"></a><span class="ln">1429</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-keyword">when</span> session.<span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> workflow <span class="hljs-symbol">-&gt;</span>
+<a id="L1430"></a><span class="ln">1430</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Ok</span> (sprintf <span class="hljs-string">&quot;Session is already in %A mode&quot;</span> workflow))
+<a id="L1431"></a><span class="ln">1431</span>              <span class="hljs-keyword">return</span> state
+<a id="L1432"></a><span class="ln">1432</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-keyword">when</span> <span class="hljs-title">ManagerState</span>.tryGetRebuildChannel id state <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.isSome <span class="hljs-symbol">-&gt;</span>
+<a id="L1433"></a><span class="ln">1433</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;A rebuild is in progress for this session. → Switch the workflow after it finishes.&quot;</span>))
+<a id="L1434"></a><span class="ln">1434</span>              <span class="hljs-keyword">return</span> state
+<a id="L1435"></a><span class="ln">1435</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1436"></a><span class="ln">1436</span>              <span class="hljs-comment">// The workflow only takes effect in a fresh worker (hot reload</span>
+<a id="L1437"></a><span class="ln">1437</span>              <span class="hljs-comment">// installs at worker start): restart spawn-first INTO it. The new</span>
+<a id="L1438"></a><span class="ln">1438</span>              <span class="hljs-comment">// workflow is recorded only if that spawn succeeds, so a failed</span>
+<a id="L1439"></a><span class="ln">1439</span>              <span class="hljs-comment">// switch never claims a workflow the serving worker does not have.</span>
+<a id="L1440"></a><span class="ln">1440</span>              <span class="hljs-keyword">let</span> span <span class="hljs-symbol">=</span>
+<a id="L1441"></a><span class="ln">1441</span>                <span class="hljs-title">Instrumentation</span>.startSpan <span class="hljs-title">Instrumentation</span>.sessionSource <span class="hljs-string">&quot;session.switch_workflow&quot;</span> [(<span class="hljs-string">&quot;session.id&quot;</span>, box id)]
+<a id="L1442"></a><span class="ln">1442</span>              <span class="hljs-keyword">let</span> newState, _ <span class="hljs-symbol">=</span> spawnFirst state id session workflow reply <span class="hljs-string">&quot;Hard reset accepted — replacement worker spawning.&quot;</span> span
+<a id="L1443"></a><span class="ln">1443</span>              onSessionProgressChanged ()
+<a id="L1444"></a><span class="ln">1444</span>              <span class="hljs-keyword">return</span> newState
+<a id="L1445"></a><span class="ln">1445</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1446"></a><span class="ln">1446</span>              reply.<span class="hljs-title">Reply</span>(<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value id)))
+<a id="L1447"></a><span class="ln">1447</span>              <span class="hljs-keyword">return</span> state
+<a id="L1448"></a><span class="ln">1448</span>        }
+<a id="L1449"></a><span class="ln">1449</span>        <span class="hljs-comment">/// Supervision wrapper: an UNEXPECTED exception escaping a handler must</span>
+<a id="L1450"></a><span class="ln">1450</span>        <span class="hljs-comment">/// not kill the mailbox (that would orphan every session — no snapshot</span>
+<a id="L1451"></a><span class="ln">1451</span>        <span class="hljs-comment">/// updates, no stops, no restarts). Handlers that legitimately report</span>
+<a id="L1452"></a><span class="ln">1452</span>        <span class="hljs-comment">/// failure do so through reply.Reply(Error ...) (the fail-closed path);</span>
+<a id="L1453"></a><span class="ln">1453</span>        <span class="hljs-comment">/// this wrapper is only the backstop for bugs/transient faults. The loop</span>
+<a id="L1454"></a><span class="ln">1454</span>        <span class="hljs-comment">/// continues with the last known good state so the CQRS snapshot stays</span>
+<a id="L1455"></a><span class="ln">1455</span>        <span class="hljs-comment">/// consistent and nothing is silently orphaned.</span>
+<a id="L1456"></a><span class="ln">1456</span>        <span class="hljs-keyword">and</span> superviseStep (state<span class="hljs-symbol">:</span> <span class="hljs-title">ManagerState</span>) (cmd<span class="hljs-symbol">:</span> <span class="hljs-title">SessionCommand</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ManagerState</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> async {
+<a id="L1457"></a><span class="ln">1457</span>          <span class="hljs-keyword">try</span>
+<a id="L1458"></a><span class="ln">1458</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> next <span class="hljs-symbol">=</span> step state cmd
+<a id="L1459"></a><span class="ln">1459</span>            beat.<span class="hljs-title">CommandSucceeded</span>()
+<a id="L1460"></a><span class="ln">1460</span>            <span class="hljs-keyword">return</span> next
+<a id="L1461"></a><span class="ln">1461</span>          <span class="hljs-keyword">with</span>
+<a id="L1462"></a><span class="ln">1462</span>          <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">OperationCanceledException</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> raise (<span class="hljs-title">OperationCanceledException</span>())
+<a id="L1463"></a><span class="ln">1463</span>          <span class="hljs-symbol">|</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L1464"></a><span class="ln">1464</span>            <span class="hljs-title">Log</span>.error <span class="hljs-string">&quot;[SessionManager] Unhandled exception processing command %A, continuing with previous state: %s\n%s&quot;</span>
+<a id="L1465"></a><span class="ln">1465</span>              (cmd.<span class="hljs-title">GetType</span>().<span class="hljs-title">Name</span>) ex.<span class="hljs-title">Message</span> (<span class="hljs-keyword">if</span> isNull ex.<span class="hljs-title">StackTrace</span> <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">else</span> ex.<span class="hljs-title">StackTrace</span>)
+<a id="L1466"></a><span class="ln">1466</span>            <span class="hljs-title">Instrumentation</span>.actorErrors.<span class="hljs-title">Add</span>(
+<a id="L1467"></a><span class="ln">1467</span>              <span class="hljs-number">1L</span>,
+<a id="L1468"></a><span class="ln">1468</span>              <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">KeyValuePair</span>(<span class="hljs-string">&quot;actor.name&quot;</span>, <span class="hljs-string">&quot;session-manager&quot;</span> <span class="hljs-symbol">:&gt;</span> obj))
+<a id="L1469"></a><span class="ln">1469</span>            beat.<span class="hljs-title">CommandFailed</span> (cmd.<span class="hljs-title">GetType</span>().<span class="hljs-title">Name</span>)
+<a id="L1470"></a><span class="ln">1470</span>            <span class="hljs-comment">// Fail-closed: if the crashing handler owned a reply channel, answer</span>
+<a id="L1471"></a><span class="ln">1471</span>            <span class="hljs-comment">// it with a SageFsError so the caller never hangs forever waiting on</span>
+<a id="L1472"></a><span class="ln">1472</span>            <span class="hljs-comment">// a mailbox that has moved on. Each reply is guarded: a handler that</span>
+<a id="L1473"></a><span class="ln">1473</span>            <span class="hljs-comment">// already replied before throwing must not let the guard reply throw</span>
+<a id="L1474"></a><span class="ln">1474</span>            <span class="hljs-comment">// (that would kill the mailbox, defeating the supervision).</span>
+<a id="L1475"></a><span class="ln">1475</span>            <span class="hljs-keyword">let</span> tryReply (ch<span class="hljs-symbol">:</span> <span class="hljs-title">AsyncReplyChannel</span><span class="hljs-symbol">&lt;</span>_<span class="hljs-symbol">&gt;</span>) (value<span class="hljs-symbol">:</span> _) <span class="hljs-symbol">=</span>
+<a id="L1476"></a><span class="ln">1476</span>              <span class="hljs-keyword">try</span> ch.<span class="hljs-title">Reply</span>(value) <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1477"></a><span class="ln">1477</span>            <span class="hljs-keyword">match</span> cmd <span class="hljs-keyword">with</span>
+<a id="L1478"></a><span class="ln">1478</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">StopSession</span>(id, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1479"></a><span class="ln">1479</span>              tryReply reply (<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionStopFailed</span> (<span class="hljs-title">SessionId</span>.value id, ex.<span class="hljs-title">Message</span>)))
+<a id="L1480"></a><span class="ln">1480</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">AwaitWorkersGone</span>(_, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1481"></a><span class="ln">1481</span>              tryReply reply (<span class="hljs-title">WorkerReaper</span>.<span class="hljs-title">Settled</span>.<span class="hljs-title">Unknown</span> ex.<span class="hljs-title">Message</span>)
+<a id="L1482"></a><span class="ln">1482</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">RestartSession</span>(id, _, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1483"></a><span class="ln">1483</span>              tryReply reply (<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> (sprintf <span class="hljs-string">&quot;Hard reset failed: %s&quot;</span> ex.<span class="hljs-title">Message</span>)))
+<a id="L1484"></a><span class="ln">1484</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">CreateSession</span>(_, _, _, _, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1485"></a><span class="ln">1485</span>              tryReply reply (<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionCreationFailed</span> ex.<span class="hljs-title">Message</span>))
+<a id="L1486"></a><span class="ln">1486</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">RebuildCompleted</span>(id, _, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1487"></a><span class="ln">1487</span>              <span class="hljs-comment">// The parked channel and the carried channel are the same object in</span>
+<a id="L1488"></a><span class="ln">1488</span>              <span class="hljs-comment">// the normal flow; answer whichever is still unresolved, exactly once.</span>
+<a id="L1489"></a><span class="ln">1489</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">ManagerState</span>.tryGetRebuildChannel id state <span class="hljs-keyword">with</span>
+<a id="L1490"></a><span class="ln">1490</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> parked <span class="hljs-symbol">-&gt;</span> tryReply parked (<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> (sprintf <span class="hljs-string">&quot;Hard reset failed: %s&quot;</span> ex.<span class="hljs-title">Message</span>)))
+<a id="L1491"></a><span class="ln">1491</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> tryReply reply (<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> (sprintf <span class="hljs-string">&quot;Hard reset failed: %s&quot;</span> ex.<span class="hljs-title">Message</span>)))
+<a id="L1492"></a><span class="ln">1492</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">GetSession</span>(id, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1493"></a><span class="ln">1493</span>              tryReply reply (<span class="hljs-title">ManagerState</span>.tryGetSession id state)
+<a id="L1494"></a><span class="ln">1494</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ListSessions</span> reply <span class="hljs-symbol">-&gt;</span>
+<a id="L1495"></a><span class="ln">1495</span>              tryReply reply (<span class="hljs-title">ManagerState</span>.allInfos state)
+<a id="L1496"></a><span class="ln">1496</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">StopAll</span> reply <span class="hljs-symbol">-&gt;</span>
+<a id="L1497"></a><span class="ln">1497</span>              tryReply reply ()
+<a id="L1498"></a><span class="ln">1498</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">AwaitReady</span>(_, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1499"></a><span class="ln">1499</span>              tryReply reply (<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">Unexpected</span> ex))
+<a id="L1500"></a><span class="ln">1500</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">RefetchLiveTestingState</span>(_, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1501"></a><span class="ln">1501</span>              tryReply reply (<span class="hljs-title">Error</span> (<span class="hljs-title">WorkerPostReady</span>.<span class="hljs-title">RefetchRefusal</span>.<span class="hljs-title">WorkerNotReady</span> (<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Faulted</span> (<span class="hljs-title">FaultReason</span>.report ex.<span class="hljs-title">Message</span>))))
+<a id="L1502"></a><span class="ln">1502</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ClaimRun</span>(_, _, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1503"></a><span class="ln">1503</span>              tryReply reply (<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">Unexpected</span> ex))
+<a id="L1504"></a><span class="ln">1504</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ClaimStop</span>(_, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1505"></a><span class="ln">1505</span>              tryReply reply (<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">Unexpected</span> ex))
+<a id="L1506"></a><span class="ln">1506</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">AdvanceRun</span>(id, _, _, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1507"></a><span class="ln">1507</span>              <span class="hljs-keyword">let</span> current <span class="hljs-symbol">=</span>
+<a id="L1508"></a><span class="ln">1508</span>                <span class="hljs-title">ManagerState</span>.tryGetSession id state
+<a id="L1509"></a><span class="ln">1509</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Info</span>.<span class="hljs-title">App</span>)
+<a id="L1510"></a><span class="ln">1510</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>
+<a id="L1511"></a><span class="ln">1511</span>              tryReply reply (<span class="hljs-title">AppRun</span>.<span class="hljs-title">StepOutcome</span>.<span class="hljs-title">Stale</span> current)
+<a id="L1512"></a><span class="ln">1512</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">EndAppRun</span>(_, _, _, _, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1513"></a><span class="ln">1513</span>              tryReply reply <span class="hljs-title">AppRun</span>.<span class="hljs-title">RunEnd</span>.<span class="hljs-title">NotCurrent</span>
+<a id="L1514"></a><span class="ln">1514</span>            <span class="hljs-comment">// SwitchWorkflow carries a reply channel (AsyncReplyChannel&lt;Result&lt;</span>
+<a id="L1515"></a><span class="ln">1515</span>            <span class="hljs-comment">// string, SageFsError&gt;&gt;) and MUST be answered on a crash — an</span>
+<a id="L1516"></a><span class="ln">1516</span>            <span class="hljs-comment">// exception in its handler (it spawn-first restarts the worker into</span>
+<a id="L1517"></a><span class="ln">1517</span>            <span class="hljs-comment">// the new workflow) otherwise left the caller hanging forever, unlike</span>
+<a id="L1518"></a><span class="ln">1518</span>            <span class="hljs-comment">// every other reply-carrying command above. Fail closed with the same</span>
+<a id="L1519"></a><span class="ln">1519</span>            <span class="hljs-comment">// HardResetFailed shape the handler&#39;s own error paths use, since a</span>
+<a id="L1520"></a><span class="ln">1520</span>            <span class="hljs-comment">// workflow switch IS a restart (roast-7 &#167;5 follow-up).</span>
+<a id="L1521"></a><span class="ln">1521</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">SwitchWorkflow</span>(_, _, reply) <span class="hljs-symbol">-&gt;</span>
+<a id="L1522"></a><span class="ln">1522</span>              tryReply reply (<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> (sprintf <span class="hljs-string">&quot;Workflow switch failed: %s&quot;</span> ex.<span class="hljs-title">Message</span>)))
+<a id="L1523"></a><span class="ln">1523</span>            <span class="hljs-comment">// Every command below carries no reply channel to guard.</span>
+<a id="L1524"></a><span class="ln">1524</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">TouchSession</span> _
+<a id="L1525"></a><span class="ln">1525</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReaped</span> _
+<a id="L1526"></a><span class="ln">1526</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerExited</span> _
+<a id="L1527"></a><span class="ln">1527</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReady</span> _
+<a id="L1528"></a><span class="ln">1528</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerTestDiscovery</span> _
+<a id="L1529"></a><span class="ln">1529</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">LiveTestingStateRefetched</span> _
+<a id="L1530"></a><span class="ln">1530</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerSpawnFailed</span> _
+<a id="L1531"></a><span class="ln">1531</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerStartTimedOut</span> _
+<a id="L1532"></a><span class="ln">1532</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ScheduleRestart</span> _
+<a id="L1533"></a><span class="ln">1533</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerWarmupProgress</span> _
+<a id="L1534"></a><span class="ln">1534</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerAppOutput</span> _
+<a id="L1535"></a><span class="ln">1535</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">ReloadObserved</span> _
+<a id="L1536"></a><span class="ln">1536</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">LevelAnswered</span> _
+<a id="L1537"></a><span class="ln">1537</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">HostRebuilt</span> _
+<a id="L1538"></a><span class="ln">1538</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">UpdateSessionStatus</span> _
+<a id="L1539"></a><span class="ln">1539</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReportedReady</span> _
+<a id="L1540"></a><span class="ln">1540</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SessionCommand</span>.<span class="hljs-title">WorkerReportedFaulted</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1541"></a><span class="ln">1541</span>            <span class="hljs-keyword">return</span> state
+<a id="L1542"></a><span class="ln">1542</span>        }
+<a id="L1543"></a><span class="ln">1543</span>        <span class="hljs-comment">// Supervise the supervisor: per-message superviseStep + the guarded</span>
+<a id="L1544"></a><span class="ln">1544</span>        <span class="hljs-comment">// scaffolding above mean the loop should only ever exit on cancellation.</span>
+<a id="L1545"></a><span class="ln">1545</span>        <span class="hljs-comment">// But if anything unforeseen still escapes, restart from the last-good</span>
+<a id="L1546"></a><span class="ln">1546</span>        <span class="hljs-comment">// state (sessions preserved) rather than orphaning every session forever.</span>
+<a id="L1547"></a><span class="ln">1547</span>        <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> supervise () <span class="hljs-symbol">=</span> async {
+<a id="L1548"></a><span class="ln">1548</span>          <span class="hljs-keyword">try</span>
+<a id="L1549"></a><span class="ln">1549</span>            <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> loop lastGoodState.<span class="hljs-title">Value</span>
+<a id="L1550"></a><span class="ln">1550</span>          <span class="hljs-keyword">with</span>
+<a id="L1551"></a><span class="ln">1551</span>          <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">OperationCanceledException</span> <span class="hljs-symbol">-&gt;</span> ()  <span class="hljs-comment">// cancellation stops the supervisor, as intended</span>
+<a id="L1552"></a><span class="ln">1552</span>          <span class="hljs-symbol">|</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L1553"></a><span class="ln">1553</span>            <span class="hljs-title">Log</span>.error <span class="hljs-string">&quot;[SessionManager] Mailbox loop threw unexpectedly; restarting from last-good state (sessions preserved): %s\n%s&quot;</span> ex.<span class="hljs-title">Message</span> (<span class="hljs-keyword">if</span> isNull ex.<span class="hljs-title">StackTrace</span> <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">else</span> ex.<span class="hljs-title">StackTrace</span>)
+<a id="L1554"></a><span class="ln">1554</span>            <span class="hljs-title">Instrumentation</span>.actorErrors.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>, <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">KeyValuePair</span>(<span class="hljs-string">&quot;actor.name&quot;</span>, <span class="hljs-string">&quot;session-manager-loop&quot;</span> <span class="hljs-symbol">:&gt;</span> obj))
+<a id="L1555"></a><span class="ln">1555</span>            beat.<span class="hljs-title">LoopRestarted</span>()
+<a id="L1556"></a><span class="ln">1556</span>            <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> supervise ()
+<a id="L1557"></a><span class="ln">1557</span>        }
+<a id="L1558"></a><span class="ln">1558</span>        beat.<span class="hljs-title">Run</span> ct
+<a id="L1559"></a><span class="ln">1559</span>        supervise ()
+<a id="L1560"></a><span class="ln">1560</span>      ), cancellationToken <span class="hljs-symbol">=</span> ct)
+<a id="L1561"></a><span class="ln">1561</span>      (mailbox, <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> snapshotRef.<span class="hljs-title">Value</span>)
+<a id="L1562"></a><span class="ln">1562</span>  
+<a id="L1563"></a><span class="ln">1563</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">internal</span> createWith
+<a id="L1564"></a><span class="ln">1564</span>      (runtime<span class="hljs-symbol">:</span> <span class="hljs-title">SessionManagerRuntime</span>)
+<a id="L1565"></a><span class="ln">1565</span>      (ct<span class="hljs-symbol">:</span> <span class="hljs-title">CancellationToken</span>)
+<a id="L1566"></a><span class="ln">1566</span>      (onSessionProgressChanged<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1567"></a><span class="ln">1567</span>      (onTestDiscovery<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">TestDiscoveryReport</span> <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1568"></a><span class="ln">1568</span>      (onInstrumentationMaps<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">InstrumentationMap</span> array <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1569"></a><span class="ln">1569</span>      (onSessionReady<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1570"></a><span class="ln">1570</span>      (onWarmupProgress<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1571"></a><span class="ln">1571</span>      (onSessionFaulted<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1572"></a><span class="ln">1572</span>      (onAppOutput<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppOutput</span>.<span class="hljs-title">Stream</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> unit) <span class="hljs-symbol">=</span>
+<a id="L1573"></a><span class="ln">1573</span>      createWithAlarm runtime ct
+<a id="L1574"></a><span class="ln">1574</span>        { <span class="hljs-title">SessionManagerCallbacks</span>.silent <span class="hljs-keyword">with</span>
+<a id="L1575"></a><span class="ln">1575</span>            <span class="hljs-title">OnSessionProgressChanged</span> <span class="hljs-symbol">=</span> onSessionProgressChanged
+<a id="L1576"></a><span class="ln">1576</span>            <span class="hljs-title">OnTestDiscovery</span> <span class="hljs-symbol">=</span> onTestDiscovery
+<a id="L1577"></a><span class="ln">1577</span>            <span class="hljs-title">OnInstrumentationMaps</span> <span class="hljs-symbol">=</span> onInstrumentationMaps
+<a id="L1578"></a><span class="ln">1578</span>            <span class="hljs-title">OnSessionReady</span> <span class="hljs-symbol">=</span> onSessionReady
+<a id="L1579"></a><span class="ln">1579</span>            <span class="hljs-title">OnWarmupProgress</span> <span class="hljs-symbol">=</span> onWarmupProgress
+<a id="L1580"></a><span class="ln">1580</span>            <span class="hljs-title">OnSessionFaulted</span> <span class="hljs-symbol">=</span> onSessionFaulted
+<a id="L1581"></a><span class="ln">1581</span>            <span class="hljs-title">OnAppOutput</span> <span class="hljs-symbol">=</span> onAppOutput }
+<a id="L1582"></a><span class="ln">1582</span>  
+<a id="L1583"></a><span class="ln">1583</span>    <span class="hljs-keyword">let</span> create
+<a id="L1584"></a><span class="ln">1584</span>      (ct<span class="hljs-symbol">:</span> <span class="hljs-title">CancellationToken</span>)
+<a id="L1585"></a><span class="ln">1585</span>      (onSessionProgressChanged<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1586"></a><span class="ln">1586</span>      (onTestDiscovery<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">TestDiscoveryReport</span> <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1587"></a><span class="ln">1587</span>      (onInstrumentationMaps<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">InstrumentationMap</span> array <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1588"></a><span class="ln">1588</span>      (onSessionReady<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1589"></a><span class="ln">1589</span>      (onWarmupProgress<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1590"></a><span class="ln">1590</span>      (onSessionFaulted<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L1591"></a><span class="ln">1591</span>      (onAppOutput<span class="hljs-symbol">:</span> <span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppOutput</span>.<span class="hljs-title">Stream</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> unit) <span class="hljs-symbol">=</span>
+<a id="L1592"></a><span class="ln">1592</span>      createWith
+<a id="L1593"></a><span class="ln">1593</span>        defaultRuntime
+<a id="L1594"></a><span class="ln">1594</span>        ct
+<a id="L1595"></a><span class="ln">1595</span>        onSessionProgressChanged
+<a id="L1596"></a><span class="ln">1596</span>        onTestDiscovery
+<a id="L1597"></a><span class="ln">1597</span>        onInstrumentationMaps
+<a id="L1598"></a><span class="ln">1598</span>        onSessionReady
+<a id="L1599"></a><span class="ln">1599</span>        onWarmupProgress
+<a id="L1600"></a><span class="ln">1600</span>        onSessionFaulted
+<a id="L1601"></a><span class="ln">1601</span>        onAppOutput
+<a id="L1602"></a><span class="ln">1602</span>  
+<a id="L1603"></a><span class="ln">1603</span>    <span class="hljs-comment">/// The daemon entry point that also wants the supervisor&#39;s alarms.</span>
+<a id="L1604"></a><span class="ln">1604</span>    <span class="hljs-keyword">let</span> createMonitored (ct<span class="hljs-symbol">:</span> <span class="hljs-title">CancellationToken</span>) (callbacks<span class="hljs-symbol">:</span> <span class="hljs-title">SessionManagerCallbacks</span>) <span class="hljs-symbol">=</span>
+<a id="L1605"></a><span class="ln">1605</span>      createWithAlarm defaultRuntime ct callbacks
+<a id="L1606"></a><span class="ln">1606</span>  
+</pre></body></html>

@@ -1,3225 +1,3238 @@
-module SageFs.Server.McpTools
-
-open System.ComponentModel
-open System.Runtime.InteropServices
-open System.Threading.Tasks
-open ModelContextProtocol.Server
-open Microsoft.Extensions.Logging
-open SageFs.AppState
-open SageFs.McpTools
-open SageFs.Utils
-open SageFs.McpSessionRouting
-open SageFs.McpEcho
-open System.Text.Json
-open System.Text.Json.Nodes
-
-/// The eval write-back decision and its verdict type, abbreviated where this file speaks it.
-module EvalWriteBack = SageFs.Features.Tweak.EvalWriteBack
-
-/// Emoji per tool category — printed once as a header, not per-line
-/// Echo MCP tool results to the SageFs console for visibility
-
-/// Global audit tracker for MCP tool usage analysis (synthesis 3.3).
-let auditTracker = SageFs.McpToolAudit.AuditTracker()
-
-let ok = function
-  | Ok value -> value
-  | Error err -> failwith err
-
-/// Exhaustive, compiler-checked mapping from the `SageFsError` algebra to a
-/// friction `BlockerKind`. This REPLACES `classifyFrictionOutcome`'s
-/// substring matching (which scanned a tool's rendered "Blocked:"/"Error:"
-/// text for keywords like "warm", "Multiple sessions match", "stale" — with
-/// a real precedence bug: `Contains("affordance") || (Contains("not
-/// available") && Contains("tool"))` let "not available" alone win the
-/// `&&` before the `tool` check would have narrowed it). A tool's own typed
-/// result (a `SageFsError` case, or `None` for success) is classified
-/// directly here — no text is parsed, and the compiler refuses this module
-/// to build if a new `SageFsError` case is added without a matching arm.
-let blockerKindOf : SageFs.SageFsError -> SageFs.Features.FrictionTelemetryTypes.BlockerKind = function
-  | SageFs.SageFsError.ToolNotAvailable _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.AffordanceMismatch
-  | SageFs.SageFsError.SessionNotFound _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionMissing
-  | SageFs.SageFsError.NoActiveSessions -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionMissing
-  | SageFs.SageFsError.AmbiguousSessions _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionAmbiguous
-  | SageFs.SageFsError.SessionCreationFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.NeedsRebuild _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.DuplicateSession _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.InvalidRequest
-  | SageFs.SageFsError.UnsafeSessionPath _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.InvalidRequest
-  | SageFs.SageFsError.ProjectFrameworkNotHostable _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.InvalidRequest
-  | SageFs.SageFsError.SessionStopFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.SessionSwitchFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  // SessionNotRoutable is the generic "not ready right now" case used while
-  // a session is starting/restarting/mid-transition — SessionWarming is its
-  // most common and most actionable meaning (see sessionRoutingError, which
-  // constructs it specifically for the WarmingUp/Unroutable resolutions).
-  | SageFs.SageFsError.SessionNotRoutable _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionWarming
-  | SageFs.SageFsError.WorkerCommunicationFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.TransportFailure
-  | SageFs.SageFsError.FsiHostCrashed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.WorkerSpawnFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.WorkerTimeout _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.TransportFailure
-  | SageFs.SageFsError.WorkerHttpError _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.TransportFailure
-  | SageFs.SageFsError.PipeClosed -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.TransportFailure
-  | SageFs.SageFsError.EvalFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.ResetFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.HardResetFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.BuildFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.ScriptLoadFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.CheckFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.CompletionFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.CancelFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.EvalSupersededByReset -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.WarmupOpenFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionWarming
-  | SageFs.SageFsError.WarmupContextFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionWarming
-  | SageFs.SageFsError.HotReloadFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  // A confirmed-stale loaded definition (targeted_verify) is reported as
-  // HotReloadStateError — see targetedVerifyResult in Mcp.fs.
-  | SageFs.SageFsError.HotReloadStateError _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.LoadedStateStale
-  | SageFs.SageFsError.AppRunFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.AppStopFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.RestartLimitExceeded _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.DaemonStartFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.DaemonNotRunning -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.PortInUse _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.SseConnectionError _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.TransportFailure
-  | SageFs.SageFsError.SupervisorBusy _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.TransportFailure
-  // Same admission-refused shape as SupervisorBusy — the daemon said no
-  // because it's overloaded (machine memory, not mailbox depth), not
-  // because the request itself was wrong.
-  | SageFs.SageFsError.MemoryPressureRefused _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.TransportFailure
-  | SageFs.SageFsError.JsonParseError _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.InvalidRequest
-  // A cohort command the caller wasn't permitted to run given the current
-  // cohort state/authority (not the claim holder, not the conductor, scope
-  // already claimed, stale fence): the request was invalid for the state, not
-  // an internal failure.
-  | SageFs.SageFsError.CohortActionFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.InvalidRequest
-  | SageFs.SageFsError.CohortRefused _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.InvalidRequest
-  // The server the call reached cannot run cohort commands at all: an operation that failed, not a bad request.
-  | SageFs.SageFsError.CohortOwnerNotWired -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  // A restart in progress is the session coming back, the same wait as warmup.
-  | SageFs.SageFsError.SessionRestarting _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.SessionWarming
-  // A failure a tool body only described in text: it failed, and the text names no finer family.
-  | SageFs.SageFsError.ToolFailed _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-  | SageFs.SageFsError.UnknownTool _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.InvalidRequest
-  // An exception the algebra had no specific case for. OperationFailed (not
-  // the old fallback's InvalidRequest — the caller's request was not
-  // necessarily invalid) is the honest "something broke" bucket.
-  | SageFs.SageFsError.Unexpected _ -> SageFs.Features.FrictionTelemetryTypes.BlockerKind.OperationFailed
-
-/// Build the friction outcome directly from a tool's own typed result —
-/// `Ok` is a clean completion, `Error err` is classified via `blockerKindOf`.
-/// Never re-parses display text.
-let frictionOutcomeOf (outcome: Result<string, SageFs.SageFsError>) : SageFs.Features.FrictionTelemetryTypes.FrictionOutcome =
-  match outcome with
-  | Ok _ -> SageFs.Features.FrictionTelemetryTypes.FrictionOutcome.CompletedCleanly
-  | Error err -> SageFs.Features.FrictionTelemetryTypes.FrictionOutcome.EncounteredBlocker (blockerKindOf err)
-
-/// Brief B9 (observed-friction-plan.md §B9) — the FSI session id "mcp"'s
-/// connection currently has active, if any. `"mcp"` here is only a dummy
-/// agentName argument: `activeSessionId`/`resolvedKey` resolve the REAL
-/// routing key from the connection-bound `currentTransportSessionId`
-/// (Mcp.fs:88-103) whenever a transport is bound, ignoring the agentName
-/// entirely in that case — so this correctly finds the calling connection's
-/// own active session without `recordToolResult` needing an agentName
-/// parameter threaded through every `withEcho*` call site. Falls back to the
-/// "mcp" sentinel (the pre-B9 behavior) only when no transport is bound
-/// (direct/unit-test calls) or the connection has no active session yet.
-let private resolvedSessionRefValue (ctx: McpContext) =
-  match activeSessionId ctx "mcp" with
-  | "" -> "mcp"
-  | sid -> sid
-
-/// Brief B9 — the resolved, connection-bound routing identity for the
-/// CURRENT call, or "" when no transport is bound (matches the additive
-/// field's back-compat default). See `resolvedSessionRefValue` above for why
-/// "mcp" is a safe dummy agentName here.
-let private resolvedAgentKeyValue () =
-  match currentTransportSessionId.Value with
-  | Some tsid when not (System.String.IsNullOrWhiteSpace tsid) -> resolvedKey "mcp"
-  | _ -> ""
-
-/// Brief B9 — a short, sanitized (never raw code/secrets/paths/emails/
-/// session-ids) summary of the failure, derived from the tool's own typed
-/// `SageFsError` via `FrictionSanitize.sanitizeText`. "" for a clean
-/// completion.
-let private errorSignatureOf (outcome: Result<string, SageFs.SageFsError>) =
-  match outcome with
-  | Ok _ -> ""
-  | Error err ->
-    SageFs.Features.FrictionSanitize.sanitizeText
-      (SageFs.SageFsError.describe err)
-      SageFs.Features.FrictionSanitize.MaxTextLen
-
-let recordToolResult (ctx: McpContext) (toolName: string) (outcome: Result<string, SageFs.SageFsError>) (elapsedMs: int) =
-  let event : SageFs.Features.FrictionTelemetryTypes.FrictionEvent =
-    { SageFs.Features.FrictionTelemetryTypes.FrictionEvent.OccurredAtUtc = System.DateTimeOffset.UtcNow
-      Session = SageFs.Features.FrictionTelemetryTypes.SessionRef.create (resolvedSessionRefValue ctx) |> ok
-      Tool = SageFs.Features.FrictionTelemetryTypes.ToolName.create toolName |> ok
-      Intent = SageFs.Features.FrictionTelemetryTypes.IntentKind.ExploreCode
-      Outcome = frictionOutcomeOf outcome
-      Duration = SageFs.Features.FrictionTelemetryTypes.DurationMs.create elapsedMs |> ok
-      FollowUp = SageFs.Features.FrictionTelemetryTypes.FollowUp.NoFollowUpYet
-      ContextCost = SageFs.Features.FrictionTelemetryTypes.ContextCost.Focused
-      SageFsVersion = SageFs.Features.FrictionTelemetryTypes.SageFsVersion.current ()
-      AgentKey = resolvedAgentKeyValue ()
-      ErrorSignature = errorSignatureOf outcome }
-  match ctx.FrictionStore with
-  | Some store ->
-    task {
-      let! _ = SageFs.Features.McpFrictionRecorder.Recorder.appendEventDirect store event
-      return ()
-    }
-  | None ->
-    task { return () }  // FrictionStore is required — no fallback
-
-let feedbackKindText = function
-  | SageFs.Features.FrictionTelemetryTypes.ExplicitFeedbackKind.ToolOutputWasTooLarge -> "ToolOutputWasTooLarge"
-  | SageFs.Features.FrictionTelemetryTypes.ExplicitFeedbackKind.ToolIntentWasUnclear -> "ToolIntentWasUnclear"
-  | SageFs.Features.FrictionTelemetryTypes.ExplicitFeedbackKind.ToolNameWasMisleading -> "ToolNameWasMisleading"
-  | SageFs.Features.FrictionTelemetryTypes.ExplicitFeedbackKind.NeededAnotherToolToFinish -> "NeededAnotherToolToFinish"
-  | SageFs.Features.FrictionTelemetryTypes.ExplicitFeedbackKind.ResultDidNotEstablishTrust -> "ResultDidNotEstablishTrust"
-
-/// One JSON object per observed (passively-detected) signal: its stable id
-/// (`FrictionSignal.id`), confidence, scope, and the case's own fields.
-/// Exhaustive over `FrictionSignal` — the compiler refuses this module to
-/// build if a new case is added without a matching arm here (repo
-/// convention: no magic strings, and the algebra's cases drive their own
-/// serialization instead of being flattened to prose).
-let private observedSignalJson (signal: SageFs.Features.ObservedFrictionTypes.DetectedSignal) =
-  let node = JsonObject()
-  node["Id"] <- JsonValue.Create(SageFs.Features.ObservedFrictionTypes.FrictionSignal.id signal.Signal)
-  node["Confidence"] <- JsonValue.Create(string signal.Confidence)
-  node["Scope"] <-
-    JsonValue.Create(
-      match signal.Scope with
-      | SageFs.Features.ObservedFrictionTypes.SignalScope.DaemonWide -> "DaemonWide"
-      | SageFs.Features.ObservedFrictionTypes.SignalScope.Session session ->
-        sprintf "Session:%s" (SageFs.Features.FrictionTelemetryTypes.SessionRef.value session)
-      | SageFs.Features.ObservedFrictionTypes.SignalScope.Agent agent -> sprintf "Agent:%s" agent)
-  match signal.Signal with
-  | SageFs.Features.ObservedFrictionTypes.FrictionSignal.ExcessivePolling(tool, calls, successes, window) ->
-    node["Tool"] <- JsonValue.Create(SageFs.Features.FrictionTelemetryTypes.ToolName.value tool)
-    node["Calls"] <- JsonValue.Create(calls)
-    node["Successes"] <- JsonValue.Create(successes)
-    node["EventCount"] <- JsonValue.Create(window.EventCount)
-  | SageFs.Features.ObservedFrictionTypes.FrictionSignal.ResetThrash(resets, window) ->
-    node["Resets"] <- JsonValue.Create(resets)
-    node["EventCount"] <- JsonValue.Create(window.EventCount)
-  | SageFs.Features.ObservedFrictionTypes.FrictionSignal.HardResetAfterCreate gap ->
-    node["GapMs"] <- JsonValue.Create(SageFs.Features.FrictionTelemetryTypes.DurationMs.value gap)
-  | SageFs.Features.ObservedFrictionTypes.FrictionSignal.UnattributedFailure(rawTool, count) ->
-    node["RawTool"] <- JsonValue.Create(rawTool)
-    node["Count"] <- JsonValue.Create(count)
-  | SageFs.Features.ObservedFrictionTypes.FrictionSignal.InvalidStateCall(tool, blocked) ->
-    node["Tool"] <- JsonValue.Create(SageFs.Features.FrictionTelemetryTypes.ToolName.value tool)
-    node["Blocked"] <- JsonValue.Create(blocked)
-  | SageFs.Features.ObservedFrictionTypes.FrictionSignal.RepeatedSameError(blocker, run) ->
-    node["Blocker"] <- JsonValue.Create(string blocker)
-    node["Run"] <- JsonValue.Create(run)
-  | SageFs.Features.ObservedFrictionTypes.FrictionSignal.RetryLoop(tool, attempts) ->
-    node["Tool"] <- JsonValue.Create(SageFs.Features.FrictionTelemetryTypes.ToolName.value tool)
-    node["Attempts"] <- JsonValue.Create(attempts)
-  | SageFs.Features.ObservedFrictionTypes.FrictionSignal.Abandonment(tool, lastBlocker) ->
-    node["Tool"] <- JsonValue.Create(SageFs.Features.FrictionTelemetryTypes.ToolName.value tool)
-    node["LastBlocker"] <- JsonValue.Create(string lastBlocker)
-  | SageFs.Features.ObservedFrictionTypes.FrictionSignal.SlowTimeToFirstSuccess(elapsed, failedBefore) ->
-    node["ElapsedMs"] <- JsonValue.Create(SageFs.Features.FrictionTelemetryTypes.DurationMs.value elapsed)
-    node["FailedBefore"] <- JsonValue.Create(failedBefore)
-  node
-
-let frictionReportJson
-  (report: SageFs.Features.FrictionTelemetry.FrictionReport)
-  (observedSignals: SageFs.Features.ObservedFrictionTypes.DetectedSignal list) =
-  let blockerText = function | Some blocker -> Some (string blocker) | None -> None
-  let toolText = function | Some tool -> Some (SageFs.Features.FrictionTelemetryTypes.ToolName.value tool) | None -> None
-
-  let recentFeedbackByTool =
-    report.RecentFeedback
-    |> List.map (fun item -> SageFs.Features.FrictionTelemetryTypes.ToolName.value item.Tool, item)
-    |> Map.ofList
-
-  let topTools = JsonArray()
-  report.HighestPriorityTools
-  |> List.filter (fun item -> SageFs.Features.FrictionTelemetry.Summaries.isActionableTool item.Tool)
-  |> List.iter (fun item ->
-    let toolName = SageFs.Features.FrictionTelemetryTypes.ToolName.value item.Tool
-    let fallbackAlternative =
-      recentFeedbackByTool
-      |> Map.tryFind toolName
-      |> Option.bind (fun item -> item.LatestAlternative)
-    let mostCommonAlternative =
-      match toolText item.MostCommonAlternative, fallbackAlternative with
-      | Some tool, _ -> Some tool
-      | None, alt -> alt
-    let suggestedFixTarget =
-      match mostCommonAlternative, item.SuggestedFixTarget.StartsWith("Clarify", System.StringComparison.OrdinalIgnoreCase) with
-      | Some tool, true -> sprintf "Agents keep resolving this via %s; merge or cross-link that path directly." tool
-      | _ -> item.SuggestedFixTarget
-    let node = JsonObject()
-    node["Tool"] <- JsonValue.Create(toolName)
-    node["TotalInvocations"] <- JsonValue.Create(item.TotalInvocations)
-    node["BlockedCount"] <- JsonValue.Create(item.BlockedCount)
-    node["AbandonedCount"] <- JsonValue.Create(item.AbandonedCount)
-    node["ExplicitFeedbackCount"] <- JsonValue.Create(item.ExplicitFeedbackCount)
-    node["MostCommonBlocker"] <- JsonValue.Create(blockerText item.MostCommonBlocker)
-    node["MostCommonFollowUp"] <- JsonValue.Create(toolText item.MostCommonFollowUp)
-    node["MostCommonAlternative"] <- JsonValue.Create(mostCommonAlternative)
-    node["SuggestedFixTarget"] <- JsonValue.Create(suggestedFixTarget)
-    topTools.Add(node))
-
-  let topBlockers = JsonArray()
-  report.TopBlockers
-  |> List.iter (fun item ->
-    let tools = JsonArray()
-    item.MostAffectedTools
-    |> List.iter (fun tool -> tools.Add(JsonValue.Create(SageFs.Features.FrictionTelemetryTypes.ToolName.value tool)))
-    let node = JsonObject()
-    node["Blocker"] <- JsonValue.Create(string item.Blocker)
-    node["Count"] <- JsonValue.Create(item.Count)
-    node["MostAffectedTools"] <- tools
-    topBlockers.Add(node))
-
-  let transitions = JsonArray()
-  report.FrequentTransitions
-  |> List.iter (fun item ->
-    let node = JsonObject()
-    node["FromTool"] <- JsonValue.Create(SageFs.Features.FrictionTelemetryTypes.ToolName.value item.FromTool)
-    node["ToTool"] <- JsonValue.Create(SageFs.Features.FrictionTelemetryTypes.ToolName.value item.ToTool)
-    node["Frequency"] <- JsonValue.Create(item.Frequency)
-    transitions.Add(node))
-
-  let recentFeedback = JsonArray()
-  report.RecentFeedback
-  |> List.iter (fun item ->
-    let node = JsonObject()
-    node["Tool"] <- JsonValue.Create(SageFs.Features.FrictionTelemetryTypes.ToolName.value item.Tool)
-    node["Kind"] <- JsonValue.Create(feedbackKindText item.Kind)
-    node["Count"] <- JsonValue.Create(item.Count)
-    node["LatestReason"] <- JsonValue.Create(item.LatestReason)
-    node["LatestAlternative"] <- JsonValue.Create(item.LatestAlternative)
-    recentFeedback.Add(node))
-
-  let payload = JsonObject()
-  let recommendedWorkItems = JsonArray()
-  report.RecommendedWorkItems
-  |> List.iter (fun item ->
-    let node = JsonObject()
-    node["Title"] <- JsonValue.Create(item.Title)
-    node["TargetTool"] <- JsonValue.Create(item.TargetTool |> Option.map SageFs.Features.FrictionTelemetryTypes.ToolName.value)
-    node["LikelyFixType"] <- JsonValue.Create(item.LikelyFixType)
-    node["Reason"] <- JsonValue.Create(item.Reason)
-    node["SuggestedAction"] <- JsonValue.Create(item.SuggestedAction)
-    recommendedWorkItems.Add(node))
-
-  let observedSignalsJson = JsonArray()
-  observedSignals |> List.iter (fun signal -> observedSignalsJson.Add(observedSignalJson signal))
-
-  payload["TotalEvents"] <- JsonValue.Create(report.TotalEvents)
-  payload["TotalFeedbackItems"] <- JsonValue.Create(report.TotalFeedbackItems)
-  payload["SageFsVersion"] <- JsonValue.Create(SageFs.Features.FrictionTelemetryTypes.SageFsVersion.current ())
-  payload["HighestPriorityTools"] <- topTools
-  payload["TopBlockers"] <- topBlockers
-  payload["FrequentTransitions"] <- transitions
-  payload["RecentFeedback"] <- recentFeedback
-  payload["RecommendedWorkItems"] <- recommendedWorkItems
-  payload["ObservedSignals"] <- observedSignalsJson
-  payload.ToJsonString()
-
-/// The counters, the audit line and the log lines for a call that finished. Best effort: they decorate the
-/// call, so a failure here is counted by `EchoGuard` and never reaches the caller.
-let echoSuccess (toolName: string) (sw: System.Diagnostics.Stopwatch) (result: string) : unit =
-  SageFs.EchoGuard.attemptSync SageFs.EchoSink.ToolCounters (fun () ->
-    SageFs.Instrumentation.mcpToolSuccesses.Add(1L, System.Collections.Generic.KeyValuePair("mcp.tool.name", box toolName))
-    auditTracker.Record(toolName, sw.Elapsed.TotalMilliseconds, SageFs.McpToolAudit.Success)
-    Log.info ">> %s" toolName
-    Log.debug "%s" (result.Replace("\r\n", "\n").Replace("\n", "\r\n")))
-
-/// The counters, the audit line and the closed span for a call that failed, with the same best-effort rule.
-let echoFailure (toolName: string) (sw: System.Diagnostics.Stopwatch) (span: System.Diagnostics.Activity) (message: string) : unit =
-  SageFs.EchoGuard.attemptSync SageFs.EchoSink.ToolCounters (fun () ->
-    SageFs.Instrumentation.mcpToolFailures.Add(1L, System.Collections.Generic.KeyValuePair("mcp.tool.name", box toolName))
-    auditTracker.Record(toolName, sw.Elapsed.TotalMilliseconds, SageFs.McpToolAudit.Failure))
-  SageFs.EchoGuard.attemptSync SageFs.EchoSink.Span (fun () -> SageFs.Instrumentation.failSpan span message)
-
-/// The friction record for a call, best effort: a store that throws (or a heap with no room to append
-/// to it) is counted once and the call still answers.
-let echoRecord (ctx: McpContext) (toolName: string) (outcome: Result<string, SageFs.SageFsError>) (sw: System.Diagnostics.Stopwatch) : Task =
-  SageFs.EchoGuard.attempt SageFs.EchoSink.Friction (fun () ->
-    recordToolResult ctx toolName outcome (int sw.Elapsed.TotalMilliseconds) :> Task)
-
-/// The one place a tool call is instrumented and recorded from how it went. A body that threw keeps its own
-/// exception (recorded as `Unexpected`); otherwise the call settles as its text or its typed error, and the caller
-/// decides how the error reaches the client (`withEchoOutcome` raises it, the structured wrappers set isError on
-/// the result they build). Either way the friction store records the real outcome.
-let withEchoSettled (ctx: McpContext) (toolName: string) (t: Task<EchoResult>) : Task<Result<string, SageFs.SageFsError>> =
-  task {
-    SageFs.Instrumentation.mcpToolInvocations.Add(1L)
-    let sw = System.Diagnostics.Stopwatch.StartNew()
-    let span = SageFs.Instrumentation.startSpanWithKind SageFs.Instrumentation.mcpSource "mcp.tool.invoke" System.Diagnostics.ActivityKind.Server
-                 ["mcp.tool.name", box toolName; "rpc.system", box "mcp"; "rpc.service", box "sagefs"; "rpc.method", box toolName]
-    // Awaiting `t` itself throwing (a genuinely unexpected exception) is
-    // handled separately from the tool reporting a classified failure, so a
-    // caller's own `raise` of that failure is never re-recorded here as
-    // SageFsError.Unexpected and double-counted.
-    let! awaited =
-      task {
-        try
-          let! result = t
-          return Ok result
-        with ex -> return Error ex
-      }
-    match awaited with
-    | Error ex ->
-      sw.Stop()
-      echoFailure toolName sw span ex.Message
-      do! echoRecord ctx toolName (Error (SageFs.SageFsError.Unexpected ex)) sw
-      return raise ex
-    | Ok echo ->
-      sw.Stop()
-      let outcome = match echo with EchoResult.Failed err -> Error err | EchoResult.Answered text -> Ok text
-      do! echoRecord ctx toolName outcome sw
-      match echo with
-      | EchoResult.Answered text ->
-        echoSuccess toolName sw text
-        SageFs.EchoGuard.attemptSync SageFs.EchoSink.Span (fun () -> SageFs.Instrumentation.succeedSpan span)
-        // Outbound size cap (roast-7 §13): the friction and audit records above kept the full text.
-        return Ok (SageFs.McpAdapter.truncateForOutbound SageFs.McpAdapter.MaxOutboundResultBytes text)
-      | EchoResult.Failed err ->
-        echoFailure toolName sw span (SageFs.SageFsError.describe err)
-        return Error err
-  }
-
-/// Like `withEcho`, but for a tool body that ALSO reports a structured
-/// `SageFsError` when it did not complete cleanly. Friction is still
-/// classified from the real typed error (never re-parsed from display
-/// text). A `Some err` blocker is raised as a `SageFsErrorException` so the
-/// server's CallToolFilter (McpServer.fs's `buildErrorResult`) turns it into
-/// a structured `IsError=true` result carrying the algebra's
-/// case/message/suggestedAction (sagefs-roast.md Finding #2). `None` means the
-/// tool completed cleanly and its text is returned as-is.
-let withEchoOutcome (ctx: McpContext) (toolName: string) (t: Task<string * SageFs.SageFsError option>) : Task<string> =
-  task {
-    let echo = task {
-      let! text, blocker = t
-      return match blocker with Some err -> EchoResult.Failed err | None -> EchoResult.Answered text
-    }
-    match! withEchoSettled ctx toolName echo with
-    | Ok text -> return text
-    | Error err -> return raise (SageFs.SageFsErrorException(err))
-  }
-
-/// `withEchoOutcome` for a tool whose result carries a secret shown once (`mint_member`). The tool hands back
-/// the text to return, the text that is safe to log and record, and an optional blocker. Everything this
-/// module does with a result (the daemon's log at debug level, the friction record, the outbound cap) sees
-/// only the logged text; the caller alone gets the text with the secret in it.
-let withEchoSecret (ctx: McpContext) (toolName: string) (t: Task<string * string * SageFs.SageFsError option>) : Task<string> =
-  task {
-    let revealed = ref ""
-    let! _ =
-      withEchoOutcome ctx toolName (task {
-        let! shown, logged, blocker = t
-        revealed.Value <- shown
-        return logged, blocker
-      })
-    return revealed.Value
-  }
-
-/// The names hard_reset_fsi_session (rebuild=true) and the echo tests call. They once copied the wrapper with the
-/// span closed before the friction record; every wrapper now settles through `withEchoSettled`.
-let withEchoOutcomeNoAwaitRecord (ctx: McpContext) (toolName: string) (t: Task<string * SageFs.SageFsError option>) : Task<string> =
-  withEchoOutcome ctx toolName t
-
-/// `withEchoOutcome` for a body that says how it went with an `EchoResult`: a failure reaches the client with
-/// isError and its own case, and the friction store records it as one.
-let withEchoResult (ctx: McpContext) (toolName: string) (t: Task<EchoResult>) : Task<string> =
-  task {
-    match! withEchoSettled ctx toolName t with
-    | Ok text -> return text
-    | Error err -> return raise (SageFs.SageFsErrorException(err))
-  }
-
-/// The wrapper for a body that hands back display text only. The text is read once (`classifyEcho`), so a body
-/// that wrote "Error: ..." is still reported with isError and recorded as a failure. A body that threw keeps its
-/// own exception.
-let withEcho (ctx: McpContext) (toolName: string) (t: Task<string>) : Task<string> =
-  withEchoResult ctx toolName (task {
-    let! text = t
-    return classifyEcho text
-  })
-
-let withEchoNoAwaitRecord (ctx: McpContext) (toolName: string) (t: Task<string>) : Task<string> =
-  withEcho ctx toolName t
-
-/// What a hot reload tool call decided. A closed set, so an agent branches on
-/// a token instead of reading the `health` prose.
-[<RequireQualifiedAccess>]
-type HotReloadOutcome =
-  /// enable_hot_reload on a Hot Reload session: it is already on.
-  | AlreadyActive
-  /// enable_hot_reload on an Interactive or LiveTesting session.
-  | RequiresLiveMode
-  /// enable_hot_reload with SAGEFS_DEVRELOAD=0 set.
-  | DisabledByEnvVar
-  /// disable_hot_reload on a session that never had it.
-  | NeverActive
-  /// disable_hot_reload on a Hot Reload session: no per-session off-switch.
-  | RuntimeDisableUnavailable
-  /// reset_hot_reload_state with no binding: the kept list was returned.
-  | Listed
-  /// reset_hot_reload_state with no binding: nothing is kept.
-  | NothingKept
-  /// reset_hot_reload_state with a binding: its initializer ran.
-  | StateReset
-  /// reset_hot_reload_state with a binding: the worker refused it.
-  | ResetRejected
-  /// The session has no running worker to ask.
-  | NoRunningWorker
-  /// The session id did not validate.
-  | UnknownSessionId
-  /// The call did not resolve to a routable session.
-  | SessionNotRoutable
-
-module HotReloadOutcome =
-  /// The one spelling of each outcome on the wire.
-  let token (outcome: HotReloadOutcome) : string =
-    match outcome with
-    | HotReloadOutcome.AlreadyActive -> "AlreadyActive"
-    | HotReloadOutcome.RequiresLiveMode -> "RequiresLiveMode"
-    | HotReloadOutcome.DisabledByEnvVar -> "DisabledByEnvVar"
-    | HotReloadOutcome.NeverActive -> "NeverActive"
-    | HotReloadOutcome.RuntimeDisableUnavailable -> "RuntimeDisableUnavailable"
-    | HotReloadOutcome.Listed -> "Listed"
-    | HotReloadOutcome.NothingKept -> "NothingKept"
-    | HotReloadOutcome.StateReset -> "StateReset"
-    | HotReloadOutcome.ResetRejected -> "ResetRejected"
-    | HotReloadOutcome.NoRunningWorker -> "NoRunningWorker"
-    | HotReloadOutcome.UnknownSessionId -> "UnknownSessionId"
-    | HotReloadOutcome.SessionNotRoutable -> "SessionNotRoutable"
-
-/// A hot reload tool's reply. `Text` is the block people read (the same text
-/// the tool returned before it had a structured result). `Fields` carries the
-/// facts for StructuredContent next to the outcome token.
-type HotReloadReply =
-  { Text: string
-    Outcome: HotReloadOutcome
-    Fields: JsonObject }
-
-module HotReloadReply =
-  /// A reply whose text is the JSON of `fields`, as enable_hot_reload and
-  /// disable_hot_reload have always returned it.
-  let ofJson (outcome: HotReloadOutcome) (fields: JsonObject) : HotReloadReply =
-    { Text = fields.ToJsonString(); Outcome = outcome; Fields = fields }
-
-  /// A reply whose text is a plain message.
-  let ofMessage (outcome: HotReloadOutcome) (text: string) : HotReloadReply =
-    let fields = JsonObject()
-    fields["message"] <- JsonValue.Create(text)
-    { Text = text; Outcome = outcome; Fields = fields }
-
-  /// The MCP result: the text block plus StructuredContent = fields + outcome.
-  let toCallToolResult (reply: HotReloadReply) : ModelContextProtocol.Protocol.CallToolResult =
-    let result = ModelContextProtocol.Protocol.CallToolResult()
-    result.Content.Add(ModelContextProtocol.Protocol.TextContentBlock(Text = reply.Text))
-    let structured = JsonObject()
-    structured["outcome"] <- JsonValue.Create(HotReloadOutcome.token reply.Outcome)
-    for KeyValue(name, value) in reply.Fields do
-      structured[name] <- (match value with | null -> null | node -> node.DeepClone())
-    use doc = JsonDocument.Parse(structured.ToJsonString())
-    result.StructuredContent <- System.Nullable(doc.RootElement.Clone())
-    result
-
-/// `withEcho` for a tool that answers with a `HotReloadReply`: the same
-/// instrumentation, friction record and outbound size cap on the text, then the
-/// structured result around it.
-let withEchoReply (ctx: McpContext) (toolName: string) (t: Task<HotReloadReply>) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-  task {
-    let! settled = withEchoSettled ctx toolName (task { let! reply = t in return classifyEcho reply.Text })
-    let! reply = t
-    match settled with
-    | Ok text -> return HotReloadReply.toCallToolResult { reply with Text = text }
-    | Error _ ->
-      // A refusal keeps its outcome token and text, and says it failed.
-      let result = HotReloadReply.toCallToolResult reply
-      result.IsError <- System.Nullable true
-      return result
-  }
-
-/// A structured result with the REPL's freshness added as a field. The state is a field either way, so a client never has to read
-/// its absence as "level".
-let withReplFreshness (freshness: SageFs.ReplFreshness) (structuredJson: string) : string =
-  match System.Text.Json.Nodes.JsonNode.Parse structuredJson with
-  | :? System.Text.Json.Nodes.JsonObject as root ->
-    root["replFreshness"] <- System.Text.Json.Nodes.JsonNode.Parse(SageFs.Json.serialize SageFs.Json.standard (SageFs.ReplFreshness.toWire freshness))
-    root.ToJsonString()
-  | _ -> structuredJson
-
-/// A structured result with the eval write-back verdict added as a field — the exact line the text
-/// block carries ("written back to <file>:<line>" / "not persisted: <reason>"), said as data so a
-/// client branches on it instead of parsing prose, the same rule replFreshness is a field by.
-let withWriteBack (writeBack: EvalWriteBack.WriteBack) (structuredJson: string) : string =
-  match System.Text.Json.Nodes.JsonNode.Parse structuredJson with
-  | :? System.Text.Json.Nodes.JsonObject as root ->
-    root["writeBack"] <- System.Text.Json.Nodes.JsonValue.Create(EvalWriteBack.WriteBack.describe writeBack)
-    root.ToJsonString()
-  | _ -> structuredJson
-
-/// The MCP result for `run_tests`: the receipt's plain-language text in the text block and
-/// the receipt as data in StructuredContent, so an agent branches on a token, never on prose.
-/// A refusal or an unattributable request is an error result; an in-flight or finished run is not.
-let withEchoRunTests (ctx: McpContext) (freshness: SageFs.ReplFreshness) (t: Task<SageFs.McpRunTests.RunTestsOutcome>) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-  task {
-    let! outcome = t
-    let text, structured, isError =
-      match outcome with
-      | SageFs.McpRunTests.RunTestsOutcome.Receipt receipt ->
-        let failed =
-          match receipt with
-          | SageFs.Features.RunReceipts.RunReceipt.Refused _
-          | SageFs.Features.RunReceipts.RunReceipt.Unattributable _ -> true
-          | _ -> false
-        SageFs.Features.RunReceipts.TestRunReceipt.summarize receipt, Some (SageFs.Features.RunReceipts.TestRunReceipt.toJson receipt), failed
-      | SageFs.McpRunTests.RunTestsOutcome.NotRoutable (message, _) -> sprintf "Error: %s" message, None, true
-      | SageFs.McpRunTests.RunTestsOutcome.NoEngine ->
-        "Error: run_tests needs the SageFs daemon. This process has no live-testing engine to ask.", None, true
-    // The tests ran in the REPL's FSI host, which runs the build from before a delta the app took. Said after the receipt, and as a field.
-    let annotated = SageFs.ReplFreshness.annotate freshness text
-    let echo =
-      match isError, classifyEcho annotated with
-      | false, _ -> EchoResult.Answered annotated
-      | true, (EchoResult.Failed _ as failed) -> failed
-      | true, EchoResult.Answered _ -> EchoResult.Failed (SageFs.SageFsError.ToolFailed(annotated, EchoFailureText.noNextStep))
-    let! settled = withEchoSettled ctx "run_tests" (Task.FromResult echo)
-    let shown = match settled with Ok shown -> shown | Error _ -> annotated
-    let result = ModelContextProtocol.Protocol.CallToolResult()
-    result.Content.Add(ModelContextProtocol.Protocol.TextContentBlock(Text = shown))
-    structured
-    |> Option.iter (fun node ->
-      use doc = System.Text.Json.JsonDocument.Parse(withReplFreshness freshness (node.ToJsonString()))
-      result.StructuredContent <- System.Nullable(doc.RootElement.Clone()))
-    match isError with
-    | true -> result.IsError <- System.Nullable true
-    | false -> ()
-    return result
-  }
-
-/// The MCP result for a session-analysis tool: what it measured (or the one plain sentence that says what is missing
-/// and what to do) in the text block, and the typed answer in StructuredContent. An agent branches on the `answer`
-/// field, never on prose, so an empty answer cannot be read as a zero nobody counted.
-let withEchoAnswer
-  (ctx: McpContext)
-  (toolName: string)
-  (t: Task<SageFs.Features.ToolAnswers.ToolAnswer<SageFs.Features.ToolAnswers.Measurement>>)
-  : Task<ModelContextProtocol.Protocol.CallToolResult> =
-  task {
-    let! settled = withEchoSettled ctx toolName (task { let! answer = t in return classifyEcho (SageFs.McpAnalysis.textOf answer) })
-    let! answer = t
-    let result = ModelContextProtocol.Protocol.CallToolResult()
-    let text =
-      match settled with
-      | Ok text -> text
-      | Error _ ->
-        result.IsError <- System.Nullable true
-        SageFs.McpAnalysis.textOf answer
-    result.Content.Add(ModelContextProtocol.Protocol.TextContentBlock(Text = text))
-    use doc = System.Text.Json.JsonDocument.Parse(SageFs.McpAnalysis.structuredOf answer)
-    result.StructuredContent <- System.Nullable(doc.RootElement.Clone())
-    return result
-  }
-
-/// What every session-analysis tool tells an agent about its answer.
-[<Literal>]
-let private AnswerShapeNote = """
-
-ANSWER: structuredContent.answer is 'Measured' or 'NotAvailable'. Only 'Measured' carries data, and a Measured empty list is a real zero. 'NotAvailable' carries a closed `reason` token, a plain `message` and a `whatToDo`, and means the data was not there: it is never a zero. The text block is the measurement as before, or one sentence saying what is missing."""
-
-[<Literal>]
-let private WorkingDirectoryParam = SageFs.SharedParameters.WorkingDirectory.Route
-
-[<Literal>]
-let private SessionIdParam = SageFs.SharedParameters.SessionId.Route
-
-[<Literal>]
-let private RepositoryParam = SageFs.SharedParameters.WorkingDirectory.Repository
-
-[<Literal>]
-let private AgentNameMemberParam = SageFs.SharedParameters.AgentName.Member
-
-[<Literal>]
-let private AgentNameIdentifyParam = SageFs.SharedParameters.AgentName.Identify
-
-/// What the lease tools tell an agent about who a lease belongs to. Claude sub-agents of one session
-/// share ONE MCP connection, so the connection alone cannot tell them apart: a lease belongs to the
-/// (connection, agent_name, working_directory) it was asked for under.
-module private LeaseHolderNote =
-  [<Literal>]
-  let Identity = " A lease belongs to the connection, agent_name and working_directory it was asked for under, so sub-agents that share one connection must each pass their own agent_name (and their own working_directory) to get their own lease. Asking again under the same three returns the lease you already hold (grant already_held, same leaseId, expiry not renewed). If the pool is full the answer is decision wait: it names who holds it (agent, connection, directory, kind, granted, expires), your position in line and when to ask again, and asking again keeps your place. A lease that is never released lapses at its expiry."
-
-  [<Literal>]
-  let AgentName = SageFs.SharedParameters.AgentName.Lease
-
-  [<Literal>]
-  let WorkingDirectory = SageFs.SharedParameters.WorkingDirectory.Lease
-
-  [<Literal>]
-  let FullBuild = "Acquire a lease for a caller-owned full build. The lease kind is fixed by this tool; use it only when SageFs will not run the build itself." + Identity
-
-  [<Literal>]
-  let TestSuite = "Acquire a lease for a test-suite run you start yourself, such as `dotnet run --project <tests>` for an Expecto project (OutputType Exe) or `dotnet test`. SageFs has no tool that runs tests for you: it runs its own through the live-testing engine, and you read results with list_tests. Release the lease with release_work_lease when your run finishes." + Identity
-
-  [<Literal>]
-  let RunApp = "Acquire a lease for a caller-owned external run-app process. SageFs runs built-in applications through run_app instead." + Identity
-
-/// `withSessionWd` for a tool that answers with a `HotReloadReply`: a call that
-/// does not resolve to a routable session gets the same "Error: ..." text.
-let withSessionReply (ctx: McpContext) (workingDirectory: string option) (f: string -> Task<HotReloadReply>) : Task<HotReloadReply> =
-  task {
-    let! resolution = resolveSessionId ctx "mcp" None workingDirectory
-    match resolution with
-    | Routable sid -> return! f sid
-    | other -> return HotReloadReply.ofMessage HotReloadOutcome.SessionNotRoutable (sprintf "Error: %s" (formatSessionResolution other))
-  }
-
-/// One client for reset_hot_reload_state's calls to the worker (the list and
-/// the reset). A reset runs one initializer, so it gets the same budget as a
-/// hot-reload compile.
-let private keptStateClient =
-  new System.Net.Http.HttpClient(
-    SageFs.WorkerAuth.newHandler (),
-    Timeout = System.TimeSpan.FromMilliseconds(float SageFs.DevReload.DevReloadConfig.defaults.CompileBudgetMs))
-
-/// Why a tool's manual was not given.
-[<RequireQualifiedAccess>]
-type ManualRefusal =
-  /// No registered tool has this name. Carries the names there are, so a typo is answered with the real ones.
-  | UnknownTool of requested: string * known: string list
-
-/// The tool set the daemon registers, read the way `.WithTools<SageFsTools>()` reads it: every public
-/// instance method carrying `[<McpServerTool>]`. This is the one source of truth for "which tools exist":
-/// `discover_features` is built from it, and the guard tests compare every other list of tool names to it.
-module RegisteredTools =
-  let private flags =
-    System.Reflection.BindingFlags.Public ||| System.Reflection.BindingFlags.Instance ||| System.Reflection.BindingFlags.DeclaredOnly
-
-  let private isTool (m: System.Reflection.MethodInfo) =
-    m.GetCustomAttributes(true) |> Array.exists (fun a -> a :? McpServerToolAttribute)
-
-  let private descriptionOf (m: System.Reflection.MethodInfo) =
-    match m.GetCustomAttributes(typeof<DescriptionAttribute>, false) |> Array.tryHead with
-    | Some (:? DescriptionAttribute as d) -> d.Description
-    | _ -> ""
-
-  /// Each registered tool: its name, the first paragraph of its description, and the parameters a call must pass.
-  let describe (toolsType: System.Type) : SageFs.Features.FeatureDiscovery.RegisteredTool list =
-    toolsType.GetMethods flags
-    |> Array.filter isTool
-    |> Array.map (fun m ->
-      let tool : SageFs.Features.FeatureDiscovery.RegisteredTool =
-        { Name = m.Name
-          Summary = SageFs.Features.FeatureDiscovery.FeatureDiscovery.summarize (descriptionOf m)
-          RequiredParameters = m.GetParameters() |> Array.filter (fun p -> not p.IsOptional) |> Array.map (fun p -> p.Name) |> Array.toList }
-      tool)
-    |> Array.toList
-
-  let private parameterDescriptionOf (p: System.Reflection.ParameterInfo) =
-    match p.GetCustomAttributes(typeof<DescriptionAttribute>, false) |> Array.tryHead with
-    | Some (:? DescriptionAttribute as d) -> d.Description
-    | _ -> ""
-
-  /// One tool's manual: its name, the full description its registration carries (the rules, the shape of the answer,
-  /// what a wrong call costs) and every parameter with its description. `tools/list` carries one sentence per tool
-  /// (`ToolSummaries`); this is where the rest is read, through `discover_features` with `tool`.
-  let manual (toolsType: System.Type) (name: string) : Result<string, ManualRefusal> =
-    let tools = toolsType.GetMethods flags |> Array.filter isTool
-    match tools |> Array.tryFind (fun m -> m.Name = name) with
-    | None -> Result.Error(ManualRefusal.UnknownTool(name, tools |> Array.map (fun m -> m.Name) |> Array.sort |> Array.toList))
-    | Some m ->
-      let parameterLine (p: System.Reflection.ParameterInfo) =
-        let need = match p.IsOptional with | true -> "optional" | false -> "required"
-        sprintf "- %s (%s): %s" p.Name need (parameterDescriptionOf p)
-      let parameters = m.GetParameters() |> Array.map parameterLine |> Array.toList
-      let body =
-        match parameters with
-        | [] -> [ "No parameters." ]
-        | _ -> "Parameters:" :: parameters
-      Result.Ok(System.String.Join("\n", [ m.Name; ""; descriptionOf m; "" ] @ body))
-
-  /// The registered tools that declare a parameter with this wire name.
-  let takingParameter (toolsType: System.Type) (parameterName: string) : Set<string> =
-    toolsType.GetMethods flags
-    |> Array.filter (fun m -> isTool m && (m.GetParameters() |> Array.exists (fun p -> p.Name = parameterName)))
-    |> Array.map (fun m -> m.Name)
-    |> Set.ofArray
-
-/// `cancel_eval` for a session the caller named, which wins over working-directory routing.
-let cancelEvalOnSession (ctx: McpContext) (sid: string) : Task<Result<string, SageFs.SageFsError>> =
-  task {
-    let! routeResult = routeToSession ctx sid (fun _ -> SageFs.WorkerProtocol.WorkerMessage.CancelEval)
-    return
-      match routeResult with
-      | Ok (SageFs.WorkerProtocol.WorkerResponse.EvalCancelled true) ->
-        notifyElm ctx (SageFs.TuiEvent.EvalCancelled sid)
-        Ok "Evaluation cancelled."
-      | Ok (SageFs.WorkerProtocol.WorkerResponse.EvalCancelled false) -> Ok "No evaluation in progress."
-      | Ok other -> Ok (sprintf "Unexpected response: %A" other)
-      | Error msg -> Error (SageFs.SageFsError.CancelFailed (SageFs.McpRouteError.routeErrorMessage msg))
-  }
-
-type SageFsTools(ctx: McpContext, logger: ILogger<SageFsTools>) =
-    [<McpServerTool>]
-    [<Description("""Send F# code to the FSI REPL session. Each ';;' marks a transaction boundary.
-
-RULES:
-- End every statement with ';;'
-- Submit small, incremental blocks (one definition at a time)
-- For '#r nuget:' directives, submit alone in their own call
-- Errors are non-destructive: previous definitions survive a failed submission
-- Use get_session_status to check session health if something seems wrong
-
-TRANSACTION SEMANTICS:
-- Each ';;' boundary is a separate transaction. Statements are evaluated sequentially.
-- If a statement fails, that ENTIRE statement is discarded — nothing from it is kept in session state.
-- Previously evaluated statements (from earlier calls or earlier ';;' boundaries that succeeded) remain valid.
-- When a statement fails, subsequent statements in the SAME call are still attempted, but they may fail too if they depended on the failed one.
-- NOTE: ';;' inside triple-quoted strings (\"\"\"...\"\"\") does NOT split — it is treated as string content.
-
-ERROR HANDLING (CRITICAL):
-- If you get an error, it is almost certainly YOUR code that has the bug. Read the diagnostics carefully and fix your code.
-- 'Operation could not be completed due to earlier error' means a PREVIOUS statement had a compile error, so definitions from it were never created. Fix the original error and resubmit that code first.
-- The session is NOT corrupted by errors. Do NOT call reset_fsi_session or hard_reset_fsi_session because of eval errors. Fix your code instead.
-- Submit smaller pieces (one definition per call) to isolate which part has the error.
-- NEVER use '#r' for assemblies loaded via '--proj'. Call get_session_status to see which assembly names are already loaded. Using '#r' on a loaded assembly creates a duplicate .NET load context causing TypeLoadException on ALL subsequent evals — this is not a session bug, it is your '#r' directive that must be removed.
-- RUNTIME FileNotFoundException for Microsoft.AspNetCore.* or other shared-framework assemblies means FSI cannot execute them (installed ref packs are metadata-only; framework version mismatches surface as manifest errors). This is an environment limit, not a code bug — run that scenario externally instead (dotnet test / dotnet run) and bring results back into the REPL.
-
-WRITING TO YOUR SOURCE FILE:
-- An eval changes the session. It can also change a file. When you pass BOTH file_path and block_start_line and the eval succeeds, SageFs replaces one declaration in that file with the code you sent, so run_app and the next build see it.
-- It writes only when all of these hold: the file is a source file of a project this session owns (a regular file, not a symlink); the code is exactly one declaration, a let value or a let function (mutable and entry point included); the declaration in the file that contains block_start_line has the same name as the one you sent; the code differs from what is already in the file; and the file did not change between the eval and the write.
-- It does not write for a type, a nested module, an open, a bare expression, several declarations in one call, an eval that failed, or a call that left out file_path or block_start_line. An eval with no file_path is a plain eval and touches no file.
-- The write replaces only that declaration. It goes through the same journal as nudge_value, so nudge_value with action=undo and the same file puts the old text back.
-- A call that passed file_path ends its text with one line, either 'written back to <file>:<line>' or 'not persisted: <reason>', and the structured result carries the same line as writeBack. Read it, it says whether your file changed.
-
-RETURN VALUE:
-- On success: the printed output of the evaluated code (stdout, printfn output, or the auto-printed value).
-- On failure: the F# compiler diagnostic message with file/line info pointing to the error.
-- Use get_recent_fsi_events afterward to see the full event log if the return value is ambiguous.
-
-WORKFLOW: Use this tool instead of dotnet build or dotnet run. SageFs IS your compiler and runtime.""")>]
-    member this.send_fsharp_code(
-        [<Description(AgentNameIdentifyParam)>]
-        agentName: string,
-        code: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description("Source file this code came from. With block_start_line it writes the redefined declaration back to it.")>]
-        [<Optional; DefaultParameterValue("")>]
-        file_path: string,
-        [<Description("'file' or 'block'; detected from the code when omitted.")>]
-        [<Optional; DefaultParameterValue("")>]
-        eval_mode: string,
-        [<Description("1-based start line of the block; picks the declaration a write replaces. 0 writes nothing.")>]
-        [<Optional; DefaultParameterValue(0)>]
-        block_start_line: int,
-        [<Description("What this code is for, shown in the dashboard. Kept until you send a new one.")>]
-        [<Optional; DefaultParameterValue("")>]
-        intent: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string,
-        [<Description("Seconds allowed (default 120, at most 600), then the eval is cancelled.")>]
-        [<Optional; DefaultParameterValue(0)>]
-        timeout_seconds: int
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        let limit = SageFs.EvalLimit.ofRequest SageFs.Timeouts.evalCall SageFs.Timeouts.evalCallCap timeout_seconds
-        let fp = match System.String.IsNullOrWhiteSpace file_path with | true -> None | false -> Some file_path
-        let em = match System.String.IsNullOrWhiteSpace eval_mode with | true -> None | false -> Some eval_mode
-        let bsl = match block_start_line with | 0 -> None | n -> Some n
-        let intentOpt = match System.String.IsNullOrWhiteSpace intent with | true -> None | false -> Some intent
-        // The source itself never reaches the log: people paste connection strings and keys into a REPL.
-        logger.LogDebug("MCP-TOOL: send_fsharp_code called by {AgentName}: {Code}", agentName, SageFs.Features.FrictionSanitize.codeSummary code)
-        SageFs.Instrumentation.mcpToolInvocations.Add(1L)
-        // Structured result (roast-7 §2/§16 item 2): the tool used to return
-        // a flattened `sprintf "Result: %s"` / `"Error: %s"` string even
-        // though `evalFSharpCodeWithOutcome` already computes typed
-        // diagnostics (with spans) and a classified `SageFsError`. The text
-        // block below is UNCHANGED from before this change — nothing that
-        // reads plain text breaks — `structuredContent` is additive.
-        task {
-          // A file-opening line (`namespace X`, `module A.B`) is not an eval: FSI answers it with a
-          // parser error that points at nothing, so say what works instead and don't send it.
-          let declaration =
-            match fp with
-            | Some _ -> SageFs.TopLevelDeclaration.NoDeclaration
-            | None -> SageFs.EvalPreflight.topLevelDeclaration code
-          let! text, _outcome, diags, errOpt, freshness, writeBack =
-            match declaration with
-            | SageFs.TopLevelDeclaration.NoDeclaration ->
-              evalFSharpCodeWithOutcome ctx agentName code OutputFormat.Text sid wd fp em bsl intentOpt limit
-            | found ->
-              let hint = SageFs.EvalPreflight.hint found
-              let err = SageFs.SageFsError.EvalFailed hint
-              // Nothing was evaluated, so nothing was written back — and the tool result still says
-              // which of the two outcomes it is, per the write-back contract: written back, or not
-              // persisted with the reason.
-              let verdict = EvalWriteBack.WriteBack.NotPersisted "the code was not evaluated (a file-opening declaration was refused first), so nothing was written back"
-              Task.FromResult (sprintf "Error: %s\n%s" hint (EvalWriteBack.WriteBack.describe verdict), InfraFailure err, [], Some err, SageFs.ReplFreshness.Unknown SageFs.FreshnessUnknown.NotRead, verdict)
-          // Outbound size cap (roast-7 §13) applies to the text agents
-          // actually read; the same bounded text feeds the JSON `result`
-          // field so the two never disagree about what was returned.
-          let boundedText = SageFs.McpAdapter.truncateForOutbound SageFs.McpAdapter.MaxOutboundResultBytes text
-          let result = ModelContextProtocol.Protocol.CallToolResult()
-          result.Content.Add(ModelContextProtocol.Protocol.TextContentBlock(Text = boundedText))
-          let structuredJson =
-            match errOpt with
-            | Some err ->
-              // Same shape every other tool already emits via
-              // McpServer.structuredToolErrorResult: case/message/
-              // suggestedAction, IsError=true — not a flattened string.
-              result.IsError <- System.Nullable true
-              SageFs.McpAdapter.formatEvalStructuredError err
-            | None ->
-              SageFs.McpAdapter.formatEvalStructuredSuccess boundedText diags
-          // Said as a field too, so a client branches on it and does not parse the warning out of the text.
-          let structuredJson = withReplFreshness freshness structuredJson |> withWriteBack writeBack
-          try
-            use doc = System.Text.Json.JsonDocument.Parse(structuredJson)
-            result.StructuredContent <- System.Nullable(doc.RootElement.Clone())
-          with ex ->
-            // Never let a structured-content build problem take down a tool
-            // call whose text block already carries the full story.
-            logger.LogWarning(ex, "send_fsharp_code: could not attach structuredContent; text result still returned")
-          return result
-        }
-
-    [<Description("""Evaluate one declaration in the live session and write it back to the source file it came from.
-
-This is the way to change a declaration in source through SageFs. It runs your code in the loaded session first, and only a successful eval that matches the declaration at block_start_line is spliced back into the file. run_app and the next build see the change. The journal covers it, so nudge_value with action=undo and the same file puts the old text back.
-
-Pass both file_path and block_start_line. They are required; a call without them is refused without evaluating anything. The code must be exactly one let value or let function with the same name as the declaration at that line. A type, a nested module, an open, a bare expression or several declarations is refused.
-
-The result carries writeBack: either 'written back to <file>:<line>' or 'not persisted: <reason>'. Read it before assuming the file changed. If the eval succeeded but the write did not, the reason says which guard refused and what to change.""")>]
-    [<McpServerTool>]
-    member this.write_back(
-        [<Description(AgentNameIdentifyParam)>]
-        agentName: string,
-        [<Description("The replacement declaration, as F# source. One let binding; no type, module, open or trailing expression.")>]
-        code: string,
-        [<Description("Source file this declaration was read from. Required; nothing is written without it.")>]
-        file_path: string,
-        [<Description("1-based line the declaration starts at in that file. Required; 0 is refused.")>]
-        block_start_line: int,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string,
-        [<Description("Seconds allowed (default 120, at most 600), then the eval is cancelled.")>]
-        [<Optional; DefaultParameterValue(0)>]
-        timeout_seconds: int
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-      let request =
-        { SageFs.Features.Tweak.WriteBackRequest.Request.Code = code
-          SageFs.Features.Tweak.WriteBackRequest.Request.FilePath = file_path
-          SageFs.Features.Tweak.WriteBackRequest.Request.BlockStartLine = block_start_line }
-      task {
-        match SageFs.Features.Tweak.WriteBackRequest.plan request with
-        | Error refusal ->
-          // The pure core refused before IO. No eval, no session history, no
-          // file touched: the edge only renders the typed reason.
-          let result = ModelContextProtocol.Protocol.CallToolResult()
-          result.Content.Add(ModelContextProtocol.Protocol.TextContentBlock(Text = SageFs.Features.Tweak.WriteBackRequest.Refusal.describe refusal))
-          result.IsError <- System.Nullable true
-          return result
-        | Ok plan ->
-          // One write-back implementation: the same eval, the same guards and
-          // the same journal as send_fsharp_code with a file and a block. Only
-          // the entry point is named for what the caller wants to do.
-          return! this.send_fsharp_code(agentName, plan.Code, working_directory, plan.FilePath, "block", plan.BlockStartLine, "write_back", session_id, timeout_seconds)
-      }
-
-    [<Description("""Load and execute an F# script file (.fsx). The file is parsed into individual statements and each statement is sent to the FSI session separately, so partial progress is preserved if one statement fails.
-
-RETIRED — this is not a registered MCP tool. There is no `load_fsharp_script`
-in `tools/list`, and a call to it is refused. To run a script, read the file and
-send its contents through send_fsharp_code, or send the file's statements
-directly. This formatter is kept only as an internal compatibility path.
-
-WHEN TO USE vs send_fsharp_code:
-- send_fsharp_code handles both cases: a complete .fsx on disk, or small code snippets.
-- Use send_fsharp_code when you are writing/iterating on small code snippets interactively.
-
-BEHAVIOR:
-- The file is split at ';;' boundaries and each block is evaluated in order.
-- If block N fails, blocks N+1 and beyond are still attempted (unless they depend on failed definitions).
-- '#r nuget:' directives in the file are handled as a special case and submitted alone before other blocks.
-- '#load "other.fsx"' directives inside the script recursively load the referenced file through the same mechanism.
-- Returns a summary of how many blocks succeeded and how many failed, with error details for failures.
-
-PATH:
-- filePath should be an absolute path. Relative paths are resolved against the session's working directory.
-- The file must exist on disk at call time — it is read, not streamed.""")>]
-    member _.load_fsharp_script(
-        [<Description(AgentNameIdentifyParam)>]
-        agentName: string,
-        filePath: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: load_fsharp_script called: {FilePath}", filePath)
-        task {
-          let! result = loadFSharpScriptResult ctx agentName filePath sid wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "load_fsharp_script"
-    
-    [<McpServerTool>]
-    [<Description("""Get recent FSI evaluation history for this session: the last N submitted code snippets with their outcomes. Returns the most recent N evals (default 10) with timestamps and durations.
-
-WHEN TO USE:
-- After an unexpected or ambiguous result to see what actually happened and in what order.
-- To audit which code was recently evaluated in this session.
-- As a lightweight alternative to get_session_status when you only want the recent activity log.
-
-OUTPUT FORMAT: Each entry shows a timestamp, cell index, duration, whether it succeeded or errored, and a truncated preview of the code and result. Entries are ordered oldest-first (the newest is last). If nothing has been recorded yet, says so plainly instead of a made-up entry.""")>]
-    member _.get_recent_fsi_events(
-        [<Description("Number of recent events to return (default 10)")>]
-        [<Optional; DefaultParameterValue(10)>]
-        count: int,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> = 
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let eventCount = count
-        logger.LogDebug("MCP-TOOL: get_recent_fsi_events called: count={Count}", eventCount)
-        getRecentEvents ctx "mcp" eventCount wd |> withEcho ctx "get_recent_fsi_events"
-    
-    [<McpServerTool>]
-    [<Description("Get daemon-wide status: versions, health, memory pressure, machine memory, daemon/worker RSS and CPU, session counts, health anomalies, and safe lease summaries. Use this before trusting a session or starting expensive work.")>]
-    member _.get_daemon_status() : Task<string> =
-        task {
-          let! json = getDaemonStatus ctx
-          let! withHygiene = SageFs.McpHygiene.withHygieneForDaemon ctx json
-          // An installed `sagefs` skill that is stale or another skill sends an agent to the wrong instructions (#161).
-          return SageFs.McpHygiene.withTextField "agentSkill" (SageFs.SkillFiles.attentionNow ()) withHygiene
-        } |> withEcho ctx "get_daemon_status"
-
-    [<McpServerTool>]
-    [<Description("Get one session's status: explicit target, loaded projects, lifecycle, worker, workflow, evaluation state, health, and session-scoped facts. Use this to decide whether session-scoped work is safe; machine-wide facts are available from get_daemon_status.")>]
-    member _.get_session_status(
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string,
-        [<Description("Seconds to wait (at most 60) for Ready; 0 answers at once.")>]
-        [<Optional; DefaultParameterValue(0)>]
-        wait_seconds: int
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        task {
-          let! json = getSessionStatusAwaiting ctx "mcp" sid wd wait_seconds
-          return! SageFs.McpHygiene.withHygieneForSession ctx session_id working_directory json
-        } |> withEcho ctx "get_session_status"
-    [<McpServerTool>]
-    [<Description(LeaseHolderNote.FullBuild)>]
-    member _.acquire_full_build_lease(
-        [<Description(LeaseHolderNote.AgentName)>]
-        [<Optional; DefaultParameterValue("")>]
-        agent_name: string,
-        [<Description(LeaseHolderNote.WorkingDirectory)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        Task.FromResult(acquireWorkLease agent_name working_directory SageFs.ExpensiveWorkLease.Kind.FullBuild) |> withEcho ctx "acquire_full_build_lease"
-
-    [<McpServerTool>]
-    [<Description(LeaseHolderNote.TestSuite)>]
-    member _.acquire_test_suite_lease(
-        [<Description(LeaseHolderNote.AgentName)>]
-        [<Optional; DefaultParameterValue("")>]
-        agent_name: string,
-        [<Description(LeaseHolderNote.WorkingDirectory)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        Task.FromResult(acquireWorkLease agent_name working_directory SageFs.ExpensiveWorkLease.Kind.TestSuiteRun) |> withEcho ctx "acquire_test_suite_lease"
-
-    [<McpServerTool>]
-    [<Description(LeaseHolderNote.RunApp)>]
-    member _.acquire_run_app_lease(
-        [<Description(LeaseHolderNote.AgentName)>]
-        [<Optional; DefaultParameterValue("")>]
-        agent_name: string,
-        [<Description(LeaseHolderNote.WorkingDirectory)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        Task.FromResult(acquireWorkLease agent_name working_directory SageFs.ExpensiveWorkLease.Kind.RunApp) |> withEcho ctx "acquire_run_app_lease"
-
-    [<McpServerTool>]
-    [<Description("Release a caller-owned lease returned by one of the acquisition tools. A lease held by another connection is never released. Sub-agents that share your connection can release it by its id, so keep the id to yourself.")>]
-    member _.release_work_lease(
-        [<Description("Opaque lease id returned by a granted acquisition tool")>] lease_id: string
-    ) : Task<string> =
-        task {
-          let result = releaseWorkLease lease_id
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> SageFs.SageFsError.describeForAgent err, Some err
-        }
-        |> withEchoOutcome ctx "release_work_lease"
-
-    [<Description("""Get detailed startup information: loaded projects, enabled features, and command-line arguments. Use to understand what capabilities are available in the current session.
-
-This compatibility formatter is no longer a registered MCP tool. Use get_daemon_status for daemon-wide facts and get_session_status for live session facts.""")>]
-    member _.get_startup_info(
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        logger.LogDebug("MCP-TOOL: get_startup_info compatibility formatter called")
-        getStartupInfo ctx "mcp" wd |> withEcho ctx "get_startup_info"
-
-    [<McpServerTool>]
-    [<Description("""Discover F# projects (.fsproj) and solutions (.sln/.slnx) in the current working directory. Useful for determining what projects can be loaded into a new SageFs session.
-
-WHEN TO USE:
-- When you want to know which projects exist in this repo before creating a session for one of them.
-- To find a test project to pass to create_project_session so you can run tests in an isolated session.
-- To find a solution to pass to create_solution_session, or to choose create_bare_session when no project or solution belongs in the REPL.
-- As a discovery step when the user opens a new workspace and you need to understand the project structure.
-
-NOTE: This does NOT load anything — it only lists what is available on disk. Pass one explicit .fsproj to create_project_session, one .sln/.slnx to create_solution_session, or use create_bare_session explicitly.""")>]
-    member _.get_available_projects(
-        [<Description(SageFs.SharedParameters.WorkingDirectory.Scan)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        logger.LogDebug("MCP-TOOL: get_available_projects called")
-        getAvailableProjects ctx "mcp" wd |> withEcho ctx "get_available_projects"
-
-    [<McpServerTool>]
-    [<Description("""Soft-reset the FSI session. All user-defined types, values, and bindings are cleared. The session is re-warmed by re-executing the project's startup #load scripts to restore base namespaces.
-
-WHAT GETS CLEARED:
-- Every `let`, `type`, `module`, `open`, and `do` binding you submitted via send_fsharp_code.
-- Any NuGet packages loaded via '#r nuget:' in your interactive code.
-
-WHAT SURVIVES:
-- The loaded project assemblies (DLLs are still referenced — no DLL unlock/reload).
-- The session's working directory and project association.
-
-AFTER RESET:
-- The session re-runs project warm-up scripts automatically (~1-3s for most projects).
-- Re-check get_session_status until it reports State='Ready' before sending new code. A temporary warming-up message before that is normal.
-
-WHEN TO USE (rare):
-- The session warm-up itself failed and you see cascade errors on EVERY submission, even trivial ones like '1+1;;'.
-- You intentionally want to clear all your interactive definitions and start fresh.
-
-WHEN NOT TO USE (common mistake):
-- You got an eval error — that means YOUR code has a bug. Fix your code and resubmit instead.
-- 'Operation could not be completed due to earlier error' — this is NOT session corruption. A previous submission failed. Fix and resubmit that code.
-- You're not sure what went wrong — read the error diagnostics first, they tell you exactly what's wrong.
-
-This is a SOFT reset — DLL locks are retained. Use hard_reset_fsi_session only if modules failed to load during warm-up.""")>]
-    member _.reset_fsi_session(
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: reset_fsi_session called")
-        task {
-          let! result = resetSessionResult ctx "mcp" sid wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "reset_fsi_session"
-
-    [<McpServerTool>]
-    [<Description("""Hard reset: dispose the FSI session, release DLL locks via shadow-copy refresh,
-optionally rebuild the project, and create a fresh session. ALL definitions are lost.
-
-⚠️ THIS IS ALMOST NEVER WHAT YOU WANT. Before calling this, ask yourself:
-- "Did I get an eval error?" → That's YOUR code's bug. Fix your code. Do NOT hard reset.
-- "Did I get 'earlier error'?" → A previous submission failed. Fix and resubmit it. Do NOT hard reset.
-- "I want to pick up code changes in .fs files" → Use rebuild=true ONLY if you need the project rebuilt (e.g., new file added to .fsproj, package reference changed).
-- "The warm-up itself failed with module load errors on session start?" → Then yes, hard reset may help.
-
-VALID REASONS (rare):
-- New files added to .fsproj or package references changed (rebuild=true needed)
-- Module opens failed during warm-up (cascade of errors on EVERY eval, even '1+1;;')
-- Soft reset (reset_fsi_session) didn't fix a genuine session-level problem
-
-INVALID REASONS (common mistakes):
-- Your code had a syntax error or type error → fix your code
-- You got 'Operation could not be completed due to earlier error' → fix the earlier code
-- You're 'not sure' what's wrong → read the diagnostics, they tell you
-- You want to 'start fresh' → soft reset is sufficient if truly needed
-
-Set rebuild=true to run 'dotnet build' before reloading.
-
-IMPORTANT:
-- rebuild=true returns immediately after scheduling the rebuild/restart.
-- During that restart window, get_session_status may temporarily report that the session is still warming up instead of returning a full status snapshot.
-
-WORKFLOW: For test-only changes, use this with rebuild=true instead of the full pack/reinstall cycle.
-The full pack/reinstall cycle is only needed when SageFs's own source code changes (SageFs\ or SageFs.Server\).
-
-SELF-HOSTING SageFs.Core (developing SageFs.Core inside a SageFs.Core session):
-This is the ONE blessed reload path — hard_reset_fsi_session with rebuild=true rebuilds
-the project, respawns the worker process, and re-adopts your freshly-built SageFs.Core
-into it, so the session runs the code you just edited instead of the copy loaded at
-worker spawn. There is no separate "self-host reload" tool — this IS it. After calling
-it, poll get_session_status until State='Ready'; once ready, the status text confirms which
-SageFs.Core version is now loaded so you can see the rebuild actually took effect.
-In-process hot reload cannot do this for SageFs.Core itself (the running worker's
-SageFs.Core is a Trusted-Platform-Assembly resolved by the native binder before any
-in-process trick gets a say) — rebuild+respawn is the real, honest mechanism.""")>]
-    member _.hard_reset_fsi_session(
-        [<Description("true runs 'dotnet build' first.")>]
-        [<Optional; DefaultParameterValue(false)>]
-        rebuild: bool,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        let doRebuild = rebuild
-        logger.LogDebug("MCP-TOOL: hard_reset_fsi_session called, rebuild={Rebuild}", doRebuild)
-        let execute =
-          task {
-            let! result = hardResetSessionResult ctx "mcp" doRebuild sid wd
-            return
-              match result with
-              | Ok text -> text, None
-              | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-          }
-        match doRebuild with
-        | true -> execute |> withEchoOutcomeNoAwaitRecord ctx "hard_reset_fsi_session"
-        | false -> execute |> withEchoOutcome ctx "hard_reset_fsi_session"
-
-    [<McpServerTool>]
-    [<Description("""Check F# code for errors without executing it. Returns diagnostics (errors, warnings) from the F# compiler.
-
-IMPORTANT SCOPE RULES — read before using:
-- Code is checked as a SNIPPET in the current FSI session context, NOT as a full project file.
-- Definitions you have previously sent via send_fsharp_code ARE in scope.
-- Project namespaces are NOT automatically opened. If your code uses types from a loaded module (e.g. MyModule.MyType), include the required `open` statement at the top of the snippet, OR send `open MyModule;;` via send_fsharp_code first.
-- Errors about "type X is not defined" usually mean you are missing an `open` statement — they do NOT indicate a real bug in the code.
-
-WHEN TO USE:
-- Validating pure F# logic, expressions, or helper functions that are self-contained or only depend on already-opened namespaces.
-- Catching syntax errors or type mismatches before executing.
-
-WHEN NOT TO USE:
-- Checking a whole file that imports project-specific types without explicit `open` directives in the snippet — you will get false "not defined" errors.
-- Full project type-checking: use hard_reset_fsi_session with rebuild=true for that.""")>]
-    member _.check_fsharp_code(
-        code: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: check_fsharp_code called")
-        task {
-          let! text = checkFSharpCode ctx "mcp" code sid wd
-          // checkFSharpCode's own routing failure is plain "Error: <text>"
-          // with no structured case behind it — resolve the session again
-          // (read-only registry lookups; no side effect on the eval path)
-          // to classify a genuine session-routing blocker (warming up,
-          // multiple sessions, missing) from the SAME typed resolution
-          // resolveSessionId already computes, instead of leaving it
-          // unclassified or re-parsing the "Error: ..." text.
-          let! resolution = resolveSessionId ctx "mcp" sid wd
-          let! blocker = sessionRoutingError ctx sid wd resolution
-          return text, blocker
-        }
-        |> withEchoOutcome ctx "check_fsharp_code"
-
-    [<McpServerTool>]
-    [<Description("""Cancel a running evaluation. Use when an eval is stuck or taking too long. Returns whether a cancellation was performed.
-
-WHEN TO USE:
-- A send_fsharp_code call has not returned for an unexpectedly long time (e.g., infinite loop, blocking I/O).
-- You submitted code by mistake and want to stop it before it completes.
-- The session status shows 'Evaluating' and you need it back in 'Ready' state.
-
-BEHAVIOR:
-- A wait (sleep, lock, event) stops within a second and the session returns to 'Ready'. The cancelled code's definitions are NOT added.
-- A tight loop and most native calls do not stop. The FSI host is then killed 10 seconds after the cancel, and the session says its state and definitions are gone (call hard_reset_fsi_session).
-- Returns 'true' if a running eval was found and cancelled, 'false' if nothing was running.""")>]
-    member _.cancel_eval(
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        logger.LogDebug("MCP-TOOL: cancel_eval called")
-        task {
-          let! result =
-            match System.String.IsNullOrWhiteSpace session_id with
-            | true -> cancelEvalResult ctx "mcp" wd
-            | false -> cancelEvalOnSession ctx session_id
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "cancel_eval"
-
-    [<McpServerTool>]
-    [<Description("""Report whether this session has hot reload, and how to get it if not. Changes nothing.
-
-Hot reload means a saved .fs file re-points the changed methods in the running
-app and keeps its state; connected browsers refresh too. It belongs to the
-Hot Reload workflow, which is fixed when the session's FSI process starts.
-`switch_workflow` spells that workflow `hotreload`, and also `live`, `weblive`
-and `web`. `livetesting` is a different workflow (tests re-run as you type).
-
-WORKFLOW:
-1. Call this tool. It returns a JSON with `patched`, `workerPort`, `health`,
-   `disabledByEnvVar`, and `nextSteps`.
-2. In a Hot Reload session the outcome is AlreadyActive. Start your app
-   (run_app, or evaluate webapp.Run()) and save a watched .fs file.
-3. In an Interactive or Live Testing session the outcome is RequiresLiveMode
-   and nothing is patched. `nextSteps` says how to switch. The switch
-   (`switch_workflow target=hotreload`) restarts the session's worker, so
-   REPL definitions and cell state are lost.
-
-Safe to call repeatedly: it only reads the session's workflow.
-
-If the env var SAGEFS_DEVRELOAD=0 is set, the tool returns `disabledByEnvVar:
-true`. The env var is the process-wide kill switch for hot reload.""")>]
-    member _.enable_hot_reload(
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let resultJson (outcome: HotReloadOutcome) (patched: bool) (workerPort: int) (health: string) (disabledByEnvVar: bool) (nextSteps: string[]) =
-            let result = JsonObject()
-            result.["patched"] <- JsonValue.Create(patched)
-            result.["workerPort"] <- JsonValue.Create(workerPort)
-            result.["health"] <- JsonValue.Create(health)
-            result.["disabledByEnvVar"] <- JsonValue.Create(disabledByEnvVar)
-            result.["nextSteps"] <- JsonValue.Create(nextSteps)
-            HotReloadReply.ofJson outcome result
-        let disabledByEnvVar =
-            match SageFs.DevReloadMode.fromEnvironment () with
-            | SageFs.DevReloadMode.Disabled -> true
-            | SageFs.DevReloadMode.Enabled -> false
-        let healthToString (h: SageFs.DevReload.DevReloadHealth) =
-            match h with
-            | SageFs.DevReload.PatchPending -> "PatchPending"
-            | SageFs.DevReload.PatchFailed r -> sprintf "PatchFailed: %s" r
-            | SageFs.DevReload.Injected -> "Injected"
-            | SageFs.DevReload.Active _ -> "Active"
-            | SageFs.DevReload.Degraded r -> sprintf "Degraded: %s" r
-            | SageFs.DevReload.Disabled -> "Disabled"
-        // Hot reload cannot be retrofitted onto a running Interactive session.
-        // The Hot Reload workflow installs the DevReload Harmony patches when the FSI host starts AND
-        // starts FSI with `--multiemit-` (see SessionWorkflow.fsiArgs) — that
-        // flag is what lets Harmony detour re-eval'd methods, and it can only be
-        // set when the session (its FSI process) is created. So the honest answer
-        // depends on the session's actual workflow: a Hot Reload session already has
-        // hot reload; an Interactive session must switch to Hot Reload (which recreates
-        // the FSI process) to get it. The old reflection-into-the-daemon approach
-        // could never work — DevReloadInjector lives in the session's FSI host
-        // process, not the daemon — and reported a misleading "architecture is broken" error.
-        logger.LogDebug("MCP-TOOL: enable_hot_reload called")
-        withSessionReply ctx wd (fun sidStr -> task {
-            let sid = match SageFs.WorkerProtocol.SessionId.validate sidStr with
-                       | Ok s -> s
-                       | Error _ -> SageFs.WorkerProtocol.SessionId.newId ()
-            let! infoOpt = ctx.SessionOps.GetSessionInfo sid
-            let workerPort = infoOpt |> Option.bind (fun i -> SageFs.WorkerProtocol.SessionLifecycleStatus.workerPort i.Status) |> Option.defaultValue 0
-            let workflow = infoOpt |> Option.map (fun i -> i.Workflow) |> Option.defaultValue SageFs.WorkflowTypes.SessionWorkflow.Interactive
-            if disabledByEnvVar then
-                SageFs.DevReload.DevReloadHealthTracker.transition SageFs.DevReload.Disabled
-                return resultJson HotReloadOutcome.DisabledByEnvVar false workerPort "Disabled (SAGEFS_DEVRELOAD env var)" true
-                    [| "unset SAGEFS_DEVRELOAD or set it to '1', then start the session in the Hot Reload workflow" |]
-            else
-                match workflow with
-                | SageFs.WorkflowTypes.SessionWorkflow.HotReload _ ->
-                    return resultJson HotReloadOutcome.AlreadyActive true workerPort "Active (the session runs the Hot Reload workflow)" false
-                        [| "Hot reload is already on: this session was created in the Hot Reload workflow."
-                           "Start your web app (run_app, or eval webapp.Run()); connected browsers auto-refresh on save."
-                           "Edit any watched .fs file to see the reload fire." |]
-                | SageFs.WorkflowTypes.SessionWorkflow.Interactive
-                | SageFs.WorkflowTypes.SessionWorkflow.LiveTesting ->
-                    let modeLabel = SageFs.WorkflowTypes.SessionWorkflow.label workflow
-                    return resultJson HotReloadOutcome.RequiresLiveMode false workerPort (sprintf "Not available: this session is in %s mode" modeLabel) false
-                        [| "Hot reload needs the Hot Reload workflow, which is set when the session's FSI process starts and cannot be turned on afterward."
-                           "Switch this session to the Hot Reload workflow, which recreates the session, so REPL definitions and cell state are lost. Pick Hot Reload in the dashboard's workflow selector, run SageFs: Switch Workflow in VS Code or :SageFsWorkflow in Neovim, or call switch_workflow with target=hotreload."
-                           "Or start a fresh Hot Reload session: create_project_session or create_solution_session with workflow=hotreload." |]
-        })
-        |> withEchoReply ctx "enable_hot_reload"
-
-    [<McpServerTool>]
-    [<Description("""Say how to turn hot reload off for this session. Changes nothing.
-
-There is no per-session runtime off-switch. The tool answers from the session's
-workflow, and returns a JSON with `disabled`, `health` and `nextSteps`.
-
-WORKFLOW:
-1. Call this tool.
-2. In an Interactive or Live Testing session hot reload was never on, and the
-   answer says so.
-3. In a Hot Reload session `disabled` is false and `nextSteps` gives the two
-   ways off: `switch_workflow target=interactive`, which restarts the session's
-   worker and loses REPL definitions, or starting the daemon with
-   SAGEFS_DEVRELOAD=0 to turn hot reload off for every session.""")>]
-    member _.disable_hot_reload(
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        logger.LogDebug("MCP-TOOL: disable_hot_reload called")
-        // The per-session runtime toggle (DevReloadInjector.disableForSession)
-        // lives in the session's FSI host process, which the daemon can't reach directly —
-        // the old reflection-into-the-daemon call silently found nothing and
-        // reported disabled=true anyway. Answer honestly by the session's real
-        // workflow instead of claiming a no-op succeeded.
-        let resultJson (outcome: HotReloadOutcome) (disabled: bool) (health: string) (nextSteps: string[]) =
-            let result = JsonObject()
-            result.["disabled"] <- JsonValue.Create(disabled)
-            result.["health"] <- JsonValue.Create(health)
-            result.["nextSteps"] <- JsonValue.Create(nextSteps)
-            HotReloadReply.ofJson outcome result
-        withSessionReply ctx wd (fun sidStr -> task {
-            let sid = match SageFs.WorkerProtocol.SessionId.validate sidStr with
-                       | Ok s -> s
-                       | Error _ -> SageFs.WorkerProtocol.SessionId.newId ()
-            let! infoOpt = ctx.SessionOps.GetSessionInfo sid
-            let workflow = infoOpt |> Option.map (fun i -> i.Workflow) |> Option.defaultValue SageFs.WorkflowTypes.SessionWorkflow.Interactive
-            match workflow with
-            | SageFs.WorkflowTypes.SessionWorkflow.Interactive
-            | SageFs.WorkflowTypes.SessionWorkflow.LiveTesting ->
-                let modeLabel = SageFs.WorkflowTypes.SessionWorkflow.label workflow
-                return resultJson HotReloadOutcome.NeverActive true (sprintf "Not active: this session is in %s mode, so hot reload was never on" modeLabel) [||]
-            | SageFs.WorkflowTypes.SessionWorkflow.HotReload _ ->
-                return resultJson HotReloadOutcome.RuntimeDisableUnavailable false "Active: this session runs the Hot Reload workflow, and there is no per-session runtime off-switch"
-                    [| "To turn hot reload off, switch this session to Interactive mode, which recreates the session, so REPL state is lost. Pick REPL in the dashboard's workflow selector, run SageFs: Switch Workflow in VS Code or :SageFsWorkflow in Neovim, or call switch_workflow with target=interactive."
-                       "To disable hot reload daemon-wide, start the daemon with SAGEFS_DEVRELOAD=0." |]
-        })
-        |> withEchoReply ctx "disable_hot_reload"
-
-    [<McpServerTool>]
-    [<Description("""List or reset live state that hot reload KEPT.
-
-When you edit the initializer of a module-level `let mutable` while the app is
-running (say `let mutable count = 0` to `= 10`), hot reload keeps the app's live
-value instead of throwing it away, and the save says so: "kept 'App.count' = 37,
-new initializer 10". The new initializer waits here until you reset it.
-
-WORKFLOW:
-1. Call with no `binding` to list what's kept: each entry has the binding, the
-   value the app kept and the initializer that's waiting.
-2. Call with `binding` (the qualified name from that list, e.g. App.State.count)
-   to run ONLY that initializer and write its value into the running app. Nothing
-   else in the file runs and nothing else is touched.
-
-A changed TYPE is never kept (that's a restart), so everything listed here is safe
-to reset. The dashboard's Hot Reload panel shows the same list with a Reset button.""")>]
-    member _.reset_hot_reload_state(
-        [<Description("Qualified binding to reset, e.g. App.State.count. Leave empty to list what's kept.")>]
-        [<Optional; DefaultParameterValue("")>]
-        binding: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        logger.LogDebug("MCP-TOOL: reset_hot_reload_state called: binding={Binding}", binding)
-        withSessionReply ctx wd (fun sidStr -> task {
-            match SageFs.WorkerProtocol.SessionId.validate sidStr with
-            | Error _ -> return HotReloadReply.ofMessage HotReloadOutcome.UnknownSessionId (sprintf "Error: '%s' isn't a session id I know." sidStr)
-            | Ok sid ->
-            let! infoOpt = ctx.SessionOps.GetSessionInfo sid
-            match infoOpt |> Option.bind (fun i -> SageFs.WorkerProtocol.SessionLifecycleStatus.workerPort i.Status) with
-            | None -> return HotReloadReply.ofMessage HotReloadOutcome.NoRunningWorker "Error: the session has no running worker, so there's no live state to list or reset. Check get_session_status."
-            | Some port ->
-            let workerUrl = sprintf "http://127.0.0.1:%d" port
-            match System.String.IsNullOrWhiteSpace binding with
-            | true ->
-                let! json = keptStateClient.GetStringAsync(workerUrl + "/hotreload")
-                use doc = System.Text.Json.JsonDocument.Parse json
-                let kept =
-                    match doc.RootElement.TryGetProperty "kept" with
-                    | true, arr when arr.ValueKind = System.Text.Json.JsonValueKind.Array ->
-                        [ for k in arr.EnumerateArray() ->
-                            sprintf "kept %s = %s, new initializer %s"
-                              (k.GetProperty("binding").GetString())
-                              (k.GetProperty("keptValue").GetString())
-                              (k.GetProperty("newInitializer").GetString()) ]
-                    | _ -> []
-                match kept with
-                | [] -> return HotReloadReply.ofMessage HotReloadOutcome.NothingKept "Nothing is kept. No save has held on to live state waiting for a reset."
-                | lines ->
-                    return
-                        HotReloadReply.ofMessage HotReloadOutcome.Listed
-                            ("Kept live state (each initializer runs when you reset it; pass its binding to this tool):\n"
-                             + (lines |> List.map (sprintf "- %s") |> String.concat "\n"))
-            | false ->
-                use content = new System.Net.Http.StringContent(SageFs.Json.serialize SageFs.Json.standard {| binding = binding |}, System.Text.Encoding.UTF8, "application/json")
-                let! resp = keptStateClient.PostAsync(workerUrl + "/hotreload/reset-state", content)
-                let! body = resp.Content.ReadAsStringAsync()
-                use doc = System.Text.Json.JsonDocument.Parse body
-                let message = doc.RootElement.GetProperty("message").GetString()
-                match resp.IsSuccessStatusCode with
-                | true -> return HotReloadReply.ofMessage HotReloadOutcome.StateReset message
-                | false -> return HotReloadReply.ofMessage HotReloadOutcome.ResetRejected ("Error: " + message)
-        })
-        |> withEchoReply ctx "reset_hot_reload_state"
-
-    [<McpServerTool>]
-    [<Description("""List or switch how hot reload watches module values read through REFLECTION.
-
-A redefined `let` value is patched only when nothing in the running app kept a
-copy of the old one (rule 2). A value read through reflection (`PropertyInfo.GetValue`,
-`MethodBase.Invoke`, `FieldInfo.GetValue`, a delegate made from its getter) has
-no read in anyone's IL, so SageFs watches the reflection entry points. How it
-watches is the mode:
-
-- probe-callers (default): exact about who read it, nearly free after each
-  caller's first read (about 40 ns a read).
-- mark-on-reflect: fastest, but any reflective read means an edit to that value
-  restarts the app.
-- exact-every-read: exact, but every read of every tracked value walks the
-  stack (8 to 16 us a read, plain reads included).
-
-When reflective reads of one value get hot (a loop), SageFs asks once which mode
-you want. This tool shows those questions.
-
-WORKFLOW:
-1. Call with no `mode` to see the current mode, whether the watch is on, and
-   every question the app has asked, with the choices.
-2. Call with `mode` (exact-every-read, mark-on-reflect or probe-callers) to
-   switch the running app. No restart. It answers any open question.
-
-The mode new sessions start in is the `hotreload.reflectionReadMode` setting.""")>]
-    member _.set_reflection_read_mode(
-        [<Description("exact-every-read, mark-on-reflect or probe-callers. Leave empty to see the current mode and any questions.")>]
-        [<Optional; DefaultParameterValue("")>]
-        mode: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        let target = RouteTarget.ofArgument working_directory
-        logger.LogDebug("MCP-TOOL: set_reflection_read_mode called: mode={Mode}", mode)
-        withSessionWd ctx "mcp" target (fun sidStr -> task {
-            match SageFs.WorkerProtocol.SessionId.validate sidStr with
-            | Error _ -> return sprintf "Error: '%s' isn't a session id I know." sidStr
-            | Ok sid ->
-            let! infoOpt = ctx.SessionOps.GetSessionInfo sid
-            match infoOpt |> Option.bind (fun i -> SageFs.WorkerProtocol.SessionLifecycleStatus.workerPort i.Status) with
-            | None -> return "Error: the session has no running worker, so there's no app to ask. Check get_session_status."
-            | Some port ->
-            let workerUrl = sprintf "http://127.0.0.1:%d" port
-            let describe (report: SageFs.Middleware.ValueReads.ReflectionReadsReport) = SageFs.Features.KeptState.ReflectionReadsText.describe report
-            match System.String.IsNullOrWhiteSpace mode with
-            | true ->
-                let! json = keptStateClient.GetStringAsync(workerUrl + "/hotreload")
-                use doc = System.Text.Json.JsonDocument.Parse json
-                match doc.RootElement.TryGetProperty "reflectionReads" with
-                | true, el ->
-                    match SageFs.Features.KeptState.ReflectionReadsJson.parse el with
-                    | Ok report -> return describe report
-                    | Error why ->
-                        match el.TryGetProperty "unavailable" with
-                        | true, reason -> return sprintf "Error: %s" (reason.GetString())
-                        | false, _ -> return sprintf "Error: %s" (SageFs.Features.KeptState.ReflectionReadsError.describe why)
-                | false, _ ->
-                    return
-                      sprintf "Error: this worker doesn't report reflection reads. It's older than the build that watches them.%sRun hard_reset_fsi_session with rebuild=true, so the worker runs the current build"
-                        EchoFailureText.nextMarker
-            | false ->
-                use content = new System.Net.Http.StringContent(SageFs.Json.serialize SageFs.Json.standard {| mode = mode |}, System.Text.Encoding.UTF8, "application/json")
-                let! resp = keptStateClient.PostAsync(workerUrl + "/hotreload/reflection-mode", content)
-                let! body = resp.Content.ReadAsStringAsync()
-                use doc = System.Text.Json.JsonDocument.Parse body
-                match resp.IsSuccessStatusCode with
-                | true ->
-                    match SageFs.Features.KeptState.ReflectionReadsJson.parse doc.RootElement with
-                    | Ok report -> return sprintf "Switched. %s" (describe report)
-                    | Error why -> return sprintf "Switched, but %s" (SageFs.Features.KeptState.ReflectionReadsError.describe why)
-                | false ->
-                    // A worker's error body may carry no `message`; the status code still says what happened.
-                    let message =
-                      match doc.RootElement.ValueKind with
-                      | System.Text.Json.JsonValueKind.Object ->
-                        match doc.RootElement.TryGetProperty "message" with
-                        | true, m -> Some (m.GetString())
-                        | false, _ -> None
-                      | _ -> None
-                    match message with
-                    | Some m -> return "Error: " + m
-                    | None -> return sprintf "Error: the worker refused the mode change (HTTP %d) and said why in no message." (int resp.StatusCode)
-        })
-        |> withEcho ctx "set_reflection_read_mode"
-
-    [<McpServerTool>]
-    [<Description("""Nudge one value in a source file the session owns, and write it back to that file as just that expression. The running app picks the change up through hot reload.
-
-WORKFLOW:
-1. action=inspect with `file` lists the values you can nudge in it: each one's address, its current text, its hash, where it sits (line, column, endLine, endColumn: lines from 1, columns from 0) and, for a literal, its kind and its value typed by that kind. Add `address` to look at one.
-2. action=set with `file`, `address`, `seen` (the hash inspect gave for that address) and exactly one of `literal` or `expression`.
-   - `literal` is read as the kind the existing literal is: 13.2 for a float, true for a bool, Hard for a union case. Its style survives (1.0 stays 1.0, 0x1F stays hex, 12.5<m/s> keeps its unit).
-   - `expression` is any F# expression, like `gravity * 2.0`. It is parsed, not type-checked: a type error shows in the reload verdict, and undo puts the old text back.
-   Only that expression's range is rewritten. Every other byte of the file is untouched.
-3. action=undo or action=redo with `file` steps back or forward through what this tool wrote to that file. Undo is refused, with all three texts, when the expression has changed since the write.
-
-ADDRESS: `Module.Path.binding/step/step`. A step is {Field}, Tuple.N, List.N, Arg.N, If.Cond, If.Then, If.Else, BinOp.Left or BinOp.Right: Game.Tuning.tuning/{JumpVelocity}/BinOp.Right.
-
-SAFETY:
-- Only a source file of one of the session's projects is touched. Any other file, and a symbolic link, is refused as NotOwned. A project file that hot reload is not watching is still written, and the reply carries the FileNotWatched note: the running app has not seen the change until hot reload is on.
-- A stale address is refused with the reason, never guessed. If the expression changed since you inspected it you get both texts. If it moved, you get its new address to confirm.
-- The file is replaced by a rename, so a failed or interrupted write leaves it byte-identical. Every write is journaled before it happens and can be undone.
-- A member token needs the Implementer role, as for any tool that changes things.""")>]
-    member _.nudge_value(
-        [<Description("inspect, set, undo or redo.")>]
-        action: string,
-        [<Description("The source file, absolute or relative to the session's working directory. It must be a source file of one of the session's projects.")>]
-        [<Optional; DefaultParameterValue("")>]
-        file: string,
-        [<Description("Address of the value, as inspect reports it. Required for set. Optional for inspect (leave empty to list the whole file).")>]
-        [<Optional; DefaultParameterValue("")>]
-        address: string,
-        [<Description("For set: the hash inspect gave for the address. The write is refused if the expression no longer hashes to it.")>]
-        [<Optional; DefaultParameterValue("")>]
-        seen: string,
-        [<Description("For set: the new value of a literal, read as the literal's own kind (13.2, true, Hard). Give this or `expression`, not both.")>]
-        [<Optional; DefaultParameterValue("")>]
-        literal: string,
-        [<Description("For set: a new F# expression for the whole value, like gravity * 2.0. Give this or `literal`, not both.")>]
-        [<Optional; DefaultParameterValue("")>]
-        expression: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: nudge_value called: action={Action}, file={File}", action, file)
-        let raw : SageFs.Features.Tweak.Nudge.RawNudge =
-          { Action = action; File = file; Address = address; Seen = seen; Literal = literal; Expression = expression }
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        SageFs.McpNudge.nudgeValue ctx sid working_directory raw |> withEcho ctx "nudge_value"
-
-    // ── Session Management Tools ──────────────
-
-    [<McpServerTool>]
-    [<Description("Create a new isolated FSI session for one explicit .fsproj project. The project path is a primitive string; empty arrays and auto-discovery are not accepted. Use get_available_projects first, then get_session_status until the session is Ready or Faulted.")>]
-    member _.create_project_session(
-        [<Description("Path to one .fsproj.")>] project: string,
-        [<Description(SageFs.SharedParameters.WorkingDirectory.Create)>] working_directory: string,
-        [<Description("'interactive' (default), 'livetesting' or 'hotreload'.")>]
-        [<Optional; DefaultParameterValue("")>]
-        workflow: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: create_project_session called: project={Project}, dir={Dir}, workflow={Workflow}", project, working_directory, workflow)
-        task {
-          let! echo = createSession ctx "mcp" [ SageFs.SessionProjectTarget.Project project ] working_directory workflow
-          let withLine = echo |> EchoResult.mapAnswered (SageFs.McpHygiene.withHygieneLine ctx (SageFs.DirPath working_directory))
-          SageFs.McpHygiene.refreshSoon ctx working_directory
-          return withLine
-        } |> withEchoResult ctx "create_project_session"
-
-    [<McpServerTool>]
-    [<Description("Create a new isolated FSI session for one explicit .sln or .slnx solution. The solution path is a primitive string; empty arrays and auto-discovery are not accepted. Use get_available_projects first, then get_session_status until the session is Ready or Faulted.")>]
-    member _.create_solution_session(
-        [<Description("Absolute or working-directory-relative path to one .sln or .slnx solution")>] solution: string,
-        [<Description(SageFs.SharedParameters.WorkingDirectory.Create)>] working_directory: string,
-        [<Description("'interactive' (default), 'livetesting' or 'hotreload'.")>]
-        [<Optional; DefaultParameterValue("")>]
-        workflow: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: create_solution_session called: solution={Solution}, dir={Dir}, workflow={Workflow}", solution, working_directory, workflow)
-        task {
-          let! echo = createSession ctx "mcp" [ SageFs.SessionProjectTarget.Solution solution ] working_directory workflow
-          let withLine = echo |> EchoResult.mapAnswered (SageFs.McpHygiene.withHygieneLine ctx (SageFs.DirPath working_directory))
-          SageFs.McpHygiene.refreshSoon ctx working_directory
-          return withLine
-        } |> withEchoResult ctx "create_solution_session"
-
-    [<McpServerTool>]
-    [<Description("Create a new isolated FSI session with no project or solution loaded. Bare is explicit and never triggers project discovery. Use get_session_status until the session is Ready or Faulted.")>]
-    member _.create_bare_session(
-        [<Description(SageFs.SharedParameters.WorkingDirectory.Create)>] working_directory: string,
-        [<Description("'interactive' (default), 'livetesting' or 'hotreload'.")>]
-        [<Optional; DefaultParameterValue("")>]
-        workflow: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: create_bare_session called: dir={Dir}, workflow={Workflow}", working_directory, workflow)
-        task {
-          let! echo = createSession ctx "mcp" [ SageFs.SessionProjectTarget.Bare ] working_directory workflow
-          let withLine = echo |> EchoResult.mapAnswered (SageFs.McpHygiene.withHygieneLine ctx (SageFs.DirPath working_directory))
-          SageFs.McpHygiene.refreshSoon ctx working_directory
-          return withLine
-        } |> withEchoResult ctx "create_bare_session"
-
-    [<McpServerTool>]
-    [<Description("""List all active FSI sessions with their metadata: session ID, project names, current status, working directory, and last activity timestamp.
-
-WHEN TO USE:
-- To find session IDs for use with switch_session, stop_session, or get_session_status.
-- To check whether multiple sessions are running (each session is an isolated worker process).
-- To see which session is currently active (tool calls without an explicit session route to the active one).
-- After SageFs restarts or after an explicit session-creation tool to confirm the session is registered.""")>]
-    member _.list_sessions() : Task<string> =
-        logger.LogDebug("MCP-TOOL: list_sessions called")
-        listSessions ctx |> withEcho ctx "list_sessions"
-
-    [<McpServerTool>]
-    [<Description("""Stop an active FSI session by its ID. The worker process is gracefully shut down and its resources are released. Works the same way — and returns just as promptly — whether the session is Ready, still Starting, or already Faulted; a stop is never left waiting on warmup to finish or fail first.
-
-WHEN TO USE:
-- After finishing work in a session created with create_project_session, create_solution_session, or create_bare_session to free the worker process.
-- When a session is stuck and a hard_reset_fsi_session hasn't helped — stop it and create a fresh one.
-- On a session that faulted during warmup — stopping it does not require it to reach Ready or Faulted first, and does not hang.
-- To clean up sessions that are no longer needed in multi-session workflows.
-
-NOTE: Stopping the last (or only) session will leave no active session. Create a new one with create_project_session, create_solution_session, or create_bare_session, or restart SageFs. Use list_sessions to see available session IDs before stopping.""")>]
-    member _.stop_session(
-        [<Description(SageFs.SharedParameters.SessionId.Target)>] session_id: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: stop_session called: id={Id}", session_id)
-        task {
-          let! reply = stopSessionOutcome ctx session_id
-          SageFs.McpHygiene.refreshForSessions ctx
-          return reply
-        } |> withEchoOutcome ctx "stop_session"
-
-    [<McpServerTool>]
-    [<Description("""Switch the active FSI session. All subsequent tool calls that accept working_directory will route to this session.
-
-WHEN TO USE:
-- After an explicit session-creation tool to make the new session the active target for tool calls.
-- In multi-project workflows when switching context between two loaded sessions.
-- REQUIRED when multiple sessions share the same working directory — the daemon will not guess which one you want. Call switch_session first, then proceed with other tools.
-
-ROUTING BEHAVIOR:
-- working_directory auto-routes only when exactly ONE session matches that directory.
-- When multiple sessions match the same directory, the daemon returns an error listing the matches. Call switch_session with the session_id you want, then retry.
-- On the tools that take a session_id parameter (send_fsharp_code, check_fsharp_code, get_session_status, reset_fsi_session, hard_reset_fsi_session, run_tests and the session-analysis tools), session_id always wins over working_directory routing. The other tools route by working_directory or the active session.
-- Use list_sessions to see available session IDs.""")>]
-    member _.switch_session(
-        [<Description(SageFs.SharedParameters.SessionId.Target)>] session_id: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: switch_session called: id={Id}", session_id)
-        switchSession ctx "mcp" session_id |> withEchoResult ctx "switch_session"
-
-    [<McpServerTool>]
-    [<Description("""Switch the workflow mode for a session.
-Three workflows:
-- interactive (REPL): full type redefinition, interactive exploration
-- livetesting: the full REPL, and the affected tests re-run as you type
-- hotreload: a save re-points the changed methods in the running app and keeps
-  its state, with no type redefinition. The aliases `live`, `weblive` and `web`
-  also mean hotreload. `live` does NOT mean live testing; that is `livetesting`.
-
-Set dryRun=true to preview the transition cost without executing.
-Switching restarts the session's worker under the same session id. REPL
-definitions and cell state are lost.""")>]
-    member _.switch_workflow(
-        [<Description("'interactive', 'livetesting' (tests re-run as you type) or 'hotreload'. 'live', 'weblive' and 'web' also mean hotreload, not livetesting.")>]
-        target: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description("Preview only — returns transition cost without switching. Default: false")>]
-        [<Optional; DefaultParameterValue(false)>]
-        dryRun: bool
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let dry = dryRun
-        logger.LogDebug("MCP-TOOL: switch_workflow called: target={Target}, dir={Dir}, dryRun={DryRun}", target, working_directory, dry)
-        switchWorkflow ctx "mcp" wd target dry |> withEchoResult ctx "switch_workflow"
-
-    // ── Elm State Tools ──────────────────────────────────────────
-
-    [<Description("""Get the current Elm model state rendered as regions. Shows editor content, recent output, diagnostics, and sessions. Useful for understanding what SageFs is currently displaying.
-
-WHEN TO USE:
-- To understand the current state of the SageFs TUI/GUI without taking a screenshot.
-- To read the most recently displayed eval output or error message as shown in the UI.
-- To check what the user is currently viewing in their SageFs terminal (active pane, cursor position, etc.).
-- As a debugging tool to verify the UI model reflects the expected state after an operation.
-
-OUTPUT: A text rendering of each named UI region (header, editor, output, test panel, status bar, etc.) showing what is currently displayed.""")>]
-    member _.get_elm_state() : Task<string> =
-        logger.LogDebug("MCP-TOOL: get_elm_state called")
-        getElmState ctx |> withEcho ctx "get_elm_state"
-
-    [<McpServerTool>]
-    [<Description("""Plan a trustworthy targeted verification pass for one changed behavior.
-
-USE CASE:
-- When you changed one behavior and want SageFs to tell you the safest next verification step.
-- This prefers local snippet-first proof and only escalates when a named exact guard is provided.
-
-INPUTS:
-- behavior: the symbol or behavior under change.
-- exact_guard: optional exact full test name to run after local proof.
-
-TRUST MODEL:
-- Refuses to claim green when session trust is ambiguous or loaded code is stale.
-- Uses warmup file status when available to detect stale definitions.
-- Does not run tests; it returns the next trustworthy verification move. Run the guard with run_tests.""")>]
-    member _.targeted_verify(
-        [<Description("Behavior or symbol under change (for example 'UserPreferences.loadFromFile').")>]
-        behavior: string,
-        [<Description("Optional exact full test name to use as the regression guard after local proof.")>]
-        [<Optional; DefaultParameterValue("")>]
-        exact_guard: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let guard = match System.String.IsNullOrWhiteSpace exact_guard with | true -> None | false -> Some exact_guard
-        logger.LogDebug("MCP-TOOL: targeted_verify called, behavior={Behavior}, exact_guard={ExactGuard}", behavior, exact_guard)
-        targetedVerifyResult ctx "mcp" wd behavior guard |> withEchoOutcome ctx "targeted_verify"
-
-
-    [<McpServerTool>]
-    [<Description("""See what SageFs stores on disk under its data dir, and clear it.
-
-USE CASE:
-- Check how big friction.db and cohort.ledger.db have got, how old their oldest rows are, and how long they're kept.
-- Clear them.
-
-ACTIONS:
-- status (default): row counts, bytes, oldest row per table, and the retention rules with the env vars that change them.
-- clear: delete the stored rows. store=friction clears the friction tables, store=cohort clears the cohort ledger (refused while a cohort is running), store=all (default) does both. Clearing is the one call in SageFs that asks the person at the client to confirm first, when the client can be asked.
-
-Retention runs on its own: friction keeps only the running version's rows, inside an age cap and a row cap; a finished cohort's ledger is cleared on daemon start once it's old enough.""")>]
-    member _.manage_local_data(
-        [<Description("status (default) or clear")>]
-        [<Optional; DefaultParameterValue("status")>]
-        action: string,
-        [<Description("For clear: friction, cohort or all (default)")>]
-        [<Optional; DefaultParameterValue("all")>]
-        store: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: manage_local_data called, action={Action}, store={Store}", action, store)
-        task {
-          let cohort = SageFs.LocalData.liveCohortAcross (SageFs.CohortOwnerResolution.ownersOf ctx.CohortSupport)
-          let dataDir = SageFs.DaemonState.SageFsDir
-          match SageFs.LocalData.LocalDataAction.parse action with
-          | Ok SageFs.LocalData.LocalDataAction.Status ->
-            return SageFs.LocalData.report ctx.FrictionStore cohort dataDir |> SageFs.LocalData.render
-          | Ok SageFs.LocalData.LocalDataAction.Clear ->
-            match SageFs.LocalData.ClearTarget.parse store with
-            | Ok target ->
-              return SageFs.LocalData.clear target ctx.FrictionStore cohort dataDir |> SageFs.LocalData.renderClear
-            | Error message -> return sprintf "Error: %s" message
-          | Error message -> return sprintf "Error: %s" message
-        } |> withEcho ctx "manage_local_data"
-
-    [<McpServerTool>]
-    [<Description("""See what agents and orchestrators have left behind on this machine, and the plan that would tidy it. A dry run: nothing is touched.
-
-USE CASE:
-- Before you spawn sub-agents: check the repo is not already buried in leftover worktrees.
-- After an agent's work merges: see its worktree and branch listed as safe to remove.
-- When a reply says "workspace: N leftover worktrees ... call get_workspace_hygiene".
-
-WHAT IT LISTS (each with its size, age, who made it when known, and a standing that says WHY it is or is not safe):
-- agent worktrees and agent branches (merged, merged by rebase or squash, unmerged commits, uncommitted work, or in use by a session or process)
-- the local gate's checkouts and per-tier clones, built FSI hosts nobody has used for a month, worker logs, test runners' temp dirs, spawned-daemon registry entries, orphaned SageFs processes
-
-OUTPUT: the plan, split into safe to reclaim (merged, build output only, orphaned or expired), needs a look (unmerged commits or uncommitted work, each with the exact command that saves it first), and left alone with the reason. It ends with a plan id.
-
-To act on the safe part call tidy_workspace with confirm=true and that plan id. Nothing with unmerged commits or uncommitted work is ever removed by tidy.""")>]
-    member _.get_workspace_hygiene(
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: get_workspace_hygiene called, dir={Dir}", working_directory)
-        SageFs.McpHygiene.getWorkspaceHygiene ctx working_directory |> withEcho ctx "get_workspace_hygiene"
-
-    [<McpServerTool>]
-    [<Description("""Reclaim what get_workspace_hygiene listed as safe: merged worktrees and branches, worktrees whose only changes are build output, orphaned or expired caches and temp dirs, orphaned processes.
-
-REQUIRES confirm=true AND the plan id get_workspace_hygiene gave you, passed as `plan`. A plan that changed since you looked is refused with nothing touched. Each step looks at its target again right before it acts, and skips (and reports) anything that became busy, gained uncommitted work or changed identity in between.
-
-NEVER touches: anything a session or process is using, a worktree with uncommitted work, a branch with commits the base branch lacks, anything it could not judge, or any path outside the directories SageFs manages.""")>]
-    member _.tidy_workspace(
-        [<Description("The plan id get_workspace_hygiene ended with.")>]
-        [<Optional; DefaultParameterValue("")>]
-        plan: string,
-        [<Description("Must be true. Without it nothing is done.")>]
-        [<Optional; DefaultParameterValue(false)>]
-        confirm: bool,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: tidy_workspace called, plan={Plan}, confirm={Confirm}", plan, confirm)
-        SageFs.McpHygiene.tidyWorkspace ctx (SageFs.DirPath working_directory) plan confirm |> withEcho ctx "tidy_workspace"
-
-    [<McpServerTool>]
-    [<Description("""Get a compact local summary of MCP friction recorded by SageFs.
-
-USE CASE:
-- Find recurring blockers without copying complaints into chat.
-- See whether tools are being abandoned or chained too often.
-
-OUTPUT:
-- number of blocker families currently present
-- number of tracked tools in the friction log
-- number of explicit feedback items
-
-This reads only local friction intelligence. It does not phone home.""")>]
-    member _.get_friction_summary() : Task<string> =
-        logger.LogDebug("MCP-TOOL: get_friction_summary called")
-        let version = SageFs.Features.FrictionTelemetryTypes.SageFsVersion.current ()
-        match ctx.FrictionStore with
-         | Some store ->
-           task {
-             let! result = SageFs.Features.McpFrictionRecorder.Recorder.summarizeDirect store (Some version)
-             return
-               match result with
-               | Ok summary -> summary
-               | Error err -> sprintf "Error: Friction store read failed: %s" err
-           } |> withEcho ctx "get_friction_summary"
-         | None ->
-           task { return "No friction store configured" } |> withEcho ctx "get_friction_summary"
-
-    [<McpServerTool>]
-    [<Description("""Get a structured local MCP friction report that an agent can act on.
-
-USE CASE:
-- Point an agent at recurring MCP pain and ask it to reduce the top issue.
-- Review which tools, blockers, follow-up chains, and explicit complaints are wasting time.
-
-OUTPUT:
-- JSON report with ranked problematic tools, top blockers, common tool chains, and recent explicit feedback
-- each ranked tool includes a suggested remediation target
-
-This is a local read model over recorded friction, not a self-healing system.""")>]
-     member _.get_friction_report() : Task<string> =
-         logger.LogDebug("MCP-TOOL: get_friction_report called")
-         let version = SageFs.Features.FrictionTelemetryTypes.SageFsVersion.current ()
-         match ctx.FrictionStore with
-         | Some store ->
-           task {
-             let! result = SageFs.Features.McpFrictionRecorder.Recorder.reportDirect store (Some version)
-             return
-               match result with
-               | Ok bundle -> frictionReportJson bundle.Report bundle.ObservedSignals
-               | Error err -> sprintf "Error: Friction store read failed: %s" err
-           } |> withEcho ctx "get_friction_report"
-         | None ->
-           task {
-             return "{}"  // No friction store configured
-           } |> withEcho ctx "get_friction_report"
-
-    [<McpServerTool>]
-    [<Description("""Report structured local MCP friction so SageFs can learn what is confusing.
-
-USE CASE:
-- Record that a tool was unclear, too large, or insufficient.
-- Preserve which alternative tool resolved the issue.
-
-INPUTS:
-- tool_name: the tool that caused friction
-- feedback_kind: one of output_too_large, intent_unclear, name_misleading, needed_another_tool, trust_not_established
-- short_reason: compact explanation of the pain
-- alternative_tool: optional tool that actually resolved the task
-
-This stores local feedback only.""")>]
-    member _.report_friction(
-        [<Description("Tool name that caused friction.")>] tool_name: string,
-        [<Description("Feedback kind: output_too_large, intent_unclear, name_misleading, needed_another_tool, trust_not_established")>] feedback_kind: string,
-        [<Description("Short human-readable explanation of the friction.")>] short_reason: string,
-        [<Description("Optional alternative tool that resolved the issue.")>]
-        [<Optional; DefaultParameterValue("")>]
-        alternative_tool: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: report_friction called, tool={Tool}, kind={Kind}", tool_name, feedback_kind)
-        let kind =
-          match feedback_kind with
-          | "output_too_large" -> SageFs.Features.FrictionTelemetryTypes.ExplicitFeedbackKind.ToolOutputWasTooLarge
-          | "intent_unclear" -> SageFs.Features.FrictionTelemetryTypes.ExplicitFeedbackKind.ToolIntentWasUnclear
-          | "name_misleading" -> SageFs.Features.FrictionTelemetryTypes.ExplicitFeedbackKind.ToolNameWasMisleading
-          | "needed_another_tool" -> SageFs.Features.FrictionTelemetryTypes.ExplicitFeedbackKind.NeededAnotherToolToFinish
-          | _ -> SageFs.Features.FrictionTelemetryTypes.ExplicitFeedbackKind.ResultDidNotEstablishTrust
-        let alternative =
-          match System.String.IsNullOrWhiteSpace alternative_tool with
-          | true -> SageFs.Features.FrictionTelemetryTypes.AlternativePath.NoAlternativeRecorded
-          | false ->
-            SageFs.Features.FrictionTelemetryTypes.ToolName.create alternative_tool
-            |> Result.map SageFs.Features.FrictionTelemetryTypes.AlternativePath.ResolvedWithTool
-            |> Result.defaultValue SageFs.Features.FrictionTelemetryTypes.AlternativePath.ResolvedOutsideMcp
-        let feedback : SageFs.Features.FrictionTelemetryTypes.ExplicitFeedback =
-          { SageFs.Features.FrictionTelemetryTypes.ExplicitFeedback.OccurredAtUtc = System.DateTimeOffset.UtcNow
-            Session = SageFs.Features.FrictionTelemetryTypes.SessionRef.create "mcp" |> ok
-            Tool = SageFs.Features.FrictionTelemetryTypes.ToolName.create tool_name |> ok
-            Kind = kind
-            ShortReason = short_reason
-            AlternativeUsed = alternative
-            SageFsVersion = SageFs.Features.FrictionTelemetryTypes.SageFsVersion.current () }
-        task {
-          match ctx.FrictionStore with
-          | Some store ->
-            let! result = SageFs.Features.McpFrictionRecorder.Recorder.appendFeedbackDirect store feedback
-            return
-              match result with
-              | Ok () -> "Recorded local friction feedback."
-              | Error err -> sprintf "Error: Failed to persist friction feedback: %s" err
-          | None ->
-            return "No friction store configured — feedback not recorded."
-        } |> withEcho ctx "report_friction"
-
-    [<Description("""Explain why a test was selected to run. Shows the trigger reason, which changed symbols cover the test, duration from last run, and flaky status.
-Matches by substring on FullName or DisplayName — returns explanations for all matching tests.
-
-TRIGGER REASON TYPES:
-- SymbolCoverage: One or more symbols that changed are covered by this test (the hot-path, most informative).
-- NewTest: The test was newly discovered and has no prior run data.
-- ExplicitRun: Test was run on request (an editor or dashboard run control), not automatically.
-- DepGraphFallback: Dependency graph data was unavailable; the test ran as a precaution.
-
-FLAKY STATUS:
-- A test is flagged as 'flaky' when it has alternated between Passed and Failed in recent runs without any code changes to covered symbols. Use this to identify tests that need stabilization before relying on them as live guards.
-
-USE CASE: When you see a test ran unexpectedly, call this to understand why. When live testing seems to be running too many tests, inspect a few with this tool to understand the dependency graph breadth.""")>]
-    member _.explain_test_run(
-        [<Description("Test name or substring to match against FullName or DisplayName")>]
-        test_name: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: explain_test_run called, test={Test}", test_name)
-        explainTestRun ctx test_name |> withEcho ctx "explain_test_run"
-
-    [<McpServerTool>]
-    [<Description("""Get enriched failure context for a test that recently transitioned Passed→Failed. Shows time since last pass, causal changes (which symbols or files changed), property violation details, and a human-readable summary narrative.
-
-LOOKUP WINDOW:
-- Looks back through the last 20 run records for each matching test to find the most recent Passed→Failed transition.
-- If a test has only ever failed (never passed), it has no transition record and is excluded from results.
-
-CAUSAL CHANGES:
-- Lists the symbols and files that changed in the interval between the last passing run and the first failing run.
-- This is a correlation, not a proof of causation — but it narrows down the likely culprit significantly.
-
-PROPERTY VIOLATION DETAILS:
-- For FsCheck property tests, includes the failing counterexample (the specific inputs that violated the property).
-- For assertion tests (Expecto/xUnit), includes the exception message and stack trace excerpt.
-
-RETURN VALUE:
-- Returns narratives for ALL matching tests that have a recent Passed→Failed transition.
-- Returns a 'no recent failures found' message if none of the matched tests have transitioned recently.
-
-WORKFLOW: When live testing reports a failure, call explain_test_failure with the test name to see what changed and why it broke — without manually diffing recent commits.""")>]
-    member _.explain_test_failure(
-        [<Description("Test name or substring to match against FullName or DisplayName")>]
-        test_name: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: explain_test_failure called, test={Test}", test_name)
-        explainTestFailure ctx test_name |> withEcho ctx "explain_test_failure"
-
-    // ── Feature Analysis Tools (P15–P19) ───────────────────────
-
-    [<McpServerTool>]
-    [<Description("""Decompose an F# pipeline expression into individual stages and classify each stage's purity.
-
-INPUT: A pipeline expression using |> operators (e.g., 'xs |> List.filter isEven |> List.map string |> String.concat ","').
-OUTPUT: Numbered stages with purity classification: ● = pure, ⚡ = effectful, ? = unknown.
-
-This is a stateless tool — it analyzes the code string directly without needing an active session.
-Use this to understand complex pipelines before modifying them, or to identify effectful stages that need special handling.""")>]
-    member _.decompose_pipeline(
-        [<Description("F# pipeline expression to decompose (e.g., 'xs |> List.map f |> List.filter g')")>]
-        code: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: decompose_pipeline called, code length={Len}", code.Length)
-        SageFs.McpJournalViews.decomposePipeline code |> withEchoResult ctx "decompose_pipeline"
-
-    [<McpServerTool>]
-    [<Description("""Run a diagnostic analysis of ONE session: what it evaluated and what its tests did.
-
-It reads that session's own eval history (what send_fsharp_code recorded for it) and the live-testing state that owns that session's tests, which is where run_tests records its results. It never reads another session's data. Name the session with session_id or working_directory, or omit both to answer for the session this connection is working in.
-
-OUTPUT: A diagnostic report with:
-- Every failing test with causal change analysis (which symbols or files caused the failure)
-- The cells affected by those failures and a topological ripple plan
-- Ranked code suggestions from Ghostwriter based on the session's scope
-- Eval timing with a sparkline and P50/P95
-- Severity: Info (nothing wrong in what was measured), Warning (perf anomaly), Critical (test failures)
-- A short human-readable summary, and `Unmeasured`: the sides it could not read ('Tests' when no test result is recorded for the session, 'Cells' when no eval is)
-
-WHAT IT WILL NOT SAY: with no recorded eval and no recorded test result it answers NotAvailable (NothingObservedYet), not 'no issues'. With only evals it says the tests were not measured. Call run_tests first if you want the test side measured.
-
-WORKFLOW: Call this after a test fails to get a complete picture of what happened, why, and what to do next.
-This replaces calling explain_test_failure + plan_ripple + get_eval_timeline + suggest_next_cell separately.""" + AnswerShapeNote)>]
-    member _.diagnose(
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: diagnose called")
-        SageFs.McpAnalysis.diagnose ctx sid wd |> withEchoAnswer ctx "diagnose"
-
-    [<McpServerTool>]
-    [<Description("""Analyze test coverage quality for ONE session: find blind spots, correlate failures, assess diagnostic power.
-
-Composes the session's failure narratives + IL instrumentation bitmaps + test dependency graph into per-failure coverage intelligence. It reads only that session's own test results and coverage, never another session's.
-
-OUTPUT: Per-failing-test analysis with:
-- Coverage verdict: WellCovered (>80% branches hit), PartialBlindSpot (40-80%), DiagnosticBlindSpot (<40%), or NothingToMeasure (no instrumented branch on the failure's path, for example a test that never passed)
-- Branch coverage percentage (null for NothingToMeasure) and uncovered branch locations
-- Causal symbols that changed before the failure
-- Correlated failures (other tests covering the same code paths)
-- Blind spot details: files, lines, and branch IDs with zero coverage
-
-WHAT IT NEEDS: coverage comes from live testing's instrumented runs, and from nothing else. When a test failed and no coverage was recorded the answer is NotAvailable with the reason: NeedsAWorkflow (the session is not in the LiveTesting workflow), NeedsLiveTesting (that workflow, but live testing is switched off) or NoCoverageRecorded (live testing is on, no instrumented run yet). With no test result recorded at all it is NotAvailable (NoTestRunYet). An empty list means tests ran and none failed.
-
-WORKFLOW: Call after test failures to understand whether your tests actually cover the code that broke.
-Complements 'diagnose' (which tells you what failed) by telling you how well your tests can detect the failure.""" + AnswerShapeNote)>]
-    member _.coverage_intel(
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: coverage_intel called")
-        SageFs.McpAnalysis.coverageIntel ctx sid wd |> withEchoAnswer ctx "coverage_intel"
-
-    [<McpServerTool>]
-    [<Description("""Forecast the cost of re-evaluating REPL cells in ONE session: how many cells sit downstream of a cell, and how long the session's evals take.
-
-WHAT IT MEASURES: a cell here is one send_fsharp_code eval recorded in this session. 'Downstream' is the count of later cells that use a name this cell bound, read from the eval dependency graph. P50 and P95 are over the session's last 20 evals and are the same on every row; DurationTrend is the cell's own last (up to 10) durations in ms.
-
-WHAT IT DOES NOT MEASURE: the blast radius of a change to your source code, or which tests a change affects. Nothing in this tool reads source files, the test dependency graph or test results, so do not gate a change on it. For tests, use run_tests.
-
-INPUT: cellId is optional. Omit it (or pass -1) to cover every cell in the session's graph; cell ids are the ones get_cell_dependencies lists. A cell id that is not in the session's history is NotAvailable (CellsNotInHistory), not a row of zeros.
-
-OUTPUT: One row per cell with P50Ms, P95Ms, DurationTrend, DownstreamCellCount, a Recommendation (Acceptable; Investigate when P95 is over 500 ms or more than 5 cells are downstream; Refactor when P95 is over 2000 ms or more than 15 are) and RegressionCauses (LatencySpike, DependencyGrowth).
-
-An empty session (no evals recorded) is NotAvailable (NoEvalsYet). A Measured row with 0 downstream cells is a real zero.""" + AnswerShapeNote)>]
-    member _.impact_forecast(
-        [<Description("Optional cell ID to analyze. Omit (or pass -1) to analyze all cells.")>]
-        [<Optional; DefaultParameterValue(-1)>]
-        cellId: int,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: impact_forecast called for cell {cellId}", cellId)
-        let scope = match cellId with | n when n < 0 -> SageFs.McpAnalysis.CellScope.AllCells | n -> SageFs.McpAnalysis.CellScope.OneCell n
-        SageFs.McpAnalysis.impactForecast ctx scope sid wd |> withEchoAnswer ctx "impact_forecast"
-
-    [<McpServerTool>]
-    [<Description("""Get a prioritized action queue — the intelligent "what should I do next?" recommendation — for ONE session.
-
-Composes coverage intelligence + impact forecasts + stale cell detection into a ranked queue of actions,
-sorted by priority (lowest number = most urgent). Also computes a session health grade.
-
-It reads that session's own eval history (what send_fsharp_code recorded for it, or an editor evaluated through the daemon) and the live-testing state that owns that session's tests, which is where run_tests records its results. It never reads another session's data. Name the session with session_id or working_directory, or omit both to answer for the session this connection is working in.
-
-WHAT IT WILL NOT SAY: with no recorded eval and no recorded test result it answers NotAvailable (NothingObservedYet), not an empty queue. With only evals it says the tests were not measured (`Unmeasured`), so an empty queue is never a claim about a side nobody read.
-
-OUTPUT:
-- Session health grade: Healthy, NeedsAttention (with reason), or Critical (with reason)
-- Ranked action list (top 10) with:
-  - Kind: InvestigateFailure, WriteTest, InvestigatePerformance, ReEvaluateCell, RunTests
-  - Priority score (lower = more urgent): failures at 10, blind spots at 30, perf at 50, stale at 70, tests at 90
-  - Human-readable reason explaining why this action matters
-- Aggregate counts: total failures, blind spots, regressions
-
-WORKFLOW: This is the top-level intelligence tool — call it when you want ONE answer about what to do next.
-It internally calls coverage_intel and impact_forecast, so you don't need to call those separately.
-Replaces manual triage of test results, coverage, and performance data.""" + AnswerShapeNote)>]
-    member _.suggest_next_action(
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: suggest_next_action called")
-        SageFs.McpAnalysis.suggestNextAction ctx sid wd |> withEchoAnswer ctx "suggest_next_action"
-
-    [<McpServerTool>]
-    [<Description("""Plan a cascade re-evaluation (ripple) for changed REPL cells in ONE session.
-
-Given a set of cell IDs that have changed, computes the topologically-ordered list of downstream cells
-that need to be re-evaluated. Uses the dependency graph built from that session's own eval history (what send_fsharp_code recorded for it). It plans cells, not source files and not tests.
-
-INPUT: Comma-separated cell IDs (integers) that have changed. Read the ids from get_cell_dependencies. An id that is not in the session's history is NotAvailable (CellsNotInHistory), and ids that are not integers are NotAvailable (NoUsableCellIds).
-OUTPUT: Ordered list of cells to re-evaluate, with their code snippets and current status. A plan with 0 steps is a real zero: nothing downstream uses the changed cells.
-
-An empty session (no evals recorded) is NotAvailable (NoEvalsYet).
-
-WORKFLOW: After editing a binding, use this tool to see which cells would be affected before re-evaluating them.""" + AnswerShapeNote)>]
-    member _.plan_ripple(
-        [<Description("Comma-separated cell IDs that changed (e.g., '0,2,5')")>]
-        changed_cells: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: plan_ripple called, cells={Cells}", changed_cells)
-        SageFs.McpAnalysis.planRipple ctx changed_cells sid wd |> withEchoAnswer ctx "plan_ripple"
-
-    [<McpServerTool>]
-    [<Description("""Preview a "what if" scenario in ONE session: what would change if a binding had a different value?
-
-Identifies the cell that produces the named binding, then plans a ripple of all downstream cells
-that would need re-evaluation. Shows the override and affected cells without actually executing anything.
-
-INPUT: binding_name, the name of the binding to override; new_code, the replacement expression.
-OUTPUT: Override summary, count of affected cells, and the ripple plan.
-
-A binding that is not bound in the session is NotAvailable (BindingNotInScope), and an empty session (no evals recorded) is NotAvailable (NoEvalsYet). It does not guess a type or a value for a name it cannot find.
-
-WORKFLOW: Use this to explore hypothetical changes safely before committing to them.""" + AnswerShapeNote)>]
-    member _.preview_what_if(
-        [<Description("Name of the binding to override (e.g., 'threshold')")>]
-        binding_name: string,
-        [<Description("New F# expression for the binding (e.g., '0.75')")>]
-        new_code: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: preview_what_if called, binding={Name}", binding_name)
-        SageFs.McpAnalysis.previewWhatIf ctx binding_name new_code sid wd |> withEchoAnswer ctx "preview_what_if"
-
-    [<McpServerTool>]
-    [<Description("""Get type-directed suggestions for what to evaluate next in ONE session.
-
-Analyzes the bindings that session's evals have bound and generates contextually-appropriate suggestions
-based on their types. For example, a list binding gets List.length, List.head, List.sort suggestions;
-an option binding gets Option.defaultValue, Option.map suggestions.
-
-OUTPUT: Ranked suggestions with confidence scores, code snippets, and explanations. When the session has evals but none bound a name, the answer says so (a real zero). A session with no recorded evals is NotAvailable (NoEvalsYet).
-
-WORKFLOW: When you're not sure what to try next in the REPL, call this for intelligent suggestions.""" + AnswerShapeNote)>]
-    member _.suggest_next_cell(
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: suggest_next_cell called")
-        SageFs.McpAnalysis.suggestNextCell ctx sid wd |> withEchoAnswer ctx "suggest_next_cell"
-
-    [<McpServerTool>]
-    [<Description("""Get the session filmstrip — a visual history of all evaluations in the current session.
-
-Shows each evaluation as a "frame" with its index, code snippet, binding count, duration, and test summary.
-Use the optional filter parameter to search for specific frames by label substring.
-
-OUTPUT: Overview statistics followed by individual frame cards.
-
-WORKFLOW: Use to review what happened in a session, find when a binding was introduced, or understand the session timeline.""")>]
-    member _.get_session_filmstrip(
-        [<Description("Optional filter string to search frames by label (case-insensitive substring match)")>]
-        [<Optional; DefaultParameterValue("")>]
-        filter: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: get_session_filmstrip called, filter={Filter}", filter)
-        let filterOpt = match System.String.IsNullOrWhiteSpace filter with | true -> None | false -> Some filter
-        getSessionFilmstrip ctx filterOpt |> withEcho ctx "get_session_filmstrip"
-
-    // ── Phase 1b: Orphaned module MCP tools ──
-
-    [<McpServerTool>]
-    [<Description("""Export the current session as a notebook-style .fsx file with cell metadata.
-
-Each cell preserves its code, output, index, and dependencies as structured comments.
-The exported format can be re-imported with importNotebook.
-
-OUTPUT: A complete .fsx file string with cell boundaries and metadata.
-
-WORKFLOW: Use this to save your interactive session as a portable, re-runnable notebook.""")>]
-    member _.export_notebook(
-        [<Description("Optional project name for the notebook header (defaults to 'SageFs Session')")>]
-        [<Optional; DefaultParameterValue("")>]
-        project_name: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: export_notebook called, project={Name}", project_name)
-        let nameOpt = match System.String.IsNullOrWhiteSpace project_name with | true -> None | false -> Some project_name
-        exportNotebook ctx nameOpt |> withEcho ctx "export_notebook"
-
-    [<McpServerTool>]
-    [<Description("""Export the current session as a clean, topologically-sorted .fsx transcript.
-
-Uses the cell dependency graph to order cells so that dependencies come before dependents.
-Deduplicates cells and strips metadata — the result is a minimal, runnable .fsx script.
-
-OUTPUT: A clean .fsx file string ready to run with `dotnet fsi`.
-
-WORKFLOW: Use this to extract a clean, reproducible script from an exploratory session.""")>]
-    member _.export_session_transcript(
-        [<Description("Optional project name for the transcript header (defaults to 'SageFs Session')")>]
-        [<Optional; DefaultParameterValue("")>]
-        project_name: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: export_session_transcript called, project={Name}", project_name)
-        let nameOpt = match System.String.IsNullOrWhiteSpace project_name with | true -> None | false -> Some project_name
-        exportSessionTranscript ctx nameOpt |> withEcho ctx "export_session_transcript"
-
-    [<McpServerTool>]
-    [<Description("""Get the message journal — a structured audit log of eval events.
-
-Synthesizes journal entries from eval history, classifying successful evals as Info
-and failed evals as Error. Supports filtering by minimum severity level and source.
-
-OUTPUT: Journal summary statistics followed by timestamped, level-tagged entries.
-
-WORKFLOW: Use this for observability — review what happened, filter to errors only, or trace eval activity.""")>]
-    member _.get_message_journal(
-        [<Description("Minimum severity level to include: 'debug', 'info', 'warn', or 'error' (defaults to all)")>]
-        [<Optional; DefaultParameterValue("")>]
-        min_level: string,
-        [<Description("Optional source filter — only show entries from matching sources (case-insensitive)")>]
-        [<Optional; DefaultParameterValue("")>]
-        source: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: get_message_journal called, level={Level}, source={Source}", min_level, source)
-        let levelOpt = match System.String.IsNullOrWhiteSpace min_level with | true -> None | false -> Some min_level
-        let sourceOpt = match System.String.IsNullOrWhiteSpace source with | true -> None | false -> Some source
-        SageFs.McpJournalViews.getMessageJournal ctx levelOpt sourceOpt |> withEchoResult ctx "get_message_journal"
-
-    [<McpServerTool>]
-    [<Description("""Get eval timeline with performance sparkline and percentile statistics.
-
-Shows a visual sparkline of recent eval durations, plus P50/P95/P99 and mean latency.
-Also lists the most recent evaluations with their cell IDs, status icons, and durations.
-
-OUTPUT: Sparkline visualization, percentile statistics, and recent eval entries.
-
-WORKFLOW: Use this to monitor eval performance trends and identify slow cells.""")>]
-    member _.get_eval_timeline(
-        [<Description("Width of the sparkline in characters (defaults to 20)")>]
-        [<Optional; DefaultParameterValue(0)>]
-        sparkline_width: int
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: get_eval_timeline called, width={Width}", sparkline_width)
-        let widthOpt = match sparkline_width with | 0 -> None | w -> Some w
-        getEvalTimeline ctx widthOpt |> withEcho ctx "get_eval_timeline"
-
-    [<McpServerTool>]
-    [<Description("""Manage the session scratch pad — view, export, or promote ephemeral code snippets.
-
-Actions:
-- 'list': Show all snippets with their IDs, code, and results
-- 'export': Export all snippets as a .fsx script
-- 'promote': Extract only the successfully evaluated snippets as clean code
-
-The scratch pad is built from the current session's eval history.
-
-OUTPUT: Depends on action — list of snippets, .fsx script, or promoted code.
-
-WORKFLOW: Use 'list' to review snippets, 'export' for a full dump, 'promote' to keep only working code.""")>]
-    member _.manage_scratch_pad(
-        [<Description("Action to perform: 'list', 'export', or 'promote'")>]
-        action: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: manage_scratch_pad called, action={Action}", action)
-        SageFs.McpScratchPadViews.manageScratchPad ctx action None None |> withEcho ctx "manage_scratch_pad"
-
-    [<McpServerTool>]
-    [<Description("""Get a diff between recent eval outputs — before vs after comparison.
-
-Compares the two most recent eval outputs (or outputs for a specific cell) and shows
-a line-by-line diff with added/removed/modified/unchanged classifications.
-
-OUTPUT: Diff summary with counts of changes and line-by-line breakdown.
-
-WORKFLOW: Use after re-evaluating a cell to see exactly what changed in the output.""")>]
-    member _.get_eval_diff(
-        [<Description("Optional cell index to diff (defaults to comparing the two most recent evals)")>]
-        [<Optional; DefaultParameterValue(0)>]
-        cell_index: int
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: get_eval_diff called, cellIndex={Idx}", cell_index)
-        let idxOpt = match cell_index with | 0 -> None | i -> Some i
-        getEvalDiff ctx idxOpt |> withEcho ctx "get_eval_diff"
-
-    [<McpServerTool>]
-    [<Description("""Run the session's discovered tests and get a receipt for that run. This is the one way to run tests in a SageFs session: do not run 'dotnet test' from an agent, because that is a second engine whose answers can disagree with list_tests and the dashboard.
-
-It asks the same live-testing engine the dashboard and the editors use, so the answer is the engine's own record of this run, not a separate runner's guess.
-
-Parameters (all optional):
-- pattern: substring filter on test name
-- file_path: only tests from this source file
-- category: unit, integration, browser, benchmark, architecture, property, or a custom name
-- wait_seconds: how long to wait for the run to finish (default 30, at most 60)
-- receipt_id: a receipt_id from an earlier run_tests call that was still running. Re-reads that run instead of starting a new one.
-- session_id / working_directory: which session (see list_sessions)
-
-OUTPUT: text plus structured JSON with status (Refused, Pending, Started, Ran, Unattributable). A finished run has a verdict (AllPassed, SomeFailed, Incomplete, PassedOnStaleSource, PassedWhileRebuilding, PassedOnUnknownSource), counts, and one line per requested test saying what happened to it IN THIS RUN.
-
-Incomplete is not green. It means nothing failed but not every test passed in this run: a test was skipped, was cut off, never reported, or only has a result from an earlier run. A pass from an earlier run is never counted. PassedOnStaleSource, PassedWhileRebuilding and PassedOnUnknownSource mean every requested test passed but the run does not vouch for your current edits: the build the tests ran against is older than your files on disk, a rebuild was in progress, or SageFs could not tell whether the build is current; none of them is green, and the receipt's `source` field says which and why. A refusal says why (session still warming up, nothing discovered, no test matched your filter) and what to do.
-
-If the run is still going when wait_seconds ends, the result carries a receipt_id. Call run_tests again with it (and wait_seconds) instead of polling anything else.""")>]
-    member _.run_tests(
-        [<Description("Substring of the test name.")>]
-        [<Optional; DefaultParameterValue("")>]
-        pattern: string,
-        [<Description("Source file of the tests.")>]
-        [<Optional; DefaultParameterValue("")>]
-        file_path: string,
-        [<Description("Test category, e.g. unit or integration.")>]
-        [<Optional; DefaultParameterValue("")>]
-        category: string,
-        [<Description("Seconds to wait (default 30, at most 60), then you get a receipt_id.")>]
-        [<Optional; DefaultParameterValue(30)>]
-        wait_seconds: int,
-        [<Description("receipt_id of a run still going; re-reads it.")>]
-        [<Optional; DefaultParameterValue("")>]
-        receipt_id: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let opt (text: string) = match System.String.IsNullOrWhiteSpace text with | true -> None | false -> Some text
-        logger.LogDebug("MCP-TOOL: run_tests called, pattern={Pattern}, file={File}, category={Category}", pattern, file_path, category)
-        let continuation =
-            match opt receipt_id with
-            | None -> Ok None
-            | Some raw ->
-                match System.Guid.TryParse raw with
-                | true, guid -> Ok (Some (SageFs.Features.LiveTesting.RunRequestId guid))
-                | false, _ -> Error (sprintf "receipt_id '%s' is not a receipt_id from an earlier run_tests call." raw)
-        match continuation with
-        | Error message ->
-            withEchoRunTests ctx (SageFs.ReplFreshness.Unknown SageFs.FreshnessUnknown.NotRead) (Task.FromResult (SageFs.McpRunTests.RunTestsOutcome.NotRoutable (message, None)))
-        | Ok continueWith ->
-            let request : SageFs.McpRunTests.RunTestsRequest =
-                { SessionId = opt session_id
-                  WorkingDirectory = opt working_directory
-                  Pattern = opt pattern
-                  File = opt file_path
-                  Category = SageFs.McpRunTests.parseCategory category
-                  Continue = continueWith
-                  Wait = SageFs.SessionStatusPayload.StatusWait.clampSeconds wait_seconds }
-            task {
-                let! resolution = resolveSessionId ctx "mcp" request.SessionId request.WorkingDirectory
-                let! freshness =
-                    match resolution with
-                    | Routable sid -> SageFs.SessionStatusPayload.replFreshnessOf ctx.SessionOps sid
-                    | _ -> Task.FromResult (SageFs.ReplFreshness.Unknown SageFs.FreshnessUnknown.NotRead)
-                return! withEchoRunTests ctx freshness (SageFs.McpRunTests.runTests ctx "mcp" request)
-            }
-
-    [<McpServerTool>]
-    [<Description("""List all discovered tests in the current session, optionally filtered by name pattern or file path.
-
-Returned data includes total count, grouping by source file, and per-test line numbers for editor navigation.
-
-Parameters:
-- pattern: substring filter on test name (empty = all tests)
-- file_path: filter by source file path (empty = all files)
-
-OUTPUT: JSON with TotalCount, Returned, FilterApplied, Summary, and GroupedByFile with StartLine/EndLine for each test.
-
-WORKFLOW: Use this to discover what tests exist, or to build a pattern for send_fsharp_code-based test runs.""")>]
-    member _.list_tests(
-        [<Description("Optional substring filter on test name (empty for all tests)")>]
-        [<Optional; DefaultParameterValue("")>]
-        pattern: string,
-        [<Description("Optional file path filter (empty for all files)")>]
-        [<Optional; DefaultParameterValue("")>]
-        file_path: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: list_tests called, pattern={Pattern}, file={File}", pattern, file_path)
-        let patOpt = match pattern with | "" | null -> None | s -> Some s
-        let fileOpt = match file_path with | "" | null -> None | s -> Some s
-        listTests ctx patOpt fileOpt |> withEcho ctx "list_tests"
-
-    [<McpServerTool>]
-    [<Description("""Get the cell dependency graph of ONE session: what each of its evals produced and consumed, and the wiring between them.
-
-A cell is one send_fsharp_code eval recorded in this session (what send_fsharp_code recorded for it, nothing from another session). The graph says which cells use a name another cell bound. It is about REPL cells, not source files or tests.
-
-OUTPUT: JSON with TotalCells, TotalEdges, Summary, Staleness and per-node details (Id, Produces, Consumes, UpstreamIds, DownstreamIds). Staleness is always 'NotMeasured': this tool does not know which cells are out of date, so it reports no stale count at all instead of a zero. Ask plan_ripple what a change would invalidate. A session with no recorded evals is NotAvailable (NoEvalsYet).
-
-WORKFLOW: After editing code, use this to understand the ripple impact before deciding which cells to re-evaluate. Pair with plan_ripple for the full re-eval plan.""" + AnswerShapeNote)>]
-    member _.get_cell_dependencies(
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: get_cell_dependencies called")
-        SageFs.McpAnalysis.cellDependencies ctx sid wd |> withEchoAnswer ctx "get_cell_dependencies"
-
-    [<McpServerTool>]
-    [<Description("""Discover and rank the tools this daemon registers by relevance to ONE session's state.
-
-The list is read from the registered tool set itself, so every tool in it is one you can call and every tool you can call is in it. TotalKnownFeatures is that count. The name, summary and example call shape come from each tool's own registration.
-
-It ranks by that session's own evals and tests (failing tests, eval count, discovered tests) and surfaces the most useful tools first. When it cannot resolve a session it says so in ContextSummary instead of ranking as if the session were fresh.
-
-Parameters:
-- topic: optional focus keyword (e.g. "testing", "performance", "export") to narrow suggestions
-- tool: optional tool name. Returns that tool's full manual (its rules and every parameter) instead of ranking. `tools/list` carries one sentence per tool, so this is where the rest of a tool is read. Every registered tool can be called by name whether or not the list shows it.
-
-OUTPUT: JSON with ContextSummary, TotalKnownFeatures, Returned count, and Suggestions ranked Essential > High > Medium > Contextual. Each suggestion includes ToolName, ShortDescription, ExampleUsage, WhyNow and Relevance. With `tool`, plain text: the tool's name, its description and its parameters.
-
-WORKFLOW: Call this at the start of a session to see what to do next, or any time you feel lost.""")>]
-    member _.discover_features(
-        [<Description("A focus keyword such as 'testing' or 'export'.")>]
-        [<Optional; DefaultParameterValue("")>]
-        topic: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string,
-        [<Description("A tool name: returns its manual.")>]
-        [<Optional; DefaultParameterValue("")>]
-        tool: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: discover_features called, topic={Topic}, tool={Tool}", topic, tool)
-        let topicOpt = match topic with | "" | null -> None | s -> Some s
-        match System.String.IsNullOrWhiteSpace tool with
-        | false ->
-          Task.FromResult(
-            match RegisteredTools.manual typeof<SageFsTools> (tool.Trim()) with
-            | Result.Ok manual -> EchoResult.Answered manual
-            | Result.Error(ManualRefusal.UnknownTool(requested, known)) -> EchoResult.Failed(SageFs.SageFsError.UnknownTool(requested, known)))
-          |> withEchoResult ctx "discover_features"
-        | true ->
-          SageFs.McpAnalysis.discoverFeatures ctx (RegisteredTools.describe typeof<SageFsTools>) topicOpt sid wd |> withEcho ctx "discover_features"
-
-    [<McpServerTool>]
-    [<Description("""The members of a qualified name (a namespace, module or type): one rung of the symbol ladder. Names only, never bodies, so a walk stays bounded. The reply gives the total (an exact count, or "at least" when the list was cut at the worker's bound) and a count per kind (modules, methods, types and so on, the kind the compiler gave each member) before the names, lists drillable kinds first, and ends with the offset for the next page. A name with no members says why: a leaf such as a method, a name that does not resolve, or a session that could not be asked. Ask a drillable child's qualified name next to descend.""")>]
-    member _.list_members(
-        [<Description("Fully qualified name whose members to list, e.g. 'SageFs.SessionManager'. No trailing dot.")>]
-        qualified_name: string,
-        [<Description("Skip this many members; 0 for the first page. The reply's footer names the offset to use.")>]
-        [<Optional; DefaultParameterValue(0)>]
-        offset: int,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        let target = RouteTarget.ofArgument working_directory
-        logger.LogDebug("MCP-TOOL: list_members called, name={Name}, offset={Offset}", qualified_name, offset)
-        SageFs.McpMembersRoute.listMembers ctx "mcp" (SageFs.QualifiedName qualified_name) offset target |> withEcho ctx "list_members"
-
-    [<McpServerTool>]
-    [<Description("""Every definition and use of a qualified name across the session's projects, one rung below list_members on the symbol ladder. The first line of the reply is the scope: "project-wide" when the compiler checked every project of the session, "partial" naming the projects it did not reach, or "unavailable" with the reason. A count never appears without that line, so a count under "partial" covers only the projects it names. The compiler's own full name decides what matches, so a call through an alias, an open or a pipeline counts and a same-spelled name in another module does not; overloads of one method count together. One budget covers all projects together, and a failure states the budget used. Lists file, line, column and whether each is a definition or a use, a page at a time, ending with the offset for the next page.""")>]
-    member _.list_references(
-        [<Description("Fully qualified name to find references to, e.g. 'SageFs.Features.CallerCheck.callersAsync'. No trailing dot.")>]
-        qualified_name: string,
-        [<Description("Skip this many references; 0 for the first page. The reply's footer names the offset to use.")>]
-        [<Optional; DefaultParameterValue(0)>]
-        offset: int,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        let target = RouteTarget.ofArgument working_directory
-        logger.LogDebug("MCP-TOOL: list_references called, name={Name}, offset={Offset}", qualified_name, offset)
-        SageFs.McpReferencesRoute.listReferences ctx "mcp" (SageFs.QualifiedName qualified_name) offset target |> withEcho ctx "list_references"
-
-    [<McpServerTool>]
-    [<Description("""The inferred signature at a 1-based (line, column) caret in a source file, from the session's live compiler. Reply: name and signature, then kind, or a named reason (bad path or address, caret not on an identifier, name not found, no session). No file is changed.""")>]
-    member _.signature_at_caret(
-        [<Description("Source file the caret is in.")>]
-        file_path: string,
-        [<Description("1-based caret line.")>]
-        line: int,
-        [<Description("1-based caret column; one past the last character is end-of-line.")>]
-        column: int,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: signature_at_caret called, file={File}, line={Line}, column={Column}", file_path, line, column)
-        SageFs.McpSignatureRoute.signatureAt ctx (SageFs.McpSignatureRoute.Agent "mcp") sid wd (SageFs.McpSignatureRoute.SourcePath file_path) (SageFs.McpSignatureRoute.CaretLine line) (SageFs.McpSignatureRoute.CaretColumn column) |> withEcho ctx "signature_at_caret"
-
-    [<McpServerTool>]
-    [<Description("""Run F# in the session like send_fsharp_code while the daemon records the session's FSI host from outside it with an installed dotnet-trace, then reply with the eval's own output followed by a ranked table. mode=cpu (the default): where managed CPU time went, methods by self time and your own code by total time, each with its share, and what was not counted (time in native code or waiting, which is where idle threads sit). mode=alloc: the bytes the runtime sampled allocating (about one sample for every 100 KB), by type and by type at the nearest frame of your code. Bindings persist, as with send_fsharp_code. Code you type into the session is yours (FSI-ASSEMBLY frames), and so are frames of the projects the session loaded. The eval needs to run about a second or more (cpu) or allocate a few hundred KB (alloc) to be sampled; percentages are of what was sampled, and sampled time runs under the wall clock. A refusal names what to do next and the code did not run: dotnet-trace missing (the reply gives the install command), the recorder could not attach, the session has no process of its own (an in-process session) or no running FSI. A host that ends while recorded gives HostGone, and the eval's own reply is kept. Linux and macOS only. The recording and its files are removed when the call returns.""")>]
-    member _.profile(
-        [<Description(AgentNameIdentifyParam)>]
-        agentName: string,
-        code: string,
-        [<Description("'cpu' (the default) or 'alloc'.")>]
-        [<Optional; DefaultParameterValue("")>]
-        mode: string,
-        [<Description(WorkingDirectoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SessionIdParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: profile called by {AgentName}, mode={Mode}", agentName, mode)
-        match SageFs.Features.ProfileMode.parse mode with
-        | Result.Error failure -> Task.FromResult(SageFs.Features.ProfileFailure.describe failure) |> withEcho ctx "profile"
-        | Result.Ok parsed ->
-          let call : SageFs.McpProfile.ProfileCall =
-            { Agent = agentName
-              Code = code
-              Mode = parsed
-              SessionId = session_id
-              WorkingDirectory = working_directory }
-          SageFs.McpProfile.profile ctx call |> withEcho ctx "profile"
-
-    [<McpServerTool>]
-    [<Description("""Given a failing test, compose explain_test_failure → extract causal symbol → preview ripple into a single repair plan.
-
-V1 does NOT suggest a new value for the binding — it surfaces the causal symbol, its current code, and the ripple of cells that would re-evaluate on any change. The developer supplies the new value.
-
-Steps performed automatically:
-1. Find the failure narrative for the test (which symbols/files changed, when it last passed)
-2. Extract the top causal symbol from CausalChanges
-3. Look up the symbol's current binding value and type in the session
-4. Build a what-if ripple plan for that symbol (how many downstream cells re-evaluate)
-5. Return a structured suggestion: "Change X — call preview_what_if to test your fix"
-
-INPUT: test_name — substring to match against test FullName or DisplayName.
-OUTPUT: JSON with TestName, Summary, TimeSinceLastPass, CausalChanges, PrimarySymbol, RipplePlan (Symbol, CurrentCode, TypeSig, AffectedCellCount, RippleSteps), and Suggestion.
-
-WORKFLOW: When list_tests shows a failure, call suggest_repair with the test name. Read PrimarySymbol and RipplePlan. Call preview_what_if with your candidate fix before applying it.""")>]
-    member _.suggest_repair(
-        [<Description("Test name or substring to match against FullName or DisplayName")>]
-        test_name: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: suggest_repair called, test={Test}", test_name)
-        suggestRepair ctx test_name |> withEcho ctx "suggest_repair"
-
-    [<McpServerTool>]
-    [<Description("""Run the session's executable project (OutputType=Exe) inside the session, the way `dotnet run` would, with hot reload.
-
-Invokes the compiled entry point, applies the project's Properties/launchSettings.json (the first "Project" profile's environment variables and applicationUrl), and uses a free loopback port when the project configures no URL. An Interactive session is first restarted into HotReload so hot reload is installed — its REPL bindings are lost. Saving the project's source files then hot-patches the running app.
-
-Parameters:
-- project: project name, file name or path (optional — the active project, or the only executable)
-
-OUTPUT: JSON with State (Running|Exited|Crashed), Message, Urls, EntryPoint and RunId — or an error that says what to do next.
-
-WORKFLOW: list_runnable_projects to see what can run → run_app → edit and save to hot reload → stop_app. The dashboard's Run button does the same.""")>]
-    member _.run_app(
-        [<Description("Project name, file name or path (optional — the active project, or the only executable)")>]
-        [<Optional; DefaultParameterValue("")>]
-        project: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: run_app called, project={Project}", project)
-        runApp ctx project |> withEcho ctx "run_app"
-
-    [<McpServerTool>]
-    [<Description("""Stop the app started by run_app. Its web host stops gracefully and frees its port; the session keeps running. A console app without a web host cannot be stopped in place — hard-reset the session instead.
-
-OUTPUT: JSON with State (NotRunning) and Message — or an error that says what to do next.
-
-WORKFLOW: Use after run_app. The dashboard's Stop App button does the same.""")>]
-    member _.stop_app() : Task<string> =
-        logger.LogDebug("MCP-TOOL: stop_app called")
-        stopApp ctx |> withEcho ctx "stop_app"
-
-    [<McpServerTool>]
-    [<Description("""List the session's projects and which of them run_app can run (OutputType=Exe).
-
-OUTPUT: JSON with TotalProjects, ExecutableCount, ActiveProject, App (the current app state) and Projects (Path, Role, PackageRefs).
-
-WORKFLOW: Call before run_app to see what can run.""")>]
-    member _.list_runnable_projects() : Task<string> =
-        logger.LogDebug("MCP-TOOL: list_runnable_projects called")
-        listRunnableProjects ctx |> withEchoResult ctx "list_runnable_projects"
-
-    // ── Cohort tools v1 (cohort-integration-plan.md Slice 2, item 9) ──────
-    //
-    // One implicit cohort per daemon. Every tool resolves the caller's
-    // identity from the BOUND MCP connection (memberIdFor agentName), never
-    // from a self-declared argument — see Mcp.fs's memberIdFor doc. No
-    // affordance gating yet (that is Slice 3): these tools are always listed.
-
-    [<McpServerTool>]
-    [<Description("""Join a repository's cohort — the shared multi-agent coordination session that tracks who else is working in THAT repository, file/project claims, and landing requests.
-
-COHORTS ARE PER REPOSITORY. Pass working_directory (the repository you are working in) on this call and on every later cohort tool: acquire_claim, release_claim, request_landing, leave_cohort and get_cohort_status. A call that names no directory acts in the cohort of the repository the DAEMON was started in, which is usually not yours, and there you are a stranger. If a cohort tool answers "you have not joined it", you joined a different repository's cohort: call join_cohort again with the same working_directory you pass to that tool.
-
-ROLES. 'Implementer' evaluates, builds, runs, claims files and requests landings (every tool except the conductor-only ones). 'Verifier' reads and runs tests, and cannot evaluate code or claim files. 'Observer' only reads. The first agent to join a repository's cohort becomes its conductor, the only member who can reassign a claim, set the integration ref or mint member tokens; delegate_conductor hands the seat on.
-
-WHEN TO USE: Once per agent per repository, before acquiring claims or requesting a landing, when more than one agent or sub-agent may be touching that repository.
-
-OUTPUT: Confirmation text, naming the cohort you joined, whether you became its conductor, and which session (if any) you were bound to for the per-session test matrix.""")>]
-    member _.join_cohort(
-        [<Description(AgentNameIdentifyParam)>]
-        agentName: string,
-        [<Description("Your role: 'Implementer', 'Verifier', or 'Observer'.")>]
-        role: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        logger.LogDebug("MCP-TOOL: join_cohort called by {AgentName}, role={Role}, workingDir={Dir}", agentName, role, working_directory)
-        task {
-          let! result = SageFs.McpCohortTools.joinCohort ctx agentName role wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "join_cohort"
-
-    [<McpServerTool>]
-    [<Description("""Leave this repository's cohort. Your claims are orphaned and a seat you hold goes vacant.
-
-WHEN TO USE: your work here is done. A sub-agent on its parent's connection IS the parent: leaving departs it.
-
-OUTPUT: Confirmation text.""")>]
-    member _.leave_cohort(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: leave_cohort called by {AgentName}", agentName)
-        task {
-          // WHY THE SAME RESOLUTION `join_cohort` USES, AND NOT A "SMARTER" ONE: `leave_cohort`
-          // used to fall back to the ACTIVE SESSION's directory when none was named, and
-          // `join_cohort` does not. A join and a leave that both omitted the directory could
-          // therefore land in DIFFERENT cohorts — the member stayed Present forever, the
-          // cohort panel never went away, and nothing said why.
-          //
-          // One sentence: a tool resolves the directory it was GIVEN, and `None` means the
-          // daemon's own scope. Both ends of a member's lifecycle must read it the same way or
-          // the pair is not a pair. `resolveJoinSession` still decides which SESSION a join is
-          // attributed to, which is a different question from which COHORT it joins.
-          let wd =
-            if System.String.IsNullOrWhiteSpace working_directory then None
-            else Some working_directory
-          let! result = SageFs.McpCohortTools.leaveCohort ctx agentName wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "leave_cohort"
-
-    [<McpServerTool>]
-    [<Description("""Acquire an exclusive claim over a file or project directory, so other cohort members know it is yours to edit right now.
-
-Claims are exclusive within their scope: a File claim conflicts with any other Held claim over the same path or an overlapping Project claim; a Project claim conflicts with any Held claim on or under its directory.
-
-WHEN TO USE: Before editing a file/project another cohort member might also touch. Present the returned fence when you later release or land it — presenting a stale fence is refused.
-
-OUTPUT: Confirmation text with the new claim id and fence, or a conflict error naming the current holder.""")>]
-    member _.acquire_claim(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("The scope to claim: 'file:<repo-relative-path>' or 'project:<repo-relative-.fsproj-path>'.")>]
-        scope: string,
-        [<Description("One-line reason for the claim (max 200 chars, no newlines) — shown to other cohort members.")>]
-        purpose: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: acquire_claim called by {AgentName}, scope={Scope}", agentName, scope)
-        task {
-          // The SAME resolution `join_cohort` uses, for the reason `leave_cohort` was changed:
-          // a tool resolves the directory it was GIVEN, and `None` means the daemon's own
-          // scope. Falling back to the ACTIVE SESSION made which cohort an operation touched
-          // depend on ambient state that can change between two calls about the same member.
-          let wd =
-            if System.String.IsNullOrWhiteSpace working_directory then None
-            else Some working_directory
-          let! result = SageFs.McpCohortTools.acquireClaim ctx agentName scope purpose wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "acquire_claim"
-
-    [<McpServerTool>]
-    [<Description("""Release a claim you hold, freeing its scope for others.
-
-The presented fence must match the claim's current fence exactly (from acquire_claim's or get_cohort_status's output) — a stale fence is refused, and only the current holder may release.
-
-THE CONDUCTOR CAN ALSO CLEAR a claim that is not its own, when its holder has gone: the holder's lease has gone unrenewed for two minutes (no open stream, no call), or the claim is orphaned (the holder left). get_cohort_status marks such a claim "clearable" on its line. Naming a claim whose holder is here is refused with how long it has been silent. Clearing is a release: the fence moves on, so the old holder's late release_claim is refused as stale, and a landing it had queued is blocked as stale when it comes to land (withdraw it and request it again). A call under a member token never clears, and a member that is not the conductor is refused.
-
-OUTPUT: Confirmation text (for a clear, who held the claim and how long it had been silent), or an error naming why the release was refused.""")>]
-    member _.release_claim(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("The claim id, from get_cohort_status or acquire_claim.")>]
-        claimId: string,
-        [<Description("The claim's current fence, as get_cohort_status prints it; a stale one is refused.")>]
-        fence: int64,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: release_claim called by {AgentName}, claim={ClaimId}", agentName, claimId)
-        task {
-          // The SAME resolution `join_cohort` uses, for the reason `leave_cohort` was changed:
-          // a tool resolves the directory it was GIVEN, and `None` means the daemon's own
-          // scope. Falling back to the ACTIVE SESSION made which cohort an operation touched
-          // depend on ambient state that can change between two calls about the same member.
-          let wd =
-            if System.String.IsNullOrWhiteSpace working_directory then None
-            else Some working_directory
-          let! result = SageFs.McpCohortTools.releaseClaim ctx agentName (SageFs.Cohort.ClaimId claimId) fence wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "release_claim"
-
-    [<McpServerTool>]
-    [<Description("""Reassign an ORPHANED claim (its holder departed without releasing it) to another present cohort member. CONDUCTOR-ONLY — refused with a "not the cohort conductor" error for anyone else.
-
-WHEN TO USE: You are the conductor, a claim shows as Orphaned in get_cohort_status, and someone needs to take it over.
-
-OUTPUT: Confirmation text, or an error (not conductor / claim not orphaned / target not present / scope conflict).""")>]
-    member _.reassign_claim(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("The orphaned claim's id (from get_cohort_status).")>]
-        claimId: string,
-        [<Description("The recipient's display name exactly as get_cohort_status prints it (e.g. 'mcp:...' or a plain agent name).")>]
-        toMember: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: reassign_claim called by {AgentName}, claim={ClaimId}, to={ToMember}", agentName, claimId, toMember)
-        task {
-          // The SAME resolution `join_cohort` uses, for the reason `leave_cohort` was changed:
-          // a tool resolves the directory it was GIVEN, and `None` means the daemon's own
-          // scope. Falling back to the ACTIVE SESSION made which cohort an operation touched
-          // depend on ambient state that can change between two calls about the same member.
-          let wd =
-            if System.String.IsNullOrWhiteSpace working_directory then None
-            else Some working_directory
-          let! result = SageFs.McpCohortTools.reassignClaim ctx agentName claimId toMember wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "reassign_claim"
-
-    [<McpServerTool>]
-    [<Description("""Hand the conductor seat to another PRESENT cohort member. CONDUCTOR-ONLY, and only from a SITTING conductor — refused with a "not the cohort conductor" error for anyone else, and refused with "the conductor seat is VACANT" when nobody holds it (this tool cannot fill an empty seat).
-
-You stop being the conductor the moment it succeeds; the new conductor alone can then run reassign_claim, delegate_conductor, resolve_veto, set_integration_ref, mint_member and revoke_member. A member acting under a member token cannot be the recipient (no token may call the conductor's tools, so the seat would be stranded).
-
-WHEN TO USE: You are the conductor and are leaving, or another member should run the cohort from here.
-
-OUTPUT: Confirmation naming the new conductor, or a refusal: not conductor, vacant seat, the target is not present (the reply lists the members who are), the target is yourself, or the target holds a member token.""")>]
-    member _.delegate_conductor(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("The new conductor's display name exactly as get_cohort_status prints it (e.g. 'mcp:...' or a plain agent name). Must be a present member.")>]
-        toMember: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: delegate_conductor called by {AgentName}, to={ToMember}", agentName, toMember)
-        task {
-          let wd =
-            if System.String.IsNullOrWhiteSpace working_directory then None
-            else Some working_directory
-          let! result = SageFs.McpCohortTools.delegateConductor ctx agentName toMember wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "delegate_conductor"
-
-    [<McpServerTool>]
-    [<Description("""Ask for an EMPTY conductor seat to be filled, or a silent holder replaced. The daemon asks the PERSON at your client (MCP elicitation), naming the repository, the member and the seat; only an explicit yes changes it. A decline, silence or a client that cannot be asked is refused and nothing changes. Not callable under a member token.
-
-WHEN TO USE: get_cohort_status says the seat is vacant or its holder is silent. toMember defaults to you; replaces names the holder.
-
-OUTPUT: who is the conductor now, or the refusal and the other routes.""")>]
-    member _.seat_conductor(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("The member to seat, as get_cohort_status prints it; defaults to you.")>]
-        [<Optional; DefaultParameterValue("")>]
-        toMember: string,
-        [<Description("The holder to replace, as get_cohort_status prints it. Blank fills an empty seat.")>]
-        [<Optional; DefaultParameterValue("")>]
-        replaces: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: seat_conductor called by {AgentName}, to={ToMember}, replaces={Replaces}", agentName, toMember, replaces)
-        task {
-          let wd =
-            if System.String.IsNullOrWhiteSpace working_directory then None
-            else Some working_directory
-          let! result = SageFs.McpSeating.run ctx agentName toMember replaces wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "seat_conductor"
-
-    [<McpServerTool>]
-    [<Description("""Withdraw a landing YOU requested, whatever state it is in short of Landed or already withdrawn (queued, rebasing, verifying, or blocked — including blocked by a veto). Only the landing's own requester may withdraw it; nobody else can, not even the conductor.
-
-WHEN TO USE: Your landing should not go ahead (you found a mistake, a veto was raised and you would rather resubmit, or its blocker means you will redo it).
-
-OUTPUT: Confirmation, or a refusal: not the requester, no such landing, or the landing is already over. The landing id comes from request_landing's output or get_cohort_status.""")>]
-    member _.withdraw_landing(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("The landing id (from request_landing's output or get_cohort_status).")>]
-        landingId: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: withdraw_landing called by {AgentName}, landing={LandingId}", agentName, landingId)
-        task {
-          let wd =
-            if System.String.IsNullOrWhiteSpace working_directory then None
-            else Some working_directory
-          let! result = SageFs.McpCohortTools.withdrawLanding ctx agentName (SageFs.Cohort.LandingId landingId) wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "withdraw_landing"
-
-    [<McpServerTool>]
-    [<Description("""Object to someone's landing, with a reason. The landing is blocked (awaiting the conductor) and taken out of the queue, so it holds nobody behind it. Allowed for a seated Implementer, Verifier or the conductor; an Observer, someone who never joined, or a member who left is refused. Only a LIVE landing can be vetoed (queued, rebasing or verifying): a landing that already landed or was withdrawn, one that is blocked for another reason, and one that is already vetoed are all refused, and the first veto and its reason stand.
-
-The conductor clears a veto with resolve_veto (the landing queues again, its claims re-checked at the front); the requester can instead withdraw_landing. get_cohort_status shows who vetoed and why.
-
-WHEN TO USE: The landing is wrong or premature and you can say why in a sentence.
-
-OUTPUT: Confirmation, or a refusal naming the rule: no seat, read-only role, blank or over-long reason, unknown landing, or the landing is not live.""")>]
-    member _.veto_landing(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("The landing id to veto (from request_landing's output or get_cohort_status).")>]
-        landingId: string,
-        [<Description("Why the landing should not go ahead (1-1000 chars). The requester and the conductor read it in get_cohort_status.")>]
-        reason: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: veto_landing called by {AgentName}, landing={LandingId}", agentName, landingId)
-        task {
-          let wd =
-            if System.String.IsNullOrWhiteSpace working_directory then None
-            else Some working_directory
-          let! result = SageFs.McpCohortTools.vetoLanding ctx agentName landingId reason wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "veto_landing"
-
-    [<McpServerTool>]
-    [<Description("""Clear a veto on a landing, and queue it again as it was. CONDUCTOR-ONLY — refused with a "not the cohort conductor" error for anyone else, and with "the conductor seat is VACANT" when nobody holds the seat.
-
-The landing goes to the back of the queue; its claims are checked again when it reaches the front, so a claim that went stale while it sat vetoed surfaces then. Only a landing that is currently vetoed can be cleared.
-
-WHEN TO USE: get_cohort_status shows a landing blocked by a veto, and you have read the reason and decided it should proceed.
-
-OUTPUT: Confirmation, or a refusal: not the conductor, no such landing, or the landing is not vetoed.""")>]
-    member _.resolve_veto(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("The vetoed landing's id (from get_cohort_status).")>]
-        landingId: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: resolve_veto called by {AgentName}, landing={LandingId}", agentName, landingId)
-        task {
-          let wd =
-            if System.String.IsNullOrWhiteSpace working_directory then None
-            else Some working_directory
-          let! result = SageFs.McpCohortTools.resolveVeto ctx agentName (SageFs.Cohort.LandingId landingId) wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "resolve_veto"
-
-    [<McpServerTool>]
-    [<Description("""Queue a landing request: your commits are rebased onto the integration head, verified (affected tests, served from the content-addressed cache when inputs are unchanged), and fast-forwarded in. v1 landings are strictly serial (one FIFO queue): the daemon's landing performer processes them in order through real git rebase/fast-forward — so this queues the request AND the pipeline runs it; watch its progress via get_cohort_status / the cohort://status resource.
-
-OUTPUT: Confirmation text with the new landing id, or a validation error (invalid statement, unknown/stale claim).""")>]
-    member _.request_landing(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("Comma-separated 'claimId:fence' pairs backing this landing (from acquire_claim's output). Empty string if none.")>]
-        claims: string,
-        [<Description("Comma-separated commit SHAs this landing would bring in.")>]
-        commits: string,
-        [<Description("Why this landing should happen (max 1000 chars) — becomes the merge/squash message body.")>]
-        statement: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: request_landing called by {AgentName}", agentName)
-        task {
-          // The SAME resolution `join_cohort` uses, for the reason `leave_cohort` was changed:
-          // a tool resolves the directory it was GIVEN, and `None` means the daemon's own
-          // scope. Falling back to the ACTIVE SESSION made which cohort an operation touched
-          // depend on ambient state that can change between two calls about the same member.
-          let wd =
-            if System.String.IsNullOrWhiteSpace working_directory then None
-            else Some working_directory
-          let! result = SageFs.McpCohortTools.requestLanding ctx agentName claims commits statement wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "request_landing"
-
-    [<McpServerTool>]
-    [<Description("""Read this repository's cohort: members and roles/presence, claims and their holders/fences, and the ledger head/conductor. Wait-free — reads a published snapshot, never waits on other cohort activity.
-
-WHEN TO USE: Before acquiring a claim (check for conflicts), to see who else is in the cohort, or to find a claim/landing id to act on.
-
-OUTPUT: Plain-text summary of members, claims, the test matrix, AND the landing queue — each landing's id, requester, state (Queued/Rebasing/Verifying/Blocked/Landed/Withdrawn), queue position, and the current integration head. A vetoed landing reads `Blocked(vetoed by <member>: "<reason>")`, followed by the two ways out: the conductor's resolve_veto or the requester's withdraw_landing. The same landing state is on the cohort://status MCP resource, so you can subscribe instead of polling.
-
-Once an integration is configured it ends with the trunk: one `trunk <landing id>: ...` line per landing that landed, saying what the trunk session's running app did with it (the file, the outcome such as PatchPending, Patched or Restarted, the mechanism such as metadata-delta or detour, and the cause of a restart), or that there is no running app to update.""")>]
-    member _.get_cohort_status(
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        // `working_directory`, SNAKE CASE, like every other tool in this file. The MCP SDK
-        // matches the parameter by name, so a camelCase `workingDirectory` here was never
-        // bound: a caller passing `working_directory` got the default, and the tool answered
-        // about the DAEMON's cohort — a correct-looking frame about the wrong repository,
-        // which is the defect this parameter exists to remove. It compiled, and it was
-        // green in every test that did not pass the directory.
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: get_cohort_status called")
-        task {
-          // `working_directory` selects WHICH cohort is reported. It is optional because a
-          // caller naming none is asking about the daemon's own cohort, which is the answer
-          // it gave before any repository could be asked about — but an agent working in a
-          // second repository MUST pass it, or it reads back the first one's members.
-          let dir =
-            if System.String.IsNullOrWhiteSpace working_directory then None else Some working_directory
-          let! result = SageFs.McpCohortIntegration.getCohortStatus ctx dir
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "get_cohort_status"
-
-    [<McpServerTool>]
-    [<Description("""Configure this cohort's integration branch/worktree — the git ref real landings rebase onto and fast-forward into (item 14c of the multi-agent landing pipeline). CONDUCTOR-ONLY — refused with a "not the cohort conductor" error for anyone else.
-
-Resolves integration_ref (a branch, tag, or commit sha) to a commit in the repository named by working_directory (the daemon's own directory only when you name none: pass it, because a daemon started by an installer runs in the installer's folder), creates a dedicated integration git worktree on a fresh branch at that commit, binds Cohort's IntegrationHead to it, builds the test projects the session needs, and starts a daemon-owned FSI session on the worktree so landings can be test-verified. The integration serves the cohort of that repository; get_cohort_status for any other cohort says so. It also creates the trunk checkout, a second detached worktree that is moved to each landing's commit once the landing has landed. A session whose working directory is the trunk checkout and that runs an app (create_project_session with workflow hotreload, then run_app) has each landing carried into the running app.
-
-WHEN TO USE: Once per cohort, before the first request_landing, by whoever is the conductor (the first member to join_cohort). Calling it again re-points the integration worktree at a new ref on a branch of its own (an earlier branch may hold landings and is never reset), stops the previous integration session first, and is the retry a faulted integration session asks for. It is REFUSED while the cohort has a landing in its queue (queued, rebasing or verifying): the refusal names the landings and withdraw_landing, and nothing is stopped or removed. Each repository gets a worktree path of its own, and moving the integration to another repository removes the old worktree from the repository that made it.
-
-OUTPUT: Confirmation text naming the resolved head sha, worktree path, branch, trunk checkout path (trunk=), and session id — or an error naming what failed (an unresolvable ref, a worktree that could not be created, or — non-fatal — an integration session that failed to start).""")>]
-    member _.set_integration_ref(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("A branch, tag, or commit sha in the repository named by working_directory to configure as the integration head.")>]
-        integrationRef: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description("The projects the integration session loads, repository-relative, comma separated (for example SageFs.Tests/SageFs.Tests.fsproj). Empty loads every test project the repository's solution declares, or the repository's projects when it declares no test project. Name the one project your landings are verified by when the solution lists samples that are slow to build.")>]
-        [<Optional; DefaultParameterValue("")>]
-        projects: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: set_integration_ref called by {AgentName}, ref={Ref}", agentName, integrationRef)
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let named = match System.String.IsNullOrWhiteSpace projects with | true -> None | false -> Some projects
-        task {
-          let! result = SageFs.McpCohortIntegration.setIntegrationRef ctx agentName integrationRef wd named
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "set_integration_ref"
-
-    [<McpServerTool>]
-    [<Description("""Mint a per-run member token: a distinct, scoped, expiring, revocable cohort member for one agent run. CONDUCTOR-ONLY, refused with a "not the cohort conductor" error for anyone else.
-
-The token is returned ONCE and never stored: SageFs keeps only its hash, so it cannot be shown again and is in no ledger row, log line or status text. Present it on every call of that run in the X-SageFs-Member-Token HTTP header (per connection), or in the request's _meta["sagefs/memberToken"] (per call, when one connection speaks for several members), or set SAGEFS_MEMBER_TOKEN for `sagefs mcp`. Never pass it as a tool argument: an agent's transcript keeps every argument. The platform that runs the agent sets the header or _meta; the model never sees the token.
-
-A token IS a cohort member (cap:<id> in get_cohort_status) and outranks the connection it arrives on, so sub-agents sharing one connection are as many members as they have tokens, each with real claim exclusivity. It is bound to:
-- a role, one of a closed set: Observer (read the cohort and status), Analysis (Observer plus read-only analysis of code and history; no eval, no tests), Verifier (Analysis plus run_tests and build/test leases; no eval), Implementer (everything a working member does: eval, sessions, apps, claims, landings). No role can mint, revoke, reassign claims, configure the integration, clear local data or tidy the workspace.
-- a scope: ONE repo-relative directory prefix, never a list (a comma or a semicolon is refused). The token can claim only inside it; src/Foo/../Bar counts as src/Bar. A scope is policy, not a sandbox: it refuses claims, it does not stop a process from writing files.
-- a route: the ONE place it may act, which you name with working_directory (an absolute path to the checkout the run works in: every session rooted in it, a git worktree nested under it excluded) or with session_id (one session). Name exactly one; naming neither or both is refused, and no token is ever unbound. A call from the token that names another session or directory is refused with what the token is bound to, and the sessions outside the route are not listed to it at all. A token bound to a session creates none; one bound to a checkout creates sessions inside it. Like the scope this is policy for the tool surface, not a sandbox: an Implementer token can run code.
-- an expiry: ttl_minutes from now (0 = 120, at most 480), and it also lapses after 30 minutes without a call, the way a silent member's seat does.
-
-A token can only be narrower than the one that mints it. A request that is wider is refused with the widenings named, never clamped. Tokens do not survive a daemon restart; mint new ones.
-
-WHEN TO USE: An orchestrator starting an agent run that should be a distinct member with limited tools and a limited scope. Cut a run off with revoke_member.
-
-OUTPUT: The member id (cap:<id>), the grant, the token (once), and how to present it. Set SAGEFS_IDENTITY_POLICY=TokenRequired on the daemon so a connection with no token can only read status.""")>]
-    member _.mint_member(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("The role: 'Observer', 'Analysis', 'Verifier' or 'Implementer'.")>]
-        role: string,
-        [<Description("ONE repo-relative directory prefix the token may claim inside, e.g. 'src/Foo/'; never a list. Empty or '.' = the whole repo.")>]
-        [<Optional; DefaultParameterValue("")>]
-        scope: string,
-        [<Description("Minutes the token lives. 0 = the default (120). At most 480.")>]
-        [<Optional; DefaultParameterValue(0)>]
-        ttl_minutes: int,
-        [<Description(SageFs.SharedParameters.WorkingDirectory.Checkout)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string,
-        [<Description(SageFs.SharedParameters.SessionId.Mint)>]
-        [<Optional; DefaultParameterValue("")>]
-        session_id: string
-    ) : Task<string> =
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
-        logger.LogDebug("MCP-TOOL: mint_member called by {AgentName}, role={Role}, scope={Scope}, ttl={Ttl}", agentName, role, scope, ttl_minutes)
-        task {
-          let! result = SageFs.McpCapability.mintMember ctx SageFs.McpTools.capabilityStore System.DateTime.UtcNow agentName (SageFs.McpCapability.callerMinter agentName) role scope ttl_minutes wd sid
-          return
-            match result with
-            | Ok minted -> SageFs.McpCapability.describeMinted minted, SageFs.McpCapability.describeMintedForLog minted, None
-            | Error err -> "", "", Some err
-        }
-        |> withEchoSecret ctx "mint_member"
-
-    [<McpServerTool>]
-    [<Description("""Revoke a member token. CONDUCTOR-ONLY, refused with a "not the cohort conductor" error for anyone else.
-
-The token is refused from the next call, for ever (a revoked token stays revoked and its hash cannot be minted again), the member's seat departs, and every claim it held is orphaned so the conductor can reassign_claim it. Revoking does not stop a process that already holds a build or test lease; the lease runs out on its own.
-
-WHEN TO USE: An agent run is finished, leaked its token, or must be cut off without touching the other members.
-
-OUTPUT: Confirmation text, or an error saying why (not the conductor, no such member token, already revoked).""")>]
-    member _.revoke_member(
-        [<Description(AgentNameMemberParam)>]
-        agentName: string,
-        [<Description("The member id exactly as get_cohort_status or mint_member printed it: 'cap:<id>'.")>]
-        member_id: string,
-        [<Description(RepositoryParam)>]
-        [<Optional; DefaultParameterValue("")>]
-        working_directory: string
-    ) : Task<string> =
-        logger.LogDebug("MCP-TOOL: revoke_member called by {AgentName}, member={Member}", agentName, member_id)
-        let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
-        task {
-          let! result = SageFs.McpCapability.revokeMemberIn ctx SageFs.McpTools.capabilityStore System.DateTime.UtcNow agentName member_id wd
-          return
-            match result with
-            | Ok text -> text, None
-            | Error err -> sprintf "Error: %s" (SageFs.SageFsError.describeForAgent err), Some err
-        }
-        |> withEchoOutcome ctx "revoke_member"
-
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs/McpTools.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs/McpTools.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">McpTools</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">ComponentModel</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Runtime</span>.<span class="hljs-title">InteropServices</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Server</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Microsoft</span>.<span class="hljs-title">Extensions</span>.<span class="hljs-title">Logging</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppState</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpTools</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Utils</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpSessionRouting</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpEcho</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>
+<a id="L15"></a><span class="ln">  15</span>  
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">/// The eval write-back decision and its verdict type, abbreviated where this file speaks it.</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">EvalWriteBack</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">EvalWriteBack</span>
+<a id="L18"></a><span class="ln">  18</span>  
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">/// Emoji per tool category — printed once as a header, not per-line</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-comment">/// Echo MCP tool results to the SageFs console for visibility</span>
+<a id="L21"></a><span class="ln">  21</span>  
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">/// Global audit tracker for MCP tool usage analysis (synthesis 3.3).</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-keyword">let</span> auditTracker <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpToolAudit</span>.<span class="hljs-title">AuditTracker</span>()
+<a id="L24"></a><span class="ln">  24</span>  
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-keyword">let</span> ok <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L26"></a><span class="ln">  26</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> value <span class="hljs-symbol">-&gt;</span> value
+<a id="L27"></a><span class="ln">  27</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> failwith err
+<a id="L28"></a><span class="ln">  28</span>  
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-comment">/// Exhaustive, compiler-checked mapping from the `SageFsError` algebra to a</span>
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-comment">/// friction `BlockerKind`. This REPLACES `classifyFrictionOutcome`&#39;s substring</span>
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-comment">/// matching (which scanned rendered &quot;Blocked:&quot;/&quot;Error:&quot; text for keywords like</span>
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-comment">/// &quot;warm&quot;, &quot;Multiple sessions match&quot;, &quot;stale&quot; — with a real precedence bug:</span>
+<a id="L33"></a><span class="ln">  33</span>  <span class="hljs-comment">/// `Contains(&quot;affordance&quot;) || (Contains(&quot;not available&quot;) &amp;&amp; Contains(&quot;tool&quot;))`</span>
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-comment">/// let &quot;not available&quot; alone win the `&amp;&amp;` before the `tool` check narrowed it).</span>
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-comment">/// A tool&#39;s own typed result (a `SageFsError` case, or `None` for success) is</span>
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-comment">/// classified directly here — no text is parsed, and the compiler refuses this</span>
+<a id="L37"></a><span class="ln">  37</span>  <span class="hljs-comment">/// module to build if a new `SageFsError` case is added without a matching arm.</span>
+<a id="L38"></a><span class="ln">  38</span>  <span class="hljs-keyword">let</span> blockerKindOf <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L39"></a><span class="ln">  39</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">ToolNotAvailable</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">AffordanceMismatch</span>
+<a id="L40"></a><span class="ln">  40</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">SessionMissing</span>
+<a id="L41"></a><span class="ln">  41</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">NoActiveSessions</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">SessionMissing</span>
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">AmbiguousSessions</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">SessionAmbiguous</span>
+<a id="L43"></a><span class="ln">  43</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionCreationFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">NeedsRebuild</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L45"></a><span class="ln">  45</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">DuplicateSession</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">InvalidRequest</span>
+<a id="L46"></a><span class="ln">  46</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">UnsafeSessionPath</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">InvalidRequest</span>
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">ProjectFrameworkNotHostable</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">InvalidRequest</span>
+<a id="L48"></a><span class="ln">  48</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionStopFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionSwitchFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-comment">// SessionNotRoutable is the generic &quot;not ready right now&quot; case used while</span>
+<a id="L51"></a><span class="ln">  51</span>    <span class="hljs-comment">// a session is starting/restarting/mid-transition — SessionWarming is its</span>
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-comment">// most common and most actionable meaning (see sessionRoutingError, which</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-comment">// constructs it specifically for the WarmingUp/Unroutable resolutions).</span>
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotRoutable</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">SessionWarming</span>
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">WorkerCommunicationFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">TransportFailure</span>
+<a id="L56"></a><span class="ln">  56</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">FsiHostCrashed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L57"></a><span class="ln">  57</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">WorkerSpawnFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L58"></a><span class="ln">  58</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">WorkerTimeout</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">TransportFailure</span>
+<a id="L59"></a><span class="ln">  59</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">WorkerHttpError</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">TransportFailure</span>
+<a id="L60"></a><span class="ln">  60</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">PipeClosed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">TransportFailure</span>
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">EvalFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">ResetFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L64"></a><span class="ln">  64</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetRefused</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">SessionWarming</span> <span class="hljs-comment">// already in flight: the same wait as warmup</span>
+<a id="L65"></a><span class="ln">  65</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">BuildFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L66"></a><span class="ln">  66</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">ScriptLoadFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L67"></a><span class="ln">  67</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">CheckFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L68"></a><span class="ln">  68</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">CompletionFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L69"></a><span class="ln">  69</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">CancelFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L70"></a><span class="ln">  70</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">EvalSupersededByReset</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L71"></a><span class="ln">  71</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">WarmupOpenFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">SessionWarming</span>
+<a id="L72"></a><span class="ln">  72</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">WarmupContextFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">SessionWarming</span>
+<a id="L73"></a><span class="ln">  73</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HotReloadFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L74"></a><span class="ln">  74</span>    <span class="hljs-comment">// A confirmed-stale loaded definition (targeted_verify) is reported as</span>
+<a id="L75"></a><span class="ln">  75</span>    <span class="hljs-comment">// HotReloadStateError — see targetedVerifyResult in Mcp.fs.</span>
+<a id="L76"></a><span class="ln">  76</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HotReloadStateError</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">LoadedStateStale</span>
+<a id="L77"></a><span class="ln">  77</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">AppRunFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">AppStopFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L79"></a><span class="ln">  79</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">RestartLimitExceeded</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L80"></a><span class="ln">  80</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">DaemonStartFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L81"></a><span class="ln">  81</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">DaemonNotRunning</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">PortInUse</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SseConnectionError</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">TransportFailure</span>
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SupervisorBusy</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">TransportFailure</span>
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-comment">// Same admission-refused shape as SupervisorBusy — the daemon said no</span>
+<a id="L86"></a><span class="ln">  86</span>    <span class="hljs-comment">// because it&#39;s overloaded (machine memory, not mailbox depth), not</span>
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-comment">// because the request itself was wrong.</span>
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">MemoryPressureRefused</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">TransportFailure</span>
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">JsonParseError</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">InvalidRequest</span>
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-comment">// A cohort command the caller wasn&#39;t permitted to run given the current</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-comment">// cohort state/authority (not the claim holder, not the conductor, scope</span>
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-comment">// already claimed, stale fence): the request was invalid for the state, not</span>
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-comment">// an internal failure.</span>
+<a id="L94"></a><span class="ln">  94</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">CohortActionFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">InvalidRequest</span>
+<a id="L95"></a><span class="ln">  95</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">CohortRefused</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">InvalidRequest</span>
+<a id="L96"></a><span class="ln">  96</span>    <span class="hljs-comment">// The server the call reached cannot run cohort commands at all: an operation that failed, not a bad request.</span>
+<a id="L97"></a><span class="ln">  97</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">CohortOwnerNotWired</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L98"></a><span class="ln">  98</span>    <span class="hljs-comment">// A restart in progress is the session coming back, the same wait as warmup.</span>
+<a id="L99"></a><span class="ln">  99</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionRestarting</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">SessionWarming</span>
+<a id="L100"></a><span class="ln"> 100</span>    <span class="hljs-comment">// A failure a tool body only described in text: it failed, and the text names no finer family.</span>
+<a id="L101"></a><span class="ln"> 101</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">ToolFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L102"></a><span class="ln"> 102</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">UnknownTool</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">InvalidRequest</span>
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-comment">// An exception the algebra had no specific case for. OperationFailed (not</span>
+<a id="L104"></a><span class="ln"> 104</span>    <span class="hljs-comment">// the old fallback&#39;s InvalidRequest — the caller&#39;s request was not</span>
+<a id="L105"></a><span class="ln"> 105</span>    <span class="hljs-comment">// necessarily invalid) is the honest &quot;something broke&quot; bucket.</span>
+<a id="L106"></a><span class="ln"> 106</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">Unexpected</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">BlockerKind</span>.<span class="hljs-title">OperationFailed</span>
+<a id="L107"></a><span class="ln"> 107</span>  
+<a id="L108"></a><span class="ln"> 108</span>  <span class="hljs-comment">/// Build the friction outcome directly from a tool&#39;s own typed result —</span>
+<a id="L109"></a><span class="ln"> 109</span>  <span class="hljs-comment">/// `Ok` is a clean completion, `Error err` is classified via `blockerKindOf`.</span>
+<a id="L110"></a><span class="ln"> 110</span>  <span class="hljs-comment">/// Never re-parses display text.</span>
+<a id="L111"></a><span class="ln"> 111</span>  <span class="hljs-keyword">let</span> frictionOutcomeOf (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">FrictionOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L112"></a><span class="ln"> 112</span>    <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">CompletedCleanly</span>
+<a id="L114"></a><span class="ln"> 114</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">FrictionOutcome</span>.<span class="hljs-title">EncounteredBlocker</span> (blockerKindOf err)
+<a id="L115"></a><span class="ln"> 115</span>  
+<a id="L116"></a><span class="ln"> 116</span>  <span class="hljs-comment">/// Brief B9 (observed-friction-plan.md &#167;B9) — the FSI session id &quot;mcp&quot;&#39;s</span>
+<a id="L117"></a><span class="ln"> 117</span>  <span class="hljs-comment">/// connection currently has active, if any. `&quot;mcp&quot;` here is only a dummy</span>
+<a id="L118"></a><span class="ln"> 118</span>  <span class="hljs-comment">/// agentName argument: `activeSessionId`/`resolvedKey` resolve the REAL</span>
+<a id="L119"></a><span class="ln"> 119</span>  <span class="hljs-comment">/// routing key from the connection-bound `currentTransportSessionId`</span>
+<a id="L120"></a><span class="ln"> 120</span>  <span class="hljs-comment">/// (Mcp.fs:88-103) whenever a transport is bound, ignoring the agentName</span>
+<a id="L121"></a><span class="ln"> 121</span>  <span class="hljs-comment">/// entirely in that case — so this correctly finds the calling connection&#39;s</span>
+<a id="L122"></a><span class="ln"> 122</span>  <span class="hljs-comment">/// own active session without `recordToolResult` needing an agentName</span>
+<a id="L123"></a><span class="ln"> 123</span>  <span class="hljs-comment">/// parameter threaded through every `withEcho*` call site. Falls back to the</span>
+<a id="L124"></a><span class="ln"> 124</span>  <span class="hljs-comment">/// &quot;mcp&quot; sentinel (the pre-B9 behavior) only when no transport is bound</span>
+<a id="L125"></a><span class="ln"> 125</span>  <span class="hljs-comment">/// (direct/unit-test calls) or the connection has no active session yet.</span>
+<a id="L126"></a><span class="ln"> 126</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> resolvedSessionRefValue (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) <span class="hljs-symbol">=</span>
+<a id="L127"></a><span class="ln"> 127</span>    <span class="hljs-keyword">match</span> activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L128"></a><span class="ln"> 128</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;mcp&quot;</span>
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-symbol">|</span> sid <span class="hljs-symbol">-&gt;</span> sid
+<a id="L130"></a><span class="ln"> 130</span>  
+<a id="L131"></a><span class="ln"> 131</span>  <span class="hljs-comment">/// Brief B9 — the resolved, connection-bound routing identity for the</span>
+<a id="L132"></a><span class="ln"> 132</span>  <span class="hljs-comment">/// CURRENT call, or &quot;&quot; when no transport is bound (matches the additive</span>
+<a id="L133"></a><span class="ln"> 133</span>  <span class="hljs-comment">/// field&#39;s back-compat default). See `resolvedSessionRefValue` above for why</span>
+<a id="L134"></a><span class="ln"> 134</span>  <span class="hljs-comment">/// &quot;mcp&quot; is a safe dummy agentName here.</span>
+<a id="L135"></a><span class="ln"> 135</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> resolvedAgentKeyValue () <span class="hljs-symbol">=</span>
+<a id="L136"></a><span class="ln"> 136</span>    <span class="hljs-keyword">match</span> currentTransportSessionId.<span class="hljs-title">Value</span> <span class="hljs-keyword">with</span>
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> tsid <span class="hljs-keyword">when</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> tsid) <span class="hljs-symbol">-&gt;</span> resolvedKey <span class="hljs-string">&quot;mcp&quot;</span>
+<a id="L138"></a><span class="ln"> 138</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L139"></a><span class="ln"> 139</span>  
+<a id="L140"></a><span class="ln"> 140</span>  <span class="hljs-comment">/// Brief B9 — a short, sanitized (never raw code/secrets/paths/emails/</span>
+<a id="L141"></a><span class="ln"> 141</span>  <span class="hljs-comment">/// session-ids) summary of the failure, derived from the tool&#39;s own typed</span>
+<a id="L142"></a><span class="ln"> 142</span>  <span class="hljs-comment">/// `SageFsError` via `FrictionSanitize.sanitizeText`. &quot;&quot; for a clean</span>
+<a id="L143"></a><span class="ln"> 143</span>  <span class="hljs-comment">/// completion.</span>
+<a id="L144"></a><span class="ln"> 144</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> errorSignatureOf (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L145"></a><span class="ln"> 145</span>    <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L146"></a><span class="ln"> 146</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L148"></a><span class="ln"> 148</span>      <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionSanitize</span>.sanitizeText
+<a id="L149"></a><span class="ln"> 149</span>        (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describe err)
+<a id="L150"></a><span class="ln"> 150</span>        <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionSanitize</span>.<span class="hljs-title">MaxTextLen</span>
+<a id="L151"></a><span class="ln"> 151</span>  
+<a id="L152"></a><span class="ln"> 152</span>  <span class="hljs-keyword">let</span> recordToolResult (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (toolName<span class="hljs-symbol">:</span> string) (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span>) (elapsedMs<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">=</span>
+<a id="L153"></a><span class="ln"> 153</span>    <span class="hljs-keyword">let</span> event <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">FrictionEvent</span> <span class="hljs-symbol">=</span>
+<a id="L154"></a><span class="ln"> 154</span>      { <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">FrictionEvent</span>.<span class="hljs-title">OccurredAtUtc</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>
+<a id="L155"></a><span class="ln"> 155</span>        <span class="hljs-title">Session</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">SessionRef</span>.create (resolvedSessionRefValue ctx) <span class="hljs-symbol">|&gt;</span> ok
+<a id="L156"></a><span class="ln"> 156</span>        <span class="hljs-title">Tool</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.create toolName <span class="hljs-symbol">|&gt;</span> ok
+<a id="L157"></a><span class="ln"> 157</span>        <span class="hljs-title">Intent</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">IntentKind</span>.<span class="hljs-title">ExploreCode</span>
+<a id="L158"></a><span class="ln"> 158</span>        <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> frictionOutcomeOf outcome
+<a id="L159"></a><span class="ln"> 159</span>        <span class="hljs-title">Duration</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">DurationMs</span>.create elapsedMs <span class="hljs-symbol">|&gt;</span> ok
+<a id="L160"></a><span class="ln"> 160</span>        <span class="hljs-title">FollowUp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">FollowUp</span>.<span class="hljs-title">NoFollowUpYet</span>
+<a id="L161"></a><span class="ln"> 161</span>        <span class="hljs-title">ContextCost</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ContextCost</span>.<span class="hljs-title">Focused</span>
+<a id="L162"></a><span class="ln"> 162</span>        <span class="hljs-title">SageFsVersion</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">SageFsVersion</span>.current ()
+<a id="L163"></a><span class="ln"> 163</span>        <span class="hljs-title">AgentKey</span> <span class="hljs-symbol">=</span> resolvedAgentKeyValue ()
+<a id="L164"></a><span class="ln"> 164</span>        <span class="hljs-title">ErrorSignature</span> <span class="hljs-symbol">=</span> errorSignatureOf outcome }
+<a id="L165"></a><span class="ln"> 165</span>    <span class="hljs-keyword">match</span> ctx.<span class="hljs-title">FrictionStore</span> <span class="hljs-keyword">with</span>
+<a id="L166"></a><span class="ln"> 166</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> store <span class="hljs-symbol">-&gt;</span>
+<a id="L167"></a><span class="ln"> 167</span>      task {
+<a id="L168"></a><span class="ln"> 168</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">McpFrictionRecorder</span>.<span class="hljs-title">Recorder</span>.appendEventDirect store event
+<a id="L169"></a><span class="ln"> 169</span>        <span class="hljs-keyword">return</span> ()
+<a id="L170"></a><span class="ln"> 170</span>      }
+<a id="L171"></a><span class="ln"> 171</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L172"></a><span class="ln"> 172</span>      task { <span class="hljs-keyword">return</span> () }  <span class="hljs-comment">// FrictionStore is required — no fallback</span>
+<a id="L173"></a><span class="ln"> 173</span>  
+<a id="L174"></a><span class="ln"> 174</span>  <span class="hljs-keyword">let</span> feedbackKindText <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L175"></a><span class="ln"> 175</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolOutputWasTooLarge</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ToolOutputWasTooLarge&quot;</span>
+<a id="L176"></a><span class="ln"> 176</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolIntentWasUnclear</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ToolIntentWasUnclear&quot;</span>
+<a id="L177"></a><span class="ln"> 177</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolNameWasMisleading</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ToolNameWasMisleading&quot;</span>
+<a id="L178"></a><span class="ln"> 178</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">NeededAnotherToolToFinish</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NeededAnotherToolToFinish&quot;</span>
+<a id="L179"></a><span class="ln"> 179</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ResultDidNotEstablishTrust</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ResultDidNotEstablishTrust&quot;</span>
+<a id="L180"></a><span class="ln"> 180</span>  
+<a id="L181"></a><span class="ln"> 181</span>  <span class="hljs-comment">/// One JSON object per observed (passively-detected) signal: its stable id</span>
+<a id="L182"></a><span class="ln"> 182</span>  <span class="hljs-comment">/// (`FrictionSignal.id`), confidence, scope, and the case&#39;s own fields.</span>
+<a id="L183"></a><span class="ln"> 183</span>  <span class="hljs-comment">/// Exhaustive over `FrictionSignal` — the compiler refuses this module to</span>
+<a id="L184"></a><span class="ln"> 184</span>  <span class="hljs-comment">/// build if a new case is added without a matching arm here (repo</span>
+<a id="L185"></a><span class="ln"> 185</span>  <span class="hljs-comment">/// convention: no magic strings, and the algebra&#39;s cases drive their own</span>
+<a id="L186"></a><span class="ln"> 186</span>  <span class="hljs-comment">/// serialization instead of being flattened to prose).</span>
+<a id="L187"></a><span class="ln"> 187</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> observedSignalJson (signal<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">DetectedSignal</span>) <span class="hljs-symbol">=</span>
+<a id="L188"></a><span class="ln"> 188</span>    <span class="hljs-keyword">let</span> node <span class="hljs-symbol">=</span> <span class="hljs-title">JsonObject</span>()
+<a id="L189"></a><span class="ln"> 189</span>    node[<span class="hljs-string">&quot;Id&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">FrictionSignal</span>.id signal.<span class="hljs-title">Signal</span>)
+<a id="L190"></a><span class="ln"> 190</span>    node[<span class="hljs-string">&quot;Confidence&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(string signal.<span class="hljs-title">Confidence</span>)
+<a id="L191"></a><span class="ln"> 191</span>    node[<span class="hljs-string">&quot;Scope&quot;</span>] <span class="hljs-symbol">&lt;-</span>
+<a id="L192"></a><span class="ln"> 192</span>      <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(
+<a id="L193"></a><span class="ln"> 193</span>        <span class="hljs-keyword">match</span> signal.<span class="hljs-title">Scope</span> <span class="hljs-keyword">with</span>
+<a id="L194"></a><span class="ln"> 194</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">SignalScope</span>.<span class="hljs-title">DaemonWide</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;DaemonWide&quot;</span>
+<a id="L195"></a><span class="ln"> 195</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">SignalScope</span>.<span class="hljs-title">Session</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L196"></a><span class="ln"> 196</span>          sprintf <span class="hljs-string">&quot;Session:%s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">SessionRef</span>.value session)
+<a id="L197"></a><span class="ln"> 197</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">SignalScope</span>.<span class="hljs-title">Agent</span> agent <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Agent:%s&quot;</span> agent)
+<a id="L198"></a><span class="ln"> 198</span>    <span class="hljs-keyword">match</span> signal.<span class="hljs-title">Signal</span> <span class="hljs-keyword">with</span>
+<a id="L199"></a><span class="ln"> 199</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">FrictionSignal</span>.<span class="hljs-title">ExcessivePolling</span>(tool, calls, successes, window) <span class="hljs-symbol">-&gt;</span>
+<a id="L200"></a><span class="ln"> 200</span>      node[<span class="hljs-string">&quot;Tool&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value tool)
+<a id="L201"></a><span class="ln"> 201</span>      node[<span class="hljs-string">&quot;Calls&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(calls)
+<a id="L202"></a><span class="ln"> 202</span>      node[<span class="hljs-string">&quot;Successes&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(successes)
+<a id="L203"></a><span class="ln"> 203</span>      node[<span class="hljs-string">&quot;EventCount&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(window.<span class="hljs-title">EventCount</span>)
+<a id="L204"></a><span class="ln"> 204</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">FrictionSignal</span>.<span class="hljs-title">ResetThrash</span>(resets, window) <span class="hljs-symbol">-&gt;</span>
+<a id="L205"></a><span class="ln"> 205</span>      node[<span class="hljs-string">&quot;Resets&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(resets)
+<a id="L206"></a><span class="ln"> 206</span>      node[<span class="hljs-string">&quot;EventCount&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(window.<span class="hljs-title">EventCount</span>)
+<a id="L207"></a><span class="ln"> 207</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">FrictionSignal</span>.<span class="hljs-title">HardResetAfterCreate</span> gap <span class="hljs-symbol">-&gt;</span>
+<a id="L208"></a><span class="ln"> 208</span>      node[<span class="hljs-string">&quot;GapMs&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">DurationMs</span>.value gap)
+<a id="L209"></a><span class="ln"> 209</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">FrictionSignal</span>.<span class="hljs-title">UnattributedFailure</span>(rawTool, count) <span class="hljs-symbol">-&gt;</span>
+<a id="L210"></a><span class="ln"> 210</span>      node[<span class="hljs-string">&quot;RawTool&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(rawTool)
+<a id="L211"></a><span class="ln"> 211</span>      node[<span class="hljs-string">&quot;Count&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(count)
+<a id="L212"></a><span class="ln"> 212</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">FrictionSignal</span>.<span class="hljs-title">InvalidStateCall</span>(tool, blocked) <span class="hljs-symbol">-&gt;</span>
+<a id="L213"></a><span class="ln"> 213</span>      node[<span class="hljs-string">&quot;Tool&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value tool)
+<a id="L214"></a><span class="ln"> 214</span>      node[<span class="hljs-string">&quot;Blocked&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(blocked)
+<a id="L215"></a><span class="ln"> 215</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">FrictionSignal</span>.<span class="hljs-title">RepeatedSameError</span>(blocker, run) <span class="hljs-symbol">-&gt;</span>
+<a id="L216"></a><span class="ln"> 216</span>      node[<span class="hljs-string">&quot;Blocker&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(string blocker)
+<a id="L217"></a><span class="ln"> 217</span>      node[<span class="hljs-string">&quot;Run&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(run)
+<a id="L218"></a><span class="ln"> 218</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">FrictionSignal</span>.<span class="hljs-title">RetryLoop</span>(tool, attempts) <span class="hljs-symbol">-&gt;</span>
+<a id="L219"></a><span class="ln"> 219</span>      node[<span class="hljs-string">&quot;Tool&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value tool)
+<a id="L220"></a><span class="ln"> 220</span>      node[<span class="hljs-string">&quot;Attempts&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(attempts)
+<a id="L221"></a><span class="ln"> 221</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">FrictionSignal</span>.<span class="hljs-title">Abandonment</span>(tool, lastBlocker) <span class="hljs-symbol">-&gt;</span>
+<a id="L222"></a><span class="ln"> 222</span>      node[<span class="hljs-string">&quot;Tool&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value tool)
+<a id="L223"></a><span class="ln"> 223</span>      node[<span class="hljs-string">&quot;LastBlocker&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(string lastBlocker)
+<a id="L224"></a><span class="ln"> 224</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">FrictionSignal</span>.<span class="hljs-title">SlowTimeToFirstSuccess</span>(elapsed, failedBefore) <span class="hljs-symbol">-&gt;</span>
+<a id="L225"></a><span class="ln"> 225</span>      node[<span class="hljs-string">&quot;ElapsedMs&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">DurationMs</span>.value elapsed)
+<a id="L226"></a><span class="ln"> 226</span>      node[<span class="hljs-string">&quot;FailedBefore&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(failedBefore)
+<a id="L227"></a><span class="ln"> 227</span>    node
+<a id="L228"></a><span class="ln"> 228</span>  
+<a id="L229"></a><span class="ln"> 229</span>  <span class="hljs-keyword">let</span> frictionReportJson
+<a id="L230"></a><span class="ln"> 230</span>    (report<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetry</span>.<span class="hljs-title">FrictionReport</span>)
+<a id="L231"></a><span class="ln"> 231</span>    (observedSignals<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ObservedFrictionTypes</span>.<span class="hljs-title">DetectedSignal</span> list) <span class="hljs-symbol">=</span>
+<a id="L232"></a><span class="ln"> 232</span>    <span class="hljs-keyword">let</span> blockerText <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> blocker <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (string blocker) <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L233"></a><span class="ln"> 233</span>    <span class="hljs-keyword">let</span> toolText <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> tool <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value tool) <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L234"></a><span class="ln"> 234</span>  
+<a id="L235"></a><span class="ln"> 235</span>    <span class="hljs-keyword">let</span> recentFeedbackByTool <span class="hljs-symbol">=</span>
+<a id="L236"></a><span class="ln"> 236</span>      report.<span class="hljs-title">RecentFeedback</span>
+<a id="L237"></a><span class="ln"> 237</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> item <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value item.<span class="hljs-title">Tool</span>, item)
+<a id="L238"></a><span class="ln"> 238</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.ofList
+<a id="L239"></a><span class="ln"> 239</span>  
+<a id="L240"></a><span class="ln"> 240</span>    <span class="hljs-keyword">let</span> topTools <span class="hljs-symbol">=</span> <span class="hljs-title">JsonArray</span>()
+<a id="L241"></a><span class="ln"> 241</span>    report.<span class="hljs-title">HighestPriorityTools</span>
+<a id="L242"></a><span class="ln"> 242</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> item <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetry</span>.<span class="hljs-title">Summaries</span>.isActionableTool item.<span class="hljs-title">Tool</span>)
+<a id="L243"></a><span class="ln"> 243</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> item <span class="hljs-symbol">-&gt;</span>
+<a id="L244"></a><span class="ln"> 244</span>      <span class="hljs-keyword">let</span> toolName <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value item.<span class="hljs-title">Tool</span>
+<a id="L245"></a><span class="ln"> 245</span>      <span class="hljs-keyword">let</span> fallbackAlternative <span class="hljs-symbol">=</span>
+<a id="L246"></a><span class="ln"> 246</span>        recentFeedbackByTool
+<a id="L247"></a><span class="ln"> 247</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind toolName
+<a id="L248"></a><span class="ln"> 248</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> item <span class="hljs-symbol">-&gt;</span> item.<span class="hljs-title">LatestAlternative</span>)
+<a id="L249"></a><span class="ln"> 249</span>      <span class="hljs-keyword">let</span> mostCommonAlternative <span class="hljs-symbol">=</span>
+<a id="L250"></a><span class="ln"> 250</span>        <span class="hljs-keyword">match</span> toolText item.<span class="hljs-title">MostCommonAlternative</span>, fallbackAlternative <span class="hljs-keyword">with</span>
+<a id="L251"></a><span class="ln"> 251</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> tool, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> tool
+<a id="L252"></a><span class="ln"> 252</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span>, alt <span class="hljs-symbol">-&gt;</span> alt
+<a id="L253"></a><span class="ln"> 253</span>      <span class="hljs-keyword">let</span> suggestedFixTarget <span class="hljs-symbol">=</span>
+<a id="L254"></a><span class="ln"> 254</span>        <span class="hljs-keyword">match</span> mostCommonAlternative, item.<span class="hljs-title">SuggestedFixTarget</span>.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;Clarify&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">OrdinalIgnoreCase</span>) <span class="hljs-keyword">with</span>
+<a id="L255"></a><span class="ln"> 255</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> tool, <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Agents keep resolving this via %s; merge or cross-link that path directly.&quot;</span> tool
+<a id="L256"></a><span class="ln"> 256</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> item.<span class="hljs-title">SuggestedFixTarget</span>
+<a id="L257"></a><span class="ln"> 257</span>      <span class="hljs-keyword">let</span> node <span class="hljs-symbol">=</span> <span class="hljs-title">JsonObject</span>()
+<a id="L258"></a><span class="ln"> 258</span>      node[<span class="hljs-string">&quot;Tool&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(toolName)
+<a id="L259"></a><span class="ln"> 259</span>      node[<span class="hljs-string">&quot;TotalInvocations&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">TotalInvocations</span>)
+<a id="L260"></a><span class="ln"> 260</span>      node[<span class="hljs-string">&quot;BlockedCount&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">BlockedCount</span>)
+<a id="L261"></a><span class="ln"> 261</span>      node[<span class="hljs-string">&quot;AbandonedCount&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">AbandonedCount</span>)
+<a id="L262"></a><span class="ln"> 262</span>      node[<span class="hljs-string">&quot;ExplicitFeedbackCount&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">ExplicitFeedbackCount</span>)
+<a id="L263"></a><span class="ln"> 263</span>      node[<span class="hljs-string">&quot;MostCommonBlocker&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(blockerText item.<span class="hljs-title">MostCommonBlocker</span>)
+<a id="L264"></a><span class="ln"> 264</span>      node[<span class="hljs-string">&quot;MostCommonFollowUp&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(toolText item.<span class="hljs-title">MostCommonFollowUp</span>)
+<a id="L265"></a><span class="ln"> 265</span>      node[<span class="hljs-string">&quot;MostCommonAlternative&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(mostCommonAlternative)
+<a id="L266"></a><span class="ln"> 266</span>      node[<span class="hljs-string">&quot;SuggestedFixTarget&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(suggestedFixTarget)
+<a id="L267"></a><span class="ln"> 267</span>      topTools.<span class="hljs-title">Add</span>(node))
+<a id="L268"></a><span class="ln"> 268</span>  
+<a id="L269"></a><span class="ln"> 269</span>    <span class="hljs-keyword">let</span> topBlockers <span class="hljs-symbol">=</span> <span class="hljs-title">JsonArray</span>()
+<a id="L270"></a><span class="ln"> 270</span>    report.<span class="hljs-title">TopBlockers</span>
+<a id="L271"></a><span class="ln"> 271</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> item <span class="hljs-symbol">-&gt;</span>
+<a id="L272"></a><span class="ln"> 272</span>      <span class="hljs-keyword">let</span> tools <span class="hljs-symbol">=</span> <span class="hljs-title">JsonArray</span>()
+<a id="L273"></a><span class="ln"> 273</span>      item.<span class="hljs-title">MostAffectedTools</span>
+<a id="L274"></a><span class="ln"> 274</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> tool <span class="hljs-symbol">-&gt;</span> tools.<span class="hljs-title">Add</span>(<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value tool)))
+<a id="L275"></a><span class="ln"> 275</span>      <span class="hljs-keyword">let</span> node <span class="hljs-symbol">=</span> <span class="hljs-title">JsonObject</span>()
+<a id="L276"></a><span class="ln"> 276</span>      node[<span class="hljs-string">&quot;Blocker&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(string item.<span class="hljs-title">Blocker</span>)
+<a id="L277"></a><span class="ln"> 277</span>      node[<span class="hljs-string">&quot;Count&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">Count</span>)
+<a id="L278"></a><span class="ln"> 278</span>      node[<span class="hljs-string">&quot;MostAffectedTools&quot;</span>] <span class="hljs-symbol">&lt;-</span> tools
+<a id="L279"></a><span class="ln"> 279</span>      topBlockers.<span class="hljs-title">Add</span>(node))
+<a id="L280"></a><span class="ln"> 280</span>  
+<a id="L281"></a><span class="ln"> 281</span>    <span class="hljs-keyword">let</span> transitions <span class="hljs-symbol">=</span> <span class="hljs-title">JsonArray</span>()
+<a id="L282"></a><span class="ln"> 282</span>    report.<span class="hljs-title">FrequentTransitions</span>
+<a id="L283"></a><span class="ln"> 283</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> item <span class="hljs-symbol">-&gt;</span>
+<a id="L284"></a><span class="ln"> 284</span>      <span class="hljs-keyword">let</span> node <span class="hljs-symbol">=</span> <span class="hljs-title">JsonObject</span>()
+<a id="L285"></a><span class="ln"> 285</span>      node[<span class="hljs-string">&quot;FromTool&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value item.<span class="hljs-title">FromTool</span>)
+<a id="L286"></a><span class="ln"> 286</span>      node[<span class="hljs-string">&quot;ToTool&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value item.<span class="hljs-title">ToTool</span>)
+<a id="L287"></a><span class="ln"> 287</span>      node[<span class="hljs-string">&quot;Frequency&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">Frequency</span>)
+<a id="L288"></a><span class="ln"> 288</span>      transitions.<span class="hljs-title">Add</span>(node))
+<a id="L289"></a><span class="ln"> 289</span>  
+<a id="L290"></a><span class="ln"> 290</span>    <span class="hljs-keyword">let</span> recentFeedback <span class="hljs-symbol">=</span> <span class="hljs-title">JsonArray</span>()
+<a id="L291"></a><span class="ln"> 291</span>    report.<span class="hljs-title">RecentFeedback</span>
+<a id="L292"></a><span class="ln"> 292</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> item <span class="hljs-symbol">-&gt;</span>
+<a id="L293"></a><span class="ln"> 293</span>      <span class="hljs-keyword">let</span> node <span class="hljs-symbol">=</span> <span class="hljs-title">JsonObject</span>()
+<a id="L294"></a><span class="ln"> 294</span>      node[<span class="hljs-string">&quot;Tool&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value item.<span class="hljs-title">Tool</span>)
+<a id="L295"></a><span class="ln"> 295</span>      node[<span class="hljs-string">&quot;Kind&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(feedbackKindText item.<span class="hljs-title">Kind</span>)
+<a id="L296"></a><span class="ln"> 296</span>      node[<span class="hljs-string">&quot;Count&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">Count</span>)
+<a id="L297"></a><span class="ln"> 297</span>      node[<span class="hljs-string">&quot;LatestReason&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">LatestReason</span>)
+<a id="L298"></a><span class="ln"> 298</span>      node[<span class="hljs-string">&quot;LatestAlternative&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">LatestAlternative</span>)
+<a id="L299"></a><span class="ln"> 299</span>      recentFeedback.<span class="hljs-title">Add</span>(node))
+<a id="L300"></a><span class="ln"> 300</span>  
+<a id="L301"></a><span class="ln"> 301</span>    <span class="hljs-keyword">let</span> payload <span class="hljs-symbol">=</span> <span class="hljs-title">JsonObject</span>()
+<a id="L302"></a><span class="ln"> 302</span>    <span class="hljs-keyword">let</span> recommendedWorkItems <span class="hljs-symbol">=</span> <span class="hljs-title">JsonArray</span>()
+<a id="L303"></a><span class="ln"> 303</span>    report.<span class="hljs-title">RecommendedWorkItems</span>
+<a id="L304"></a><span class="ln"> 304</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> item <span class="hljs-symbol">-&gt;</span>
+<a id="L305"></a><span class="ln"> 305</span>      <span class="hljs-keyword">let</span> node <span class="hljs-symbol">=</span> <span class="hljs-title">JsonObject</span>()
+<a id="L306"></a><span class="ln"> 306</span>      node[<span class="hljs-string">&quot;Title&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">Title</span>)
+<a id="L307"></a><span class="ln"> 307</span>      node[<span class="hljs-string">&quot;TargetTool&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">TargetTool</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.value)
+<a id="L308"></a><span class="ln"> 308</span>      node[<span class="hljs-string">&quot;LikelyFixType&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">LikelyFixType</span>)
+<a id="L309"></a><span class="ln"> 309</span>      node[<span class="hljs-string">&quot;Reason&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">Reason</span>)
+<a id="L310"></a><span class="ln"> 310</span>      node[<span class="hljs-string">&quot;SuggestedAction&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(item.<span class="hljs-title">SuggestedAction</span>)
+<a id="L311"></a><span class="ln"> 311</span>      recommendedWorkItems.<span class="hljs-title">Add</span>(node))
+<a id="L312"></a><span class="ln"> 312</span>  
+<a id="L313"></a><span class="ln"> 313</span>    <span class="hljs-keyword">let</span> observedSignalsJson <span class="hljs-symbol">=</span> <span class="hljs-title">JsonArray</span>()
+<a id="L314"></a><span class="ln"> 314</span>    observedSignals <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> signal <span class="hljs-symbol">-&gt;</span> observedSignalsJson.<span class="hljs-title">Add</span>(observedSignalJson signal))
+<a id="L315"></a><span class="ln"> 315</span>  
+<a id="L316"></a><span class="ln"> 316</span>    payload[<span class="hljs-string">&quot;TotalEvents&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(report.<span class="hljs-title">TotalEvents</span>)
+<a id="L317"></a><span class="ln"> 317</span>    payload[<span class="hljs-string">&quot;TotalFeedbackItems&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(report.<span class="hljs-title">TotalFeedbackItems</span>)
+<a id="L318"></a><span class="ln"> 318</span>    payload[<span class="hljs-string">&quot;SageFsVersion&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">SageFsVersion</span>.current ())
+<a id="L319"></a><span class="ln"> 319</span>    payload[<span class="hljs-string">&quot;HighestPriorityTools&quot;</span>] <span class="hljs-symbol">&lt;-</span> topTools
+<a id="L320"></a><span class="ln"> 320</span>    payload[<span class="hljs-string">&quot;TopBlockers&quot;</span>] <span class="hljs-symbol">&lt;-</span> topBlockers
+<a id="L321"></a><span class="ln"> 321</span>    payload[<span class="hljs-string">&quot;FrequentTransitions&quot;</span>] <span class="hljs-symbol">&lt;-</span> transitions
+<a id="L322"></a><span class="ln"> 322</span>    payload[<span class="hljs-string">&quot;RecentFeedback&quot;</span>] <span class="hljs-symbol">&lt;-</span> recentFeedback
+<a id="L323"></a><span class="ln"> 323</span>    payload[<span class="hljs-string">&quot;RecommendedWorkItems&quot;</span>] <span class="hljs-symbol">&lt;-</span> recommendedWorkItems
+<a id="L324"></a><span class="ln"> 324</span>    payload[<span class="hljs-string">&quot;ObservedSignals&quot;</span>] <span class="hljs-symbol">&lt;-</span> observedSignalsJson
+<a id="L325"></a><span class="ln"> 325</span>    payload.<span class="hljs-title">ToJsonString</span>()
+<a id="L326"></a><span class="ln"> 326</span>  
+<a id="L327"></a><span class="ln"> 327</span>  <span class="hljs-comment">/// The counters, the audit line and the log lines for a call that finished. Best effort: they decorate the</span>
+<a id="L328"></a><span class="ln"> 328</span>  <span class="hljs-comment">/// call, so a failure here is counted by `EchoGuard` and never reaches the caller.</span>
+<a id="L329"></a><span class="ln"> 329</span>  <span class="hljs-keyword">let</span> echoSuccess (toolName<span class="hljs-symbol">:</span> string) (sw<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Stopwatch</span>) (result<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L330"></a><span class="ln"> 330</span>    <span class="hljs-title">SageFs</span>.<span class="hljs-title">EchoGuard</span>.attemptSync <span class="hljs-title">SageFs</span>.<span class="hljs-title">EchoSink</span>.<span class="hljs-title">ToolCounters</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L331"></a><span class="ln"> 331</span>      <span class="hljs-title">SageFs</span>.<span class="hljs-title">Instrumentation</span>.mcpToolSuccesses.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>, <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">KeyValuePair</span>(<span class="hljs-string">&quot;mcp.tool.name&quot;</span>, box toolName))
+<a id="L332"></a><span class="ln"> 332</span>      auditTracker.<span class="hljs-title">Record</span>(toolName, sw.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>, <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpToolAudit</span>.<span class="hljs-title">Success</span>)
+<a id="L333"></a><span class="ln"> 333</span>      <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;&gt;&gt; %s&quot;</span> toolName
+<a id="L334"></a><span class="ln"> 334</span>      <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;%s&quot;</span> (result.<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;\r\n&quot;</span>, <span class="hljs-string">&quot;\n&quot;</span>).<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;\n&quot;</span>, <span class="hljs-string">&quot;\r\n&quot;</span>)))
+<a id="L335"></a><span class="ln"> 335</span>  
+<a id="L336"></a><span class="ln"> 336</span>  <span class="hljs-comment">/// The counters, the audit line and the closed span for a call that failed, with the same best-effort rule.</span>
+<a id="L337"></a><span class="ln"> 337</span>  <span class="hljs-keyword">let</span> echoFailure (toolName<span class="hljs-symbol">:</span> string) (sw<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Stopwatch</span>) (span<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Activity</span>) (message<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L338"></a><span class="ln"> 338</span>    <span class="hljs-title">SageFs</span>.<span class="hljs-title">EchoGuard</span>.attemptSync <span class="hljs-title">SageFs</span>.<span class="hljs-title">EchoSink</span>.<span class="hljs-title">ToolCounters</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L339"></a><span class="ln"> 339</span>      <span class="hljs-title">SageFs</span>.<span class="hljs-title">Instrumentation</span>.mcpToolFailures.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>, <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">KeyValuePair</span>(<span class="hljs-string">&quot;mcp.tool.name&quot;</span>, box toolName))
+<a id="L340"></a><span class="ln"> 340</span>      auditTracker.<span class="hljs-title">Record</span>(toolName, sw.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>, <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpToolAudit</span>.<span class="hljs-title">Failure</span>))
+<a id="L341"></a><span class="ln"> 341</span>    <span class="hljs-title">SageFs</span>.<span class="hljs-title">EchoGuard</span>.attemptSync <span class="hljs-title">SageFs</span>.<span class="hljs-title">EchoSink</span>.<span class="hljs-title">Span</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Instrumentation</span>.failSpan span message)
+<a id="L342"></a><span class="ln"> 342</span>  
+<a id="L343"></a><span class="ln"> 343</span>  <span class="hljs-comment">/// The friction record for a call, best effort: a store that throws (or a heap with no room to append</span>
+<a id="L344"></a><span class="ln"> 344</span>  <span class="hljs-comment">/// to it) is counted once and the call still answers.</span>
+<a id="L345"></a><span class="ln"> 345</span>  <span class="hljs-keyword">let</span> echoRecord (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (toolName<span class="hljs-symbol">:</span> string) (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span>) (sw<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Stopwatch</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span> <span class="hljs-symbol">=</span>
+<a id="L346"></a><span class="ln"> 346</span>    <span class="hljs-title">SageFs</span>.<span class="hljs-title">EchoGuard</span>.attempt <span class="hljs-title">SageFs</span>.<span class="hljs-title">EchoSink</span>.<span class="hljs-title">Friction</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L347"></a><span class="ln"> 347</span>      recordToolResult ctx toolName outcome (int sw.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>) <span class="hljs-symbol">:&gt;</span> <span class="hljs-title">Task</span>)
+<a id="L348"></a><span class="ln"> 348</span>  
+<a id="L349"></a><span class="ln"> 349</span>  <span class="hljs-comment">/// The one place a tool call is instrumented and recorded from how it went. A body that threw keeps its own</span>
+<a id="L350"></a><span class="ln"> 350</span>  <span class="hljs-comment">/// exception (recorded as `Unexpected`); otherwise the call settles as its text or its typed error, and the caller</span>
+<a id="L351"></a><span class="ln"> 351</span>  <span class="hljs-comment">/// decides how the error reaches the client (`withEchoOutcome` raises it, the structured wrappers set isError on</span>
+<a id="L352"></a><span class="ln"> 352</span>  <span class="hljs-comment">/// the result they build). Either way the friction store records the real outcome.</span>
+<a id="L353"></a><span class="ln"> 353</span>  <span class="hljs-keyword">let</span> withEchoSettled (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (toolName<span class="hljs-symbol">:</span> string) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">EchoResult</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L354"></a><span class="ln"> 354</span>    task {
+<a id="L355"></a><span class="ln"> 355</span>      <span class="hljs-title">SageFs</span>.<span class="hljs-title">Instrumentation</span>.mcpToolInvocations.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>)
+<a id="L356"></a><span class="ln"> 356</span>      <span class="hljs-keyword">let</span> sw <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Stopwatch</span>.<span class="hljs-title">StartNew</span>()
+<a id="L357"></a><span class="ln"> 357</span>      <span class="hljs-keyword">let</span> span <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Instrumentation</span>.startSpanWithKind <span class="hljs-title">SageFs</span>.<span class="hljs-title">Instrumentation</span>.mcpSource <span class="hljs-string">&quot;mcp.tool.invoke&quot;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">ActivityKind</span>.<span class="hljs-title">Server</span>
+<a id="L358"></a><span class="ln"> 358</span>                   [<span class="hljs-string">&quot;mcp.tool.name&quot;</span>, box toolName; <span class="hljs-string">&quot;rpc.system&quot;</span>, box <span class="hljs-string">&quot;mcp&quot;</span>; <span class="hljs-string">&quot;rpc.service&quot;</span>, box <span class="hljs-string">&quot;sagefs&quot;</span>; <span class="hljs-string">&quot;rpc.method&quot;</span>, box toolName]
+<a id="L359"></a><span class="ln"> 359</span>      <span class="hljs-comment">// Awaiting `t` itself throwing (a genuinely unexpected exception) is</span>
+<a id="L360"></a><span class="ln"> 360</span>      <span class="hljs-comment">// handled separately from the tool reporting a classified failure, so a</span>
+<a id="L361"></a><span class="ln"> 361</span>      <span class="hljs-comment">// caller&#39;s own `raise` of that failure is never re-recorded here as</span>
+<a id="L362"></a><span class="ln"> 362</span>      <span class="hljs-comment">// SageFsError.Unexpected and double-counted.</span>
+<a id="L363"></a><span class="ln"> 363</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> awaited <span class="hljs-symbol">=</span>
+<a id="L364"></a><span class="ln"> 364</span>        task {
+<a id="L365"></a><span class="ln"> 365</span>          <span class="hljs-keyword">try</span>
+<a id="L366"></a><span class="ln"> 366</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> t
+<a id="L367"></a><span class="ln"> 367</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">Ok</span> result
+<a id="L368"></a><span class="ln"> 368</span>          <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> ex
+<a id="L369"></a><span class="ln"> 369</span>        }
+<a id="L370"></a><span class="ln"> 370</span>      <span class="hljs-keyword">match</span> awaited <span class="hljs-keyword">with</span>
+<a id="L371"></a><span class="ln"> 371</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L372"></a><span class="ln"> 372</span>        sw.<span class="hljs-title">Stop</span>()
+<a id="L373"></a><span class="ln"> 373</span>        echoFailure toolName sw span ex.<span class="hljs-title">Message</span>
+<a id="L374"></a><span class="ln"> 374</span>        <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> echoRecord ctx toolName (<span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">Unexpected</span> ex)) sw
+<a id="L375"></a><span class="ln"> 375</span>        <span class="hljs-keyword">return</span> raise ex
+<a id="L376"></a><span class="ln"> 376</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> echo <span class="hljs-symbol">-&gt;</span>
+<a id="L377"></a><span class="ln"> 377</span>        sw.<span class="hljs-title">Stop</span>()
+<a id="L378"></a><span class="ln"> 378</span>        <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> echo <span class="hljs-keyword">with</span> <span class="hljs-title">EchoResult</span>.<span class="hljs-title">Failed</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">|</span> <span class="hljs-title">EchoResult</span>.<span class="hljs-title">Answered</span> text <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> text
+<a id="L379"></a><span class="ln"> 379</span>        <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> echoRecord ctx toolName outcome sw
+<a id="L380"></a><span class="ln"> 380</span>        <span class="hljs-keyword">match</span> echo <span class="hljs-keyword">with</span>
+<a id="L381"></a><span class="ln"> 381</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EchoResult</span>.<span class="hljs-title">Answered</span> text <span class="hljs-symbol">-&gt;</span>
+<a id="L382"></a><span class="ln"> 382</span>          echoSuccess toolName sw text
+<a id="L383"></a><span class="ln"> 383</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">EchoGuard</span>.attemptSync <span class="hljs-title">SageFs</span>.<span class="hljs-title">EchoSink</span>.<span class="hljs-title">Span</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Instrumentation</span>.succeedSpan span)
+<a id="L384"></a><span class="ln"> 384</span>          <span class="hljs-comment">// Outbound size cap (roast-7 &#167;13): the friction and audit records above kept the full text.</span>
+<a id="L385"></a><span class="ln"> 385</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">Ok</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAdapter</span>.truncateForOutbound <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAdapter</span>.<span class="hljs-title">MaxOutboundResultBytes</span> text)
+<a id="L386"></a><span class="ln"> 386</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">EchoResult</span>.<span class="hljs-title">Failed</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L387"></a><span class="ln"> 387</span>          echoFailure toolName sw span (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describe err)
+<a id="L388"></a><span class="ln"> 388</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> err
+<a id="L389"></a><span class="ln"> 389</span>    }
+<a id="L390"></a><span class="ln"> 390</span>  
+<a id="L391"></a><span class="ln"> 391</span>  <span class="hljs-comment">/// Like `withEcho`, but for a tool body that ALSO reports a structured</span>
+<a id="L392"></a><span class="ln"> 392</span>  <span class="hljs-comment">/// `SageFsError` when it did not complete cleanly. Friction is still</span>
+<a id="L393"></a><span class="ln"> 393</span>  <span class="hljs-comment">/// classified from the real typed error (never re-parsed from display</span>
+<a id="L394"></a><span class="ln"> 394</span>  <span class="hljs-comment">/// text). A `Some err` blocker is raised as a `SageFsErrorException` so the</span>
+<a id="L395"></a><span class="ln"> 395</span>  <span class="hljs-comment">/// server&#39;s CallToolFilter (McpServer.fs&#39;s `buildErrorResult`) turns it into</span>
+<a id="L396"></a><span class="ln"> 396</span>  <span class="hljs-comment">/// a structured `IsError=true` result carrying the algebra&#39;s</span>
+<a id="L397"></a><span class="ln"> 397</span>  <span class="hljs-comment">/// case/message/suggestedAction (sagefs-roast.md Finding #2). `None` means the</span>
+<a id="L398"></a><span class="ln"> 398</span>  <span class="hljs-comment">/// tool completed cleanly and its text is returned as-is.</span>
+<a id="L399"></a><span class="ln"> 399</span>  <span class="hljs-keyword">let</span> withEchoOutcome (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (toolName<span class="hljs-symbol">:</span> string) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string <span class="hljs-symbol">*</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span> option<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L400"></a><span class="ln"> 400</span>    task {
+<a id="L401"></a><span class="ln"> 401</span>      <span class="hljs-keyword">let</span> echo <span class="hljs-symbol">=</span> task {
+<a id="L402"></a><span class="ln"> 402</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> text, blocker <span class="hljs-symbol">=</span> t
+<a id="L403"></a><span class="ln"> 403</span>        <span class="hljs-keyword">return</span> <span class="hljs-keyword">match</span> blocker <span class="hljs-keyword">with</span> <span class="hljs-title">Some</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">EchoResult</span>.<span class="hljs-title">Failed</span> err <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">EchoResult</span>.<span class="hljs-title">Answered</span> text
+<a id="L404"></a><span class="ln"> 404</span>      }
+<a id="L405"></a><span class="ln"> 405</span>      <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> withEchoSettled ctx toolName echo <span class="hljs-keyword">with</span>
+<a id="L406"></a><span class="ln"> 406</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> text
+<a id="L407"></a><span class="ln"> 407</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> raise (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsErrorException</span>(err))
+<a id="L408"></a><span class="ln"> 408</span>    }
+<a id="L409"></a><span class="ln"> 409</span>  
+<a id="L410"></a><span class="ln"> 410</span>  <span class="hljs-comment">/// `withEchoOutcome` for a tool whose result carries a secret shown once (`mint_member`). The tool hands back</span>
+<a id="L411"></a><span class="ln"> 411</span>  <span class="hljs-comment">/// the text to return, the text that is safe to log and record, and an optional blocker. Everything this</span>
+<a id="L412"></a><span class="ln"> 412</span>  <span class="hljs-comment">/// module does with a result (the daemon&#39;s log at debug level, the friction record, the outbound cap) sees</span>
+<a id="L413"></a><span class="ln"> 413</span>  <span class="hljs-comment">/// only the logged text; the caller alone gets the text with the secret in it.</span>
+<a id="L414"></a><span class="ln"> 414</span>  <span class="hljs-keyword">let</span> withEchoSecret (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (toolName<span class="hljs-symbol">:</span> string) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string <span class="hljs-symbol">*</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span> option<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L415"></a><span class="ln"> 415</span>    task {
+<a id="L416"></a><span class="ln"> 416</span>      <span class="hljs-keyword">let</span> revealed <span class="hljs-symbol">=</span> ref <span class="hljs-string">&quot;&quot;</span>
+<a id="L417"></a><span class="ln"> 417</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span>
+<a id="L418"></a><span class="ln"> 418</span>        withEchoOutcome ctx toolName (task {
+<a id="L419"></a><span class="ln"> 419</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> shown, logged, blocker <span class="hljs-symbol">=</span> t
+<a id="L420"></a><span class="ln"> 420</span>          revealed.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> shown
+<a id="L421"></a><span class="ln"> 421</span>          <span class="hljs-keyword">return</span> logged, blocker
+<a id="L422"></a><span class="ln"> 422</span>        })
+<a id="L423"></a><span class="ln"> 423</span>      <span class="hljs-keyword">return</span> revealed.<span class="hljs-title">Value</span>
+<a id="L424"></a><span class="ln"> 424</span>    }
+<a id="L425"></a><span class="ln"> 425</span>  
+<a id="L426"></a><span class="ln"> 426</span>  <span class="hljs-comment">/// The names hard_reset_fsi_session (rebuild=true) and the echo tests call. They once copied the wrapper with the</span>
+<a id="L427"></a><span class="ln"> 427</span>  <span class="hljs-comment">/// span closed before the friction record; every wrapper now settles through `withEchoSettled`.</span>
+<a id="L428"></a><span class="ln"> 428</span>  <span class="hljs-keyword">let</span> withEchoOutcomeNoAwaitRecord (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (toolName<span class="hljs-symbol">:</span> string) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string <span class="hljs-symbol">*</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span> option<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L429"></a><span class="ln"> 429</span>    withEchoOutcome ctx toolName t
+<a id="L430"></a><span class="ln"> 430</span>  
+<a id="L431"></a><span class="ln"> 431</span>  <span class="hljs-comment">/// `withEchoOutcome` for a body that says how it went with an `EchoResult`: a failure reaches the client with</span>
+<a id="L432"></a><span class="ln"> 432</span>  <span class="hljs-comment">/// isError and its own case, and the friction store records it as one.</span>
+<a id="L433"></a><span class="ln"> 433</span>  <span class="hljs-keyword">let</span> withEchoResult (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (toolName<span class="hljs-symbol">:</span> string) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">EchoResult</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L434"></a><span class="ln"> 434</span>    task {
+<a id="L435"></a><span class="ln"> 435</span>      <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> withEchoSettled ctx toolName t <span class="hljs-keyword">with</span>
+<a id="L436"></a><span class="ln"> 436</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> text
+<a id="L437"></a><span class="ln"> 437</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> raise (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsErrorException</span>(err))
+<a id="L438"></a><span class="ln"> 438</span>    }
+<a id="L439"></a><span class="ln"> 439</span>  
+<a id="L440"></a><span class="ln"> 440</span>  <span class="hljs-comment">/// The wrapper for a body that hands back display text only. The text is read once (`classifyEcho`), so a body</span>
+<a id="L441"></a><span class="ln"> 441</span>  <span class="hljs-comment">/// that wrote &quot;Error: ...&quot; is still reported with isError and recorded as a failure. A body that threw keeps its</span>
+<a id="L442"></a><span class="ln"> 442</span>  <span class="hljs-comment">/// own exception.</span>
+<a id="L443"></a><span class="ln"> 443</span>  <span class="hljs-keyword">let</span> withEcho (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (toolName<span class="hljs-symbol">:</span> string) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L444"></a><span class="ln"> 444</span>    withEchoResult ctx toolName (task {
+<a id="L445"></a><span class="ln"> 445</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> text <span class="hljs-symbol">=</span> t
+<a id="L446"></a><span class="ln"> 446</span>      <span class="hljs-keyword">return</span> classifyEcho text
+<a id="L447"></a><span class="ln"> 447</span>    })
+<a id="L448"></a><span class="ln"> 448</span>  
+<a id="L449"></a><span class="ln"> 449</span>  <span class="hljs-keyword">let</span> withEchoNoAwaitRecord (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (toolName<span class="hljs-symbol">:</span> string) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L450"></a><span class="ln"> 450</span>    withEcho ctx toolName t
+<a id="L451"></a><span class="ln"> 451</span>  
+<a id="L452"></a><span class="ln"> 452</span>  <span class="hljs-comment">/// What a hot reload tool call decided. A closed set, so an agent branches on</span>
+<a id="L453"></a><span class="ln"> 453</span>  <span class="hljs-comment">/// a token instead of reading the `health` prose.</span>
+<a id="L454"></a><span class="ln"> 454</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L455"></a><span class="ln"> 455</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">HotReloadOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L456"></a><span class="ln"> 456</span>    <span class="hljs-comment">/// enable_hot_reload on a Hot Reload session: it is already on.</span>
+<a id="L457"></a><span class="ln"> 457</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AlreadyActive</span>
+<a id="L458"></a><span class="ln"> 458</span>    <span class="hljs-comment">/// enable_hot_reload on an Interactive or LiveTesting session.</span>
+<a id="L459"></a><span class="ln"> 459</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RequiresLiveMode</span>
+<a id="L460"></a><span class="ln"> 460</span>    <span class="hljs-comment">/// enable_hot_reload with SAGEFS_DEVRELOAD=0 set.</span>
+<a id="L461"></a><span class="ln"> 461</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DisabledByEnvVar</span>
+<a id="L462"></a><span class="ln"> 462</span>    <span class="hljs-comment">/// disable_hot_reload on a session that never had it.</span>
+<a id="L463"></a><span class="ln"> 463</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NeverActive</span>
+<a id="L464"></a><span class="ln"> 464</span>    <span class="hljs-comment">/// disable_hot_reload on a Hot Reload session: no per-session off-switch.</span>
+<a id="L465"></a><span class="ln"> 465</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RuntimeDisableUnavailable</span>
+<a id="L466"></a><span class="ln"> 466</span>    <span class="hljs-comment">/// reset_hot_reload_state with no binding: the kept list was returned.</span>
+<a id="L467"></a><span class="ln"> 467</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Listed</span>
+<a id="L468"></a><span class="ln"> 468</span>    <span class="hljs-comment">/// reset_hot_reload_state with no binding: nothing is kept.</span>
+<a id="L469"></a><span class="ln"> 469</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NothingKept</span>
+<a id="L470"></a><span class="ln"> 470</span>    <span class="hljs-comment">/// reset_hot_reload_state with a binding: its initializer ran.</span>
+<a id="L471"></a><span class="ln"> 471</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateReset</span>
+<a id="L472"></a><span class="ln"> 472</span>    <span class="hljs-comment">/// reset_hot_reload_state with a binding: the worker refused it.</span>
+<a id="L473"></a><span class="ln"> 473</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ResetRejected</span>
+<a id="L474"></a><span class="ln"> 474</span>    <span class="hljs-comment">/// The session has no running worker to ask.</span>
+<a id="L475"></a><span class="ln"> 475</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoRunningWorker</span>
+<a id="L476"></a><span class="ln"> 476</span>    <span class="hljs-comment">/// The session id did not validate.</span>
+<a id="L477"></a><span class="ln"> 477</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownSessionId</span>
+<a id="L478"></a><span class="ln"> 478</span>    <span class="hljs-comment">/// The call did not resolve to a routable session.</span>
+<a id="L479"></a><span class="ln"> 479</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SessionNotRoutable</span>
+<a id="L480"></a><span class="ln"> 480</span>  
+<a id="L481"></a><span class="ln"> 481</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">HotReloadOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L482"></a><span class="ln"> 482</span>    <span class="hljs-comment">/// The one spelling of each outcome on the wire.</span>
+<a id="L483"></a><span class="ln"> 483</span>    <span class="hljs-keyword">let</span> token (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">HotReloadOutcome</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L484"></a><span class="ln"> 484</span>      <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L485"></a><span class="ln"> 485</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">AlreadyActive</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;AlreadyActive&quot;</span>
+<a id="L486"></a><span class="ln"> 486</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">RequiresLiveMode</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;RequiresLiveMode&quot;</span>
+<a id="L487"></a><span class="ln"> 487</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">DisabledByEnvVar</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;DisabledByEnvVar&quot;</span>
+<a id="L488"></a><span class="ln"> 488</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">NeverActive</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NeverActive&quot;</span>
+<a id="L489"></a><span class="ln"> 489</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">RuntimeDisableUnavailable</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;RuntimeDisableUnavailable&quot;</span>
+<a id="L490"></a><span class="ln"> 490</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">Listed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Listed&quot;</span>
+<a id="L491"></a><span class="ln"> 491</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">NothingKept</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NothingKept&quot;</span>
+<a id="L492"></a><span class="ln"> 492</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">StateReset</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;StateReset&quot;</span>
+<a id="L493"></a><span class="ln"> 493</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">ResetRejected</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ResetRejected&quot;</span>
+<a id="L494"></a><span class="ln"> 494</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">NoRunningWorker</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NoRunningWorker&quot;</span>
+<a id="L495"></a><span class="ln"> 495</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">UnknownSessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;UnknownSessionId&quot;</span>
+<a id="L496"></a><span class="ln"> 496</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">SessionNotRoutable</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;SessionNotRoutable&quot;</span>
+<a id="L497"></a><span class="ln"> 497</span>  
+<a id="L498"></a><span class="ln"> 498</span>  <span class="hljs-comment">/// A hot reload tool&#39;s reply. `Text` is the block people read (the same text</span>
+<a id="L499"></a><span class="ln"> 499</span>  <span class="hljs-comment">/// the tool returned before it had a structured result). `Fields` carries the</span>
+<a id="L500"></a><span class="ln"> 500</span>  <span class="hljs-comment">/// facts for StructuredContent next to the outcome token.</span>
+<a id="L501"></a><span class="ln"> 501</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">HotReloadReply</span> <span class="hljs-symbol">=</span>
+<a id="L502"></a><span class="ln"> 502</span>    { <span class="hljs-title">Text</span><span class="hljs-symbol">:</span> string
+<a id="L503"></a><span class="ln"> 503</span>      <span class="hljs-title">Outcome</span><span class="hljs-symbol">:</span> <span class="hljs-title">HotReloadOutcome</span>
+<a id="L504"></a><span class="ln"> 504</span>      <span class="hljs-title">Fields</span><span class="hljs-symbol">:</span> <span class="hljs-title">JsonObject</span> }
+<a id="L505"></a><span class="ln"> 505</span>  
+<a id="L506"></a><span class="ln"> 506</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">HotReloadReply</span> <span class="hljs-symbol">=</span>
+<a id="L507"></a><span class="ln"> 507</span>    <span class="hljs-comment">/// A reply whose text is the JSON of `fields`, as enable_hot_reload and</span>
+<a id="L508"></a><span class="ln"> 508</span>    <span class="hljs-comment">/// disable_hot_reload have always returned it.</span>
+<a id="L509"></a><span class="ln"> 509</span>    <span class="hljs-keyword">let</span> ofJson (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">HotReloadOutcome</span>) (fields<span class="hljs-symbol">:</span> <span class="hljs-title">JsonObject</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">HotReloadReply</span> <span class="hljs-symbol">=</span>
+<a id="L510"></a><span class="ln"> 510</span>      { <span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> fields.<span class="hljs-title">ToJsonString</span>(); <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> outcome; <span class="hljs-title">Fields</span> <span class="hljs-symbol">=</span> fields }
+<a id="L511"></a><span class="ln"> 511</span>  
+<a id="L512"></a><span class="ln"> 512</span>    <span class="hljs-comment">/// A reply whose text is a plain message.</span>
+<a id="L513"></a><span class="ln"> 513</span>    <span class="hljs-keyword">let</span> ofMessage (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">HotReloadOutcome</span>) (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">HotReloadReply</span> <span class="hljs-symbol">=</span>
+<a id="L514"></a><span class="ln"> 514</span>      <span class="hljs-keyword">let</span> fields <span class="hljs-symbol">=</span> <span class="hljs-title">JsonObject</span>()
+<a id="L515"></a><span class="ln"> 515</span>      fields[<span class="hljs-string">&quot;message&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(text)
+<a id="L516"></a><span class="ln"> 516</span>      { <span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> text; <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> outcome; <span class="hljs-title">Fields</span> <span class="hljs-symbol">=</span> fields }
+<a id="L517"></a><span class="ln"> 517</span>  
+<a id="L518"></a><span class="ln"> 518</span>    <span class="hljs-comment">/// The MCP result: the text block plus StructuredContent = fields + outcome.</span>
+<a id="L519"></a><span class="ln"> 519</span>    <span class="hljs-keyword">let</span> toCallToolResult (reply<span class="hljs-symbol">:</span> <span class="hljs-title">HotReloadReply</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span> <span class="hljs-symbol">=</span>
+<a id="L520"></a><span class="ln"> 520</span>      <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span>()
+<a id="L521"></a><span class="ln"> 521</span>      result.<span class="hljs-title">Content</span>.<span class="hljs-title">Add</span>(<span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">TextContentBlock</span>(<span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> reply.<span class="hljs-title">Text</span>))
+<a id="L522"></a><span class="ln"> 522</span>      <span class="hljs-keyword">let</span> structured <span class="hljs-symbol">=</span> <span class="hljs-title">JsonObject</span>()
+<a id="L523"></a><span class="ln"> 523</span>      structured[<span class="hljs-string">&quot;outcome&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">HotReloadOutcome</span>.token reply.<span class="hljs-title">Outcome</span>)
+<a id="L524"></a><span class="ln"> 524</span>      <span class="hljs-keyword">for</span> <span class="hljs-title">KeyValue</span>(name, value) <span class="hljs-keyword">in</span> reply.<span class="hljs-title">Fields</span> <span class="hljs-keyword">do</span>
+<a id="L525"></a><span class="ln"> 525</span>        structured[name] <span class="hljs-symbol">&lt;-</span> (<span class="hljs-keyword">match</span> value <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">|</span> node <span class="hljs-symbol">-&gt;</span> node.<span class="hljs-title">DeepClone</span>())
+<a id="L526"></a><span class="ln"> 526</span>      <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span>(structured.<span class="hljs-title">ToJsonString</span>())
+<a id="L527"></a><span class="ln"> 527</span>      result.<span class="hljs-title">StructuredContent</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Nullable</span>(doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">Clone</span>())
+<a id="L528"></a><span class="ln"> 528</span>      result
+<a id="L529"></a><span class="ln"> 529</span>  
+<a id="L530"></a><span class="ln"> 530</span>  <span class="hljs-comment">/// `withEcho` for a tool that answers with a `HotReloadReply`: the same</span>
+<a id="L531"></a><span class="ln"> 531</span>  <span class="hljs-comment">/// instrumentation, friction record and outbound size cap on the text, then the</span>
+<a id="L532"></a><span class="ln"> 532</span>  <span class="hljs-comment">/// structured result around it.</span>
+<a id="L533"></a><span class="ln"> 533</span>  <span class="hljs-keyword">let</span> withEchoReply (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (toolName<span class="hljs-symbol">:</span> string) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HotReloadReply</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L534"></a><span class="ln"> 534</span>    task {
+<a id="L535"></a><span class="ln"> 535</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> settled <span class="hljs-symbol">=</span> withEchoSettled ctx toolName (task { <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> reply <span class="hljs-symbol">=</span> t <span class="hljs-keyword">in</span> <span class="hljs-keyword">return</span> classifyEcho reply.<span class="hljs-title">Text</span> })
+<a id="L536"></a><span class="ln"> 536</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> reply <span class="hljs-symbol">=</span> t
+<a id="L537"></a><span class="ln"> 537</span>      <span class="hljs-keyword">match</span> settled <span class="hljs-keyword">with</span>
+<a id="L538"></a><span class="ln"> 538</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HotReloadReply</span>.toCallToolResult { reply <span class="hljs-keyword">with</span> <span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> text }
+<a id="L539"></a><span class="ln"> 539</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L540"></a><span class="ln"> 540</span>        <span class="hljs-comment">// A refusal keeps its outcome token and text, and says it failed.</span>
+<a id="L541"></a><span class="ln"> 541</span>        <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">HotReloadReply</span>.toCallToolResult reply
+<a id="L542"></a><span class="ln"> 542</span>        result.<span class="hljs-title">IsError</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Nullable</span> <span class="hljs-literal">true</span>
+<a id="L543"></a><span class="ln"> 543</span>        <span class="hljs-keyword">return</span> result
+<a id="L544"></a><span class="ln"> 544</span>    }
+<a id="L545"></a><span class="ln"> 545</span>  
+<a id="L546"></a><span class="ln"> 546</span>  <span class="hljs-comment">/// A structured result with the REPL&#39;s freshness added as a field. The state is a field either way, so a client never has to read</span>
+<a id="L547"></a><span class="ln"> 547</span>  <span class="hljs-comment">/// its absence as &quot;level&quot;.</span>
+<a id="L548"></a><span class="ln"> 548</span>  <span class="hljs-keyword">let</span> withReplFreshness (freshness<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>) (structuredJson<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L549"></a><span class="ln"> 549</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonNode</span>.<span class="hljs-title">Parse</span> structuredJson <span class="hljs-keyword">with</span>
+<a id="L550"></a><span class="ln"> 550</span>    <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonObject</span> <span class="hljs-keyword">as</span> root <span class="hljs-symbol">-&gt;</span>
+<a id="L551"></a><span class="ln"> 551</span>      root[<span class="hljs-string">&quot;replFreshness&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonNode</span>.<span class="hljs-title">Parse</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Json</span>.serialize <span class="hljs-title">SageFs</span>.<span class="hljs-title">Json</span>.standard (<span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.toWire freshness))
+<a id="L552"></a><span class="ln"> 552</span>      root.<span class="hljs-title">ToJsonString</span>()
+<a id="L553"></a><span class="ln"> 553</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> structuredJson
+<a id="L554"></a><span class="ln"> 554</span>  
+<a id="L555"></a><span class="ln"> 555</span>  <span class="hljs-comment">/// A structured result with the eval write-back verdict added as a field — the exact line the text</span>
+<a id="L556"></a><span class="ln"> 556</span>  <span class="hljs-comment">/// block carries (&quot;written back to &lt;file&gt;:&lt;line&gt;&quot; / &quot;not persisted: &lt;reason&gt;&quot;), said as data so a</span>
+<a id="L557"></a><span class="ln"> 557</span>  <span class="hljs-comment">/// client branches on it instead of parsing prose, the same rule replFreshness is a field by.</span>
+<a id="L558"></a><span class="ln"> 558</span>  <span class="hljs-keyword">let</span> withWriteBack (writeBack<span class="hljs-symbol">:</span> <span class="hljs-title">EvalWriteBack</span>.<span class="hljs-title">WriteBack</span>) (structuredJson<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L559"></a><span class="ln"> 559</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonNode</span>.<span class="hljs-title">Parse</span> structuredJson <span class="hljs-keyword">with</span>
+<a id="L560"></a><span class="ln"> 560</span>    <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonObject</span> <span class="hljs-keyword">as</span> root <span class="hljs-symbol">-&gt;</span>
+<a id="L561"></a><span class="ln"> 561</span>      root[<span class="hljs-string">&quot;writeBack&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">EvalWriteBack</span>.<span class="hljs-title">WriteBack</span>.describe writeBack)
+<a id="L562"></a><span class="ln"> 562</span>      root.<span class="hljs-title">ToJsonString</span>()
+<a id="L563"></a><span class="ln"> 563</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> structuredJson
+<a id="L564"></a><span class="ln"> 564</span>  
+<a id="L565"></a><span class="ln"> 565</span>  <span class="hljs-comment">/// The MCP result for `run_tests`: the receipt&#39;s plain-language text in the text block and</span>
+<a id="L566"></a><span class="ln"> 566</span>  <span class="hljs-comment">/// the receipt as data in StructuredContent, so an agent branches on a token, never on prose.</span>
+<a id="L567"></a><span class="ln"> 567</span>  <span class="hljs-comment">/// A refusal or an unattributable request is an error result; an in-flight or finished run is not.</span>
+<a id="L568"></a><span class="ln"> 568</span>  <span class="hljs-keyword">let</span> withEchoRunTests (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (freshness<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">McpRunTests</span>.<span class="hljs-title">RunTestsOutcome</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L569"></a><span class="ln"> 569</span>    task {
+<a id="L570"></a><span class="ln"> 570</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> outcome <span class="hljs-symbol">=</span> t
+<a id="L571"></a><span class="ln"> 571</span>      <span class="hljs-keyword">let</span> text, structured, isError <span class="hljs-symbol">=</span>
+<a id="L572"></a><span class="ln"> 572</span>        <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L573"></a><span class="ln"> 573</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpRunTests</span>.<span class="hljs-title">RunTestsOutcome</span>.<span class="hljs-title">Receipt</span> receipt <span class="hljs-symbol">-&gt;</span>
+<a id="L574"></a><span class="ln"> 574</span>          <span class="hljs-keyword">let</span> failed <span class="hljs-symbol">=</span>
+<a id="L575"></a><span class="ln"> 575</span>            <span class="hljs-keyword">match</span> receipt <span class="hljs-keyword">with</span>
+<a id="L576"></a><span class="ln"> 576</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">RunReceipts</span>.<span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Refused</span> _
+<a id="L577"></a><span class="ln"> 577</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">RunReceipts</span>.<span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Unattributable</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L578"></a><span class="ln"> 578</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L579"></a><span class="ln"> 579</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">RunReceipts</span>.<span class="hljs-title">TestRunReceipt</span>.summarize receipt, <span class="hljs-title">Some</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">RunReceipts</span>.<span class="hljs-title">TestRunReceipt</span>.toJson receipt), failed
+<a id="L580"></a><span class="ln"> 580</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpRunTests</span>.<span class="hljs-title">RunTestsOutcome</span>.<span class="hljs-title">NotRoutable</span> (message, _) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> message, <span class="hljs-title">None</span>, <span class="hljs-literal">true</span>
+<a id="L581"></a><span class="ln"> 581</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpRunTests</span>.<span class="hljs-title">RunTestsOutcome</span>.<span class="hljs-title">NoEngine</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L582"></a><span class="ln"> 582</span>          <span class="hljs-string">&quot;Error: run_tests needs the SageFs daemon. This process has no live-testing engine to ask.&quot;</span>, <span class="hljs-title">None</span>, <span class="hljs-literal">true</span>
+<a id="L583"></a><span class="ln"> 583</span>      <span class="hljs-comment">// The tests ran in the REPL&#39;s FSI host, which runs the build from before a delta the app took. Said after the receipt, and as a field.</span>
+<a id="L584"></a><span class="ln"> 584</span>      <span class="hljs-keyword">let</span> annotated <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.annotate freshness text
+<a id="L585"></a><span class="ln"> 585</span>      <span class="hljs-keyword">let</span> echo <span class="hljs-symbol">=</span>
+<a id="L586"></a><span class="ln"> 586</span>        <span class="hljs-keyword">match</span> isError, classifyEcho annotated <span class="hljs-keyword">with</span>
+<a id="L587"></a><span class="ln"> 587</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">EchoResult</span>.<span class="hljs-title">Answered</span> annotated
+<a id="L588"></a><span class="ln"> 588</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, (<span class="hljs-title">EchoResult</span>.<span class="hljs-title">Failed</span> _ <span class="hljs-keyword">as</span> failed) <span class="hljs-symbol">-&gt;</span> failed
+<a id="L589"></a><span class="ln"> 589</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, <span class="hljs-title">EchoResult</span>.<span class="hljs-title">Answered</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">EchoResult</span>.<span class="hljs-title">Failed</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">ToolFailed</span>(annotated, <span class="hljs-title">EchoFailureText</span>.noNextStep))
+<a id="L590"></a><span class="ln"> 590</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> settled <span class="hljs-symbol">=</span> withEchoSettled ctx <span class="hljs-string">&quot;run_tests&quot;</span> (<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span> echo)
+<a id="L591"></a><span class="ln"> 591</span>      <span class="hljs-keyword">let</span> shown <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> settled <span class="hljs-keyword">with</span> <span class="hljs-title">Ok</span> shown <span class="hljs-symbol">-&gt;</span> shown <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> annotated
+<a id="L592"></a><span class="ln"> 592</span>      <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span>()
+<a id="L593"></a><span class="ln"> 593</span>      result.<span class="hljs-title">Content</span>.<span class="hljs-title">Add</span>(<span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">TextContentBlock</span>(<span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> shown))
+<a id="L594"></a><span class="ln"> 594</span>      structured
+<a id="L595"></a><span class="ln"> 595</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.iter (<span class="hljs-keyword">fun</span> node <span class="hljs-symbol">-&gt;</span>
+<a id="L596"></a><span class="ln"> 596</span>        <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span>(withReplFreshness freshness (node.<span class="hljs-title">ToJsonString</span>()))
+<a id="L597"></a><span class="ln"> 597</span>        result.<span class="hljs-title">StructuredContent</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Nullable</span>(doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">Clone</span>()))
+<a id="L598"></a><span class="ln"> 598</span>      <span class="hljs-keyword">match</span> isError <span class="hljs-keyword">with</span>
+<a id="L599"></a><span class="ln"> 599</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> result.<span class="hljs-title">IsError</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Nullable</span> <span class="hljs-literal">true</span>
+<a id="L600"></a><span class="ln"> 600</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L601"></a><span class="ln"> 601</span>      <span class="hljs-keyword">return</span> result
+<a id="L602"></a><span class="ln"> 602</span>    }
+<a id="L603"></a><span class="ln"> 603</span>  
+<a id="L604"></a><span class="ln"> 604</span>  <span class="hljs-comment">/// The MCP result for a session-analysis tool: what it measured (or the one plain sentence that says what is missing</span>
+<a id="L605"></a><span class="ln"> 605</span>  <span class="hljs-comment">/// and what to do) in the text block, and the typed answer in StructuredContent. An agent branches on the `answer`</span>
+<a id="L606"></a><span class="ln"> 606</span>  <span class="hljs-comment">/// field, never on prose, so an empty answer cannot be read as a zero nobody counted.</span>
+<a id="L607"></a><span class="ln"> 607</span>  <span class="hljs-keyword">let</span> withEchoAnswer
+<a id="L608"></a><span class="ln"> 608</span>    (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>)
+<a id="L609"></a><span class="ln"> 609</span>    (toolName<span class="hljs-symbol">:</span> string)
+<a id="L610"></a><span class="ln"> 610</span>    (t<span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ToolAnswers</span>.<span class="hljs-title">ToolAnswer</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ToolAnswers</span>.<span class="hljs-title">Measurement</span><span class="hljs-symbol">&gt;&gt;</span>)
+<a id="L611"></a><span class="ln"> 611</span>    <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L612"></a><span class="ln"> 612</span>    task {
+<a id="L613"></a><span class="ln"> 613</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> settled <span class="hljs-symbol">=</span> withEchoSettled ctx toolName (task { <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> answer <span class="hljs-symbol">=</span> t <span class="hljs-keyword">in</span> <span class="hljs-keyword">return</span> classifyEcho (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.textOf answer) })
+<a id="L614"></a><span class="ln"> 614</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> answer <span class="hljs-symbol">=</span> t
+<a id="L615"></a><span class="ln"> 615</span>      <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span>()
+<a id="L616"></a><span class="ln"> 616</span>      <span class="hljs-keyword">let</span> text <span class="hljs-symbol">=</span>
+<a id="L617"></a><span class="ln"> 617</span>        <span class="hljs-keyword">match</span> settled <span class="hljs-keyword">with</span>
+<a id="L618"></a><span class="ln"> 618</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text
+<a id="L619"></a><span class="ln"> 619</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L620"></a><span class="ln"> 620</span>          result.<span class="hljs-title">IsError</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Nullable</span> <span class="hljs-literal">true</span>
+<a id="L621"></a><span class="ln"> 621</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.textOf answer
+<a id="L622"></a><span class="ln"> 622</span>      result.<span class="hljs-title">Content</span>.<span class="hljs-title">Add</span>(<span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">TextContentBlock</span>(<span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> text))
+<a id="L623"></a><span class="ln"> 623</span>      <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.structuredOf answer)
+<a id="L624"></a><span class="ln"> 624</span>      result.<span class="hljs-title">StructuredContent</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Nullable</span>(doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">Clone</span>())
+<a id="L625"></a><span class="ln"> 625</span>      <span class="hljs-keyword">return</span> result
+<a id="L626"></a><span class="ln"> 626</span>    }
+<a id="L627"></a><span class="ln"> 627</span>  
+<a id="L628"></a><span class="ln"> 628</span>  <span class="hljs-comment">/// What every session-analysis tool tells an agent about its answer.</span>
+<a id="L629"></a><span class="ln"> 629</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L630"></a><span class="ln"> 630</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">AnswerShapeNote</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;&quot;</span>
+<a id="L631"></a><span class="ln"> 631</span>  
+<a id="L632"></a><span class="ln"> 632</span>  <span class="hljs-string">ANSWER: structuredContent.answer is &#39;Measured&#39; or &#39;NotAvailable&#39;. Only &#39;Measured&#39; carries data, and a Measured empty list is a real zero. &#39;NotAvailable&#39; carries a closed `reason` token, a plain `message` and a `whatToDo`, and means the data was not there: it is never a zero. The text block is the measurement as before, or one sentence saying what is missing.&quot;&quot;&quot;</span>
+<a id="L633"></a><span class="ln"> 633</span>  
+<a id="L634"></a><span class="ln"> 634</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L635"></a><span class="ln"> 635</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">WorkingDirectoryParam</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">Route</span>
+<a id="L636"></a><span class="ln"> 636</span>  
+<a id="L637"></a><span class="ln"> 637</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L638"></a><span class="ln"> 638</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">SessionIdParam</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">SessionId</span>.<span class="hljs-title">Route</span>
+<a id="L639"></a><span class="ln"> 639</span>  
+<a id="L640"></a><span class="ln"> 640</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L641"></a><span class="ln"> 641</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">RepositoryParam</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">Repository</span>
+<a id="L642"></a><span class="ln"> 642</span>  
+<a id="L643"></a><span class="ln"> 643</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L644"></a><span class="ln"> 644</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">AgentNameMemberParam</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">AgentName</span>.<span class="hljs-title">Member</span>
+<a id="L645"></a><span class="ln"> 645</span>  
+<a id="L646"></a><span class="ln"> 646</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L647"></a><span class="ln"> 647</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">AgentNameIdentifyParam</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">AgentName</span>.<span class="hljs-title">Identify</span>
+<a id="L648"></a><span class="ln"> 648</span>  
+<a id="L649"></a><span class="ln"> 649</span>  <span class="hljs-comment">/// What the lease tools tell an agent about who a lease belongs to. Claude sub-agents of one session</span>
+<a id="L650"></a><span class="ln"> 650</span>  <span class="hljs-comment">/// share ONE MCP connection, so the connection alone cannot tell them apart: a lease belongs to the</span>
+<a id="L651"></a><span class="ln"> 651</span>  <span class="hljs-comment">/// (connection, agent_name, working_directory) it was asked for under.</span>
+<a id="L652"></a><span class="ln"> 652</span>  <span class="hljs-keyword">module</span> <span class="hljs-keyword">private</span> <span class="hljs-title">LeaseHolderNote</span> <span class="hljs-symbol">=</span>
+<a id="L653"></a><span class="ln"> 653</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L654"></a><span class="ln"> 654</span>    <span class="hljs-keyword">let</span> <span class="hljs-title">Identity</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot; A lease belongs to the connection, agent_name and working_directory it was asked for under, so sub-agents that share one connection must each pass their own agent_name (and their own working_directory) to get their own lease. Asking again under the same three returns the lease you already hold (grant already_held, same leaseId, expiry not renewed). If the pool is full the answer is decision wait: it names who holds it (agent, connection, directory, kind, granted, expires), your position in line and when to ask again, and asking again keeps your place. A lease that is never released lapses at its expiry.&quot;</span>
+<a id="L655"></a><span class="ln"> 655</span>  
+<a id="L656"></a><span class="ln"> 656</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L657"></a><span class="ln"> 657</span>    <span class="hljs-keyword">let</span> <span class="hljs-title">AgentName</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">AgentName</span>.<span class="hljs-title">Lease</span>
+<a id="L658"></a><span class="ln"> 658</span>  
+<a id="L659"></a><span class="ln"> 659</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L660"></a><span class="ln"> 660</span>    <span class="hljs-keyword">let</span> <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">Lease</span>
+<a id="L661"></a><span class="ln"> 661</span>  
+<a id="L662"></a><span class="ln"> 662</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L663"></a><span class="ln"> 663</span>    <span class="hljs-keyword">let</span> <span class="hljs-title">FullBuild</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Acquire a lease for a caller-owned full build. The lease kind is fixed by this tool; use it only when SageFs will not run the build itself.&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">Identity</span>
+<a id="L664"></a><span class="ln"> 664</span>  
+<a id="L665"></a><span class="ln"> 665</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L666"></a><span class="ln"> 666</span>    <span class="hljs-keyword">let</span> <span class="hljs-title">TestSuite</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Acquire a lease for a test-suite run you start yourself, such as `dotnet run --project &lt;tests&gt;` for an Expecto project (OutputType Exe) or `dotnet test`. SageFs has no tool that runs tests for you: it runs its own through the live-testing engine, and you read results with list_tests. Release the lease with release_work_lease when your run finishes.&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">Identity</span>
+<a id="L667"></a><span class="ln"> 667</span>  
+<a id="L668"></a><span class="ln"> 668</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L669"></a><span class="ln"> 669</span>    <span class="hljs-keyword">let</span> <span class="hljs-title">RunApp</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Acquire a lease for a caller-owned external run-app process. SageFs runs built-in applications through run_app instead.&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">Identity</span>
+<a id="L670"></a><span class="ln"> 670</span>  
+<a id="L671"></a><span class="ln"> 671</span>  <span class="hljs-comment">/// `withSessionWd` for a tool that answers with a `HotReloadReply`: a call that</span>
+<a id="L672"></a><span class="ln"> 672</span>  <span class="hljs-comment">/// does not resolve to a routable session gets the same &quot;Error: ...&quot; text.</span>
+<a id="L673"></a><span class="ln"> 673</span>  <span class="hljs-keyword">let</span> withSessionReply (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (workingDirectory<span class="hljs-symbol">:</span> string option) (f<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HotReloadReply</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HotReloadReply</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L674"></a><span class="ln"> 674</span>    task {
+<a id="L675"></a><span class="ln"> 675</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolution <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> workingDirectory
+<a id="L676"></a><span class="ln"> 676</span>      <span class="hljs-keyword">match</span> resolution <span class="hljs-keyword">with</span>
+<a id="L677"></a><span class="ln"> 677</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Routable</span> sid <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> f sid
+<a id="L678"></a><span class="ln"> 678</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HotReloadReply</span>.ofMessage <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">SessionNotRoutable</span> (sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (formatSessionResolution other))
+<a id="L679"></a><span class="ln"> 679</span>    }
+<a id="L680"></a><span class="ln"> 680</span>  
+<a id="L681"></a><span class="ln"> 681</span>  <span class="hljs-comment">/// One client for reset_hot_reload_state&#39;s calls to the worker (the list and</span>
+<a id="L682"></a><span class="ln"> 682</span>  <span class="hljs-comment">/// the reset). A reset runs one initializer, so it gets the same budget as a</span>
+<a id="L683"></a><span class="ln"> 683</span>  <span class="hljs-comment">/// hot-reload compile.</span>
+<a id="L684"></a><span class="ln"> 684</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> keptStateClient <span class="hljs-symbol">=</span>
+<a id="L685"></a><span class="ln"> 685</span>    <span class="hljs-keyword">new</span> <span class="hljs-title">System</span>.<span class="hljs-title">Net</span>.<span class="hljs-title">Http</span>.<span class="hljs-title">HttpClient</span>(
+<a id="L686"></a><span class="ln"> 686</span>      <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerAuth</span>.newHandler (),
+<a id="L687"></a><span class="ln"> 687</span>      <span class="hljs-title">Timeout</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">TimeSpan</span>.<span class="hljs-title">FromMilliseconds</span>(float <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReload</span>.<span class="hljs-title">DevReloadConfig</span>.defaults.<span class="hljs-title">CompileBudgetMs</span>))
+<a id="L688"></a><span class="ln"> 688</span>  
+<a id="L689"></a><span class="ln"> 689</span>  <span class="hljs-comment">/// Why a tool&#39;s manual was not given.</span>
+<a id="L690"></a><span class="ln"> 690</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L691"></a><span class="ln"> 691</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ManualRefusal</span> <span class="hljs-symbol">=</span>
+<a id="L692"></a><span class="ln"> 692</span>    <span class="hljs-comment">/// No registered tool has this name. Carries the names there are, so a typo is answered with the real ones.</span>
+<a id="L693"></a><span class="ln"> 693</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownTool</span> <span class="hljs-keyword">of</span> requested<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> known<span class="hljs-symbol">:</span> string list
+<a id="L694"></a><span class="ln"> 694</span>  
+<a id="L695"></a><span class="ln"> 695</span>  <span class="hljs-comment">/// The tool set the daemon registers, read the way `.WithTools&lt;SageFsTools&gt;()` reads it: every public</span>
+<a id="L696"></a><span class="ln"> 696</span>  <span class="hljs-comment">/// instance method carrying `[&lt;McpServerTool&gt;]`. This is the one source of truth for &quot;which tools exist&quot;:</span>
+<a id="L697"></a><span class="ln"> 697</span>  <span class="hljs-comment">/// `discover_features` is built from it, and the guard tests compare every other list of tool names to it.</span>
+<a id="L698"></a><span class="ln"> 698</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">RegisteredTools</span> <span class="hljs-symbol">=</span>
+<a id="L699"></a><span class="ln"> 699</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> flags <span class="hljs-symbol">=</span>
+<a id="L700"></a><span class="ln"> 700</span>      <span class="hljs-title">System</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">BindingFlags</span>.<span class="hljs-title">Public</span> <span class="hljs-symbol">|||</span> <span class="hljs-title">System</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">BindingFlags</span>.<span class="hljs-title">Instance</span> <span class="hljs-symbol">|||</span> <span class="hljs-title">System</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">BindingFlags</span>.<span class="hljs-title">DeclaredOnly</span>
+<a id="L701"></a><span class="ln"> 701</span>  
+<a id="L702"></a><span class="ln"> 702</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> isTool (m<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">MethodInfo</span>) <span class="hljs-symbol">=</span>
+<a id="L703"></a><span class="ln"> 703</span>      m.<span class="hljs-title">GetCustomAttributes</span>(<span class="hljs-literal">true</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.exists (<span class="hljs-keyword">fun</span> a <span class="hljs-symbol">-&gt;</span> a <span class="hljs-symbol">:?</span> <span class="hljs-title">McpServerToolAttribute</span>)
+<a id="L704"></a><span class="ln"> 704</span>  
+<a id="L705"></a><span class="ln"> 705</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> descriptionOf (m<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">MethodInfo</span>) <span class="hljs-symbol">=</span>
+<a id="L706"></a><span class="ln"> 706</span>      <span class="hljs-keyword">match</span> m.<span class="hljs-title">GetCustomAttributes</span>(typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">DescriptionAttribute</span><span class="hljs-symbol">&gt;</span>, <span class="hljs-literal">false</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.tryHead <span class="hljs-keyword">with</span>
+<a id="L707"></a><span class="ln"> 707</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (<span class="hljs-symbol">:?</span> <span class="hljs-title">DescriptionAttribute</span> <span class="hljs-keyword">as</span> d) <span class="hljs-symbol">-&gt;</span> d.<span class="hljs-title">Description</span>
+<a id="L708"></a><span class="ln"> 708</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L709"></a><span class="ln"> 709</span>  
+<a id="L710"></a><span class="ln"> 710</span>    <span class="hljs-comment">/// Each registered tool: its name, the first paragraph of its description, and the parameters a call must pass.</span>
+<a id="L711"></a><span class="ln"> 711</span>    <span class="hljs-keyword">let</span> describe (toolsType<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Type</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FeatureDiscovery</span>.<span class="hljs-title">RegisteredTool</span> list <span class="hljs-symbol">=</span>
+<a id="L712"></a><span class="ln"> 712</span>      toolsType.<span class="hljs-title">GetMethods</span> flags
+<a id="L713"></a><span class="ln"> 713</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter isTool
+<a id="L714"></a><span class="ln"> 714</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span>
+<a id="L715"></a><span class="ln"> 715</span>        <span class="hljs-keyword">let</span> tool <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FeatureDiscovery</span>.<span class="hljs-title">RegisteredTool</span> <span class="hljs-symbol">=</span>
+<a id="L716"></a><span class="ln"> 716</span>          { <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> m.<span class="hljs-title">Name</span>
+<a id="L717"></a><span class="ln"> 717</span>            <span class="hljs-title">Summary</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FeatureDiscovery</span>.<span class="hljs-title">FeatureDiscovery</span>.summarize (descriptionOf m)
+<a id="L718"></a><span class="ln"> 718</span>            <span class="hljs-title">RequiredParameters</span> <span class="hljs-symbol">=</span> m.<span class="hljs-title">GetParameters</span>() <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">not</span> p.<span class="hljs-title">IsOptional</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span> p.<span class="hljs-title">Name</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList }
+<a id="L719"></a><span class="ln"> 719</span>        tool)
+<a id="L720"></a><span class="ln"> 720</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L721"></a><span class="ln"> 721</span>  
+<a id="L722"></a><span class="ln"> 722</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> parameterDescriptionOf (p<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">ParameterInfo</span>) <span class="hljs-symbol">=</span>
+<a id="L723"></a><span class="ln"> 723</span>      <span class="hljs-keyword">match</span> p.<span class="hljs-title">GetCustomAttributes</span>(typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">DescriptionAttribute</span><span class="hljs-symbol">&gt;</span>, <span class="hljs-literal">false</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.tryHead <span class="hljs-keyword">with</span>
+<a id="L724"></a><span class="ln"> 724</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (<span class="hljs-symbol">:?</span> <span class="hljs-title">DescriptionAttribute</span> <span class="hljs-keyword">as</span> d) <span class="hljs-symbol">-&gt;</span> d.<span class="hljs-title">Description</span>
+<a id="L725"></a><span class="ln"> 725</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L726"></a><span class="ln"> 726</span>  
+<a id="L727"></a><span class="ln"> 727</span>    <span class="hljs-comment">/// One tool&#39;s manual: its name, the full description its registration carries (the rules, the shape of the answer,</span>
+<a id="L728"></a><span class="ln"> 728</span>    <span class="hljs-comment">/// what a wrong call costs) and every parameter with its description. `tools/list` carries one sentence per tool</span>
+<a id="L729"></a><span class="ln"> 729</span>    <span class="hljs-comment">/// (`ToolSummaries`); this is where the rest is read, through `discover_features` with `tool`.</span>
+<a id="L730"></a><span class="ln"> 730</span>    <span class="hljs-keyword">let</span> manual (toolsType<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Type</span>) (name<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">ManualRefusal</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L731"></a><span class="ln"> 731</span>      <span class="hljs-keyword">let</span> tools <span class="hljs-symbol">=</span> toolsType.<span class="hljs-title">GetMethods</span> flags <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter isTool
+<a id="L732"></a><span class="ln"> 732</span>      <span class="hljs-keyword">match</span> tools <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.tryFind (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> name) <span class="hljs-keyword">with</span>
+<a id="L733"></a><span class="ln"> 733</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">ManualRefusal</span>.<span class="hljs-title">UnknownTool</span>(name, tools <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Name</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.sort <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList))
+<a id="L734"></a><span class="ln"> 734</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> m <span class="hljs-symbol">-&gt;</span>
+<a id="L735"></a><span class="ln"> 735</span>        <span class="hljs-keyword">let</span> parameterLine (p<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">ParameterInfo</span>) <span class="hljs-symbol">=</span>
+<a id="L736"></a><span class="ln"> 736</span>          <span class="hljs-keyword">let</span> need <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> p.<span class="hljs-title">IsOptional</span> <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;optional&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;required&quot;</span>
+<a id="L737"></a><span class="ln"> 737</span>          sprintf <span class="hljs-string">&quot;- %s (%s): %s&quot;</span> p.<span class="hljs-title">Name</span> need (parameterDescriptionOf p)
+<a id="L738"></a><span class="ln"> 738</span>        <span class="hljs-keyword">let</span> parameters <span class="hljs-symbol">=</span> m.<span class="hljs-title">GetParameters</span>() <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map parameterLine <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L739"></a><span class="ln"> 739</span>        <span class="hljs-keyword">let</span> body <span class="hljs-symbol">=</span>
+<a id="L740"></a><span class="ln"> 740</span>          <span class="hljs-keyword">match</span> parameters <span class="hljs-keyword">with</span>
+<a id="L741"></a><span class="ln"> 741</span>          <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-string">&quot;No parameters.&quot;</span> ]
+<a id="L742"></a><span class="ln"> 742</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Parameters:&quot;</span> <span class="hljs-symbol">::</span> parameters
+<a id="L743"></a><span class="ln"> 743</span>        <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">Join</span>(<span class="hljs-string">&quot;\n&quot;</span>, [ m.<span class="hljs-title">Name</span>; <span class="hljs-string">&quot;&quot;</span>; descriptionOf m; <span class="hljs-string">&quot;&quot;</span> ] <span class="hljs-symbol">@</span> body))
+<a id="L744"></a><span class="ln"> 744</span>  
+<a id="L745"></a><span class="ln"> 745</span>    <span class="hljs-comment">/// The registered tools that declare a parameter with this wire name.</span>
+<a id="L746"></a><span class="ln"> 746</span>    <span class="hljs-keyword">let</span> takingParameter (toolsType<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Type</span>) (parameterName<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Set</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L747"></a><span class="ln"> 747</span>      toolsType.<span class="hljs-title">GetMethods</span> flags
+<a id="L748"></a><span class="ln"> 748</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> isTool m <span class="hljs-symbol">&amp;&amp;</span> (m.<span class="hljs-title">GetParameters</span>() <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.exists (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span> p.<span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> parameterName)))
+<a id="L749"></a><span class="ln"> 749</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Name</span>)
+<a id="L750"></a><span class="ln"> 750</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.ofArray
+<a id="L751"></a><span class="ln"> 751</span>  
+<a id="L752"></a><span class="ln"> 752</span>  <span class="hljs-comment">/// `cancel_eval` for a session the caller named, which wins over working-directory routing.</span>
+<a id="L753"></a><span class="ln"> 753</span>  <span class="hljs-keyword">let</span> cancelEvalOnSession (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (sid<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L754"></a><span class="ln"> 754</span>    task {
+<a id="L755"></a><span class="ln"> 755</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> routeResult <span class="hljs-symbol">=</span> routeToSession ctx sid (<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">CancelEval</span>)
+<a id="L756"></a><span class="ln"> 756</span>      <span class="hljs-keyword">return</span>
+<a id="L757"></a><span class="ln"> 757</span>        <span class="hljs-keyword">match</span> routeResult <span class="hljs-keyword">with</span>
+<a id="L758"></a><span class="ln"> 758</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">EvalCancelled</span> <span class="hljs-literal">true</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L759"></a><span class="ln"> 759</span>          notifyElm ctx (<span class="hljs-title">SageFs</span>.<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">EvalCancelled</span> sid)
+<a id="L760"></a><span class="ln"> 760</span>          <span class="hljs-title">Ok</span> <span class="hljs-string">&quot;Evaluation cancelled.&quot;</span>
+<a id="L761"></a><span class="ln"> 761</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">EvalCancelled</span> <span class="hljs-literal">false</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-string">&quot;No evaluation in progress.&quot;</span>
+<a id="L762"></a><span class="ln"> 762</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> (sprintf <span class="hljs-string">&quot;Unexpected response: %A&quot;</span> other)
+<a id="L763"></a><span class="ln"> 763</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> msg <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">CancelFailed</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpRouteError</span>.routeErrorMessage msg))
+<a id="L764"></a><span class="ln"> 764</span>    }
+<a id="L765"></a><span class="ln"> 765</span>  
+<a id="L766"></a><span class="ln"> 766</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">SageFsTools</span>(ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>, logger<span class="hljs-symbol">:</span> <span class="hljs-title">ILogger</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFsTools</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L767"></a><span class="ln"> 767</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L768"></a><span class="ln"> 768</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Send F# code to the FSI REPL session. Each &#39;;;&#39; marks a transaction boundary.</span>
+<a id="L769"></a><span class="ln"> 769</span>  
+<a id="L770"></a><span class="ln"> 770</span>  <span class="hljs-string">RULES:</span>
+<a id="L771"></a><span class="ln"> 771</span>  <span class="hljs-string">- End every statement with &#39;;;&#39;</span>
+<a id="L772"></a><span class="ln"> 772</span>  <span class="hljs-string">- Submit small, incremental blocks (one definition at a time)</span>
+<a id="L773"></a><span class="ln"> 773</span>  <span class="hljs-string">- For &#39;#r nuget:&#39; directives, submit alone in their own call</span>
+<a id="L774"></a><span class="ln"> 774</span>  <span class="hljs-string">- Errors are non-destructive: previous definitions survive a failed submission</span>
+<a id="L775"></a><span class="ln"> 775</span>  <span class="hljs-string">- Use get_session_status to check session health if something seems wrong</span>
+<a id="L776"></a><span class="ln"> 776</span>  
+<a id="L777"></a><span class="ln"> 777</span>  <span class="hljs-string">TRANSACTION SEMANTICS:</span>
+<a id="L778"></a><span class="ln"> 778</span>  <span class="hljs-string">- Each &#39;;;&#39; boundary is a separate transaction. Statements are evaluated sequentially.</span>
+<a id="L779"></a><span class="ln"> 779</span>  <span class="hljs-string">- If a statement fails, that ENTIRE statement is discarded — nothing from it is kept in session state.</span>
+<a id="L780"></a><span class="ln"> 780</span>  <span class="hljs-string">- Previously evaluated statements (from earlier calls or earlier &#39;;;&#39; boundaries that succeeded) remain valid.</span>
+<a id="L781"></a><span class="ln"> 781</span>  <span class="hljs-string">- When a statement fails, subsequent statements in the SAME call are still attempted, but they may fail too if they depended on the failed one.</span>
+<a id="L782"></a><span class="ln"> 782</span>  <span class="hljs-string">- NOTE: &#39;;;&#39; inside triple-quoted strings (\&quot;\&quot;\&quot;...\&quot;\&quot;\&quot;) does NOT split — it is treated as string content.</span>
+<a id="L783"></a><span class="ln"> 783</span>  
+<a id="L784"></a><span class="ln"> 784</span>  <span class="hljs-string">ERROR HANDLING (CRITICAL):</span>
+<a id="L785"></a><span class="ln"> 785</span>  <span class="hljs-string">- If you get an error, it is almost certainly YOUR code that has the bug. Read the diagnostics carefully and fix your code.</span>
+<a id="L786"></a><span class="ln"> 786</span>  <span class="hljs-string">- &#39;Operation could not be completed due to earlier error&#39; means a PREVIOUS statement had a compile error, so definitions from it were never created. Fix the original error and resubmit that code first.</span>
+<a id="L787"></a><span class="ln"> 787</span>  <span class="hljs-string">- The session is NOT corrupted by errors. Do NOT call reset_fsi_session or hard_reset_fsi_session because of eval errors. Fix your code instead.</span>
+<a id="L788"></a><span class="ln"> 788</span>  <span class="hljs-string">- Submit smaller pieces (one definition per call) to isolate which part has the error.</span>
+<a id="L789"></a><span class="ln"> 789</span>  <span class="hljs-string">- NEVER use &#39;#r&#39; for assemblies loaded via &#39;--proj&#39;. Call get_session_status to see which assembly names are already loaded. Using &#39;#r&#39; on a loaded assembly creates a duplicate .NET load context causing TypeLoadException on ALL subsequent evals — this is not a session bug, it is your &#39;#r&#39; directive that must be removed.</span>
+<a id="L790"></a><span class="ln"> 790</span>  <span class="hljs-string">- RUNTIME FileNotFoundException for Microsoft.AspNetCore.* or other shared-framework assemblies means FSI cannot execute them (installed ref packs are metadata-only; framework version mismatches surface as manifest errors). This is an environment limit, not a code bug — run that scenario externally instead (dotnet test / dotnet run) and bring results back into the REPL.</span>
+<a id="L791"></a><span class="ln"> 791</span>  
+<a id="L792"></a><span class="ln"> 792</span>  <span class="hljs-string">WRITING TO YOUR SOURCE FILE:</span>
+<a id="L793"></a><span class="ln"> 793</span>  <span class="hljs-string">- An eval changes the session. It can also change a file. When you pass BOTH file_path and block_start_line and the eval succeeds, SageFs replaces one declaration in that file with the code you sent, so run_app and the next build see it.</span>
+<a id="L794"></a><span class="ln"> 794</span>  <span class="hljs-string">- It writes only when all of these hold: the file is a source file of a project this session owns (a regular file, not a symlink); the code is exactly one declaration, a let value or a let function (mutable and entry point included); the declaration in the file that contains block_start_line has the same name as the one you sent; the code differs from what is already in the file; and the file did not change between the eval and the write.</span>
+<a id="L795"></a><span class="ln"> 795</span>  <span class="hljs-string">- It does not write for a type, a nested module, an open, a bare expression, several declarations in one call, an eval that failed, or a call that left out file_path or block_start_line. An eval with no file_path is a plain eval and touches no file.</span>
+<a id="L796"></a><span class="ln"> 796</span>  <span class="hljs-string">- The write replaces only that declaration. It goes through the same journal as nudge_value, so nudge_value with action=undo and the same file puts the old text back.</span>
+<a id="L797"></a><span class="ln"> 797</span>  <span class="hljs-string">- A call that passed file_path ends its text with one line, either &#39;written back to &lt;file&gt;:&lt;line&gt;&#39; or &#39;not persisted: &lt;reason&gt;&#39;, and the structured result carries the same line as writeBack. Read it, it says whether your file changed.</span>
+<a id="L798"></a><span class="ln"> 798</span>  
+<a id="L799"></a><span class="ln"> 799</span>  <span class="hljs-string">RETURN VALUE:</span>
+<a id="L800"></a><span class="ln"> 800</span>  <span class="hljs-string">- On success: the printed output of the evaluated code (stdout, printfn output, or the auto-printed value).</span>
+<a id="L801"></a><span class="ln"> 801</span>  <span class="hljs-string">- On failure: the F# compiler diagnostic message with file/line info pointing to the error.</span>
+<a id="L802"></a><span class="ln"> 802</span>  <span class="hljs-string">- Use get_recent_fsi_events afterward to see the full event log if the return value is ambiguous.</span>
+<a id="L803"></a><span class="ln"> 803</span>  
+<a id="L804"></a><span class="ln"> 804</span>  <span class="hljs-string">WORKFLOW: Use this tool instead of dotnet build or dotnet run. SageFs IS your compiler and runtime.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L805"></a><span class="ln"> 805</span>      <span class="hljs-keyword">member</span> this.send_fsharp_code(
+<a id="L806"></a><span class="ln"> 806</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameIdentifyParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L807"></a><span class="ln"> 807</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L808"></a><span class="ln"> 808</span>          code<span class="hljs-symbol">:</span> string,
+<a id="L809"></a><span class="ln"> 809</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L810"></a><span class="ln"> 810</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L811"></a><span class="ln"> 811</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L812"></a><span class="ln"> 812</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Source file this code came from. With block_start_line it writes the redefined declaration back to it.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L813"></a><span class="ln"> 813</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L814"></a><span class="ln"> 814</span>          file_path<span class="hljs-symbol">:</span> string,
+<a id="L815"></a><span class="ln"> 815</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&#39;file&#39; or &#39;block&#39;; detected from the code when omitted.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L816"></a><span class="ln"> 816</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L817"></a><span class="ln"> 817</span>          eval_mode<span class="hljs-symbol">:</span> string,
+<a id="L818"></a><span class="ln"> 818</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;1-based start line of the block; picks the declaration a write replaces. 0 writes nothing.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L819"></a><span class="ln"> 819</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-number">0</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L820"></a><span class="ln"> 820</span>          block_start_line<span class="hljs-symbol">:</span> int,
+<a id="L821"></a><span class="ln"> 821</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;What this code is for, shown in the dashboard. Kept until you send a new one.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L822"></a><span class="ln"> 822</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L823"></a><span class="ln"> 823</span>          intent<span class="hljs-symbol">:</span> string,
+<a id="L824"></a><span class="ln"> 824</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L825"></a><span class="ln"> 825</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L826"></a><span class="ln"> 826</span>          session_id<span class="hljs-symbol">:</span> string,
+<a id="L827"></a><span class="ln"> 827</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Seconds allowed (default 120, at most 600), then the eval is cancelled.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L828"></a><span class="ln"> 828</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-number">0</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L829"></a><span class="ln"> 829</span>          timeout_seconds<span class="hljs-symbol">:</span> int
+<a id="L830"></a><span class="ln"> 830</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L831"></a><span class="ln"> 831</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L832"></a><span class="ln"> 832</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L833"></a><span class="ln"> 833</span>          <span class="hljs-keyword">let</span> limit <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">EvalLimit</span>.ofRequest <span class="hljs-title">SageFs</span>.<span class="hljs-title">Timeouts</span>.evalCall <span class="hljs-title">SageFs</span>.<span class="hljs-title">Timeouts</span>.evalCallCap timeout_seconds
+<a id="L834"></a><span class="ln"> 834</span>          <span class="hljs-keyword">let</span> fp <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> file_path <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> file_path
+<a id="L835"></a><span class="ln"> 835</span>          <span class="hljs-keyword">let</span> em <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> eval_mode <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> eval_mode
+<a id="L836"></a><span class="ln"> 836</span>          <span class="hljs-keyword">let</span> bsl <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> block_start_line <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> n <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> n
+<a id="L837"></a><span class="ln"> 837</span>          <span class="hljs-keyword">let</span> intentOpt <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> intent <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> intent
+<a id="L838"></a><span class="ln"> 838</span>          <span class="hljs-comment">// The source itself never reaches the log: people paste connection strings and keys into a REPL.</span>
+<a id="L839"></a><span class="ln"> 839</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: send_fsharp_code called by {AgentName}: {Code}&quot;</span>, agentName, <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionSanitize</span>.codeSummary code)
+<a id="L840"></a><span class="ln"> 840</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">Instrumentation</span>.mcpToolInvocations.<span class="hljs-title">Add</span>(<span class="hljs-number">1L</span>)
+<a id="L841"></a><span class="ln"> 841</span>          <span class="hljs-comment">// Structured result (roast-7 &#167;2/&#167;16 item 2): the tool used to return</span>
+<a id="L842"></a><span class="ln"> 842</span>          <span class="hljs-comment">// a flattened `sprintf &quot;Result: %s&quot;` / `&quot;Error: %s&quot;` string even</span>
+<a id="L843"></a><span class="ln"> 843</span>          <span class="hljs-comment">// though `evalFSharpCodeWithOutcome` already computes typed</span>
+<a id="L844"></a><span class="ln"> 844</span>          <span class="hljs-comment">// diagnostics (with spans) and a classified `SageFsError`. The text</span>
+<a id="L845"></a><span class="ln"> 845</span>          <span class="hljs-comment">// block below is UNCHANGED from before this change — nothing that</span>
+<a id="L846"></a><span class="ln"> 846</span>          <span class="hljs-comment">// reads plain text breaks — `structuredContent` is additive.</span>
+<a id="L847"></a><span class="ln"> 847</span>          task {
+<a id="L848"></a><span class="ln"> 848</span>            <span class="hljs-comment">// A file-opening line (`namespace X`, `module A.B`) is not an eval: FSI answers it with a</span>
+<a id="L849"></a><span class="ln"> 849</span>            <span class="hljs-comment">// parser error that points at nothing, so say what works instead and don&#39;t send it.</span>
+<a id="L850"></a><span class="ln"> 850</span>            <span class="hljs-keyword">let</span> declaration <span class="hljs-symbol">=</span>
+<a id="L851"></a><span class="ln"> 851</span>              <span class="hljs-keyword">match</span> fp <span class="hljs-keyword">with</span>
+<a id="L852"></a><span class="ln"> 852</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">TopLevelDeclaration</span>.<span class="hljs-title">NoDeclaration</span>
+<a id="L853"></a><span class="ln"> 853</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">EvalPreflight</span>.topLevelDeclaration code
+<a id="L854"></a><span class="ln"> 854</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> text, _outcome, diags, errOpt, freshness, writeBack <span class="hljs-symbol">=</span>
+<a id="L855"></a><span class="ln"> 855</span>              <span class="hljs-keyword">match</span> declaration <span class="hljs-keyword">with</span>
+<a id="L856"></a><span class="ln"> 856</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">TopLevelDeclaration</span>.<span class="hljs-title">NoDeclaration</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L857"></a><span class="ln"> 857</span>                evalFSharpCodeWithOutcome ctx agentName code <span class="hljs-title">OutputFormat</span>.<span class="hljs-title">Text</span> sid wd fp em bsl intentOpt limit
+<a id="L858"></a><span class="ln"> 858</span>              <span class="hljs-symbol">|</span> found <span class="hljs-symbol">-&gt;</span>
+<a id="L859"></a><span class="ln"> 859</span>                <span class="hljs-keyword">let</span> hint <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">EvalPreflight</span>.hint found
+<a id="L860"></a><span class="ln"> 860</span>                <span class="hljs-keyword">let</span> err <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">EvalFailed</span> hint
+<a id="L861"></a><span class="ln"> 861</span>                <span class="hljs-comment">// Nothing was evaluated, so nothing was written back — and the tool result still says</span>
+<a id="L862"></a><span class="ln"> 862</span>                <span class="hljs-comment">// which of the two outcomes it is, per the write-back contract: written back, or not</span>
+<a id="L863"></a><span class="ln"> 863</span>                <span class="hljs-comment">// persisted with the reason.</span>
+<a id="L864"></a><span class="ln"> 864</span>                <span class="hljs-keyword">let</span> verdict <span class="hljs-symbol">=</span> <span class="hljs-title">EvalWriteBack</span>.<span class="hljs-title">WriteBack</span>.<span class="hljs-title">NotPersisted</span> <span class="hljs-string">&quot;the code was not evaluated (a file-opening declaration was refused first), so nothing was written back&quot;</span>
+<a id="L865"></a><span class="ln"> 865</span>                <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span> (sprintf <span class="hljs-string">&quot;Error: %s\n%s&quot;</span> hint (<span class="hljs-title">EvalWriteBack</span>.<span class="hljs-title">WriteBack</span>.describe verdict), <span class="hljs-title">InfraFailure</span> err, [], <span class="hljs-title">Some</span> err, <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">Unknown</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">FreshnessUnknown</span>.<span class="hljs-title">NotRead</span>, verdict)
+<a id="L866"></a><span class="ln"> 866</span>            <span class="hljs-comment">// Outbound size cap (roast-7 &#167;13) applies to the text agents</span>
+<a id="L867"></a><span class="ln"> 867</span>            <span class="hljs-comment">// actually read; the same bounded text feeds the JSON `result`</span>
+<a id="L868"></a><span class="ln"> 868</span>            <span class="hljs-comment">// field so the two never disagree about what was returned.</span>
+<a id="L869"></a><span class="ln"> 869</span>            <span class="hljs-keyword">let</span> boundedText <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAdapter</span>.truncateForOutbound <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAdapter</span>.<span class="hljs-title">MaxOutboundResultBytes</span> text
+<a id="L870"></a><span class="ln"> 870</span>            <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span>()
+<a id="L871"></a><span class="ln"> 871</span>            result.<span class="hljs-title">Content</span>.<span class="hljs-title">Add</span>(<span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">TextContentBlock</span>(<span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> boundedText))
+<a id="L872"></a><span class="ln"> 872</span>            <span class="hljs-keyword">let</span> structuredJson <span class="hljs-symbol">=</span>
+<a id="L873"></a><span class="ln"> 873</span>              <span class="hljs-keyword">match</span> errOpt <span class="hljs-keyword">with</span>
+<a id="L874"></a><span class="ln"> 874</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L875"></a><span class="ln"> 875</span>                <span class="hljs-comment">// Same shape every other tool already emits via</span>
+<a id="L876"></a><span class="ln"> 876</span>                <span class="hljs-comment">// McpServer.structuredToolErrorResult: case/message/</span>
+<a id="L877"></a><span class="ln"> 877</span>                <span class="hljs-comment">// suggestedAction, IsError=true — not a flattened string.</span>
+<a id="L878"></a><span class="ln"> 878</span>                result.<span class="hljs-title">IsError</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Nullable</span> <span class="hljs-literal">true</span>
+<a id="L879"></a><span class="ln"> 879</span>                <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAdapter</span>.formatEvalStructuredError err
+<a id="L880"></a><span class="ln"> 880</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L881"></a><span class="ln"> 881</span>                <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAdapter</span>.formatEvalStructuredSuccess boundedText diags
+<a id="L882"></a><span class="ln"> 882</span>            <span class="hljs-comment">// Said as a field too, so a client branches on it and does not parse the warning out of the text.</span>
+<a id="L883"></a><span class="ln"> 883</span>            <span class="hljs-keyword">let</span> structuredJson <span class="hljs-symbol">=</span> withReplFreshness freshness structuredJson <span class="hljs-symbol">|&gt;</span> withWriteBack writeBack
+<a id="L884"></a><span class="ln"> 884</span>            <span class="hljs-keyword">try</span>
+<a id="L885"></a><span class="ln"> 885</span>              <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span>(structuredJson)
+<a id="L886"></a><span class="ln"> 886</span>              result.<span class="hljs-title">StructuredContent</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Nullable</span>(doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">Clone</span>())
+<a id="L887"></a><span class="ln"> 887</span>            <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L888"></a><span class="ln"> 888</span>              <span class="hljs-comment">// Never let a structured-content build problem take down a tool</span>
+<a id="L889"></a><span class="ln"> 889</span>              <span class="hljs-comment">// call whose text block already carries the full story.</span>
+<a id="L890"></a><span class="ln"> 890</span>              logger.<span class="hljs-title">LogWarning</span>(ex, <span class="hljs-string">&quot;send_fsharp_code: could not attach structuredContent; text result still returned&quot;</span>)
+<a id="L891"></a><span class="ln"> 891</span>            <span class="hljs-keyword">return</span> result
+<a id="L892"></a><span class="ln"> 892</span>          }
+<a id="L893"></a><span class="ln"> 893</span>  
+<a id="L894"></a><span class="ln"> 894</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Evaluate one declaration in the live session and write it back to the source file it came from.</span>
+<a id="L895"></a><span class="ln"> 895</span>  
+<a id="L896"></a><span class="ln"> 896</span>  <span class="hljs-string">This is the way to change a declaration in source through SageFs. It runs your code in the loaded session first, and only a successful eval that matches the declaration at block_start_line is spliced back into the file. run_app and the next build see the change. The journal covers it, so nudge_value with action=undo and the same file puts the old text back.</span>
+<a id="L897"></a><span class="ln"> 897</span>  
+<a id="L898"></a><span class="ln"> 898</span>  <span class="hljs-string">Pass both file_path and block_start_line. They are required; a call without them is refused without evaluating anything. The code must be exactly one let value or let function with the same name as the declaration at that line. A type, a nested module, an open, a bare expression or several declarations is refused.</span>
+<a id="L899"></a><span class="ln"> 899</span>  
+<a id="L900"></a><span class="ln"> 900</span>  <span class="hljs-string">The result carries writeBack: either &#39;written back to &lt;file&gt;:&lt;line&gt;&#39; or &#39;not persisted: &lt;reason&gt;&#39;. Read it before assuming the file changed. If the eval succeeded but the write did not, the reason says which guard refused and what to change.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L901"></a><span class="ln"> 901</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L902"></a><span class="ln"> 902</span>      <span class="hljs-keyword">member</span> this.write_back(
+<a id="L903"></a><span class="ln"> 903</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameIdentifyParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L904"></a><span class="ln"> 904</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L905"></a><span class="ln"> 905</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The replacement declaration, as F# source. One let binding; no type, module, open or trailing expression.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L906"></a><span class="ln"> 906</span>          code<span class="hljs-symbol">:</span> string,
+<a id="L907"></a><span class="ln"> 907</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Source file this declaration was read from. Required; nothing is written without it.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L908"></a><span class="ln"> 908</span>          file_path<span class="hljs-symbol">:</span> string,
+<a id="L909"></a><span class="ln"> 909</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;1-based line the declaration starts at in that file. Required; 0 is refused.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L910"></a><span class="ln"> 910</span>          block_start_line<span class="hljs-symbol">:</span> int,
+<a id="L911"></a><span class="ln"> 911</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L912"></a><span class="ln"> 912</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L913"></a><span class="ln"> 913</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L914"></a><span class="ln"> 914</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L915"></a><span class="ln"> 915</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L916"></a><span class="ln"> 916</span>          session_id<span class="hljs-symbol">:</span> string,
+<a id="L917"></a><span class="ln"> 917</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Seconds allowed (default 120, at most 600), then the eval is cancelled.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L918"></a><span class="ln"> 918</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-number">0</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L919"></a><span class="ln"> 919</span>          timeout_seconds<span class="hljs-symbol">:</span> int
+<a id="L920"></a><span class="ln"> 920</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L921"></a><span class="ln"> 921</span>        <span class="hljs-keyword">let</span> request <span class="hljs-symbol">=</span>
+<a id="L922"></a><span class="ln"> 922</span>          { <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">WriteBackRequest</span>.<span class="hljs-title">Request</span>.<span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> code
+<a id="L923"></a><span class="ln"> 923</span>            <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">WriteBackRequest</span>.<span class="hljs-title">Request</span>.<span class="hljs-title">FilePath</span> <span class="hljs-symbol">=</span> file_path
+<a id="L924"></a><span class="ln"> 924</span>            <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">WriteBackRequest</span>.<span class="hljs-title">Request</span>.<span class="hljs-title">BlockStartLine</span> <span class="hljs-symbol">=</span> block_start_line }
+<a id="L925"></a><span class="ln"> 925</span>        task {
+<a id="L926"></a><span class="ln"> 926</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">WriteBackRequest</span>.plan request <span class="hljs-keyword">with</span>
+<a id="L927"></a><span class="ln"> 927</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span>
+<a id="L928"></a><span class="ln"> 928</span>            <span class="hljs-comment">// The pure core refused before IO. No eval, no session history, no</span>
+<a id="L929"></a><span class="ln"> 929</span>            <span class="hljs-comment">// file touched: the edge only renders the typed reason.</span>
+<a id="L930"></a><span class="ln"> 930</span>            <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span>()
+<a id="L931"></a><span class="ln"> 931</span>            result.<span class="hljs-title">Content</span>.<span class="hljs-title">Add</span>(<span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">TextContentBlock</span>(<span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">WriteBackRequest</span>.<span class="hljs-title">Refusal</span>.describe refusal))
+<a id="L932"></a><span class="ln"> 932</span>            result.<span class="hljs-title">IsError</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Nullable</span> <span class="hljs-literal">true</span>
+<a id="L933"></a><span class="ln"> 933</span>            <span class="hljs-keyword">return</span> result
+<a id="L934"></a><span class="ln"> 934</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> plan <span class="hljs-symbol">-&gt;</span>
+<a id="L935"></a><span class="ln"> 935</span>            <span class="hljs-comment">// One write-back implementation: the same eval, the same guards and</span>
+<a id="L936"></a><span class="ln"> 936</span>            <span class="hljs-comment">// the same journal as send_fsharp_code with a file and a block. Only</span>
+<a id="L937"></a><span class="ln"> 937</span>            <span class="hljs-comment">// the entry point is named for what the caller wants to do.</span>
+<a id="L938"></a><span class="ln"> 938</span>            <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> this.send_fsharp_code(agentName, plan.<span class="hljs-title">Code</span>, working_directory, plan.<span class="hljs-title">FilePath</span>, <span class="hljs-string">&quot;block&quot;</span>, plan.<span class="hljs-title">BlockStartLine</span>, <span class="hljs-string">&quot;write_back&quot;</span>, session_id, timeout_seconds)
+<a id="L939"></a><span class="ln"> 939</span>        }
+<a id="L940"></a><span class="ln"> 940</span>  
+<a id="L941"></a><span class="ln"> 941</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Load and execute an F# script file (.fsx). The file is parsed into individual statements and each statement is sent to the FSI session separately, so partial progress is preserved if one statement fails.</span>
+<a id="L942"></a><span class="ln"> 942</span>  
+<a id="L943"></a><span class="ln"> 943</span>  <span class="hljs-string">RETIRED — this is not a registered MCP tool. There is no `load_fsharp_script`</span>
+<a id="L944"></a><span class="ln"> 944</span>  <span class="hljs-string">in `tools/list`, and a call to it is refused. To run a script, read the file and</span>
+<a id="L945"></a><span class="ln"> 945</span>  <span class="hljs-string">send its contents through send_fsharp_code, or send the file&#39;s statements</span>
+<a id="L946"></a><span class="ln"> 946</span>  <span class="hljs-string">directly. This formatter is kept only as an internal compatibility path.</span>
+<a id="L947"></a><span class="ln"> 947</span>  
+<a id="L948"></a><span class="ln"> 948</span>  <span class="hljs-string">WHEN TO USE vs send_fsharp_code:</span>
+<a id="L949"></a><span class="ln"> 949</span>  <span class="hljs-string">- send_fsharp_code handles both cases: a complete .fsx on disk, or small code snippets.</span>
+<a id="L950"></a><span class="ln"> 950</span>  <span class="hljs-string">- Use send_fsharp_code when you are writing/iterating on small code snippets interactively.</span>
+<a id="L951"></a><span class="ln"> 951</span>  
+<a id="L952"></a><span class="ln"> 952</span>  <span class="hljs-string">BEHAVIOR:</span>
+<a id="L953"></a><span class="ln"> 953</span>  <span class="hljs-string">- The file is split at &#39;;;&#39; boundaries and each block is evaluated in order.</span>
+<a id="L954"></a><span class="ln"> 954</span>  <span class="hljs-string">- If block N fails, blocks N+1 and beyond are still attempted (unless they depend on failed definitions).</span>
+<a id="L955"></a><span class="ln"> 955</span>  <span class="hljs-string">- &#39;#r nuget:&#39; directives in the file are handled as a special case and submitted alone before other blocks.</span>
+<a id="L956"></a><span class="ln"> 956</span>  <span class="hljs-string">- &#39;#load &quot;other.fsx&quot;&#39; directives inside the script recursively load the referenced file through the same mechanism.</span>
+<a id="L957"></a><span class="ln"> 957</span>  <span class="hljs-string">- Returns a summary of how many blocks succeeded and how many failed, with error details for failures.</span>
+<a id="L958"></a><span class="ln"> 958</span>  
+<a id="L959"></a><span class="ln"> 959</span>  <span class="hljs-string">PATH:</span>
+<a id="L960"></a><span class="ln"> 960</span>  <span class="hljs-string">- filePath should be an absolute path. Relative paths are resolved against the session&#39;s working directory.</span>
+<a id="L961"></a><span class="ln"> 961</span>  <span class="hljs-string">- The file must exist on disk at call time — it is read, not streamed.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L962"></a><span class="ln"> 962</span>      <span class="hljs-keyword">member</span> _.load_fsharp_script(
+<a id="L963"></a><span class="ln"> 963</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameIdentifyParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L964"></a><span class="ln"> 964</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L965"></a><span class="ln"> 965</span>          filePath<span class="hljs-symbol">:</span> string,
+<a id="L966"></a><span class="ln"> 966</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L967"></a><span class="ln"> 967</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L968"></a><span class="ln"> 968</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L969"></a><span class="ln"> 969</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L970"></a><span class="ln"> 970</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L971"></a><span class="ln"> 971</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L972"></a><span class="ln"> 972</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L973"></a><span class="ln"> 973</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L974"></a><span class="ln"> 974</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L975"></a><span class="ln"> 975</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: load_fsharp_script called: {FilePath}&quot;</span>, filePath)
+<a id="L976"></a><span class="ln"> 976</span>          task {
+<a id="L977"></a><span class="ln"> 977</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> loadFSharpScriptResult ctx agentName filePath sid wd
+<a id="L978"></a><span class="ln"> 978</span>            <span class="hljs-keyword">return</span>
+<a id="L979"></a><span class="ln"> 979</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L980"></a><span class="ln"> 980</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L981"></a><span class="ln"> 981</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L982"></a><span class="ln"> 982</span>          }
+<a id="L983"></a><span class="ln"> 983</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;load_fsharp_script&quot;</span>
+<a id="L984"></a><span class="ln"> 984</span>      
+<a id="L985"></a><span class="ln"> 985</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L986"></a><span class="ln"> 986</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get recent FSI evaluation history for this session: the last N submitted code snippets with their outcomes. Returns the most recent N evals (default 10) with timestamps and durations.</span>
+<a id="L987"></a><span class="ln"> 987</span>  
+<a id="L988"></a><span class="ln"> 988</span>  <span class="hljs-string">WHEN TO USE:</span>
+<a id="L989"></a><span class="ln"> 989</span>  <span class="hljs-string">- After an unexpected or ambiguous result to see what actually happened and in what order.</span>
+<a id="L990"></a><span class="ln"> 990</span>  <span class="hljs-string">- To audit which code was recently evaluated in this session.</span>
+<a id="L991"></a><span class="ln"> 991</span>  <span class="hljs-string">- As a lightweight alternative to get_session_status when you only want the recent activity log.</span>
+<a id="L992"></a><span class="ln"> 992</span>  
+<a id="L993"></a><span class="ln"> 993</span>  <span class="hljs-string">OUTPUT FORMAT: Each entry shows a timestamp, cell index, duration, whether it succeeded or errored, and a truncated preview of the code and result. Entries are ordered oldest-first (the newest is last). If nothing has been recorded yet, says so plainly instead of a made-up entry.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L994"></a><span class="ln"> 994</span>      <span class="hljs-keyword">member</span> _.get_recent_fsi_events(
+<a id="L995"></a><span class="ln"> 995</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Number of recent events to return (default 10)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L996"></a><span class="ln"> 996</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-number">10</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L997"></a><span class="ln"> 997</span>          count<span class="hljs-symbol">:</span> int,
+<a id="L998"></a><span class="ln"> 998</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L999"></a><span class="ln"> 999</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1000"></a><span class="ln">1000</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1001"></a><span class="ln">1001</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> 
+<a id="L1002"></a><span class="ln">1002</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1003"></a><span class="ln">1003</span>          <span class="hljs-keyword">let</span> eventCount <span class="hljs-symbol">=</span> count
+<a id="L1004"></a><span class="ln">1004</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_recent_fsi_events called: count={Count}&quot;</span>, eventCount)
+<a id="L1005"></a><span class="ln">1005</span>          getRecentEvents ctx <span class="hljs-string">&quot;mcp&quot;</span> eventCount wd <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_recent_fsi_events&quot;</span>
+<a id="L1006"></a><span class="ln">1006</span>      
+<a id="L1007"></a><span class="ln">1007</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1008"></a><span class="ln">1008</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Get daemon-wide status: versions, health, memory pressure, machine memory, daemon/worker RSS and CPU, session counts, health anomalies, and safe lease summaries. Use this before trusting a session or starting expensive work.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1009"></a><span class="ln">1009</span>      <span class="hljs-keyword">member</span> _.get_daemon_status() <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1010"></a><span class="ln">1010</span>          task {
+<a id="L1011"></a><span class="ln">1011</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> json <span class="hljs-symbol">=</span> getDaemonStatus ctx
+<a id="L1012"></a><span class="ln">1012</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> withHygiene <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.withHygieneForDaemon ctx json
+<a id="L1013"></a><span class="ln">1013</span>            <span class="hljs-comment">// An installed `sagefs` skill that is stale or another skill sends an agent to the wrong instructions (#161).</span>
+<a id="L1014"></a><span class="ln">1014</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.withTextField <span class="hljs-string">&quot;agentSkill&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SkillFiles</span>.attentionNow ()) withHygiene
+<a id="L1015"></a><span class="ln">1015</span>          } <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_daemon_status&quot;</span>
+<a id="L1016"></a><span class="ln">1016</span>  
+<a id="L1017"></a><span class="ln">1017</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1018"></a><span class="ln">1018</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Get one session&#39;s status: explicit target, loaded projects, lifecycle, worker, workflow, evaluation state, health, and session-scoped facts. Use this to decide whether session-scoped work is safe; machine-wide facts are available from get_daemon_status.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1019"></a><span class="ln">1019</span>      <span class="hljs-keyword">member</span> _.get_session_status(
+<a id="L1020"></a><span class="ln">1020</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1021"></a><span class="ln">1021</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1022"></a><span class="ln">1022</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L1023"></a><span class="ln">1023</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1024"></a><span class="ln">1024</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1025"></a><span class="ln">1025</span>          session_id<span class="hljs-symbol">:</span> string,
+<a id="L1026"></a><span class="ln">1026</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Seconds to wait (at most 60) for Ready; 0 answers at once.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1027"></a><span class="ln">1027</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-number">0</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1028"></a><span class="ln">1028</span>          wait_seconds<span class="hljs-symbol">:</span> int
+<a id="L1029"></a><span class="ln">1029</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1030"></a><span class="ln">1030</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1031"></a><span class="ln">1031</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L1032"></a><span class="ln">1032</span>          task {
+<a id="L1033"></a><span class="ln">1033</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> json <span class="hljs-symbol">=</span> getSessionStatusAwaiting ctx <span class="hljs-string">&quot;mcp&quot;</span> sid wd wait_seconds
+<a id="L1034"></a><span class="ln">1034</span>            <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.withHygieneForSession ctx session_id working_directory json
+<a id="L1035"></a><span class="ln">1035</span>          } <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_session_status&quot;</span>
+<a id="L1036"></a><span class="ln">1036</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1037"></a><span class="ln">1037</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">LeaseHolderNote</span>.<span class="hljs-title">FullBuild</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1038"></a><span class="ln">1038</span>      <span class="hljs-keyword">member</span> _.acquire_full_build_lease(
+<a id="L1039"></a><span class="ln">1039</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">LeaseHolderNote</span>.<span class="hljs-title">AgentName</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1040"></a><span class="ln">1040</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1041"></a><span class="ln">1041</span>          agent_name<span class="hljs-symbol">:</span> string,
+<a id="L1042"></a><span class="ln">1042</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">LeaseHolderNote</span>.<span class="hljs-title">WorkingDirectory</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1043"></a><span class="ln">1043</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1044"></a><span class="ln">1044</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1045"></a><span class="ln">1045</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1046"></a><span class="ln">1046</span>          <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(acquireWorkLease agent_name working_directory <span class="hljs-title">SageFs</span>.<span class="hljs-title">ExpensiveWorkLease</span>.<span class="hljs-title">Kind</span>.<span class="hljs-title">FullBuild</span>) <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;acquire_full_build_lease&quot;</span>
+<a id="L1047"></a><span class="ln">1047</span>  
+<a id="L1048"></a><span class="ln">1048</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1049"></a><span class="ln">1049</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">LeaseHolderNote</span>.<span class="hljs-title">TestSuite</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1050"></a><span class="ln">1050</span>      <span class="hljs-keyword">member</span> _.acquire_test_suite_lease(
+<a id="L1051"></a><span class="ln">1051</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">LeaseHolderNote</span>.<span class="hljs-title">AgentName</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1052"></a><span class="ln">1052</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1053"></a><span class="ln">1053</span>          agent_name<span class="hljs-symbol">:</span> string,
+<a id="L1054"></a><span class="ln">1054</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">LeaseHolderNote</span>.<span class="hljs-title">WorkingDirectory</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1055"></a><span class="ln">1055</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1056"></a><span class="ln">1056</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1057"></a><span class="ln">1057</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1058"></a><span class="ln">1058</span>          <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(acquireWorkLease agent_name working_directory <span class="hljs-title">SageFs</span>.<span class="hljs-title">ExpensiveWorkLease</span>.<span class="hljs-title">Kind</span>.<span class="hljs-title">TestSuiteRun</span>) <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;acquire_test_suite_lease&quot;</span>
+<a id="L1059"></a><span class="ln">1059</span>  
+<a id="L1060"></a><span class="ln">1060</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1061"></a><span class="ln">1061</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">LeaseHolderNote</span>.<span class="hljs-title">RunApp</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1062"></a><span class="ln">1062</span>      <span class="hljs-keyword">member</span> _.acquire_run_app_lease(
+<a id="L1063"></a><span class="ln">1063</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">LeaseHolderNote</span>.<span class="hljs-title">AgentName</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1064"></a><span class="ln">1064</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1065"></a><span class="ln">1065</span>          agent_name<span class="hljs-symbol">:</span> string,
+<a id="L1066"></a><span class="ln">1066</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">LeaseHolderNote</span>.<span class="hljs-title">WorkingDirectory</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1067"></a><span class="ln">1067</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1068"></a><span class="ln">1068</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1069"></a><span class="ln">1069</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1070"></a><span class="ln">1070</span>          <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(acquireWorkLease agent_name working_directory <span class="hljs-title">SageFs</span>.<span class="hljs-title">ExpensiveWorkLease</span>.<span class="hljs-title">Kind</span>.<span class="hljs-title">RunApp</span>) <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;acquire_run_app_lease&quot;</span>
+<a id="L1071"></a><span class="ln">1071</span>  
+<a id="L1072"></a><span class="ln">1072</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1073"></a><span class="ln">1073</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Release a caller-owned lease returned by one of the acquisition tools. A lease held by another connection is never released. Sub-agents that share your connection can release it by its id, so keep the id to yourself.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1074"></a><span class="ln">1074</span>      <span class="hljs-keyword">member</span> _.release_work_lease(
+<a id="L1075"></a><span class="ln">1075</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Opaque lease id returned by a granted acquisition tool&quot;</span>)<span class="hljs-symbol">&gt;</span>] lease_id<span class="hljs-symbol">:</span> string
+<a id="L1076"></a><span class="ln">1076</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1077"></a><span class="ln">1077</span>          task {
+<a id="L1078"></a><span class="ln">1078</span>            <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> releaseWorkLease lease_id
+<a id="L1079"></a><span class="ln">1079</span>            <span class="hljs-keyword">return</span>
+<a id="L1080"></a><span class="ln">1080</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L1081"></a><span class="ln">1081</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L1082"></a><span class="ln">1082</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err, <span class="hljs-title">Some</span> err
+<a id="L1083"></a><span class="ln">1083</span>          }
+<a id="L1084"></a><span class="ln">1084</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;release_work_lease&quot;</span>
+<a id="L1085"></a><span class="ln">1085</span>  
+<a id="L1086"></a><span class="ln">1086</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get detailed startup information: loaded projects, enabled features, and command-line arguments. Use to understand what capabilities are available in the current session.</span>
+<a id="L1087"></a><span class="ln">1087</span>  
+<a id="L1088"></a><span class="ln">1088</span>  <span class="hljs-string">This compatibility formatter is no longer a registered MCP tool. Use get_daemon_status for daemon-wide facts and get_session_status for live session facts.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1089"></a><span class="ln">1089</span>      <span class="hljs-keyword">member</span> _.get_startup_info(
+<a id="L1090"></a><span class="ln">1090</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1091"></a><span class="ln">1091</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1092"></a><span class="ln">1092</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1093"></a><span class="ln">1093</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1094"></a><span class="ln">1094</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1095"></a><span class="ln">1095</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_startup_info compatibility formatter called&quot;</span>)
+<a id="L1096"></a><span class="ln">1096</span>          getStartupInfo ctx <span class="hljs-string">&quot;mcp&quot;</span> wd <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_startup_info&quot;</span>
+<a id="L1097"></a><span class="ln">1097</span>  
+<a id="L1098"></a><span class="ln">1098</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1099"></a><span class="ln">1099</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Discover F# projects (.fsproj) and solutions (.sln/.slnx) in the current working directory. Useful for determining what projects can be loaded into a new SageFs session.</span>
+<a id="L1100"></a><span class="ln">1100</span>  
+<a id="L1101"></a><span class="ln">1101</span>  <span class="hljs-string">WHEN TO USE:</span>
+<a id="L1102"></a><span class="ln">1102</span>  <span class="hljs-string">- When you want to know which projects exist in this repo before creating a session for one of them.</span>
+<a id="L1103"></a><span class="ln">1103</span>  <span class="hljs-string">- To find a test project to pass to create_project_session so you can run tests in an isolated session.</span>
+<a id="L1104"></a><span class="ln">1104</span>  <span class="hljs-string">- To find a solution to pass to create_solution_session, or to choose create_bare_session when no project or solution belongs in the REPL.</span>
+<a id="L1105"></a><span class="ln">1105</span>  <span class="hljs-string">- As a discovery step when the user opens a new workspace and you need to understand the project structure.</span>
+<a id="L1106"></a><span class="ln">1106</span>  
+<a id="L1107"></a><span class="ln">1107</span>  <span class="hljs-string">NOTE: This does NOT load anything — it only lists what is available on disk. Pass one explicit .fsproj to create_project_session, one .sln/.slnx to create_solution_session, or use create_bare_session explicitly.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1108"></a><span class="ln">1108</span>      <span class="hljs-keyword">member</span> _.get_available_projects(
+<a id="L1109"></a><span class="ln">1109</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">Scan</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1110"></a><span class="ln">1110</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1111"></a><span class="ln">1111</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1112"></a><span class="ln">1112</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1113"></a><span class="ln">1113</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1114"></a><span class="ln">1114</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_available_projects called&quot;</span>)
+<a id="L1115"></a><span class="ln">1115</span>          getAvailableProjects ctx <span class="hljs-string">&quot;mcp&quot;</span> wd <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_available_projects&quot;</span>
+<a id="L1116"></a><span class="ln">1116</span>  
+<a id="L1117"></a><span class="ln">1117</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1118"></a><span class="ln">1118</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Soft-reset the FSI session. All user-defined types, values, and bindings are cleared. The session is re-warmed by re-executing the project&#39;s startup #load scripts to restore base namespaces.</span>
+<a id="L1119"></a><span class="ln">1119</span>  
+<a id="L1120"></a><span class="ln">1120</span>  <span class="hljs-string">WHAT GETS CLEARED:</span>
+<a id="L1121"></a><span class="ln">1121</span>  <span class="hljs-string">- Every `let`, `type`, `module`, `open`, and `do` binding you submitted via send_fsharp_code.</span>
+<a id="L1122"></a><span class="ln">1122</span>  <span class="hljs-string">- Any NuGet packages loaded via &#39;#r nuget:&#39; in your interactive code.</span>
+<a id="L1123"></a><span class="ln">1123</span>  
+<a id="L1124"></a><span class="ln">1124</span>  <span class="hljs-string">WHAT SURVIVES:</span>
+<a id="L1125"></a><span class="ln">1125</span>  <span class="hljs-string">- The loaded project assemblies (DLLs are still referenced — no DLL unlock/reload).</span>
+<a id="L1126"></a><span class="ln">1126</span>  <span class="hljs-string">- The session&#39;s working directory and project association.</span>
+<a id="L1127"></a><span class="ln">1127</span>  
+<a id="L1128"></a><span class="ln">1128</span>  <span class="hljs-string">AFTER RESET:</span>
+<a id="L1129"></a><span class="ln">1129</span>  <span class="hljs-string">- The session re-runs project warm-up scripts automatically (~1-3s for most projects).</span>
+<a id="L1130"></a><span class="ln">1130</span>  <span class="hljs-string">- Re-check get_session_status until it reports State=&#39;Ready&#39; before sending new code. A temporary warming-up message before that is normal.</span>
+<a id="L1131"></a><span class="ln">1131</span>  
+<a id="L1132"></a><span class="ln">1132</span>  <span class="hljs-string">WHEN TO USE (rare):</span>
+<a id="L1133"></a><span class="ln">1133</span>  <span class="hljs-string">- The session warm-up itself failed and you see cascade errors on EVERY submission, even trivial ones like &#39;1+1;;&#39;.</span>
+<a id="L1134"></a><span class="ln">1134</span>  <span class="hljs-string">- You intentionally want to clear all your interactive definitions and start fresh.</span>
+<a id="L1135"></a><span class="ln">1135</span>  
+<a id="L1136"></a><span class="ln">1136</span>  <span class="hljs-string">WHEN NOT TO USE (common mistake):</span>
+<a id="L1137"></a><span class="ln">1137</span>  <span class="hljs-string">- You got an eval error — that means YOUR code has a bug. Fix your code and resubmit instead.</span>
+<a id="L1138"></a><span class="ln">1138</span>  <span class="hljs-string">- &#39;Operation could not be completed due to earlier error&#39; — this is NOT session corruption. A previous submission failed. Fix and resubmit that code.</span>
+<a id="L1139"></a><span class="ln">1139</span>  <span class="hljs-string">- You&#39;re not sure what went wrong — read the error diagnostics first, they tell you exactly what&#39;s wrong.</span>
+<a id="L1140"></a><span class="ln">1140</span>  
+<a id="L1141"></a><span class="ln">1141</span>  <span class="hljs-string">This is a SOFT reset — DLL locks are retained. Use hard_reset_fsi_session only if modules failed to load during warm-up.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1142"></a><span class="ln">1142</span>      <span class="hljs-keyword">member</span> _.reset_fsi_session(
+<a id="L1143"></a><span class="ln">1143</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1144"></a><span class="ln">1144</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1145"></a><span class="ln">1145</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L1146"></a><span class="ln">1146</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1147"></a><span class="ln">1147</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1148"></a><span class="ln">1148</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L1149"></a><span class="ln">1149</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1150"></a><span class="ln">1150</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1151"></a><span class="ln">1151</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L1152"></a><span class="ln">1152</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: reset_fsi_session called&quot;</span>)
+<a id="L1153"></a><span class="ln">1153</span>          task {
+<a id="L1154"></a><span class="ln">1154</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> resetSessionResult ctx <span class="hljs-string">&quot;mcp&quot;</span> sid wd
+<a id="L1155"></a><span class="ln">1155</span>            <span class="hljs-keyword">return</span>
+<a id="L1156"></a><span class="ln">1156</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L1157"></a><span class="ln">1157</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L1158"></a><span class="ln">1158</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L1159"></a><span class="ln">1159</span>          }
+<a id="L1160"></a><span class="ln">1160</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;reset_fsi_session&quot;</span>
+<a id="L1161"></a><span class="ln">1161</span>  
+<a id="L1162"></a><span class="ln">1162</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1163"></a><span class="ln">1163</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Hard reset: dispose the FSI session, release DLL locks via shadow-copy refresh,</span>
+<a id="L1164"></a><span class="ln">1164</span>  <span class="hljs-string">optionally rebuild the project, and create a fresh session. ALL definitions are lost.</span>
+<a id="L1165"></a><span class="ln">1165</span>  
+<a id="L1166"></a><span class="ln">1166</span>  <span class="hljs-string">⚠️ THIS IS ALMOST NEVER WHAT YOU WANT. Before calling this, ask yourself:</span>
+<a id="L1167"></a><span class="ln">1167</span>  <span class="hljs-string">- &quot;Did I get an eval error?&quot; → That&#39;s YOUR code&#39;s bug. Fix your code. Do NOT hard reset.</span>
+<a id="L1168"></a><span class="ln">1168</span>  <span class="hljs-string">- &quot;Did I get &#39;earlier error&#39;?&quot; → A previous submission failed. Fix and resubmit it. Do NOT hard reset.</span>
+<a id="L1169"></a><span class="ln">1169</span>  <span class="hljs-string">- &quot;I want to pick up code changes in .fs files&quot; → Use rebuild=true ONLY if you need the project rebuilt (e.g., new file added to .fsproj, package reference changed).</span>
+<a id="L1170"></a><span class="ln">1170</span>  <span class="hljs-string">- &quot;The warm-up itself failed with module load errors on session start?&quot; → Then yes, hard reset may help.</span>
+<a id="L1171"></a><span class="ln">1171</span>  
+<a id="L1172"></a><span class="ln">1172</span>  <span class="hljs-string">VALID REASONS (rare):</span>
+<a id="L1173"></a><span class="ln">1173</span>  <span class="hljs-string">- New files added to .fsproj or package references changed (rebuild=true needed)</span>
+<a id="L1174"></a><span class="ln">1174</span>  <span class="hljs-string">- Module opens failed during warm-up (errors on EVERY eval); soft reset didn&#39;t fix a genuine session-level problem</span>
+<a id="L1175"></a><span class="ln">1175</span>  <span class="hljs-string">- The worker or FSI host died (HostCrashed, WorkerCommunicationFailed, PipeClosed, FsiHostCrashed): definitions are gone; fix crashing code, then reset. A rebuild in flight: wait for get_session_status.lastRestart; a second reset is refused.</span>
+<a id="L1176"></a><span class="ln">1176</span>  
+<a id="L1177"></a><span class="ln">1177</span>  <span class="hljs-string">INVALID REASONS (common mistakes):</span>
+<a id="L1178"></a><span class="ln">1178</span>  <span class="hljs-string">- Your code had a syntax error or type error → fix your code</span>
+<a id="L1179"></a><span class="ln">1179</span>  <span class="hljs-string">- You got &#39;Operation could not be completed due to earlier error&#39; → fix the earlier code</span>
+<a id="L1180"></a><span class="ln">1180</span>  <span class="hljs-string">- You&#39;re &#39;not sure&#39; what&#39;s wrong → read the diagnostics, they tell you</span>
+<a id="L1181"></a><span class="ln">1181</span>  <span class="hljs-string">- You want to &#39;start fresh&#39; → soft reset is sufficient if truly needed</span>
+<a id="L1182"></a><span class="ln">1182</span>  
+<a id="L1183"></a><span class="ln">1183</span>  <span class="hljs-string">Set rebuild=true to run &#39;dotnet build&#39; before reloading.</span>
+<a id="L1184"></a><span class="ln">1184</span>  
+<a id="L1185"></a><span class="ln">1185</span>  <span class="hljs-string">IMPORTANT:</span>
+<a id="L1186"></a><span class="ln">1186</span>  <span class="hljs-string">- rebuild=true returns immediately after scheduling the rebuild/restart.</span>
+<a id="L1187"></a><span class="ln">1187</span>  <span class="hljs-string">- During that restart window, get_session_status may temporarily report that the session is still warming up instead of returning a full status snapshot.</span>
+<a id="L1188"></a><span class="ln">1188</span>  
+<a id="L1189"></a><span class="ln">1189</span>  <span class="hljs-string">WORKFLOW: For test-only changes, use this with rebuild=true instead of the full pack/reinstall cycle.</span>
+<a id="L1190"></a><span class="ln">1190</span>  <span class="hljs-string">The full pack/reinstall cycle is only needed when SageFs&#39;s own source code changes (SageFs\ or SageFs.Server\).</span>
+<a id="L1191"></a><span class="ln">1191</span>  
+<a id="L1192"></a><span class="ln">1192</span>  <span class="hljs-string">SELF-HOSTING SageFs.Core (developing SageFs.Core inside a SageFs.Core session):</span>
+<a id="L1193"></a><span class="ln">1193</span>  <span class="hljs-string">This is the ONE blessed reload path — hard_reset_fsi_session with rebuild=true rebuilds</span>
+<a id="L1194"></a><span class="ln">1194</span>  <span class="hljs-string">the project, respawns the worker process, and re-adopts your freshly-built SageFs.Core</span>
+<a id="L1195"></a><span class="ln">1195</span>  <span class="hljs-string">into it, so the session runs the code you just edited instead of the copy loaded at</span>
+<a id="L1196"></a><span class="ln">1196</span>  <span class="hljs-string">worker spawn. There is no separate &quot;self-host reload&quot; tool — this IS it. After calling</span>
+<a id="L1197"></a><span class="ln">1197</span>  <span class="hljs-string">it, poll get_session_status until State=&#39;Ready&#39;; once ready, the status text confirms which</span>
+<a id="L1198"></a><span class="ln">1198</span>  <span class="hljs-string">SageFs.Core version is now loaded so you can see the rebuild actually took effect.</span>
+<a id="L1199"></a><span class="ln">1199</span>  <span class="hljs-string">In-process hot reload cannot do this for SageFs.Core itself (the running worker&#39;s</span>
+<a id="L1200"></a><span class="ln">1200</span>  <span class="hljs-string">SageFs.Core is a Trusted-Platform-Assembly resolved by the native binder before any</span>
+<a id="L1201"></a><span class="ln">1201</span>  <span class="hljs-string">in-process trick gets a say) — rebuild+respawn is the real, honest mechanism.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1202"></a><span class="ln">1202</span>      <span class="hljs-keyword">member</span> _.hard_reset_fsi_session(
+<a id="L1203"></a><span class="ln">1203</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;true runs &#39;dotnet build&#39; first.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1204"></a><span class="ln">1204</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-literal">false</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1205"></a><span class="ln">1205</span>          rebuild<span class="hljs-symbol">:</span> bool,
+<a id="L1206"></a><span class="ln">1206</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1207"></a><span class="ln">1207</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1208"></a><span class="ln">1208</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L1209"></a><span class="ln">1209</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1210"></a><span class="ln">1210</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1211"></a><span class="ln">1211</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L1212"></a><span class="ln">1212</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1213"></a><span class="ln">1213</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1214"></a><span class="ln">1214</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L1215"></a><span class="ln">1215</span>          <span class="hljs-keyword">let</span> doRebuild <span class="hljs-symbol">=</span> rebuild
+<a id="L1216"></a><span class="ln">1216</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: hard_reset_fsi_session called, rebuild={Rebuild}&quot;</span>, doRebuild)
+<a id="L1217"></a><span class="ln">1217</span>          <span class="hljs-keyword">let</span> execute <span class="hljs-symbol">=</span>
+<a id="L1218"></a><span class="ln">1218</span>            task {
+<a id="L1219"></a><span class="ln">1219</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> hardResetSessionResult ctx <span class="hljs-string">&quot;mcp&quot;</span> doRebuild sid wd
+<a id="L1220"></a><span class="ln">1220</span>              <span class="hljs-keyword">return</span>
+<a id="L1221"></a><span class="ln">1221</span>                <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L1222"></a><span class="ln">1222</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L1223"></a><span class="ln">1223</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L1224"></a><span class="ln">1224</span>            }
+<a id="L1225"></a><span class="ln">1225</span>          <span class="hljs-keyword">match</span> doRebuild <span class="hljs-keyword">with</span>
+<a id="L1226"></a><span class="ln">1226</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> execute <span class="hljs-symbol">|&gt;</span> withEchoOutcomeNoAwaitRecord ctx <span class="hljs-string">&quot;hard_reset_fsi_session&quot;</span>
+<a id="L1227"></a><span class="ln">1227</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> execute <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;hard_reset_fsi_session&quot;</span>
+<a id="L1228"></a><span class="ln">1228</span>  
+<a id="L1229"></a><span class="ln">1229</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1230"></a><span class="ln">1230</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Check F# code for errors without executing it. Returns diagnostics (errors, warnings) from the F# compiler.</span>
+<a id="L1231"></a><span class="ln">1231</span>  
+<a id="L1232"></a><span class="ln">1232</span>  <span class="hljs-string">IMPORTANT SCOPE RULES — read before using:</span>
+<a id="L1233"></a><span class="ln">1233</span>  <span class="hljs-string">- Code is checked as a SNIPPET in the current FSI session context, NOT as a full project file.</span>
+<a id="L1234"></a><span class="ln">1234</span>  <span class="hljs-string">- Definitions you have previously sent via send_fsharp_code ARE in scope.</span>
+<a id="L1235"></a><span class="ln">1235</span>  <span class="hljs-string">- Project namespaces are NOT automatically opened. If your code uses types from a loaded module (e.g. MyModule.MyType), include the required `open` statement at the top of the snippet, OR send `open MyModule;;` via send_fsharp_code first.</span>
+<a id="L1236"></a><span class="ln">1236</span>  <span class="hljs-string">- Errors about &quot;type X is not defined&quot; usually mean you are missing an `open` statement — they do NOT indicate a real bug in the code.</span>
+<a id="L1237"></a><span class="ln">1237</span>  
+<a id="L1238"></a><span class="ln">1238</span>  <span class="hljs-string">WHEN TO USE:</span>
+<a id="L1239"></a><span class="ln">1239</span>  <span class="hljs-string">- Validating pure F# logic, expressions, or helper functions that are self-contained or only depend on already-opened namespaces.</span>
+<a id="L1240"></a><span class="ln">1240</span>  <span class="hljs-string">- Catching syntax errors or type mismatches before executing.</span>
+<a id="L1241"></a><span class="ln">1241</span>  
+<a id="L1242"></a><span class="ln">1242</span>  <span class="hljs-string">WHEN NOT TO USE:</span>
+<a id="L1243"></a><span class="ln">1243</span>  <span class="hljs-string">- Checking a whole file that imports project-specific types without explicit `open` directives in the snippet — you will get false &quot;not defined&quot; errors.</span>
+<a id="L1244"></a><span class="ln">1244</span>  <span class="hljs-string">- Full project type-checking: use hard_reset_fsi_session with rebuild=true for that.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1245"></a><span class="ln">1245</span>      <span class="hljs-keyword">member</span> _.check_fsharp_code(
+<a id="L1246"></a><span class="ln">1246</span>          code<span class="hljs-symbol">:</span> string,
+<a id="L1247"></a><span class="ln">1247</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1248"></a><span class="ln">1248</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1249"></a><span class="ln">1249</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L1250"></a><span class="ln">1250</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1251"></a><span class="ln">1251</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1252"></a><span class="ln">1252</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L1253"></a><span class="ln">1253</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1254"></a><span class="ln">1254</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1255"></a><span class="ln">1255</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L1256"></a><span class="ln">1256</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: check_fsharp_code called&quot;</span>)
+<a id="L1257"></a><span class="ln">1257</span>          task {
+<a id="L1258"></a><span class="ln">1258</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> text <span class="hljs-symbol">=</span> checkFSharpCode ctx <span class="hljs-string">&quot;mcp&quot;</span> code sid wd
+<a id="L1259"></a><span class="ln">1259</span>            <span class="hljs-comment">// checkFSharpCode&#39;s own routing failure is plain &quot;Error: &lt;text&gt;&quot;</span>
+<a id="L1260"></a><span class="ln">1260</span>            <span class="hljs-comment">// with no structured case behind it — resolve the session again</span>
+<a id="L1261"></a><span class="ln">1261</span>            <span class="hljs-comment">// (read-only registry lookups; no side effect on the eval path)</span>
+<a id="L1262"></a><span class="ln">1262</span>            <span class="hljs-comment">// to classify a genuine session-routing blocker (warming up,</span>
+<a id="L1263"></a><span class="ln">1263</span>            <span class="hljs-comment">// multiple sessions, missing) from the SAME typed resolution</span>
+<a id="L1264"></a><span class="ln">1264</span>            <span class="hljs-comment">// resolveSessionId already computes, instead of leaving it</span>
+<a id="L1265"></a><span class="ln">1265</span>            <span class="hljs-comment">// unclassified or re-parsing the &quot;Error: ...&quot; text.</span>
+<a id="L1266"></a><span class="ln">1266</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolution <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> sid wd
+<a id="L1267"></a><span class="ln">1267</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> blocker <span class="hljs-symbol">=</span> sessionRoutingError ctx sid wd resolution
+<a id="L1268"></a><span class="ln">1268</span>            <span class="hljs-keyword">return</span> text, blocker
+<a id="L1269"></a><span class="ln">1269</span>          }
+<a id="L1270"></a><span class="ln">1270</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;check_fsharp_code&quot;</span>
+<a id="L1271"></a><span class="ln">1271</span>  
+<a id="L1272"></a><span class="ln">1272</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1273"></a><span class="ln">1273</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Cancel a running evaluation. Use when an eval is stuck or taking too long. Returns whether a cancellation was performed.</span>
+<a id="L1274"></a><span class="ln">1274</span>  
+<a id="L1275"></a><span class="ln">1275</span>  <span class="hljs-string">WHEN TO USE:</span>
+<a id="L1276"></a><span class="ln">1276</span>  <span class="hljs-string">- A send_fsharp_code call has not returned for an unexpectedly long time (e.g., infinite loop, blocking I/O).</span>
+<a id="L1277"></a><span class="ln">1277</span>  <span class="hljs-string">- You submitted code by mistake and want to stop it before it completes.</span>
+<a id="L1278"></a><span class="ln">1278</span>  <span class="hljs-string">- The session status shows &#39;Evaluating&#39; and you need it back in &#39;Ready&#39; state.</span>
+<a id="L1279"></a><span class="ln">1279</span>  
+<a id="L1280"></a><span class="ln">1280</span>  <span class="hljs-string">BEHAVIOR:</span>
+<a id="L1281"></a><span class="ln">1281</span>  <span class="hljs-string">- A wait (sleep, lock, event) stops within a second and the session returns to &#39;Ready&#39;. The cancelled code&#39;s definitions are NOT added.</span>
+<a id="L1282"></a><span class="ln">1282</span>  <span class="hljs-string">- A tight loop and most native calls do not stop. The FSI host is then killed 10 seconds after the cancel, and the session says its state and definitions are gone (call hard_reset_fsi_session).</span>
+<a id="L1283"></a><span class="ln">1283</span>  <span class="hljs-string">- Returns &#39;true&#39; if a running eval was found and cancelled, &#39;false&#39; if nothing was running.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1284"></a><span class="ln">1284</span>      <span class="hljs-keyword">member</span> _.cancel_eval(
+<a id="L1285"></a><span class="ln">1285</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1286"></a><span class="ln">1286</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1287"></a><span class="ln">1287</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L1288"></a><span class="ln">1288</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1289"></a><span class="ln">1289</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1290"></a><span class="ln">1290</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L1291"></a><span class="ln">1291</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1292"></a><span class="ln">1292</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1293"></a><span class="ln">1293</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: cancel_eval called&quot;</span>)
+<a id="L1294"></a><span class="ln">1294</span>          task {
+<a id="L1295"></a><span class="ln">1295</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span>
+<a id="L1296"></a><span class="ln">1296</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span>
+<a id="L1297"></a><span class="ln">1297</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> cancelEvalResult ctx <span class="hljs-string">&quot;mcp&quot;</span> wd
+<a id="L1298"></a><span class="ln">1298</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> cancelEvalOnSession ctx session_id
+<a id="L1299"></a><span class="ln">1299</span>            <span class="hljs-keyword">return</span>
+<a id="L1300"></a><span class="ln">1300</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L1301"></a><span class="ln">1301</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L1302"></a><span class="ln">1302</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L1303"></a><span class="ln">1303</span>          }
+<a id="L1304"></a><span class="ln">1304</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;cancel_eval&quot;</span>
+<a id="L1305"></a><span class="ln">1305</span>  
+<a id="L1306"></a><span class="ln">1306</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1307"></a><span class="ln">1307</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Report whether this session has hot reload, and how to get it if not. Changes nothing.</span>
+<a id="L1308"></a><span class="ln">1308</span>  
+<a id="L1309"></a><span class="ln">1309</span>  <span class="hljs-string">Hot reload means a saved .fs file re-points the changed methods in the running</span>
+<a id="L1310"></a><span class="ln">1310</span>  <span class="hljs-string">app and keeps its state; connected browsers refresh too. It belongs to the</span>
+<a id="L1311"></a><span class="ln">1311</span>  <span class="hljs-string">Hot Reload workflow, which is fixed when the session&#39;s FSI process starts.</span>
+<a id="L1312"></a><span class="ln">1312</span>  <span class="hljs-string">`switch_workflow` spells that workflow `hotreload`, and also `live`, `weblive`</span>
+<a id="L1313"></a><span class="ln">1313</span>  <span class="hljs-string">and `web`. `livetesting` is a different workflow (tests re-run as you type).</span>
+<a id="L1314"></a><span class="ln">1314</span>  
+<a id="L1315"></a><span class="ln">1315</span>  <span class="hljs-string">WORKFLOW:</span>
+<a id="L1316"></a><span class="ln">1316</span>  <span class="hljs-string">1. Call this tool. It returns a JSON with `patched`, `workerPort`, `health`,</span>
+<a id="L1317"></a><span class="ln">1317</span>  <span class="hljs-string">   `disabledByEnvVar`, and `nextSteps`.</span>
+<a id="L1318"></a><span class="ln">1318</span>  <span class="hljs-string">2. In a Hot Reload session the outcome is AlreadyActive. Start your app</span>
+<a id="L1319"></a><span class="ln">1319</span>  <span class="hljs-string">   (run_app, or evaluate webapp.Run()) and save a watched .fs file.</span>
+<a id="L1320"></a><span class="ln">1320</span>  <span class="hljs-string">3. In an Interactive or Live Testing session the outcome is RequiresLiveMode</span>
+<a id="L1321"></a><span class="ln">1321</span>  <span class="hljs-string">   and nothing is patched. `nextSteps` says how to switch. The switch</span>
+<a id="L1322"></a><span class="ln">1322</span>  <span class="hljs-string">   (`switch_workflow target=hotreload`) restarts the session&#39;s worker, so</span>
+<a id="L1323"></a><span class="ln">1323</span>  <span class="hljs-string">   REPL definitions and cell state are lost.</span>
+<a id="L1324"></a><span class="ln">1324</span>  
+<a id="L1325"></a><span class="ln">1325</span>  <span class="hljs-string">Safe to call repeatedly: it only reads the session&#39;s workflow.</span>
+<a id="L1326"></a><span class="ln">1326</span>  
+<a id="L1327"></a><span class="ln">1327</span>  <span class="hljs-string">If the env var SAGEFS_DEVRELOAD=0 is set, the tool returns `disabledByEnvVar:</span>
+<a id="L1328"></a><span class="ln">1328</span>  <span class="hljs-string">true`. The env var is the process-wide kill switch for hot reload.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1329"></a><span class="ln">1329</span>      <span class="hljs-keyword">member</span> _.enable_hot_reload(
+<a id="L1330"></a><span class="ln">1330</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1331"></a><span class="ln">1331</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1332"></a><span class="ln">1332</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1333"></a><span class="ln">1333</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1334"></a><span class="ln">1334</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1335"></a><span class="ln">1335</span>          <span class="hljs-keyword">let</span> resultJson (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">HotReloadOutcome</span>) (patched<span class="hljs-symbol">:</span> bool) (workerPort<span class="hljs-symbol">:</span> int) (health<span class="hljs-symbol">:</span> string) (disabledByEnvVar<span class="hljs-symbol">:</span> bool) (nextSteps<span class="hljs-symbol">:</span> string[]) <span class="hljs-symbol">=</span>
+<a id="L1336"></a><span class="ln">1336</span>              <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">JsonObject</span>()
+<a id="L1337"></a><span class="ln">1337</span>              result.[<span class="hljs-string">&quot;patched&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(patched)
+<a id="L1338"></a><span class="ln">1338</span>              result.[<span class="hljs-string">&quot;workerPort&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(workerPort)
+<a id="L1339"></a><span class="ln">1339</span>              result.[<span class="hljs-string">&quot;health&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(health)
+<a id="L1340"></a><span class="ln">1340</span>              result.[<span class="hljs-string">&quot;disabledByEnvVar&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(disabledByEnvVar)
+<a id="L1341"></a><span class="ln">1341</span>              result.[<span class="hljs-string">&quot;nextSteps&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(nextSteps)
+<a id="L1342"></a><span class="ln">1342</span>              <span class="hljs-title">HotReloadReply</span>.ofJson outcome result
+<a id="L1343"></a><span class="ln">1343</span>          <span class="hljs-keyword">let</span> disabledByEnvVar <span class="hljs-symbol">=</span>
+<a id="L1344"></a><span class="ln">1344</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReloadMode</span>.fromEnvironment () <span class="hljs-keyword">with</span>
+<a id="L1345"></a><span class="ln">1345</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReloadMode</span>.<span class="hljs-title">Disabled</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L1346"></a><span class="ln">1346</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReloadMode</span>.<span class="hljs-title">Enabled</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L1347"></a><span class="ln">1347</span>          <span class="hljs-keyword">let</span> healthToString (h<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReload</span>.<span class="hljs-title">DevReloadHealth</span>) <span class="hljs-symbol">=</span>
+<a id="L1348"></a><span class="ln">1348</span>              <span class="hljs-keyword">match</span> h <span class="hljs-keyword">with</span>
+<a id="L1349"></a><span class="ln">1349</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReload</span>.<span class="hljs-title">PatchPending</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;PatchPending&quot;</span>
+<a id="L1350"></a><span class="ln">1350</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReload</span>.<span class="hljs-title">PatchFailed</span> r <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;PatchFailed: %s&quot;</span> r
+<a id="L1351"></a><span class="ln">1351</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReload</span>.<span class="hljs-title">Injected</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Injected&quot;</span>
+<a id="L1352"></a><span class="ln">1352</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReload</span>.<span class="hljs-title">Active</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Active&quot;</span>
+<a id="L1353"></a><span class="ln">1353</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReload</span>.<span class="hljs-title">Degraded</span> r <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Degraded: %s&quot;</span> r
+<a id="L1354"></a><span class="ln">1354</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReload</span>.<span class="hljs-title">Disabled</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Disabled&quot;</span>
+<a id="L1355"></a><span class="ln">1355</span>          <span class="hljs-comment">// Hot reload cannot be retrofitted onto a running Interactive session.</span>
+<a id="L1356"></a><span class="ln">1356</span>          <span class="hljs-comment">// The Hot Reload workflow installs the DevReload Harmony patches when the FSI host starts AND</span>
+<a id="L1357"></a><span class="ln">1357</span>          <span class="hljs-comment">// starts FSI with `--multiemit-` (see SessionWorkflow.fsiArgs) — that</span>
+<a id="L1358"></a><span class="ln">1358</span>          <span class="hljs-comment">// flag is what lets Harmony detour re-eval&#39;d methods, and it can only be</span>
+<a id="L1359"></a><span class="ln">1359</span>          <span class="hljs-comment">// set when the session (its FSI process) is created. So the honest answer</span>
+<a id="L1360"></a><span class="ln">1360</span>          <span class="hljs-comment">// depends on the session&#39;s actual workflow: a Hot Reload session already has</span>
+<a id="L1361"></a><span class="ln">1361</span>          <span class="hljs-comment">// hot reload; an Interactive session must switch to Hot Reload (which recreates</span>
+<a id="L1362"></a><span class="ln">1362</span>          <span class="hljs-comment">// the FSI process) to get it. The old reflection-into-the-daemon approach</span>
+<a id="L1363"></a><span class="ln">1363</span>          <span class="hljs-comment">// could never work — DevReloadInjector lives in the session&#39;s FSI host</span>
+<a id="L1364"></a><span class="ln">1364</span>          <span class="hljs-comment">// process, not the daemon — and reported a misleading &quot;architecture is broken&quot; error.</span>
+<a id="L1365"></a><span class="ln">1365</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: enable_hot_reload called&quot;</span>)
+<a id="L1366"></a><span class="ln">1366</span>          withSessionReply ctx wd (<span class="hljs-keyword">fun</span> sidStr <span class="hljs-symbol">-&gt;</span> task {
+<a id="L1367"></a><span class="ln">1367</span>              <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.validate sidStr <span class="hljs-keyword">with</span>
+<a id="L1368"></a><span class="ln">1368</span>                         <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> s <span class="hljs-symbol">-&gt;</span> s
+<a id="L1369"></a><span class="ln">1369</span>                         <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.newId ()
+<a id="L1370"></a><span class="ln">1370</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> infoOpt <span class="hljs-symbol">=</span> ctx.<span class="hljs-title">SessionOps</span>.<span class="hljs-title">GetSessionInfo</span> sid
+<a id="L1371"></a><span class="ln">1371</span>              <span class="hljs-keyword">let</span> workerPort <span class="hljs-symbol">=</span> infoOpt <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> i <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.workerPort i.<span class="hljs-title">Status</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-number">0</span>
+<a id="L1372"></a><span class="ln">1372</span>              <span class="hljs-keyword">let</span> workflow <span class="hljs-symbol">=</span> infoOpt <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> i <span class="hljs-symbol">-&gt;</span> i.<span class="hljs-title">Workflow</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L1373"></a><span class="ln">1373</span>              <span class="hljs-keyword">if</span> disabledByEnvVar <span class="hljs-keyword">then</span>
+<a id="L1374"></a><span class="ln">1374</span>                  <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReload</span>.<span class="hljs-title">DevReloadHealthTracker</span>.transition <span class="hljs-title">SageFs</span>.<span class="hljs-title">DevReload</span>.<span class="hljs-title">Disabled</span>
+<a id="L1375"></a><span class="ln">1375</span>                  <span class="hljs-keyword">return</span> resultJson <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">DisabledByEnvVar</span> <span class="hljs-literal">false</span> workerPort <span class="hljs-string">&quot;Disabled (SAGEFS_DEVRELOAD env var)&quot;</span> <span class="hljs-literal">true</span>
+<a id="L1376"></a><span class="ln">1376</span>                      [<span class="hljs-symbol">|</span> <span class="hljs-string">&quot;unset SAGEFS_DEVRELOAD or set it to &#39;1&#39;, then start the session in the Hot Reload workflow&quot;</span> <span class="hljs-symbol">|</span>]
+<a id="L1377"></a><span class="ln">1377</span>              <span class="hljs-keyword">else</span>
+<a id="L1378"></a><span class="ln">1378</span>                  <span class="hljs-keyword">match</span> workflow <span class="hljs-keyword">with</span>
+<a id="L1379"></a><span class="ln">1379</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">HotReload</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1380"></a><span class="ln">1380</span>                      <span class="hljs-keyword">return</span> resultJson <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">AlreadyActive</span> <span class="hljs-literal">true</span> workerPort <span class="hljs-string">&quot;Active (the session runs the Hot Reload workflow)&quot;</span> <span class="hljs-literal">false</span>
+<a id="L1381"></a><span class="ln">1381</span>                          [<span class="hljs-symbol">|</span> <span class="hljs-string">&quot;Hot reload is already on: this session was created in the Hot Reload workflow.&quot;</span>
+<a id="L1382"></a><span class="ln">1382</span>                             <span class="hljs-string">&quot;Start your web app (run_app, or eval webapp.Run()); connected browsers auto-refresh on save.&quot;</span>
+<a id="L1383"></a><span class="ln">1383</span>                             <span class="hljs-string">&quot;Edit any watched .fs file to see the reload fire.&quot;</span> <span class="hljs-symbol">|</span>]
+<a id="L1384"></a><span class="ln">1384</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L1385"></a><span class="ln">1385</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">LiveTesting</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1386"></a><span class="ln">1386</span>                      <span class="hljs-keyword">let</span> modeLabel <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.label workflow
+<a id="L1387"></a><span class="ln">1387</span>                      <span class="hljs-keyword">return</span> resultJson <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">RequiresLiveMode</span> <span class="hljs-literal">false</span> workerPort (sprintf <span class="hljs-string">&quot;Not available: this session is in %s mode&quot;</span> modeLabel) <span class="hljs-literal">false</span>
+<a id="L1388"></a><span class="ln">1388</span>                          [<span class="hljs-symbol">|</span> <span class="hljs-string">&quot;Hot reload needs the Hot Reload workflow, which is set when the session&#39;s FSI process starts and cannot be turned on afterward.&quot;</span>
+<a id="L1389"></a><span class="ln">1389</span>                             <span class="hljs-string">&quot;Switch this session to the Hot Reload workflow, which recreates the session, so REPL definitions and cell state are lost. Pick Hot Reload in the dashboard&#39;s workflow selector, run SageFs: Switch Workflow in VS Code or :SageFsWorkflow in Neovim, or call switch_workflow with target=hotreload.&quot;</span>
+<a id="L1390"></a><span class="ln">1390</span>                             <span class="hljs-string">&quot;Or start a fresh Hot Reload session: create_project_session or create_solution_session with workflow=hotreload.&quot;</span> <span class="hljs-symbol">|</span>]
+<a id="L1391"></a><span class="ln">1391</span>          })
+<a id="L1392"></a><span class="ln">1392</span>          <span class="hljs-symbol">|&gt;</span> withEchoReply ctx <span class="hljs-string">&quot;enable_hot_reload&quot;</span>
+<a id="L1393"></a><span class="ln">1393</span>  
+<a id="L1394"></a><span class="ln">1394</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1395"></a><span class="ln">1395</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Say how to turn hot reload off for this session. Changes nothing.</span>
+<a id="L1396"></a><span class="ln">1396</span>  
+<a id="L1397"></a><span class="ln">1397</span>  <span class="hljs-string">There is no per-session runtime off-switch. The tool answers from the session&#39;s</span>
+<a id="L1398"></a><span class="ln">1398</span>  <span class="hljs-string">workflow, and returns a JSON with `disabled`, `health` and `nextSteps`.</span>
+<a id="L1399"></a><span class="ln">1399</span>  
+<a id="L1400"></a><span class="ln">1400</span>  <span class="hljs-string">WORKFLOW:</span>
+<a id="L1401"></a><span class="ln">1401</span>  <span class="hljs-string">1. Call this tool.</span>
+<a id="L1402"></a><span class="ln">1402</span>  <span class="hljs-string">2. In an Interactive or Live Testing session hot reload was never on, and the</span>
+<a id="L1403"></a><span class="ln">1403</span>  <span class="hljs-string">   answer says so.</span>
+<a id="L1404"></a><span class="ln">1404</span>  <span class="hljs-string">3. In a Hot Reload session `disabled` is false and `nextSteps` gives the two</span>
+<a id="L1405"></a><span class="ln">1405</span>  <span class="hljs-string">   ways off: `switch_workflow target=interactive`, which restarts the session&#39;s</span>
+<a id="L1406"></a><span class="ln">1406</span>  <span class="hljs-string">   worker and loses REPL definitions, or starting the daemon with</span>
+<a id="L1407"></a><span class="ln">1407</span>  <span class="hljs-string">   SAGEFS_DEVRELOAD=0 to turn hot reload off for every session.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1408"></a><span class="ln">1408</span>      <span class="hljs-keyword">member</span> _.disable_hot_reload(
+<a id="L1409"></a><span class="ln">1409</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1410"></a><span class="ln">1410</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1411"></a><span class="ln">1411</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1412"></a><span class="ln">1412</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1413"></a><span class="ln">1413</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1414"></a><span class="ln">1414</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: disable_hot_reload called&quot;</span>)
+<a id="L1415"></a><span class="ln">1415</span>          <span class="hljs-comment">// The per-session runtime toggle (DevReloadInjector.disableForSession)</span>
+<a id="L1416"></a><span class="ln">1416</span>          <span class="hljs-comment">// lives in the session&#39;s FSI host process, which the daemon can&#39;t reach directly —</span>
+<a id="L1417"></a><span class="ln">1417</span>          <span class="hljs-comment">// the old reflection-into-the-daemon call silently found nothing and</span>
+<a id="L1418"></a><span class="ln">1418</span>          <span class="hljs-comment">// reported disabled=true anyway. Answer honestly by the session&#39;s real</span>
+<a id="L1419"></a><span class="ln">1419</span>          <span class="hljs-comment">// workflow instead of claiming a no-op succeeded.</span>
+<a id="L1420"></a><span class="ln">1420</span>          <span class="hljs-keyword">let</span> resultJson (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">HotReloadOutcome</span>) (disabled<span class="hljs-symbol">:</span> bool) (health<span class="hljs-symbol">:</span> string) (nextSteps<span class="hljs-symbol">:</span> string[]) <span class="hljs-symbol">=</span>
+<a id="L1421"></a><span class="ln">1421</span>              <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">JsonObject</span>()
+<a id="L1422"></a><span class="ln">1422</span>              result.[<span class="hljs-string">&quot;disabled&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(disabled)
+<a id="L1423"></a><span class="ln">1423</span>              result.[<span class="hljs-string">&quot;health&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(health)
+<a id="L1424"></a><span class="ln">1424</span>              result.[<span class="hljs-string">&quot;nextSteps&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(nextSteps)
+<a id="L1425"></a><span class="ln">1425</span>              <span class="hljs-title">HotReloadReply</span>.ofJson outcome result
+<a id="L1426"></a><span class="ln">1426</span>          withSessionReply ctx wd (<span class="hljs-keyword">fun</span> sidStr <span class="hljs-symbol">-&gt;</span> task {
+<a id="L1427"></a><span class="ln">1427</span>              <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.validate sidStr <span class="hljs-keyword">with</span>
+<a id="L1428"></a><span class="ln">1428</span>                         <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> s <span class="hljs-symbol">-&gt;</span> s
+<a id="L1429"></a><span class="ln">1429</span>                         <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.newId ()
+<a id="L1430"></a><span class="ln">1430</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> infoOpt <span class="hljs-symbol">=</span> ctx.<span class="hljs-title">SessionOps</span>.<span class="hljs-title">GetSessionInfo</span> sid
+<a id="L1431"></a><span class="ln">1431</span>              <span class="hljs-keyword">let</span> workflow <span class="hljs-symbol">=</span> infoOpt <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> i <span class="hljs-symbol">-&gt;</span> i.<span class="hljs-title">Workflow</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L1432"></a><span class="ln">1432</span>              <span class="hljs-keyword">match</span> workflow <span class="hljs-keyword">with</span>
+<a id="L1433"></a><span class="ln">1433</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L1434"></a><span class="ln">1434</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">LiveTesting</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1435"></a><span class="ln">1435</span>                  <span class="hljs-keyword">let</span> modeLabel <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.label workflow
+<a id="L1436"></a><span class="ln">1436</span>                  <span class="hljs-keyword">return</span> resultJson <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">NeverActive</span> <span class="hljs-literal">true</span> (sprintf <span class="hljs-string">&quot;Not active: this session is in %s mode, so hot reload was never on&quot;</span> modeLabel) [<span class="hljs-symbol">||</span>]
+<a id="L1437"></a><span class="ln">1437</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">HotReload</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1438"></a><span class="ln">1438</span>                  <span class="hljs-keyword">return</span> resultJson <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">RuntimeDisableUnavailable</span> <span class="hljs-literal">false</span> <span class="hljs-string">&quot;Active: this session runs the Hot Reload workflow, and there is no per-session runtime off-switch&quot;</span>
+<a id="L1439"></a><span class="ln">1439</span>                      [<span class="hljs-symbol">|</span> <span class="hljs-string">&quot;To turn hot reload off, switch this session to Interactive mode, which recreates the session, so REPL state is lost. Pick REPL in the dashboard&#39;s workflow selector, run SageFs: Switch Workflow in VS Code or :SageFsWorkflow in Neovim, or call switch_workflow with target=interactive.&quot;</span>
+<a id="L1440"></a><span class="ln">1440</span>                         <span class="hljs-string">&quot;To disable hot reload daemon-wide, start the daemon with SAGEFS_DEVRELOAD=0.&quot;</span> <span class="hljs-symbol">|</span>]
+<a id="L1441"></a><span class="ln">1441</span>          })
+<a id="L1442"></a><span class="ln">1442</span>          <span class="hljs-symbol">|&gt;</span> withEchoReply ctx <span class="hljs-string">&quot;disable_hot_reload&quot;</span>
+<a id="L1443"></a><span class="ln">1443</span>  
+<a id="L1444"></a><span class="ln">1444</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1445"></a><span class="ln">1445</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;List or reset live state that hot reload KEPT.</span>
+<a id="L1446"></a><span class="ln">1446</span>  
+<a id="L1447"></a><span class="ln">1447</span>  <span class="hljs-string">When you edit the initializer of a module-level `let mutable` while the app is</span>
+<a id="L1448"></a><span class="ln">1448</span>  <span class="hljs-string">running (say `let mutable count = 0` to `= 10`), hot reload keeps the app&#39;s live</span>
+<a id="L1449"></a><span class="ln">1449</span>  <span class="hljs-string">value instead of throwing it away, and the save says so: &quot;kept &#39;App.count&#39; = 37,</span>
+<a id="L1450"></a><span class="ln">1450</span>  <span class="hljs-string">new initializer 10&quot;. The new initializer waits here until you reset it.</span>
+<a id="L1451"></a><span class="ln">1451</span>  
+<a id="L1452"></a><span class="ln">1452</span>  <span class="hljs-string">WORKFLOW:</span>
+<a id="L1453"></a><span class="ln">1453</span>  <span class="hljs-string">1. Call with no `binding` to list what&#39;s kept: each entry has the binding, the</span>
+<a id="L1454"></a><span class="ln">1454</span>  <span class="hljs-string">   value the app kept and the initializer that&#39;s waiting.</span>
+<a id="L1455"></a><span class="ln">1455</span>  <span class="hljs-string">2. Call with `binding` (the qualified name from that list, e.g. App.State.count)</span>
+<a id="L1456"></a><span class="ln">1456</span>  <span class="hljs-string">   to run ONLY that initializer and write its value into the running app. Nothing</span>
+<a id="L1457"></a><span class="ln">1457</span>  <span class="hljs-string">   else in the file runs and nothing else is touched.</span>
+<a id="L1458"></a><span class="ln">1458</span>  
+<a id="L1459"></a><span class="ln">1459</span>  <span class="hljs-string">A changed TYPE is never kept (that&#39;s a restart), so everything listed here is safe</span>
+<a id="L1460"></a><span class="ln">1460</span>  <span class="hljs-string">to reset. The dashboard&#39;s Hot Reload panel shows the same list with a Reset button.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1461"></a><span class="ln">1461</span>      <span class="hljs-keyword">member</span> _.reset_hot_reload_state(
+<a id="L1462"></a><span class="ln">1462</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Qualified binding to reset, e.g. App.State.count. Leave empty to list what&#39;s kept.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1463"></a><span class="ln">1463</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1464"></a><span class="ln">1464</span>          binding<span class="hljs-symbol">:</span> string,
+<a id="L1465"></a><span class="ln">1465</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1466"></a><span class="ln">1466</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1467"></a><span class="ln">1467</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1468"></a><span class="ln">1468</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1469"></a><span class="ln">1469</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1470"></a><span class="ln">1470</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: reset_hot_reload_state called: binding={Binding}&quot;</span>, binding)
+<a id="L1471"></a><span class="ln">1471</span>          withSessionReply ctx wd (<span class="hljs-keyword">fun</span> sidStr <span class="hljs-symbol">-&gt;</span> task {
+<a id="L1472"></a><span class="ln">1472</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.validate sidStr <span class="hljs-keyword">with</span>
+<a id="L1473"></a><span class="ln">1473</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HotReloadReply</span>.ofMessage <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">UnknownSessionId</span> (sprintf <span class="hljs-string">&quot;Error: &#39;%s&#39; isn&#39;t a session id I know.&quot;</span> sidStr)
+<a id="L1474"></a><span class="ln">1474</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L1475"></a><span class="ln">1475</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> infoOpt <span class="hljs-symbol">=</span> ctx.<span class="hljs-title">SessionOps</span>.<span class="hljs-title">GetSessionInfo</span> sid
+<a id="L1476"></a><span class="ln">1476</span>              <span class="hljs-keyword">match</span> infoOpt <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> i <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.workerPort i.<span class="hljs-title">Status</span>) <span class="hljs-keyword">with</span>
+<a id="L1477"></a><span class="ln">1477</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HotReloadReply</span>.ofMessage <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">NoRunningWorker</span> <span class="hljs-string">&quot;Error: the session has no running worker, so there&#39;s no live state to list or reset. Check get_session_status.&quot;</span>
+<a id="L1478"></a><span class="ln">1478</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> port <span class="hljs-symbol">-&gt;</span>
+<a id="L1479"></a><span class="ln">1479</span>              <span class="hljs-keyword">let</span> workerUrl <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;http://127.0.0.1:%d&quot;</span> port
+<a id="L1480"></a><span class="ln">1480</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> binding <span class="hljs-keyword">with</span>
+<a id="L1481"></a><span class="ln">1481</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1482"></a><span class="ln">1482</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> json <span class="hljs-symbol">=</span> keptStateClient.<span class="hljs-title">GetStringAsync</span>(workerUrl <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/hotreload&quot;</span>)
+<a id="L1483"></a><span class="ln">1483</span>                  <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span> json
+<a id="L1484"></a><span class="ln">1484</span>                  <span class="hljs-keyword">let</span> kept <span class="hljs-symbol">=</span>
+<a id="L1485"></a><span class="ln">1485</span>                      <span class="hljs-keyword">match</span> doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">TryGetProperty</span> <span class="hljs-string">&quot;kept&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L1486"></a><span class="ln">1486</span>                      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, arr <span class="hljs-keyword">when</span> arr.<span class="hljs-title">ValueKind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Array</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1487"></a><span class="ln">1487</span>                          [ <span class="hljs-keyword">for</span> k <span class="hljs-keyword">in</span> arr.<span class="hljs-title">EnumerateArray</span>() <span class="hljs-symbol">-&gt;</span>
+<a id="L1488"></a><span class="ln">1488</span>                              sprintf <span class="hljs-string">&quot;kept %s = %s, new initializer %s&quot;</span>
+<a id="L1489"></a><span class="ln">1489</span>                                (k.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;binding&quot;</span>).<span class="hljs-title">GetString</span>())
+<a id="L1490"></a><span class="ln">1490</span>                                (k.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;keptValue&quot;</span>).<span class="hljs-title">GetString</span>())
+<a id="L1491"></a><span class="ln">1491</span>                                (k.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;newInitializer&quot;</span>).<span class="hljs-title">GetString</span>()) ]
+<a id="L1492"></a><span class="ln">1492</span>                      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L1493"></a><span class="ln">1493</span>                  <span class="hljs-keyword">match</span> kept <span class="hljs-keyword">with</span>
+<a id="L1494"></a><span class="ln">1494</span>                  <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HotReloadReply</span>.ofMessage <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">NothingKept</span> <span class="hljs-string">&quot;Nothing is kept. No save has held on to live state waiting for a reset.&quot;</span>
+<a id="L1495"></a><span class="ln">1495</span>                  <span class="hljs-symbol">|</span> lines <span class="hljs-symbol">-&gt;</span>
+<a id="L1496"></a><span class="ln">1496</span>                      <span class="hljs-keyword">return</span>
+<a id="L1497"></a><span class="ln">1497</span>                          <span class="hljs-title">HotReloadReply</span>.ofMessage <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">Listed</span>
+<a id="L1498"></a><span class="ln">1498</span>                              (<span class="hljs-string">&quot;Kept live state (each initializer runs when you reset it; pass its binding to this tool):\n&quot;</span>
+<a id="L1499"></a><span class="ln">1499</span>                               <span class="hljs-symbol">+</span> (lines <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (sprintf <span class="hljs-string">&quot;- %s&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;\n&quot;</span>))
+<a id="L1500"></a><span class="ln">1500</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1501"></a><span class="ln">1501</span>                  <span class="hljs-keyword">use</span> content <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">System</span>.<span class="hljs-title">Net</span>.<span class="hljs-title">Http</span>.<span class="hljs-title">StringContent</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Json</span>.serialize <span class="hljs-title">SageFs</span>.<span class="hljs-title">Json</span>.standard {<span class="hljs-symbol">|</span> binding <span class="hljs-symbol">=</span> binding <span class="hljs-symbol">|</span>}, <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>, <span class="hljs-string">&quot;application/json&quot;</span>)
+<a id="L1502"></a><span class="ln">1502</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resp <span class="hljs-symbol">=</span> keptStateClient.<span class="hljs-title">PostAsync</span>(workerUrl <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/hotreload/reset-state&quot;</span>, content)
+<a id="L1503"></a><span class="ln">1503</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> body <span class="hljs-symbol">=</span> resp.<span class="hljs-title">Content</span>.<span class="hljs-title">ReadAsStringAsync</span>()
+<a id="L1504"></a><span class="ln">1504</span>                  <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span> body
+<a id="L1505"></a><span class="ln">1505</span>                  <span class="hljs-keyword">let</span> message <span class="hljs-symbol">=</span> doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;message&quot;</span>).<span class="hljs-title">GetString</span>()
+<a id="L1506"></a><span class="ln">1506</span>                  <span class="hljs-keyword">match</span> resp.<span class="hljs-title">IsSuccessStatusCode</span> <span class="hljs-keyword">with</span>
+<a id="L1507"></a><span class="ln">1507</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HotReloadReply</span>.ofMessage <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">StateReset</span> message
+<a id="L1508"></a><span class="ln">1508</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">HotReloadReply</span>.ofMessage <span class="hljs-title">HotReloadOutcome</span>.<span class="hljs-title">ResetRejected</span> (<span class="hljs-string">&quot;Error: &quot;</span> <span class="hljs-symbol">+</span> message)
+<a id="L1509"></a><span class="ln">1509</span>          })
+<a id="L1510"></a><span class="ln">1510</span>          <span class="hljs-symbol">|&gt;</span> withEchoReply ctx <span class="hljs-string">&quot;reset_hot_reload_state&quot;</span>
+<a id="L1511"></a><span class="ln">1511</span>  
+<a id="L1512"></a><span class="ln">1512</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1513"></a><span class="ln">1513</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;List or switch how hot reload watches module values read through REFLECTION.</span>
+<a id="L1514"></a><span class="ln">1514</span>  
+<a id="L1515"></a><span class="ln">1515</span>  <span class="hljs-string">A redefined `let` value is patched only when nothing in the running app kept a</span>
+<a id="L1516"></a><span class="ln">1516</span>  <span class="hljs-string">copy of the old one (rule 2). A value read through reflection (`PropertyInfo.GetValue`,</span>
+<a id="L1517"></a><span class="ln">1517</span>  <span class="hljs-string">`MethodBase.Invoke`, `FieldInfo.GetValue`, a delegate made from its getter) has</span>
+<a id="L1518"></a><span class="ln">1518</span>  <span class="hljs-string">no read in anyone&#39;s IL, so SageFs watches the reflection entry points. How it</span>
+<a id="L1519"></a><span class="ln">1519</span>  <span class="hljs-string">watches is the mode:</span>
+<a id="L1520"></a><span class="ln">1520</span>  
+<a id="L1521"></a><span class="ln">1521</span>  <span class="hljs-string">- probe-callers (default): exact about who read it, nearly free after each</span>
+<a id="L1522"></a><span class="ln">1522</span>  <span class="hljs-string">  caller&#39;s first read (about 40 ns a read).</span>
+<a id="L1523"></a><span class="ln">1523</span>  <span class="hljs-string">- mark-on-reflect: fastest, but any reflective read means an edit to that value</span>
+<a id="L1524"></a><span class="ln">1524</span>  <span class="hljs-string">  restarts the app.</span>
+<a id="L1525"></a><span class="ln">1525</span>  <span class="hljs-string">- exact-every-read: exact, but every read of every tracked value walks the</span>
+<a id="L1526"></a><span class="ln">1526</span>  <span class="hljs-string">  stack (8 to 16 us a read, plain reads included).</span>
+<a id="L1527"></a><span class="ln">1527</span>  
+<a id="L1528"></a><span class="ln">1528</span>  <span class="hljs-string">When reflective reads of one value get hot (a loop), SageFs asks once which mode</span>
+<a id="L1529"></a><span class="ln">1529</span>  <span class="hljs-string">you want. This tool shows those questions.</span>
+<a id="L1530"></a><span class="ln">1530</span>  
+<a id="L1531"></a><span class="ln">1531</span>  <span class="hljs-string">WORKFLOW:</span>
+<a id="L1532"></a><span class="ln">1532</span>  <span class="hljs-string">1. Call with no `mode` to see the current mode, whether the watch is on, and</span>
+<a id="L1533"></a><span class="ln">1533</span>  <span class="hljs-string">   every question the app has asked, with the choices.</span>
+<a id="L1534"></a><span class="ln">1534</span>  <span class="hljs-string">2. Call with `mode` (exact-every-read, mark-on-reflect or probe-callers) to</span>
+<a id="L1535"></a><span class="ln">1535</span>  <span class="hljs-string">   switch the running app. No restart. It answers any open question.</span>
+<a id="L1536"></a><span class="ln">1536</span>  
+<a id="L1537"></a><span class="ln">1537</span>  <span class="hljs-string">The mode new sessions start in is the `hotreload.reflectionReadMode` setting.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1538"></a><span class="ln">1538</span>      <span class="hljs-keyword">member</span> _.set_reflection_read_mode(
+<a id="L1539"></a><span class="ln">1539</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;exact-every-read, mark-on-reflect or probe-callers. Leave empty to see the current mode and any questions.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1540"></a><span class="ln">1540</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1541"></a><span class="ln">1541</span>          mode<span class="hljs-symbol">:</span> string,
+<a id="L1542"></a><span class="ln">1542</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1543"></a><span class="ln">1543</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1544"></a><span class="ln">1544</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1545"></a><span class="ln">1545</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1546"></a><span class="ln">1546</span>          <span class="hljs-keyword">let</span> target <span class="hljs-symbol">=</span> <span class="hljs-title">RouteTarget</span>.ofArgument working_directory
+<a id="L1547"></a><span class="ln">1547</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: set_reflection_read_mode called: mode={Mode}&quot;</span>, mode)
+<a id="L1548"></a><span class="ln">1548</span>          withSessionWd ctx <span class="hljs-string">&quot;mcp&quot;</span> target (<span class="hljs-keyword">fun</span> sidStr <span class="hljs-symbol">-&gt;</span> task {
+<a id="L1549"></a><span class="ln">1549</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.validate sidStr <span class="hljs-keyword">with</span>
+<a id="L1550"></a><span class="ln">1550</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> sprintf <span class="hljs-string">&quot;Error: &#39;%s&#39; isn&#39;t a session id I know.&quot;</span> sidStr
+<a id="L1551"></a><span class="ln">1551</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L1552"></a><span class="ln">1552</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> infoOpt <span class="hljs-symbol">=</span> ctx.<span class="hljs-title">SessionOps</span>.<span class="hljs-title">GetSessionInfo</span> sid
+<a id="L1553"></a><span class="ln">1553</span>              <span class="hljs-keyword">match</span> infoOpt <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> i <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.workerPort i.<span class="hljs-title">Status</span>) <span class="hljs-keyword">with</span>
+<a id="L1554"></a><span class="ln">1554</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;Error: the session has no running worker, so there&#39;s no app to ask. Check get_session_status.&quot;</span>
+<a id="L1555"></a><span class="ln">1555</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> port <span class="hljs-symbol">-&gt;</span>
+<a id="L1556"></a><span class="ln">1556</span>              <span class="hljs-keyword">let</span> workerUrl <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;http://127.0.0.1:%d&quot;</span> port
+<a id="L1557"></a><span class="ln">1557</span>              <span class="hljs-keyword">let</span> describe (report<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ReflectionReadsReport</span>) <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ReflectionReadsText</span>.describe report
+<a id="L1558"></a><span class="ln">1558</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> mode <span class="hljs-keyword">with</span>
+<a id="L1559"></a><span class="ln">1559</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1560"></a><span class="ln">1560</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> json <span class="hljs-symbol">=</span> keptStateClient.<span class="hljs-title">GetStringAsync</span>(workerUrl <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/hotreload&quot;</span>)
+<a id="L1561"></a><span class="ln">1561</span>                  <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span> json
+<a id="L1562"></a><span class="ln">1562</span>                  <span class="hljs-keyword">match</span> doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">TryGetProperty</span> <span class="hljs-string">&quot;reflectionReads&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L1563"></a><span class="ln">1563</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, el <span class="hljs-symbol">-&gt;</span>
+<a id="L1564"></a><span class="ln">1564</span>                      <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ReflectionReadsJson</span>.parse el <span class="hljs-keyword">with</span>
+<a id="L1565"></a><span class="ln">1565</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> report <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> describe report
+<a id="L1566"></a><span class="ln">1566</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> why <span class="hljs-symbol">-&gt;</span>
+<a id="L1567"></a><span class="ln">1567</span>                          <span class="hljs-keyword">match</span> el.<span class="hljs-title">TryGetProperty</span> <span class="hljs-string">&quot;unavailable&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L1568"></a><span class="ln">1568</span>                          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (reason.<span class="hljs-title">GetString</span>())
+<a id="L1569"></a><span class="ln">1569</span>                          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ReflectionReadsError</span>.describe why)
+<a id="L1570"></a><span class="ln">1570</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1571"></a><span class="ln">1571</span>                      <span class="hljs-keyword">return</span>
+<a id="L1572"></a><span class="ln">1572</span>                        sprintf <span class="hljs-string">&quot;Error: this worker doesn&#39;t report reflection reads. It&#39;s older than the build that watches them.%sRun hard_reset_fsi_session with rebuild=true, so the worker runs the current build&quot;</span>
+<a id="L1573"></a><span class="ln">1573</span>                          <span class="hljs-title">EchoFailureText</span>.nextMarker
+<a id="L1574"></a><span class="ln">1574</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1575"></a><span class="ln">1575</span>                  <span class="hljs-keyword">use</span> content <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">System</span>.<span class="hljs-title">Net</span>.<span class="hljs-title">Http</span>.<span class="hljs-title">StringContent</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Json</span>.serialize <span class="hljs-title">SageFs</span>.<span class="hljs-title">Json</span>.standard {<span class="hljs-symbol">|</span> mode <span class="hljs-symbol">=</span> mode <span class="hljs-symbol">|</span>}, <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>, <span class="hljs-string">&quot;application/json&quot;</span>)
+<a id="L1576"></a><span class="ln">1576</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resp <span class="hljs-symbol">=</span> keptStateClient.<span class="hljs-title">PostAsync</span>(workerUrl <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/hotreload/reflection-mode&quot;</span>, content)
+<a id="L1577"></a><span class="ln">1577</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> body <span class="hljs-symbol">=</span> resp.<span class="hljs-title">Content</span>.<span class="hljs-title">ReadAsStringAsync</span>()
+<a id="L1578"></a><span class="ln">1578</span>                  <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span> body
+<a id="L1579"></a><span class="ln">1579</span>                  <span class="hljs-keyword">match</span> resp.<span class="hljs-title">IsSuccessStatusCode</span> <span class="hljs-keyword">with</span>
+<a id="L1580"></a><span class="ln">1580</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1581"></a><span class="ln">1581</span>                      <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ReflectionReadsJson</span>.parse doc.<span class="hljs-title">RootElement</span> <span class="hljs-keyword">with</span>
+<a id="L1582"></a><span class="ln">1582</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> report <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> sprintf <span class="hljs-string">&quot;Switched. %s&quot;</span> (describe report)
+<a id="L1583"></a><span class="ln">1583</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> why <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> sprintf <span class="hljs-string">&quot;Switched, but %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ReflectionReadsError</span>.describe why)
+<a id="L1584"></a><span class="ln">1584</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1585"></a><span class="ln">1585</span>                      <span class="hljs-comment">// A worker&#39;s error body may carry no `message`; the status code still says what happened.</span>
+<a id="L1586"></a><span class="ln">1586</span>                      <span class="hljs-keyword">let</span> message <span class="hljs-symbol">=</span>
+<a id="L1587"></a><span class="ln">1587</span>                        <span class="hljs-keyword">match</span> doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L1588"></a><span class="ln">1588</span>                        <span class="hljs-symbol">|</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Object</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1589"></a><span class="ln">1589</span>                          <span class="hljs-keyword">match</span> doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">TryGetProperty</span> <span class="hljs-string">&quot;message&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L1590"></a><span class="ln">1590</span>                          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, m <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (m.<span class="hljs-title">GetString</span>())
+<a id="L1591"></a><span class="ln">1591</span>                          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1592"></a><span class="ln">1592</span>                        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1593"></a><span class="ln">1593</span>                      <span class="hljs-keyword">match</span> message <span class="hljs-keyword">with</span>
+<a id="L1594"></a><span class="ln">1594</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> m <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;Error: &quot;</span> <span class="hljs-symbol">+</span> m
+<a id="L1595"></a><span class="ln">1595</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> sprintf <span class="hljs-string">&quot;Error: the worker refused the mode change (HTTP %d) and said why in no message.&quot;</span> (int resp.<span class="hljs-title">StatusCode</span>)
+<a id="L1596"></a><span class="ln">1596</span>          })
+<a id="L1597"></a><span class="ln">1597</span>          <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;set_reflection_read_mode&quot;</span>
+<a id="L1598"></a><span class="ln">1598</span>  
+<a id="L1599"></a><span class="ln">1599</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1600"></a><span class="ln">1600</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Nudge one value in a source file the session owns, and write it back to that file as just that expression. The running app picks the change up through hot reload.</span>
+<a id="L1601"></a><span class="ln">1601</span>  
+<a id="L1602"></a><span class="ln">1602</span>  <span class="hljs-string">WORKFLOW:</span>
+<a id="L1603"></a><span class="ln">1603</span>  <span class="hljs-string">1. action=inspect with `file` lists the values you can nudge in it: each one&#39;s address, its current text, its hash, where it sits (line, column, endLine, endColumn: lines from 1, columns from 0) and, for a literal, its kind and its value typed by that kind. Add `address` to look at one.</span>
+<a id="L1604"></a><span class="ln">1604</span>  <span class="hljs-string">2. action=set with `file`, `address`, `seen` (the hash inspect gave for that address) and exactly one of `literal` or `expression`.</span>
+<a id="L1605"></a><span class="ln">1605</span>  <span class="hljs-string">   - `literal` is read as the kind the existing literal is: 13.2 for a float, true for a bool, Hard for a union case. Its style survives (1.0 stays 1.0, 0x1F stays hex, 12.5&lt;m/s&gt; keeps its unit).</span>
+<a id="L1606"></a><span class="ln">1606</span>  <span class="hljs-string">   - `expression` is any F# expression, like `gravity * 2.0`. It is parsed, not type-checked: a type error shows in the reload verdict, and undo puts the old text back.</span>
+<a id="L1607"></a><span class="ln">1607</span>  <span class="hljs-string">   Only that expression&#39;s range is rewritten. Every other byte of the file is untouched.</span>
+<a id="L1608"></a><span class="ln">1608</span>  <span class="hljs-string">3. action=undo or action=redo with `file` steps back or forward through what this tool wrote to that file. Undo is refused, with all three texts, when the expression has changed since the write.</span>
+<a id="L1609"></a><span class="ln">1609</span>  
+<a id="L1610"></a><span class="ln">1610</span>  <span class="hljs-string">ADDRESS: `Module.Path.binding/step/step`. A step is {Field}, Tuple.N, List.N, Arg.N, If.Cond, If.Then, If.Else, BinOp.Left or BinOp.Right: Game.Tuning.tuning/{JumpVelocity}/BinOp.Right.</span>
+<a id="L1611"></a><span class="ln">1611</span>  
+<a id="L1612"></a><span class="ln">1612</span>  <span class="hljs-string">SAFETY:</span>
+<a id="L1613"></a><span class="ln">1613</span>  <span class="hljs-string">- Only a source file of one of the session&#39;s projects is touched. Any other file, and a symbolic link, is refused as NotOwned. A project file that hot reload is not watching is still written, and the reply carries the FileNotWatched note: the running app has not seen the change until hot reload is on.</span>
+<a id="L1614"></a><span class="ln">1614</span>  <span class="hljs-string">- A stale address is refused with the reason, never guessed. If the expression changed since you inspected it you get both texts. If it moved, you get its new address to confirm.</span>
+<a id="L1615"></a><span class="ln">1615</span>  <span class="hljs-string">- The file is replaced by a rename, so a failed or interrupted write leaves it byte-identical. Every write is journaled before it happens and can be undone.</span>
+<a id="L1616"></a><span class="ln">1616</span>  <span class="hljs-string">- A member token needs the Implementer role, as for any tool that changes things.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1617"></a><span class="ln">1617</span>      <span class="hljs-keyword">member</span> _.nudge_value(
+<a id="L1618"></a><span class="ln">1618</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;inspect, set, undo or redo.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1619"></a><span class="ln">1619</span>          action<span class="hljs-symbol">:</span> string,
+<a id="L1620"></a><span class="ln">1620</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The source file, absolute or relative to the session&#39;s working directory. It must be a source file of one of the session&#39;s projects.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1621"></a><span class="ln">1621</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1622"></a><span class="ln">1622</span>          file<span class="hljs-symbol">:</span> string,
+<a id="L1623"></a><span class="ln">1623</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Address of the value, as inspect reports it. Required for set. Optional for inspect (leave empty to list the whole file).&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1624"></a><span class="ln">1624</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1625"></a><span class="ln">1625</span>          address<span class="hljs-symbol">:</span> string,
+<a id="L1626"></a><span class="ln">1626</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;For set: the hash inspect gave for the address. The write is refused if the expression no longer hashes to it.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1627"></a><span class="ln">1627</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1628"></a><span class="ln">1628</span>          seen<span class="hljs-symbol">:</span> string,
+<a id="L1629"></a><span class="ln">1629</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;For set: the new value of a literal, read as the literal&#39;s own kind (13.2, true, Hard). Give this or `expression`, not both.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1630"></a><span class="ln">1630</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1631"></a><span class="ln">1631</span>          literal<span class="hljs-symbol">:</span> string,
+<a id="L1632"></a><span class="ln">1632</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;For set: a new F# expression for the whole value, like gravity * 2.0. Give this or `literal`, not both.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1633"></a><span class="ln">1633</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1634"></a><span class="ln">1634</span>          expression<span class="hljs-symbol">:</span> string,
+<a id="L1635"></a><span class="ln">1635</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1636"></a><span class="ln">1636</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1637"></a><span class="ln">1637</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L1638"></a><span class="ln">1638</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1639"></a><span class="ln">1639</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1640"></a><span class="ln">1640</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L1641"></a><span class="ln">1641</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1642"></a><span class="ln">1642</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: nudge_value called: action={Action}, file={File}&quot;</span>, action, file)
+<a id="L1643"></a><span class="ln">1643</span>          <span class="hljs-keyword">let</span> raw <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">Nudge</span>.<span class="hljs-title">RawNudge</span> <span class="hljs-symbol">=</span>
+<a id="L1644"></a><span class="ln">1644</span>            { <span class="hljs-title">Action</span> <span class="hljs-symbol">=</span> action; <span class="hljs-title">File</span> <span class="hljs-symbol">=</span> file; <span class="hljs-title">Address</span> <span class="hljs-symbol">=</span> address; <span class="hljs-title">Seen</span> <span class="hljs-symbol">=</span> seen; <span class="hljs-title">Literal</span> <span class="hljs-symbol">=</span> literal; <span class="hljs-title">Expression</span> <span class="hljs-symbol">=</span> expression }
+<a id="L1645"></a><span class="ln">1645</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L1646"></a><span class="ln">1646</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpNudge</span>.nudgeValue ctx sid working_directory raw <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;nudge_value&quot;</span>
+<a id="L1647"></a><span class="ln">1647</span>  
+<a id="L1648"></a><span class="ln">1648</span>      <span class="hljs-comment">// ── Session Management Tools ──────────────</span>
+<a id="L1649"></a><span class="ln">1649</span>  
+<a id="L1650"></a><span class="ln">1650</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1651"></a><span class="ln">1651</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Create a new isolated FSI session for one explicit .fsproj project. The project path is a primitive string; empty arrays and auto-discovery are not accepted. Use get_available_projects first, then get_session_status until the session is Ready or Faulted.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1652"></a><span class="ln">1652</span>      <span class="hljs-keyword">member</span> _.create_project_session(
+<a id="L1653"></a><span class="ln">1653</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Path to one .fsproj.&quot;</span>)<span class="hljs-symbol">&gt;</span>] project<span class="hljs-symbol">:</span> string,
+<a id="L1654"></a><span class="ln">1654</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">Create</span>)<span class="hljs-symbol">&gt;</span>] working_directory<span class="hljs-symbol">:</span> string,
+<a id="L1655"></a><span class="ln">1655</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&#39;interactive&#39; (default), &#39;livetesting&#39; or &#39;hotreload&#39;.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1656"></a><span class="ln">1656</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1657"></a><span class="ln">1657</span>          workflow<span class="hljs-symbol">:</span> string
+<a id="L1658"></a><span class="ln">1658</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1659"></a><span class="ln">1659</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: create_project_session called: project={Project}, dir={Dir}, workflow={Workflow}&quot;</span>, project, working_directory, workflow)
+<a id="L1660"></a><span class="ln">1660</span>          task {
+<a id="L1661"></a><span class="ln">1661</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> echo <span class="hljs-symbol">=</span> createSession ctx <span class="hljs-string">&quot;mcp&quot;</span> [ <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionProjectTarget</span>.<span class="hljs-title">Project</span> project ] working_directory workflow
+<a id="L1662"></a><span class="ln">1662</span>            <span class="hljs-keyword">let</span> withLine <span class="hljs-symbol">=</span> echo <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">EchoResult</span>.mapAnswered (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.withHygieneLine ctx (<span class="hljs-title">SageFs</span>.<span class="hljs-title">DirPath</span> working_directory))
+<a id="L1663"></a><span class="ln">1663</span>            <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.refreshSoon ctx working_directory
+<a id="L1664"></a><span class="ln">1664</span>            <span class="hljs-keyword">return</span> withLine
+<a id="L1665"></a><span class="ln">1665</span>          } <span class="hljs-symbol">|&gt;</span> withEchoResult ctx <span class="hljs-string">&quot;create_project_session&quot;</span>
+<a id="L1666"></a><span class="ln">1666</span>  
+<a id="L1667"></a><span class="ln">1667</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1668"></a><span class="ln">1668</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Create a new isolated FSI session for one explicit .sln or .slnx solution. The solution path is a primitive string; empty arrays and auto-discovery are not accepted. Use get_available_projects first, then get_session_status until the session is Ready or Faulted.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1669"></a><span class="ln">1669</span>      <span class="hljs-keyword">member</span> _.create_solution_session(
+<a id="L1670"></a><span class="ln">1670</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Absolute or working-directory-relative path to one .sln or .slnx solution&quot;</span>)<span class="hljs-symbol">&gt;</span>] solution<span class="hljs-symbol">:</span> string,
+<a id="L1671"></a><span class="ln">1671</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">Create</span>)<span class="hljs-symbol">&gt;</span>] working_directory<span class="hljs-symbol">:</span> string,
+<a id="L1672"></a><span class="ln">1672</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&#39;interactive&#39; (default), &#39;livetesting&#39; or &#39;hotreload&#39;.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1673"></a><span class="ln">1673</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1674"></a><span class="ln">1674</span>          workflow<span class="hljs-symbol">:</span> string
+<a id="L1675"></a><span class="ln">1675</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1676"></a><span class="ln">1676</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: create_solution_session called: solution={Solution}, dir={Dir}, workflow={Workflow}&quot;</span>, solution, working_directory, workflow)
+<a id="L1677"></a><span class="ln">1677</span>          task {
+<a id="L1678"></a><span class="ln">1678</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> echo <span class="hljs-symbol">=</span> createSession ctx <span class="hljs-string">&quot;mcp&quot;</span> [ <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionProjectTarget</span>.<span class="hljs-title">Solution</span> solution ] working_directory workflow
+<a id="L1679"></a><span class="ln">1679</span>            <span class="hljs-keyword">let</span> withLine <span class="hljs-symbol">=</span> echo <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">EchoResult</span>.mapAnswered (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.withHygieneLine ctx (<span class="hljs-title">SageFs</span>.<span class="hljs-title">DirPath</span> working_directory))
+<a id="L1680"></a><span class="ln">1680</span>            <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.refreshSoon ctx working_directory
+<a id="L1681"></a><span class="ln">1681</span>            <span class="hljs-keyword">return</span> withLine
+<a id="L1682"></a><span class="ln">1682</span>          } <span class="hljs-symbol">|&gt;</span> withEchoResult ctx <span class="hljs-string">&quot;create_solution_session&quot;</span>
+<a id="L1683"></a><span class="ln">1683</span>  
+<a id="L1684"></a><span class="ln">1684</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1685"></a><span class="ln">1685</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Create a new isolated FSI session with no project or solution loaded. Bare is explicit and never triggers project discovery. Use get_session_status until the session is Ready or Faulted.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1686"></a><span class="ln">1686</span>      <span class="hljs-keyword">member</span> _.create_bare_session(
+<a id="L1687"></a><span class="ln">1687</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">Create</span>)<span class="hljs-symbol">&gt;</span>] working_directory<span class="hljs-symbol">:</span> string,
+<a id="L1688"></a><span class="ln">1688</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&#39;interactive&#39; (default), &#39;livetesting&#39; or &#39;hotreload&#39;.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1689"></a><span class="ln">1689</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1690"></a><span class="ln">1690</span>          workflow<span class="hljs-symbol">:</span> string
+<a id="L1691"></a><span class="ln">1691</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1692"></a><span class="ln">1692</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: create_bare_session called: dir={Dir}, workflow={Workflow}&quot;</span>, working_directory, workflow)
+<a id="L1693"></a><span class="ln">1693</span>          task {
+<a id="L1694"></a><span class="ln">1694</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> echo <span class="hljs-symbol">=</span> createSession ctx <span class="hljs-string">&quot;mcp&quot;</span> [ <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionProjectTarget</span>.<span class="hljs-title">Bare</span> ] working_directory workflow
+<a id="L1695"></a><span class="ln">1695</span>            <span class="hljs-keyword">let</span> withLine <span class="hljs-symbol">=</span> echo <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">EchoResult</span>.mapAnswered (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.withHygieneLine ctx (<span class="hljs-title">SageFs</span>.<span class="hljs-title">DirPath</span> working_directory))
+<a id="L1696"></a><span class="ln">1696</span>            <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.refreshSoon ctx working_directory
+<a id="L1697"></a><span class="ln">1697</span>            <span class="hljs-keyword">return</span> withLine
+<a id="L1698"></a><span class="ln">1698</span>          } <span class="hljs-symbol">|&gt;</span> withEchoResult ctx <span class="hljs-string">&quot;create_bare_session&quot;</span>
+<a id="L1699"></a><span class="ln">1699</span>  
+<a id="L1700"></a><span class="ln">1700</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1701"></a><span class="ln">1701</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;List all active FSI sessions with their metadata: session ID, project names, current status, working directory, and last activity timestamp.</span>
+<a id="L1702"></a><span class="ln">1702</span>  
+<a id="L1703"></a><span class="ln">1703</span>  <span class="hljs-string">WHEN TO USE:</span>
+<a id="L1704"></a><span class="ln">1704</span>  <span class="hljs-string">- To find session IDs for use with switch_session, stop_session, or get_session_status.</span>
+<a id="L1705"></a><span class="ln">1705</span>  <span class="hljs-string">- To check whether multiple sessions are running (each session is an isolated worker process).</span>
+<a id="L1706"></a><span class="ln">1706</span>  <span class="hljs-string">- To see which session is currently active (tool calls without an explicit session route to the active one).</span>
+<a id="L1707"></a><span class="ln">1707</span>  <span class="hljs-string">- After SageFs restarts or after an explicit session-creation tool to confirm the session is registered.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1708"></a><span class="ln">1708</span>      <span class="hljs-keyword">member</span> _.list_sessions() <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1709"></a><span class="ln">1709</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: list_sessions called&quot;</span>)
+<a id="L1710"></a><span class="ln">1710</span>          listSessions ctx <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;list_sessions&quot;</span>
+<a id="L1711"></a><span class="ln">1711</span>  
+<a id="L1712"></a><span class="ln">1712</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1713"></a><span class="ln">1713</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Stop an active FSI session by its ID. The worker process is gracefully shut down and its resources are released. Works the same way — and returns just as promptly — whether the session is Ready, still Starting, or already Faulted; a stop is never left waiting on warmup to finish or fail first.</span>
+<a id="L1714"></a><span class="ln">1714</span>  
+<a id="L1715"></a><span class="ln">1715</span>  <span class="hljs-string">WHEN TO USE:</span>
+<a id="L1716"></a><span class="ln">1716</span>  <span class="hljs-string">- After finishing work in a session created with create_project_session, create_solution_session, or create_bare_session to free the worker process.</span>
+<a id="L1717"></a><span class="ln">1717</span>  <span class="hljs-string">- When a session is stuck and a hard_reset_fsi_session hasn&#39;t helped — stop it and create a fresh one.</span>
+<a id="L1718"></a><span class="ln">1718</span>  <span class="hljs-string">- On a session that faulted during warmup — stopping it does not require it to reach Ready or Faulted first, and does not hang.</span>
+<a id="L1719"></a><span class="ln">1719</span>  <span class="hljs-string">- To clean up sessions that are no longer needed in multi-session workflows.</span>
+<a id="L1720"></a><span class="ln">1720</span>  
+<a id="L1721"></a><span class="ln">1721</span>  <span class="hljs-string">NOTE: Stopping the last (or only) session will leave no active session. Create a new one with create_project_session, create_solution_session, or create_bare_session, or restart SageFs. Use list_sessions to see available session IDs before stopping.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1722"></a><span class="ln">1722</span>      <span class="hljs-keyword">member</span> _.stop_session(
+<a id="L1723"></a><span class="ln">1723</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">SessionId</span>.<span class="hljs-title">Target</span>)<span class="hljs-symbol">&gt;</span>] session_id<span class="hljs-symbol">:</span> string
+<a id="L1724"></a><span class="ln">1724</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1725"></a><span class="ln">1725</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: stop_session called: id={Id}&quot;</span>, session_id)
+<a id="L1726"></a><span class="ln">1726</span>          task {
+<a id="L1727"></a><span class="ln">1727</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> reply <span class="hljs-symbol">=</span> stopSessionOutcome ctx session_id
+<a id="L1728"></a><span class="ln">1728</span>            <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.refreshForSessions ctx
+<a id="L1729"></a><span class="ln">1729</span>            <span class="hljs-keyword">return</span> reply
+<a id="L1730"></a><span class="ln">1730</span>          } <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;stop_session&quot;</span>
+<a id="L1731"></a><span class="ln">1731</span>  
+<a id="L1732"></a><span class="ln">1732</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1733"></a><span class="ln">1733</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Switch the active FSI session. All subsequent tool calls that accept working_directory will route to this session.</span>
+<a id="L1734"></a><span class="ln">1734</span>  
+<a id="L1735"></a><span class="ln">1735</span>  <span class="hljs-string">WHEN TO USE:</span>
+<a id="L1736"></a><span class="ln">1736</span>  <span class="hljs-string">- After an explicit session-creation tool to make the new session the active target for tool calls.</span>
+<a id="L1737"></a><span class="ln">1737</span>  <span class="hljs-string">- In multi-project workflows when switching context between two loaded sessions.</span>
+<a id="L1738"></a><span class="ln">1738</span>  <span class="hljs-string">- REQUIRED when multiple sessions share the same working directory — the daemon will not guess which one you want. Call switch_session first, then proceed with other tools.</span>
+<a id="L1739"></a><span class="ln">1739</span>  
+<a id="L1740"></a><span class="ln">1740</span>  <span class="hljs-string">ROUTING BEHAVIOR:</span>
+<a id="L1741"></a><span class="ln">1741</span>  <span class="hljs-string">- working_directory auto-routes only when exactly ONE session matches that directory.</span>
+<a id="L1742"></a><span class="ln">1742</span>  <span class="hljs-string">- When multiple sessions match the same directory, the daemon returns an error listing the matches. Call switch_session with the session_id you want, then retry.</span>
+<a id="L1743"></a><span class="ln">1743</span>  <span class="hljs-string">- On the tools that take a session_id parameter (send_fsharp_code, check_fsharp_code, get_session_status, reset_fsi_session, hard_reset_fsi_session, run_tests and the session-analysis tools), session_id always wins over working_directory routing. The other tools route by working_directory or the active session.</span>
+<a id="L1744"></a><span class="ln">1744</span>  <span class="hljs-string">- Use list_sessions to see available session IDs.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1745"></a><span class="ln">1745</span>      <span class="hljs-keyword">member</span> _.switch_session(
+<a id="L1746"></a><span class="ln">1746</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">SessionId</span>.<span class="hljs-title">Target</span>)<span class="hljs-symbol">&gt;</span>] session_id<span class="hljs-symbol">:</span> string
+<a id="L1747"></a><span class="ln">1747</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1748"></a><span class="ln">1748</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: switch_session called: id={Id}&quot;</span>, session_id)
+<a id="L1749"></a><span class="ln">1749</span>          switchSession ctx <span class="hljs-string">&quot;mcp&quot;</span> session_id <span class="hljs-symbol">|&gt;</span> withEchoResult ctx <span class="hljs-string">&quot;switch_session&quot;</span>
+<a id="L1750"></a><span class="ln">1750</span>  
+<a id="L1751"></a><span class="ln">1751</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1752"></a><span class="ln">1752</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Switch the workflow mode for a session.</span>
+<a id="L1753"></a><span class="ln">1753</span>  <span class="hljs-string">Three workflows:</span>
+<a id="L1754"></a><span class="ln">1754</span>  <span class="hljs-string">- interactive (REPL): full type redefinition, interactive exploration</span>
+<a id="L1755"></a><span class="ln">1755</span>  <span class="hljs-string">- livetesting: the full REPL, and the affected tests re-run as you type</span>
+<a id="L1756"></a><span class="ln">1756</span>  <span class="hljs-string">- hotreload: a save re-points the changed methods in the running app and keeps</span>
+<a id="L1757"></a><span class="ln">1757</span>  <span class="hljs-string">  its state, with no type redefinition. The aliases `live`, `weblive` and `web`</span>
+<a id="L1758"></a><span class="ln">1758</span>  <span class="hljs-string">  also mean hotreload. `live` does NOT mean live testing; that is `livetesting`.</span>
+<a id="L1759"></a><span class="ln">1759</span>  
+<a id="L1760"></a><span class="ln">1760</span>  <span class="hljs-string">Set dryRun=true to preview the transition cost without executing.</span>
+<a id="L1761"></a><span class="ln">1761</span>  <span class="hljs-string">Switching restarts the session&#39;s worker under the same session id. REPL</span>
+<a id="L1762"></a><span class="ln">1762</span>  <span class="hljs-string">definitions and cell state are lost.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1763"></a><span class="ln">1763</span>      <span class="hljs-keyword">member</span> _.switch_workflow(
+<a id="L1764"></a><span class="ln">1764</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&#39;interactive&#39;, &#39;livetesting&#39; (tests re-run as you type) or &#39;hotreload&#39;. &#39;live&#39;, &#39;weblive&#39; and &#39;web&#39; also mean hotreload, not livetesting.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1765"></a><span class="ln">1765</span>          target<span class="hljs-symbol">:</span> string,
+<a id="L1766"></a><span class="ln">1766</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1767"></a><span class="ln">1767</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1768"></a><span class="ln">1768</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L1769"></a><span class="ln">1769</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Preview only — returns transition cost without switching. Default: false&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1770"></a><span class="ln">1770</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-literal">false</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1771"></a><span class="ln">1771</span>          dryRun<span class="hljs-symbol">:</span> bool
+<a id="L1772"></a><span class="ln">1772</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1773"></a><span class="ln">1773</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1774"></a><span class="ln">1774</span>          <span class="hljs-keyword">let</span> dry <span class="hljs-symbol">=</span> dryRun
+<a id="L1775"></a><span class="ln">1775</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: switch_workflow called: target={Target}, dir={Dir}, dryRun={DryRun}&quot;</span>, target, working_directory, dry)
+<a id="L1776"></a><span class="ln">1776</span>          switchWorkflow ctx <span class="hljs-string">&quot;mcp&quot;</span> wd target dry <span class="hljs-symbol">|&gt;</span> withEchoResult ctx <span class="hljs-string">&quot;switch_workflow&quot;</span>
+<a id="L1777"></a><span class="ln">1777</span>  
+<a id="L1778"></a><span class="ln">1778</span>      <span class="hljs-comment">// ── Elm State Tools ──────────────────────────────────────────</span>
+<a id="L1779"></a><span class="ln">1779</span>  
+<a id="L1780"></a><span class="ln">1780</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get the current Elm model state rendered as regions. Shows editor content, recent output, diagnostics, and sessions. Useful for understanding what SageFs is currently displaying.</span>
+<a id="L1781"></a><span class="ln">1781</span>  
+<a id="L1782"></a><span class="ln">1782</span>  <span class="hljs-string">WHEN TO USE:</span>
+<a id="L1783"></a><span class="ln">1783</span>  <span class="hljs-string">- To understand the current state of the SageFs TUI/GUI without taking a screenshot.</span>
+<a id="L1784"></a><span class="ln">1784</span>  <span class="hljs-string">- To read the most recently displayed eval output or error message as shown in the UI.</span>
+<a id="L1785"></a><span class="ln">1785</span>  <span class="hljs-string">- To check what the user is currently viewing in their SageFs terminal (active pane, cursor position, etc.).</span>
+<a id="L1786"></a><span class="ln">1786</span>  <span class="hljs-string">- As a debugging tool to verify the UI model reflects the expected state after an operation.</span>
+<a id="L1787"></a><span class="ln">1787</span>  
+<a id="L1788"></a><span class="ln">1788</span>  <span class="hljs-string">OUTPUT: A text rendering of each named UI region (header, editor, output, test panel, status bar, etc.) showing what is currently displayed.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1789"></a><span class="ln">1789</span>      <span class="hljs-keyword">member</span> _.get_elm_state() <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1790"></a><span class="ln">1790</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_elm_state called&quot;</span>)
+<a id="L1791"></a><span class="ln">1791</span>          getElmState ctx <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_elm_state&quot;</span>
+<a id="L1792"></a><span class="ln">1792</span>  
+<a id="L1793"></a><span class="ln">1793</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1794"></a><span class="ln">1794</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Plan a trustworthy targeted verification pass for one changed behavior.</span>
+<a id="L1795"></a><span class="ln">1795</span>  
+<a id="L1796"></a><span class="ln">1796</span>  <span class="hljs-string">USE CASE:</span>
+<a id="L1797"></a><span class="ln">1797</span>  <span class="hljs-string">- When you changed one behavior and want SageFs to tell you the safest next verification step.</span>
+<a id="L1798"></a><span class="ln">1798</span>  <span class="hljs-string">- This prefers local snippet-first proof and only escalates when a named exact guard is provided.</span>
+<a id="L1799"></a><span class="ln">1799</span>  
+<a id="L1800"></a><span class="ln">1800</span>  <span class="hljs-string">INPUTS:</span>
+<a id="L1801"></a><span class="ln">1801</span>  <span class="hljs-string">- behavior: the symbol or behavior under change.</span>
+<a id="L1802"></a><span class="ln">1802</span>  <span class="hljs-string">- exact_guard: optional exact full test name to run after local proof.</span>
+<a id="L1803"></a><span class="ln">1803</span>  
+<a id="L1804"></a><span class="ln">1804</span>  <span class="hljs-string">TRUST MODEL:</span>
+<a id="L1805"></a><span class="ln">1805</span>  <span class="hljs-string">- Refuses to claim green when session trust is ambiguous or loaded code is stale.</span>
+<a id="L1806"></a><span class="ln">1806</span>  <span class="hljs-string">- Uses warmup file status when available to detect stale definitions.</span>
+<a id="L1807"></a><span class="ln">1807</span>  <span class="hljs-string">- Does not run tests; it returns the next trustworthy verification move. Run the guard with run_tests.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1808"></a><span class="ln">1808</span>      <span class="hljs-keyword">member</span> _.targeted_verify(
+<a id="L1809"></a><span class="ln">1809</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Behavior or symbol under change (for example &#39;UserPreferences.loadFromFile&#39;).&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1810"></a><span class="ln">1810</span>          behavior<span class="hljs-symbol">:</span> string,
+<a id="L1811"></a><span class="ln">1811</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Optional exact full test name to use as the regression guard after local proof.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1812"></a><span class="ln">1812</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1813"></a><span class="ln">1813</span>          exact_guard<span class="hljs-symbol">:</span> string,
+<a id="L1814"></a><span class="ln">1814</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1815"></a><span class="ln">1815</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1816"></a><span class="ln">1816</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1817"></a><span class="ln">1817</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1818"></a><span class="ln">1818</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L1819"></a><span class="ln">1819</span>          <span class="hljs-keyword">let</span> guard <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> exact_guard <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> exact_guard
+<a id="L1820"></a><span class="ln">1820</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: targeted_verify called, behavior={Behavior}, exact_guard={ExactGuard}&quot;</span>, behavior, exact_guard)
+<a id="L1821"></a><span class="ln">1821</span>          targetedVerifyResult ctx <span class="hljs-string">&quot;mcp&quot;</span> wd behavior guard <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;targeted_verify&quot;</span>
+<a id="L1822"></a><span class="ln">1822</span>  
+<a id="L1823"></a><span class="ln">1823</span>  
+<a id="L1824"></a><span class="ln">1824</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1825"></a><span class="ln">1825</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;See what SageFs stores on disk under its data dir, and clear it.</span>
+<a id="L1826"></a><span class="ln">1826</span>  
+<a id="L1827"></a><span class="ln">1827</span>  <span class="hljs-string">USE CASE:</span>
+<a id="L1828"></a><span class="ln">1828</span>  <span class="hljs-string">- Check how big friction.db and cohort.ledger.db have got, how old their oldest rows are, and how long they&#39;re kept.</span>
+<a id="L1829"></a><span class="ln">1829</span>  <span class="hljs-string">- Clear them.</span>
+<a id="L1830"></a><span class="ln">1830</span>  
+<a id="L1831"></a><span class="ln">1831</span>  <span class="hljs-string">ACTIONS:</span>
+<a id="L1832"></a><span class="ln">1832</span>  <span class="hljs-string">- status (default): row counts, bytes, oldest row per table, and the retention rules with the env vars that change them.</span>
+<a id="L1833"></a><span class="ln">1833</span>  <span class="hljs-string">- clear: delete the stored rows. store=friction clears the friction tables, store=cohort clears the cohort ledger (refused while a cohort is running), store=all (default) does both. Clearing is the one call in SageFs that asks the person at the client to confirm first, when the client can be asked.</span>
+<a id="L1834"></a><span class="ln">1834</span>  
+<a id="L1835"></a><span class="ln">1835</span>  <span class="hljs-string">Retention runs on its own: friction keeps only the running version&#39;s rows, inside an age cap and a row cap; a finished cohort&#39;s ledger is cleared on daemon start once it&#39;s old enough.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1836"></a><span class="ln">1836</span>      <span class="hljs-keyword">member</span> _.manage_local_data(
+<a id="L1837"></a><span class="ln">1837</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;status (default) or clear&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1838"></a><span class="ln">1838</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;status&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1839"></a><span class="ln">1839</span>          action<span class="hljs-symbol">:</span> string,
+<a id="L1840"></a><span class="ln">1840</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;For clear: friction, cohort or all (default)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1841"></a><span class="ln">1841</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;all&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1842"></a><span class="ln">1842</span>          store<span class="hljs-symbol">:</span> string,
+<a id="L1843"></a><span class="ln">1843</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1844"></a><span class="ln">1844</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1845"></a><span class="ln">1845</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1846"></a><span class="ln">1846</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1847"></a><span class="ln">1847</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: manage_local_data called, action={Action}, store={Store}&quot;</span>, action, store)
+<a id="L1848"></a><span class="ln">1848</span>          task {
+<a id="L1849"></a><span class="ln">1849</span>            <span class="hljs-keyword">let</span> cohort <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">LocalData</span>.liveCohortAcross (<span class="hljs-title">SageFs</span>.<span class="hljs-title">CohortOwnerResolution</span>.ownersOf ctx.<span class="hljs-title">CohortSupport</span>)
+<a id="L1850"></a><span class="ln">1850</span>            <span class="hljs-keyword">let</span> dataDir <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">DaemonState</span>.<span class="hljs-title">SageFsDir</span>
+<a id="L1851"></a><span class="ln">1851</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">LocalData</span>.<span class="hljs-title">LocalDataAction</span>.parse action <span class="hljs-keyword">with</span>
+<a id="L1852"></a><span class="ln">1852</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">LocalData</span>.<span class="hljs-title">LocalDataAction</span>.<span class="hljs-title">Status</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1853"></a><span class="ln">1853</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">LocalData</span>.report ctx.<span class="hljs-title">FrictionStore</span> cohort dataDir <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">LocalData</span>.render
+<a id="L1854"></a><span class="ln">1854</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">LocalData</span>.<span class="hljs-title">LocalDataAction</span>.<span class="hljs-title">Clear</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1855"></a><span class="ln">1855</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">LocalData</span>.<span class="hljs-title">ClearTarget</span>.parse store <span class="hljs-keyword">with</span>
+<a id="L1856"></a><span class="ln">1856</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> target <span class="hljs-symbol">-&gt;</span>
+<a id="L1857"></a><span class="ln">1857</span>                <span class="hljs-keyword">return</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">LocalData</span>.clear target ctx.<span class="hljs-title">FrictionStore</span> cohort dataDir <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">LocalData</span>.renderClear
+<a id="L1858"></a><span class="ln">1858</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> message <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> message
+<a id="L1859"></a><span class="ln">1859</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> message <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> message
+<a id="L1860"></a><span class="ln">1860</span>          } <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;manage_local_data&quot;</span>
+<a id="L1861"></a><span class="ln">1861</span>  
+<a id="L1862"></a><span class="ln">1862</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1863"></a><span class="ln">1863</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;See what agents and orchestrators have left behind on this machine, and the plan that would tidy it. A dry run: nothing is touched.</span>
+<a id="L1864"></a><span class="ln">1864</span>  
+<a id="L1865"></a><span class="ln">1865</span>  <span class="hljs-string">USE CASE:</span>
+<a id="L1866"></a><span class="ln">1866</span>  <span class="hljs-string">- Before you spawn sub-agents: check the repo is not already buried in leftover worktrees.</span>
+<a id="L1867"></a><span class="ln">1867</span>  <span class="hljs-string">- After an agent&#39;s work merges: see its worktree and branch listed as safe to remove.</span>
+<a id="L1868"></a><span class="ln">1868</span>  <span class="hljs-string">- When a reply says &quot;workspace: N leftover worktrees ... call get_workspace_hygiene&quot;.</span>
+<a id="L1869"></a><span class="ln">1869</span>  
+<a id="L1870"></a><span class="ln">1870</span>  <span class="hljs-string">WHAT IT LISTS (each with its size, age, who made it when known, and a standing that says WHY it is or is not safe):</span>
+<a id="L1871"></a><span class="ln">1871</span>  <span class="hljs-string">- agent worktrees and agent branches (merged, merged by rebase or squash, unmerged commits, uncommitted work, or in use by a session or process)</span>
+<a id="L1872"></a><span class="ln">1872</span>  <span class="hljs-string">- the local gate&#39;s checkouts and per-tier clones, built FSI hosts nobody has used for a month, worker logs, test runners&#39; temp dirs, spawned-daemon registry entries, orphaned SageFs processes</span>
+<a id="L1873"></a><span class="ln">1873</span>  
+<a id="L1874"></a><span class="ln">1874</span>  <span class="hljs-string">OUTPUT: the plan, split into safe to reclaim (merged, build output only, orphaned or expired), needs a look (unmerged commits or uncommitted work, each with the exact command that saves it first), and left alone with the reason. It ends with a plan id.</span>
+<a id="L1875"></a><span class="ln">1875</span>  
+<a id="L1876"></a><span class="ln">1876</span>  <span class="hljs-string">To act on the safe part call tidy_workspace with confirm=true and that plan id. Nothing with unmerged commits or uncommitted work is ever removed by tidy.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1877"></a><span class="ln">1877</span>      <span class="hljs-keyword">member</span> _.get_workspace_hygiene(
+<a id="L1878"></a><span class="ln">1878</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1879"></a><span class="ln">1879</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1880"></a><span class="ln">1880</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1881"></a><span class="ln">1881</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1882"></a><span class="ln">1882</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_workspace_hygiene called, dir={Dir}&quot;</span>, working_directory)
+<a id="L1883"></a><span class="ln">1883</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.getWorkspaceHygiene ctx working_directory <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_workspace_hygiene&quot;</span>
+<a id="L1884"></a><span class="ln">1884</span>  
+<a id="L1885"></a><span class="ln">1885</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1886"></a><span class="ln">1886</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Reclaim what get_workspace_hygiene listed as safe: merged worktrees and branches, worktrees whose only changes are build output, orphaned or expired caches and temp dirs, orphaned processes.</span>
+<a id="L1887"></a><span class="ln">1887</span>  
+<a id="L1888"></a><span class="ln">1888</span>  <span class="hljs-string">REQUIRES confirm=true AND the plan id get_workspace_hygiene gave you, passed as `plan`. A plan that changed since you looked is refused with nothing touched. Each step looks at its target again right before it acts, and skips (and reports) anything that became busy, gained uncommitted work or changed identity in between.</span>
+<a id="L1889"></a><span class="ln">1889</span>  
+<a id="L1890"></a><span class="ln">1890</span>  <span class="hljs-string">NEVER touches: anything a session or process is using, a worktree with uncommitted work, a branch with commits the base branch lacks, anything it could not judge, or any path outside the directories SageFs manages.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1891"></a><span class="ln">1891</span>      <span class="hljs-keyword">member</span> _.tidy_workspace(
+<a id="L1892"></a><span class="ln">1892</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The plan id get_workspace_hygiene ended with.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1893"></a><span class="ln">1893</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1894"></a><span class="ln">1894</span>          plan<span class="hljs-symbol">:</span> string,
+<a id="L1895"></a><span class="ln">1895</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Must be true. Without it nothing is done.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1896"></a><span class="ln">1896</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-literal">false</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1897"></a><span class="ln">1897</span>          confirm<span class="hljs-symbol">:</span> bool,
+<a id="L1898"></a><span class="ln">1898</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1899"></a><span class="ln">1899</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1900"></a><span class="ln">1900</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L1901"></a><span class="ln">1901</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1902"></a><span class="ln">1902</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: tidy_workspace called, plan={Plan}, confirm={Confirm}&quot;</span>, plan, confirm)
+<a id="L1903"></a><span class="ln">1903</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpHygiene</span>.tidyWorkspace ctx (<span class="hljs-title">SageFs</span>.<span class="hljs-title">DirPath</span> working_directory) plan confirm <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;tidy_workspace&quot;</span>
+<a id="L1904"></a><span class="ln">1904</span>  
+<a id="L1905"></a><span class="ln">1905</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1906"></a><span class="ln">1906</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get a compact local summary of MCP friction recorded by SageFs.</span>
+<a id="L1907"></a><span class="ln">1907</span>  
+<a id="L1908"></a><span class="ln">1908</span>  <span class="hljs-string">USE CASE:</span>
+<a id="L1909"></a><span class="ln">1909</span>  <span class="hljs-string">- Find recurring blockers without copying complaints into chat.</span>
+<a id="L1910"></a><span class="ln">1910</span>  <span class="hljs-string">- See whether tools are being abandoned or chained too often.</span>
+<a id="L1911"></a><span class="ln">1911</span>  
+<a id="L1912"></a><span class="ln">1912</span>  <span class="hljs-string">OUTPUT:</span>
+<a id="L1913"></a><span class="ln">1913</span>  <span class="hljs-string">- number of blocker families currently present</span>
+<a id="L1914"></a><span class="ln">1914</span>  <span class="hljs-string">- number of tracked tools in the friction log</span>
+<a id="L1915"></a><span class="ln">1915</span>  <span class="hljs-string">- number of explicit feedback items</span>
+<a id="L1916"></a><span class="ln">1916</span>  
+<a id="L1917"></a><span class="ln">1917</span>  <span class="hljs-string">This reads only local friction intelligence. It does not phone home.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1918"></a><span class="ln">1918</span>      <span class="hljs-keyword">member</span> _.get_friction_summary() <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1919"></a><span class="ln">1919</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_friction_summary called&quot;</span>)
+<a id="L1920"></a><span class="ln">1920</span>          <span class="hljs-keyword">let</span> version <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">SageFsVersion</span>.current ()
+<a id="L1921"></a><span class="ln">1921</span>          <span class="hljs-keyword">match</span> ctx.<span class="hljs-title">FrictionStore</span> <span class="hljs-keyword">with</span>
+<a id="L1922"></a><span class="ln">1922</span>           <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> store <span class="hljs-symbol">-&gt;</span>
+<a id="L1923"></a><span class="ln">1923</span>             task {
+<a id="L1924"></a><span class="ln">1924</span>               <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">McpFrictionRecorder</span>.<span class="hljs-title">Recorder</span>.summarizeDirect store (<span class="hljs-title">Some</span> version)
+<a id="L1925"></a><span class="ln">1925</span>               <span class="hljs-keyword">return</span>
+<a id="L1926"></a><span class="ln">1926</span>                 <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L1927"></a><span class="ln">1927</span>                 <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> summary <span class="hljs-symbol">-&gt;</span> summary
+<a id="L1928"></a><span class="ln">1928</span>                 <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: Friction store read failed: %s&quot;</span> err
+<a id="L1929"></a><span class="ln">1929</span>             } <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_friction_summary&quot;</span>
+<a id="L1930"></a><span class="ln">1930</span>           <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1931"></a><span class="ln">1931</span>             task { <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;No friction store configured&quot;</span> } <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_friction_summary&quot;</span>
+<a id="L1932"></a><span class="ln">1932</span>  
+<a id="L1933"></a><span class="ln">1933</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1934"></a><span class="ln">1934</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get a structured local MCP friction report that an agent can act on.</span>
+<a id="L1935"></a><span class="ln">1935</span>  
+<a id="L1936"></a><span class="ln">1936</span>  <span class="hljs-string">USE CASE:</span>
+<a id="L1937"></a><span class="ln">1937</span>  <span class="hljs-string">- Point an agent at recurring MCP pain and ask it to reduce the top issue.</span>
+<a id="L1938"></a><span class="ln">1938</span>  <span class="hljs-string">- Review which tools, blockers, follow-up chains, and explicit complaints are wasting time.</span>
+<a id="L1939"></a><span class="ln">1939</span>  
+<a id="L1940"></a><span class="ln">1940</span>  <span class="hljs-string">OUTPUT:</span>
+<a id="L1941"></a><span class="ln">1941</span>  <span class="hljs-string">- JSON report with ranked problematic tools, top blockers, common tool chains, and recent explicit feedback</span>
+<a id="L1942"></a><span class="ln">1942</span>  <span class="hljs-string">- each ranked tool includes a suggested remediation target</span>
+<a id="L1943"></a><span class="ln">1943</span>  
+<a id="L1944"></a><span class="ln">1944</span>  <span class="hljs-string">This is a local read model over recorded friction, not a self-healing system.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1945"></a><span class="ln">1945</span>       <span class="hljs-keyword">member</span> _.get_friction_report() <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1946"></a><span class="ln">1946</span>           logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_friction_report called&quot;</span>)
+<a id="L1947"></a><span class="ln">1947</span>           <span class="hljs-keyword">let</span> version <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">SageFsVersion</span>.current ()
+<a id="L1948"></a><span class="ln">1948</span>           <span class="hljs-keyword">match</span> ctx.<span class="hljs-title">FrictionStore</span> <span class="hljs-keyword">with</span>
+<a id="L1949"></a><span class="ln">1949</span>           <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> store <span class="hljs-symbol">-&gt;</span>
+<a id="L1950"></a><span class="ln">1950</span>             task {
+<a id="L1951"></a><span class="ln">1951</span>               <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">McpFrictionRecorder</span>.<span class="hljs-title">Recorder</span>.reportDirect store (<span class="hljs-title">Some</span> version)
+<a id="L1952"></a><span class="ln">1952</span>               <span class="hljs-keyword">return</span>
+<a id="L1953"></a><span class="ln">1953</span>                 <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L1954"></a><span class="ln">1954</span>                 <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> bundle <span class="hljs-symbol">-&gt;</span> frictionReportJson bundle.<span class="hljs-title">Report</span> bundle.<span class="hljs-title">ObservedSignals</span>
+<a id="L1955"></a><span class="ln">1955</span>                 <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: Friction store read failed: %s&quot;</span> err
+<a id="L1956"></a><span class="ln">1956</span>             } <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_friction_report&quot;</span>
+<a id="L1957"></a><span class="ln">1957</span>           <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1958"></a><span class="ln">1958</span>             task {
+<a id="L1959"></a><span class="ln">1959</span>               <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;{}&quot;</span>  <span class="hljs-comment">// No friction store configured</span>
+<a id="L1960"></a><span class="ln">1960</span>             } <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_friction_report&quot;</span>
+<a id="L1961"></a><span class="ln">1961</span>  
+<a id="L1962"></a><span class="ln">1962</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1963"></a><span class="ln">1963</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Report structured local MCP friction so SageFs can learn what is confusing.</span>
+<a id="L1964"></a><span class="ln">1964</span>  
+<a id="L1965"></a><span class="ln">1965</span>  <span class="hljs-string">USE CASE:</span>
+<a id="L1966"></a><span class="ln">1966</span>  <span class="hljs-string">- Record that a tool was unclear, too large, or insufficient.</span>
+<a id="L1967"></a><span class="ln">1967</span>  <span class="hljs-string">- Preserve which alternative tool resolved the issue.</span>
+<a id="L1968"></a><span class="ln">1968</span>  
+<a id="L1969"></a><span class="ln">1969</span>  <span class="hljs-string">INPUTS:</span>
+<a id="L1970"></a><span class="ln">1970</span>  <span class="hljs-string">- tool_name: the tool that caused friction</span>
+<a id="L1971"></a><span class="ln">1971</span>  <span class="hljs-string">- feedback_kind: one of output_too_large, intent_unclear, name_misleading, needed_another_tool, trust_not_established</span>
+<a id="L1972"></a><span class="ln">1972</span>  <span class="hljs-string">- short_reason: compact explanation of the pain</span>
+<a id="L1973"></a><span class="ln">1973</span>  <span class="hljs-string">- alternative_tool: optional tool that actually resolved the task</span>
+<a id="L1974"></a><span class="ln">1974</span>  
+<a id="L1975"></a><span class="ln">1975</span>  <span class="hljs-string">This stores local feedback only.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1976"></a><span class="ln">1976</span>      <span class="hljs-keyword">member</span> _.report_friction(
+<a id="L1977"></a><span class="ln">1977</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Tool name that caused friction.&quot;</span>)<span class="hljs-symbol">&gt;</span>] tool_name<span class="hljs-symbol">:</span> string,
+<a id="L1978"></a><span class="ln">1978</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Feedback kind: output_too_large, intent_unclear, name_misleading, needed_another_tool, trust_not_established&quot;</span>)<span class="hljs-symbol">&gt;</span>] feedback_kind<span class="hljs-symbol">:</span> string,
+<a id="L1979"></a><span class="ln">1979</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Short human-readable explanation of the friction.&quot;</span>)<span class="hljs-symbol">&gt;</span>] short_reason<span class="hljs-symbol">:</span> string,
+<a id="L1980"></a><span class="ln">1980</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Optional alternative tool that resolved the issue.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1981"></a><span class="ln">1981</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L1982"></a><span class="ln">1982</span>          alternative_tool<span class="hljs-symbol">:</span> string
+<a id="L1983"></a><span class="ln">1983</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1984"></a><span class="ln">1984</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: report_friction called, tool={Tool}, kind={Kind}&quot;</span>, tool_name, feedback_kind)
+<a id="L1985"></a><span class="ln">1985</span>          <span class="hljs-keyword">let</span> kind <span class="hljs-symbol">=</span>
+<a id="L1986"></a><span class="ln">1986</span>            <span class="hljs-keyword">match</span> feedback_kind <span class="hljs-keyword">with</span>
+<a id="L1987"></a><span class="ln">1987</span>            <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;output_too_large&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolOutputWasTooLarge</span>
+<a id="L1988"></a><span class="ln">1988</span>            <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;intent_unclear&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolIntentWasUnclear</span>
+<a id="L1989"></a><span class="ln">1989</span>            <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;name_misleading&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ToolNameWasMisleading</span>
+<a id="L1990"></a><span class="ln">1990</span>            <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;needed_another_tool&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">NeededAnotherToolToFinish</span>
+<a id="L1991"></a><span class="ln">1991</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedbackKind</span>.<span class="hljs-title">ResultDidNotEstablishTrust</span>
+<a id="L1992"></a><span class="ln">1992</span>          <span class="hljs-keyword">let</span> alternative <span class="hljs-symbol">=</span>
+<a id="L1993"></a><span class="ln">1993</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> alternative_tool <span class="hljs-keyword">with</span>
+<a id="L1994"></a><span class="ln">1994</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">AlternativePath</span>.<span class="hljs-title">NoAlternativeRecorded</span>
+<a id="L1995"></a><span class="ln">1995</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1996"></a><span class="ln">1996</span>              <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.create alternative_tool
+<a id="L1997"></a><span class="ln">1997</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.map <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">AlternativePath</span>.<span class="hljs-title">ResolvedWithTool</span>
+<a id="L1998"></a><span class="ln">1998</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.defaultValue <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">AlternativePath</span>.<span class="hljs-title">ResolvedOutsideMcp</span>
+<a id="L1999"></a><span class="ln">1999</span>          <span class="hljs-keyword">let</span> feedback <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedback</span> <span class="hljs-symbol">=</span>
+<a id="L2000"></a><span class="ln">2000</span>            { <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ExplicitFeedback</span>.<span class="hljs-title">OccurredAtUtc</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>
+<a id="L2001"></a><span class="ln">2001</span>              <span class="hljs-title">Session</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">SessionRef</span>.create <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-symbol">|&gt;</span> ok
+<a id="L2002"></a><span class="ln">2002</span>              <span class="hljs-title">Tool</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">ToolName</span>.create tool_name <span class="hljs-symbol">|&gt;</span> ok
+<a id="L2003"></a><span class="ln">2003</span>              <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> kind
+<a id="L2004"></a><span class="ln">2004</span>              <span class="hljs-title">ShortReason</span> <span class="hljs-symbol">=</span> short_reason
+<a id="L2005"></a><span class="ln">2005</span>              <span class="hljs-title">AlternativeUsed</span> <span class="hljs-symbol">=</span> alternative
+<a id="L2006"></a><span class="ln">2006</span>              <span class="hljs-title">SageFsVersion</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionTelemetryTypes</span>.<span class="hljs-title">SageFsVersion</span>.current () }
+<a id="L2007"></a><span class="ln">2007</span>          task {
+<a id="L2008"></a><span class="ln">2008</span>            <span class="hljs-keyword">match</span> ctx.<span class="hljs-title">FrictionStore</span> <span class="hljs-keyword">with</span>
+<a id="L2009"></a><span class="ln">2009</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> store <span class="hljs-symbol">-&gt;</span>
+<a id="L2010"></a><span class="ln">2010</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">McpFrictionRecorder</span>.<span class="hljs-title">Recorder</span>.appendFeedbackDirect store feedback
+<a id="L2011"></a><span class="ln">2011</span>              <span class="hljs-keyword">return</span>
+<a id="L2012"></a><span class="ln">2012</span>                <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L2013"></a><span class="ln">2013</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Recorded local friction feedback.&quot;</span>
+<a id="L2014"></a><span class="ln">2014</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: Failed to persist friction feedback: %s&quot;</span> err
+<a id="L2015"></a><span class="ln">2015</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2016"></a><span class="ln">2016</span>              <span class="hljs-keyword">return</span> <span class="hljs-string">&quot;No friction store configured — feedback not recorded.&quot;</span>
+<a id="L2017"></a><span class="ln">2017</span>          } <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;report_friction&quot;</span>
+<a id="L2018"></a><span class="ln">2018</span>  
+<a id="L2019"></a><span class="ln">2019</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Explain why a test was selected to run. Shows the trigger reason, which changed symbols cover the test, duration from last run, and flaky status.</span>
+<a id="L2020"></a><span class="ln">2020</span>  <span class="hljs-string">Matches by substring on FullName or DisplayName — returns explanations for all matching tests.</span>
+<a id="L2021"></a><span class="ln">2021</span>  
+<a id="L2022"></a><span class="ln">2022</span>  <span class="hljs-string">TRIGGER REASON TYPES:</span>
+<a id="L2023"></a><span class="ln">2023</span>  <span class="hljs-string">- SymbolCoverage: One or more symbols that changed are covered by this test (the hot-path, most informative).</span>
+<a id="L2024"></a><span class="ln">2024</span>  <span class="hljs-string">- NewTest: The test was newly discovered and has no prior run data.</span>
+<a id="L2025"></a><span class="ln">2025</span>  <span class="hljs-string">- ExplicitRun: Test was run on request (an editor or dashboard run control), not automatically.</span>
+<a id="L2026"></a><span class="ln">2026</span>  <span class="hljs-string">- DepGraphFallback: Dependency graph data was unavailable; the test ran as a precaution.</span>
+<a id="L2027"></a><span class="ln">2027</span>  
+<a id="L2028"></a><span class="ln">2028</span>  <span class="hljs-string">FLAKY STATUS:</span>
+<a id="L2029"></a><span class="ln">2029</span>  <span class="hljs-string">- A test is flagged as &#39;flaky&#39; when it has alternated between Passed and Failed in recent runs without any code changes to covered symbols. Use this to identify tests that need stabilization before relying on them as live guards.</span>
+<a id="L2030"></a><span class="ln">2030</span>  
+<a id="L2031"></a><span class="ln">2031</span>  <span class="hljs-string">USE CASE: When you see a test ran unexpectedly, call this to understand why. When live testing seems to be running too many tests, inspect a few with this tool to understand the dependency graph breadth.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2032"></a><span class="ln">2032</span>      <span class="hljs-keyword">member</span> _.explain_test_run(
+<a id="L2033"></a><span class="ln">2033</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Test name or substring to match against FullName or DisplayName&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2034"></a><span class="ln">2034</span>          test_name<span class="hljs-symbol">:</span> string
+<a id="L2035"></a><span class="ln">2035</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2036"></a><span class="ln">2036</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: explain_test_run called, test={Test}&quot;</span>, test_name)
+<a id="L2037"></a><span class="ln">2037</span>          explainTestRun ctx test_name <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;explain_test_run&quot;</span>
+<a id="L2038"></a><span class="ln">2038</span>  
+<a id="L2039"></a><span class="ln">2039</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2040"></a><span class="ln">2040</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get enriched failure context for a test that recently transitioned Passed→Failed. Shows time since last pass, causal changes (which symbols or files changed), property violation details, and a human-readable summary narrative.</span>
+<a id="L2041"></a><span class="ln">2041</span>  
+<a id="L2042"></a><span class="ln">2042</span>  <span class="hljs-string">LOOKUP WINDOW:</span>
+<a id="L2043"></a><span class="ln">2043</span>  <span class="hljs-string">- Looks back through the last 20 run records for each matching test to find the most recent Passed→Failed transition.</span>
+<a id="L2044"></a><span class="ln">2044</span>  <span class="hljs-string">- If a test has only ever failed (never passed), it has no transition record and is excluded from results.</span>
+<a id="L2045"></a><span class="ln">2045</span>  
+<a id="L2046"></a><span class="ln">2046</span>  <span class="hljs-string">CAUSAL CHANGES:</span>
+<a id="L2047"></a><span class="ln">2047</span>  <span class="hljs-string">- Lists the symbols and files that changed in the interval between the last passing run and the first failing run.</span>
+<a id="L2048"></a><span class="ln">2048</span>  <span class="hljs-string">- This is a correlation, not a proof of causation — but it narrows down the likely culprit significantly.</span>
+<a id="L2049"></a><span class="ln">2049</span>  
+<a id="L2050"></a><span class="ln">2050</span>  <span class="hljs-string">PROPERTY VIOLATION DETAILS:</span>
+<a id="L2051"></a><span class="ln">2051</span>  <span class="hljs-string">- For FsCheck property tests, includes the failing counterexample (the specific inputs that violated the property).</span>
+<a id="L2052"></a><span class="ln">2052</span>  <span class="hljs-string">- For assertion tests (Expecto/xUnit), includes the exception message and stack trace excerpt.</span>
+<a id="L2053"></a><span class="ln">2053</span>  
+<a id="L2054"></a><span class="ln">2054</span>  <span class="hljs-string">RETURN VALUE:</span>
+<a id="L2055"></a><span class="ln">2055</span>  <span class="hljs-string">- Returns narratives for ALL matching tests that have a recent Passed→Failed transition.</span>
+<a id="L2056"></a><span class="ln">2056</span>  <span class="hljs-string">- Returns a &#39;no recent failures found&#39; message if none of the matched tests have transitioned recently.</span>
+<a id="L2057"></a><span class="ln">2057</span>  
+<a id="L2058"></a><span class="ln">2058</span>  <span class="hljs-string">WORKFLOW: When live testing reports a failure, call explain_test_failure with the test name to see what changed and why it broke — without manually diffing recent commits.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2059"></a><span class="ln">2059</span>      <span class="hljs-keyword">member</span> _.explain_test_failure(
+<a id="L2060"></a><span class="ln">2060</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Test name or substring to match against FullName or DisplayName&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2061"></a><span class="ln">2061</span>          test_name<span class="hljs-symbol">:</span> string
+<a id="L2062"></a><span class="ln">2062</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2063"></a><span class="ln">2063</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: explain_test_failure called, test={Test}&quot;</span>, test_name)
+<a id="L2064"></a><span class="ln">2064</span>          explainTestFailure ctx test_name <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;explain_test_failure&quot;</span>
+<a id="L2065"></a><span class="ln">2065</span>  
+<a id="L2066"></a><span class="ln">2066</span>      <span class="hljs-comment">// ── Feature Analysis Tools (P15–P19) ───────────────────────</span>
+<a id="L2067"></a><span class="ln">2067</span>  
+<a id="L2068"></a><span class="ln">2068</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2069"></a><span class="ln">2069</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Decompose an F# pipeline expression into individual stages and classify each stage&#39;s purity.</span>
+<a id="L2070"></a><span class="ln">2070</span>  
+<a id="L2071"></a><span class="ln">2071</span>  <span class="hljs-string">INPUT: A pipeline expression using |&gt; operators (e.g., &#39;xs |&gt; List.filter isEven |&gt; List.map string |&gt; String.concat &quot;,&quot;&#39;).</span>
+<a id="L2072"></a><span class="ln">2072</span>  <span class="hljs-string">OUTPUT: Numbered stages with purity classification: ● = pure, ⚡ = effectful, ? = unknown.</span>
+<a id="L2073"></a><span class="ln">2073</span>  
+<a id="L2074"></a><span class="ln">2074</span>  <span class="hljs-string">This is a stateless tool — it analyzes the code string directly without needing an active session.</span>
+<a id="L2075"></a><span class="ln">2075</span>  <span class="hljs-string">Use this to understand complex pipelines before modifying them, or to identify effectful stages that need special handling.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2076"></a><span class="ln">2076</span>      <span class="hljs-keyword">member</span> _.decompose_pipeline(
+<a id="L2077"></a><span class="ln">2077</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;F# pipeline expression to decompose (e.g., &#39;xs |&gt; List.map f |&gt; List.filter g&#39;)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2078"></a><span class="ln">2078</span>          code<span class="hljs-symbol">:</span> string
+<a id="L2079"></a><span class="ln">2079</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2080"></a><span class="ln">2080</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: decompose_pipeline called, code length={Len}&quot;</span>, code.<span class="hljs-title">Length</span>)
+<a id="L2081"></a><span class="ln">2081</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpJournalViews</span>.decomposePipeline code <span class="hljs-symbol">|&gt;</span> withEchoResult ctx <span class="hljs-string">&quot;decompose_pipeline&quot;</span>
+<a id="L2082"></a><span class="ln">2082</span>  
+<a id="L2083"></a><span class="ln">2083</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2084"></a><span class="ln">2084</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Run a diagnostic analysis of ONE session: what it evaluated and what its tests did.</span>
+<a id="L2085"></a><span class="ln">2085</span>  
+<a id="L2086"></a><span class="ln">2086</span>  <span class="hljs-string">It reads that session&#39;s own eval history (what send_fsharp_code recorded for it) and the live-testing state that owns that session&#39;s tests, which is where run_tests records its results. It never reads another session&#39;s data. Name the session with session_id or working_directory, or omit both to answer for the session this connection is working in.</span>
+<a id="L2087"></a><span class="ln">2087</span>  
+<a id="L2088"></a><span class="ln">2088</span>  <span class="hljs-string">OUTPUT: A diagnostic report with:</span>
+<a id="L2089"></a><span class="ln">2089</span>  <span class="hljs-string">- Every failing test with causal change analysis (which symbols or files caused the failure)</span>
+<a id="L2090"></a><span class="ln">2090</span>  <span class="hljs-string">- The cells affected by those failures and a topological ripple plan</span>
+<a id="L2091"></a><span class="ln">2091</span>  <span class="hljs-string">- Ranked code suggestions from Ghostwriter based on the session&#39;s scope</span>
+<a id="L2092"></a><span class="ln">2092</span>  <span class="hljs-string">- Eval timing with a sparkline and P50/P95</span>
+<a id="L2093"></a><span class="ln">2093</span>  <span class="hljs-string">- Severity: Info (nothing wrong in what was measured), Warning (perf anomaly), Critical (test failures)</span>
+<a id="L2094"></a><span class="ln">2094</span>  <span class="hljs-string">- A short human-readable summary, and `Unmeasured`: the sides it could not read (&#39;Tests&#39; when no test result is recorded for the session, &#39;Cells&#39; when no eval is)</span>
+<a id="L2095"></a><span class="ln">2095</span>  
+<a id="L2096"></a><span class="ln">2096</span>  <span class="hljs-string">WHAT IT WILL NOT SAY: with no recorded eval and no recorded test result it answers NotAvailable (NothingObservedYet), not &#39;no issues&#39;. With only evals it says the tests were not measured. Call run_tests first if you want the test side measured.</span>
+<a id="L2097"></a><span class="ln">2097</span>  
+<a id="L2098"></a><span class="ln">2098</span>  <span class="hljs-string">WORKFLOW: Call this after a test fails to get a complete picture of what happened, why, and what to do next.</span>
+<a id="L2099"></a><span class="ln">2099</span>  <span class="hljs-string">This replaces calling explain_test_failure + plan_ripple + get_eval_timeline + suggest_next_cell separately.&quot;&quot;&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">AnswerShapeNote</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2100"></a><span class="ln">2100</span>      <span class="hljs-keyword">member</span> _.diagnose(
+<a id="L2101"></a><span class="ln">2101</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2102"></a><span class="ln">2102</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2103"></a><span class="ln">2103</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L2104"></a><span class="ln">2104</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2105"></a><span class="ln">2105</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2106"></a><span class="ln">2106</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L2107"></a><span class="ln">2107</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2108"></a><span class="ln">2108</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2109"></a><span class="ln">2109</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L2110"></a><span class="ln">2110</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: diagnose called&quot;</span>)
+<a id="L2111"></a><span class="ln">2111</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.diagnose ctx sid wd <span class="hljs-symbol">|&gt;</span> withEchoAnswer ctx <span class="hljs-string">&quot;diagnose&quot;</span>
+<a id="L2112"></a><span class="ln">2112</span>  
+<a id="L2113"></a><span class="ln">2113</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2114"></a><span class="ln">2114</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Analyze test coverage quality for ONE session: find blind spots, correlate failures, assess diagnostic power.</span>
+<a id="L2115"></a><span class="ln">2115</span>  
+<a id="L2116"></a><span class="ln">2116</span>  <span class="hljs-string">Composes the session&#39;s failure narratives + IL instrumentation bitmaps + test dependency graph into per-failure coverage intelligence. It reads only that session&#39;s own test results and coverage, never another session&#39;s.</span>
+<a id="L2117"></a><span class="ln">2117</span>  
+<a id="L2118"></a><span class="ln">2118</span>  <span class="hljs-string">OUTPUT: Per-failing-test analysis with:</span>
+<a id="L2119"></a><span class="ln">2119</span>  <span class="hljs-string">- Coverage verdict: WellCovered (&gt;80% branches hit), PartialBlindSpot (40-80%), DiagnosticBlindSpot (&lt;40%), or NothingToMeasure (no instrumented branch on the failure&#39;s path, for example a test that never passed)</span>
+<a id="L2120"></a><span class="ln">2120</span>  <span class="hljs-string">- Branch coverage percentage (null for NothingToMeasure) and uncovered branch locations</span>
+<a id="L2121"></a><span class="ln">2121</span>  <span class="hljs-string">- Causal symbols that changed before the failure</span>
+<a id="L2122"></a><span class="ln">2122</span>  <span class="hljs-string">- Correlated failures (other tests covering the same code paths)</span>
+<a id="L2123"></a><span class="ln">2123</span>  <span class="hljs-string">- Blind spot details: files, lines, and branch IDs with zero coverage</span>
+<a id="L2124"></a><span class="ln">2124</span>  
+<a id="L2125"></a><span class="ln">2125</span>  <span class="hljs-string">WHAT IT NEEDS: coverage comes from live testing&#39;s instrumented runs, and from nothing else. When a test failed and no coverage was recorded the answer is NotAvailable with the reason: NeedsAWorkflow (the session is not in the LiveTesting workflow), NeedsLiveTesting (that workflow, but live testing is switched off) or NoCoverageRecorded (live testing is on, no instrumented run yet). With no test result recorded at all it is NotAvailable (NoTestRunYet). An empty list means tests ran and none failed.</span>
+<a id="L2126"></a><span class="ln">2126</span>  
+<a id="L2127"></a><span class="ln">2127</span>  <span class="hljs-string">WORKFLOW: Call after test failures to understand whether your tests actually cover the code that broke.</span>
+<a id="L2128"></a><span class="ln">2128</span>  <span class="hljs-string">Complements &#39;diagnose&#39; (which tells you what failed) by telling you how well your tests can detect the failure.&quot;&quot;&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">AnswerShapeNote</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2129"></a><span class="ln">2129</span>      <span class="hljs-keyword">member</span> _.coverage_intel(
+<a id="L2130"></a><span class="ln">2130</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2131"></a><span class="ln">2131</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2132"></a><span class="ln">2132</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L2133"></a><span class="ln">2133</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2134"></a><span class="ln">2134</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2135"></a><span class="ln">2135</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L2136"></a><span class="ln">2136</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2137"></a><span class="ln">2137</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2138"></a><span class="ln">2138</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L2139"></a><span class="ln">2139</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: coverage_intel called&quot;</span>)
+<a id="L2140"></a><span class="ln">2140</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.coverageIntel ctx sid wd <span class="hljs-symbol">|&gt;</span> withEchoAnswer ctx <span class="hljs-string">&quot;coverage_intel&quot;</span>
+<a id="L2141"></a><span class="ln">2141</span>  
+<a id="L2142"></a><span class="ln">2142</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2143"></a><span class="ln">2143</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Forecast the cost of re-evaluating REPL cells in ONE session: how many cells sit downstream of a cell, and how long the session&#39;s evals take.</span>
+<a id="L2144"></a><span class="ln">2144</span>  
+<a id="L2145"></a><span class="ln">2145</span>  <span class="hljs-string">WHAT IT MEASURES: a cell here is one send_fsharp_code eval recorded in this session. &#39;Downstream&#39; is the count of later cells that use a name this cell bound, read from the eval dependency graph. P50 and P95 are over the session&#39;s last 20 evals and are the same on every row; DurationTrend is the cell&#39;s own last (up to 10) durations in ms.</span>
+<a id="L2146"></a><span class="ln">2146</span>  
+<a id="L2147"></a><span class="ln">2147</span>  <span class="hljs-string">WHAT IT DOES NOT MEASURE: the blast radius of a change to your source code, or which tests a change affects. Nothing in this tool reads source files, the test dependency graph or test results, so do not gate a change on it. For tests, use run_tests.</span>
+<a id="L2148"></a><span class="ln">2148</span>  
+<a id="L2149"></a><span class="ln">2149</span>  <span class="hljs-string">INPUT: cellId is optional. Omit it (or pass -1) to cover every cell in the session&#39;s graph; cell ids are the ones get_cell_dependencies lists. A cell id that is not in the session&#39;s history is NotAvailable (CellsNotInHistory), not a row of zeros.</span>
+<a id="L2150"></a><span class="ln">2150</span>  
+<a id="L2151"></a><span class="ln">2151</span>  <span class="hljs-string">OUTPUT: One row per cell with P50Ms, P95Ms, DurationTrend, DownstreamCellCount, a Recommendation (Acceptable; Investigate when P95 is over 500 ms or more than 5 cells are downstream; Refactor when P95 is over 2000 ms or more than 15 are) and RegressionCauses (LatencySpike, DependencyGrowth).</span>
+<a id="L2152"></a><span class="ln">2152</span>  
+<a id="L2153"></a><span class="ln">2153</span>  <span class="hljs-string">An empty session (no evals recorded) is NotAvailable (NoEvalsYet). A Measured row with 0 downstream cells is a real zero.&quot;&quot;&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">AnswerShapeNote</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2154"></a><span class="ln">2154</span>      <span class="hljs-keyword">member</span> _.impact_forecast(
+<a id="L2155"></a><span class="ln">2155</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Optional cell ID to analyze. Omit (or pass -1) to analyze all cells.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2156"></a><span class="ln">2156</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-symbol">-</span><span class="hljs-number">1</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2157"></a><span class="ln">2157</span>          cellId<span class="hljs-symbol">:</span> int,
+<a id="L2158"></a><span class="ln">2158</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2159"></a><span class="ln">2159</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2160"></a><span class="ln">2160</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L2161"></a><span class="ln">2161</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2162"></a><span class="ln">2162</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2163"></a><span class="ln">2163</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L2164"></a><span class="ln">2164</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2165"></a><span class="ln">2165</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2166"></a><span class="ln">2166</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L2167"></a><span class="ln">2167</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: impact_forecast called for cell {cellId}&quot;</span>, cellId)
+<a id="L2168"></a><span class="ln">2168</span>          <span class="hljs-keyword">let</span> scope <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> cellId <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> n <span class="hljs-keyword">when</span> n <span class="hljs-symbol">&lt;</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.<span class="hljs-title">CellScope</span>.<span class="hljs-title">AllCells</span> <span class="hljs-symbol">|</span> n <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.<span class="hljs-title">CellScope</span>.<span class="hljs-title">OneCell</span> n
+<a id="L2169"></a><span class="ln">2169</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.impactForecast ctx scope sid wd <span class="hljs-symbol">|&gt;</span> withEchoAnswer ctx <span class="hljs-string">&quot;impact_forecast&quot;</span>
+<a id="L2170"></a><span class="ln">2170</span>  
+<a id="L2171"></a><span class="ln">2171</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2172"></a><span class="ln">2172</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get a prioritized action queue — the intelligent &quot;what should I do next?&quot; recommendation — for ONE session.</span>
+<a id="L2173"></a><span class="ln">2173</span>  
+<a id="L2174"></a><span class="ln">2174</span>  <span class="hljs-string">Composes coverage intelligence + impact forecasts + stale cell detection into a ranked queue of actions,</span>
+<a id="L2175"></a><span class="ln">2175</span>  <span class="hljs-string">sorted by priority (lowest number = most urgent). Also computes a session health grade.</span>
+<a id="L2176"></a><span class="ln">2176</span>  
+<a id="L2177"></a><span class="ln">2177</span>  <span class="hljs-string">It reads that session&#39;s own eval history (what send_fsharp_code recorded for it, or an editor evaluated through the daemon) and the live-testing state that owns that session&#39;s tests, which is where run_tests records its results. It never reads another session&#39;s data. Name the session with session_id or working_directory, or omit both to answer for the session this connection is working in.</span>
+<a id="L2178"></a><span class="ln">2178</span>  
+<a id="L2179"></a><span class="ln">2179</span>  <span class="hljs-string">WHAT IT WILL NOT SAY: with no recorded eval and no recorded test result it answers NotAvailable (NothingObservedYet), not an empty queue. With only evals it says the tests were not measured (`Unmeasured`), so an empty queue is never a claim about a side nobody read.</span>
+<a id="L2180"></a><span class="ln">2180</span>  
+<a id="L2181"></a><span class="ln">2181</span>  <span class="hljs-string">OUTPUT:</span>
+<a id="L2182"></a><span class="ln">2182</span>  <span class="hljs-string">- Session health grade: Healthy, NeedsAttention (with reason), or Critical (with reason)</span>
+<a id="L2183"></a><span class="ln">2183</span>  <span class="hljs-string">- Ranked action list (top 10) with:</span>
+<a id="L2184"></a><span class="ln">2184</span>  <span class="hljs-string">  - Kind: InvestigateFailure, WriteTest, InvestigatePerformance, ReEvaluateCell, RunTests</span>
+<a id="L2185"></a><span class="ln">2185</span>  <span class="hljs-string">  - Priority score (lower = more urgent): failures at 10, blind spots at 30, perf at 50, stale at 70, tests at 90</span>
+<a id="L2186"></a><span class="ln">2186</span>  <span class="hljs-string">  - Human-readable reason explaining why this action matters</span>
+<a id="L2187"></a><span class="ln">2187</span>  <span class="hljs-string">- Aggregate counts: total failures, blind spots, regressions</span>
+<a id="L2188"></a><span class="ln">2188</span>  
+<a id="L2189"></a><span class="ln">2189</span>  <span class="hljs-string">WORKFLOW: This is the top-level intelligence tool — call it when you want ONE answer about what to do next.</span>
+<a id="L2190"></a><span class="ln">2190</span>  <span class="hljs-string">It internally calls coverage_intel and impact_forecast, so you don&#39;t need to call those separately.</span>
+<a id="L2191"></a><span class="ln">2191</span>  <span class="hljs-string">Replaces manual triage of test results, coverage, and performance data.&quot;&quot;&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">AnswerShapeNote</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2192"></a><span class="ln">2192</span>      <span class="hljs-keyword">member</span> _.suggest_next_action(
+<a id="L2193"></a><span class="ln">2193</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2194"></a><span class="ln">2194</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2195"></a><span class="ln">2195</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L2196"></a><span class="ln">2196</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2197"></a><span class="ln">2197</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2198"></a><span class="ln">2198</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L2199"></a><span class="ln">2199</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2200"></a><span class="ln">2200</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2201"></a><span class="ln">2201</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L2202"></a><span class="ln">2202</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: suggest_next_action called&quot;</span>)
+<a id="L2203"></a><span class="ln">2203</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.suggestNextAction ctx sid wd <span class="hljs-symbol">|&gt;</span> withEchoAnswer ctx <span class="hljs-string">&quot;suggest_next_action&quot;</span>
+<a id="L2204"></a><span class="ln">2204</span>  
+<a id="L2205"></a><span class="ln">2205</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2206"></a><span class="ln">2206</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Plan a cascade re-evaluation (ripple) for changed REPL cells in ONE session.</span>
+<a id="L2207"></a><span class="ln">2207</span>  
+<a id="L2208"></a><span class="ln">2208</span>  <span class="hljs-string">Given a set of cell IDs that have changed, computes the topologically-ordered list of downstream cells</span>
+<a id="L2209"></a><span class="ln">2209</span>  <span class="hljs-string">that need to be re-evaluated. Uses the dependency graph built from that session&#39;s own eval history (what send_fsharp_code recorded for it). It plans cells, not source files and not tests.</span>
+<a id="L2210"></a><span class="ln">2210</span>  
+<a id="L2211"></a><span class="ln">2211</span>  <span class="hljs-string">INPUT: Comma-separated cell IDs (integers) that have changed. Read the ids from get_cell_dependencies. An id that is not in the session&#39;s history is NotAvailable (CellsNotInHistory), and ids that are not integers are NotAvailable (NoUsableCellIds).</span>
+<a id="L2212"></a><span class="ln">2212</span>  <span class="hljs-string">OUTPUT: Ordered list of cells to re-evaluate, with their code snippets and current status. A plan with 0 steps is a real zero: nothing downstream uses the changed cells.</span>
+<a id="L2213"></a><span class="ln">2213</span>  
+<a id="L2214"></a><span class="ln">2214</span>  <span class="hljs-string">An empty session (no evals recorded) is NotAvailable (NoEvalsYet).</span>
+<a id="L2215"></a><span class="ln">2215</span>  
+<a id="L2216"></a><span class="ln">2216</span>  <span class="hljs-string">WORKFLOW: After editing a binding, use this tool to see which cells would be affected before re-evaluating them.&quot;&quot;&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">AnswerShapeNote</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2217"></a><span class="ln">2217</span>      <span class="hljs-keyword">member</span> _.plan_ripple(
+<a id="L2218"></a><span class="ln">2218</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Comma-separated cell IDs that changed (e.g., &#39;0,2,5&#39;)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2219"></a><span class="ln">2219</span>          changed_cells<span class="hljs-symbol">:</span> string,
+<a id="L2220"></a><span class="ln">2220</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2221"></a><span class="ln">2221</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2222"></a><span class="ln">2222</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L2223"></a><span class="ln">2223</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2224"></a><span class="ln">2224</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2225"></a><span class="ln">2225</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L2226"></a><span class="ln">2226</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2227"></a><span class="ln">2227</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2228"></a><span class="ln">2228</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L2229"></a><span class="ln">2229</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: plan_ripple called, cells={Cells}&quot;</span>, changed_cells)
+<a id="L2230"></a><span class="ln">2230</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.planRipple ctx changed_cells sid wd <span class="hljs-symbol">|&gt;</span> withEchoAnswer ctx <span class="hljs-string">&quot;plan_ripple&quot;</span>
+<a id="L2231"></a><span class="ln">2231</span>  
+<a id="L2232"></a><span class="ln">2232</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2233"></a><span class="ln">2233</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Preview a &quot;what if&quot; scenario in ONE session: what would change if a binding had a different value?</span>
+<a id="L2234"></a><span class="ln">2234</span>  
+<a id="L2235"></a><span class="ln">2235</span>  <span class="hljs-string">Identifies the cell that produces the named binding, then plans a ripple of all downstream cells</span>
+<a id="L2236"></a><span class="ln">2236</span>  <span class="hljs-string">that would need re-evaluation. Shows the override and affected cells without actually executing anything.</span>
+<a id="L2237"></a><span class="ln">2237</span>  
+<a id="L2238"></a><span class="ln">2238</span>  <span class="hljs-string">INPUT: binding_name, the name of the binding to override; new_code, the replacement expression.</span>
+<a id="L2239"></a><span class="ln">2239</span>  <span class="hljs-string">OUTPUT: Override summary, count of affected cells, and the ripple plan.</span>
+<a id="L2240"></a><span class="ln">2240</span>  
+<a id="L2241"></a><span class="ln">2241</span>  <span class="hljs-string">A binding that is not bound in the session is NotAvailable (BindingNotInScope), and an empty session (no evals recorded) is NotAvailable (NoEvalsYet). It does not guess a type or a value for a name it cannot find.</span>
+<a id="L2242"></a><span class="ln">2242</span>  
+<a id="L2243"></a><span class="ln">2243</span>  <span class="hljs-string">WORKFLOW: Use this to explore hypothetical changes safely before committing to them.&quot;&quot;&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">AnswerShapeNote</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2244"></a><span class="ln">2244</span>      <span class="hljs-keyword">member</span> _.preview_what_if(
+<a id="L2245"></a><span class="ln">2245</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Name of the binding to override (e.g., &#39;threshold&#39;)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2246"></a><span class="ln">2246</span>          binding_name<span class="hljs-symbol">:</span> string,
+<a id="L2247"></a><span class="ln">2247</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;New F# expression for the binding (e.g., &#39;0.75&#39;)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2248"></a><span class="ln">2248</span>          new_code<span class="hljs-symbol">:</span> string,
+<a id="L2249"></a><span class="ln">2249</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2250"></a><span class="ln">2250</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2251"></a><span class="ln">2251</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L2252"></a><span class="ln">2252</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2253"></a><span class="ln">2253</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2254"></a><span class="ln">2254</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L2255"></a><span class="ln">2255</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2256"></a><span class="ln">2256</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2257"></a><span class="ln">2257</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L2258"></a><span class="ln">2258</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: preview_what_if called, binding={Name}&quot;</span>, binding_name)
+<a id="L2259"></a><span class="ln">2259</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.previewWhatIf ctx binding_name new_code sid wd <span class="hljs-symbol">|&gt;</span> withEchoAnswer ctx <span class="hljs-string">&quot;preview_what_if&quot;</span>
+<a id="L2260"></a><span class="ln">2260</span>  
+<a id="L2261"></a><span class="ln">2261</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2262"></a><span class="ln">2262</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get type-directed suggestions for what to evaluate next in ONE session.</span>
+<a id="L2263"></a><span class="ln">2263</span>  
+<a id="L2264"></a><span class="ln">2264</span>  <span class="hljs-string">Analyzes the bindings that session&#39;s evals have bound and generates contextually-appropriate suggestions</span>
+<a id="L2265"></a><span class="ln">2265</span>  <span class="hljs-string">based on their types. For example, a list binding gets List.length, List.head, List.sort suggestions;</span>
+<a id="L2266"></a><span class="ln">2266</span>  <span class="hljs-string">an option binding gets Option.defaultValue, Option.map suggestions.</span>
+<a id="L2267"></a><span class="ln">2267</span>  
+<a id="L2268"></a><span class="ln">2268</span>  <span class="hljs-string">OUTPUT: Ranked suggestions with confidence scores, code snippets, and explanations. When the session has evals but none bound a name, the answer says so (a real zero). A session with no recorded evals is NotAvailable (NoEvalsYet).</span>
+<a id="L2269"></a><span class="ln">2269</span>  
+<a id="L2270"></a><span class="ln">2270</span>  <span class="hljs-string">WORKFLOW: When you&#39;re not sure what to try next in the REPL, call this for intelligent suggestions.&quot;&quot;&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">AnswerShapeNote</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2271"></a><span class="ln">2271</span>      <span class="hljs-keyword">member</span> _.suggest_next_cell(
+<a id="L2272"></a><span class="ln">2272</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2273"></a><span class="ln">2273</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2274"></a><span class="ln">2274</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L2275"></a><span class="ln">2275</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2276"></a><span class="ln">2276</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2277"></a><span class="ln">2277</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L2278"></a><span class="ln">2278</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2279"></a><span class="ln">2279</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2280"></a><span class="ln">2280</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L2281"></a><span class="ln">2281</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: suggest_next_cell called&quot;</span>)
+<a id="L2282"></a><span class="ln">2282</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.suggestNextCell ctx sid wd <span class="hljs-symbol">|&gt;</span> withEchoAnswer ctx <span class="hljs-string">&quot;suggest_next_cell&quot;</span>
+<a id="L2283"></a><span class="ln">2283</span>  
+<a id="L2284"></a><span class="ln">2284</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2285"></a><span class="ln">2285</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get the session filmstrip — a visual history of all evaluations in the current session.</span>
+<a id="L2286"></a><span class="ln">2286</span>  
+<a id="L2287"></a><span class="ln">2287</span>  <span class="hljs-string">Shows each evaluation as a &quot;frame&quot; with its index, code snippet, binding count, duration, and test summary.</span>
+<a id="L2288"></a><span class="ln">2288</span>  <span class="hljs-string">Use the optional filter parameter to search for specific frames by label substring.</span>
+<a id="L2289"></a><span class="ln">2289</span>  
+<a id="L2290"></a><span class="ln">2290</span>  <span class="hljs-string">OUTPUT: Overview statistics followed by individual frame cards.</span>
+<a id="L2291"></a><span class="ln">2291</span>  
+<a id="L2292"></a><span class="ln">2292</span>  <span class="hljs-string">WORKFLOW: Use to review what happened in a session, find when a binding was introduced, or understand the session timeline.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2293"></a><span class="ln">2293</span>      <span class="hljs-keyword">member</span> _.get_session_filmstrip(
+<a id="L2294"></a><span class="ln">2294</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Optional filter string to search frames by label (case-insensitive substring match)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2295"></a><span class="ln">2295</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2296"></a><span class="ln">2296</span>          filter<span class="hljs-symbol">:</span> string
+<a id="L2297"></a><span class="ln">2297</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2298"></a><span class="ln">2298</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_session_filmstrip called, filter={Filter}&quot;</span>, filter)
+<a id="L2299"></a><span class="ln">2299</span>          <span class="hljs-keyword">let</span> filterOpt <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> filter <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> filter
+<a id="L2300"></a><span class="ln">2300</span>          getSessionFilmstrip ctx filterOpt <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_session_filmstrip&quot;</span>
+<a id="L2301"></a><span class="ln">2301</span>  
+<a id="L2302"></a><span class="ln">2302</span>      <span class="hljs-comment">// ── Phase 1b: Orphaned module MCP tools ──</span>
+<a id="L2303"></a><span class="ln">2303</span>  
+<a id="L2304"></a><span class="ln">2304</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2305"></a><span class="ln">2305</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Export the current session as a notebook-style .fsx file with cell metadata.</span>
+<a id="L2306"></a><span class="ln">2306</span>  
+<a id="L2307"></a><span class="ln">2307</span>  <span class="hljs-string">Each cell preserves its code, output, index, and dependencies as structured comments.</span>
+<a id="L2308"></a><span class="ln">2308</span>  <span class="hljs-string">The exported format can be re-imported with importNotebook.</span>
+<a id="L2309"></a><span class="ln">2309</span>  
+<a id="L2310"></a><span class="ln">2310</span>  <span class="hljs-string">OUTPUT: A complete .fsx file string with cell boundaries and metadata.</span>
+<a id="L2311"></a><span class="ln">2311</span>  
+<a id="L2312"></a><span class="ln">2312</span>  <span class="hljs-string">WORKFLOW: Use this to save your interactive session as a portable, re-runnable notebook.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2313"></a><span class="ln">2313</span>      <span class="hljs-keyword">member</span> _.export_notebook(
+<a id="L2314"></a><span class="ln">2314</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Optional project name for the notebook header (defaults to &#39;SageFs Session&#39;)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2315"></a><span class="ln">2315</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2316"></a><span class="ln">2316</span>          project_name<span class="hljs-symbol">:</span> string
+<a id="L2317"></a><span class="ln">2317</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2318"></a><span class="ln">2318</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: export_notebook called, project={Name}&quot;</span>, project_name)
+<a id="L2319"></a><span class="ln">2319</span>          <span class="hljs-keyword">let</span> nameOpt <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> project_name <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> project_name
+<a id="L2320"></a><span class="ln">2320</span>          exportNotebook ctx nameOpt <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;export_notebook&quot;</span>
+<a id="L2321"></a><span class="ln">2321</span>  
+<a id="L2322"></a><span class="ln">2322</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2323"></a><span class="ln">2323</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Export the current session as a clean, topologically-sorted .fsx transcript.</span>
+<a id="L2324"></a><span class="ln">2324</span>  
+<a id="L2325"></a><span class="ln">2325</span>  <span class="hljs-string">Uses the cell dependency graph to order cells so that dependencies come before dependents.</span>
+<a id="L2326"></a><span class="ln">2326</span>  <span class="hljs-string">Deduplicates cells and strips metadata — the result is a minimal, runnable .fsx script.</span>
+<a id="L2327"></a><span class="ln">2327</span>  
+<a id="L2328"></a><span class="ln">2328</span>  <span class="hljs-string">OUTPUT: A clean .fsx file string ready to run with `dotnet fsi`.</span>
+<a id="L2329"></a><span class="ln">2329</span>  
+<a id="L2330"></a><span class="ln">2330</span>  <span class="hljs-string">WORKFLOW: Use this to extract a clean, reproducible script from an exploratory session.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2331"></a><span class="ln">2331</span>      <span class="hljs-keyword">member</span> _.export_session_transcript(
+<a id="L2332"></a><span class="ln">2332</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Optional project name for the transcript header (defaults to &#39;SageFs Session&#39;)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2333"></a><span class="ln">2333</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2334"></a><span class="ln">2334</span>          project_name<span class="hljs-symbol">:</span> string
+<a id="L2335"></a><span class="ln">2335</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2336"></a><span class="ln">2336</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: export_session_transcript called, project={Name}&quot;</span>, project_name)
+<a id="L2337"></a><span class="ln">2337</span>          <span class="hljs-keyword">let</span> nameOpt <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> project_name <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> project_name
+<a id="L2338"></a><span class="ln">2338</span>          exportSessionTranscript ctx nameOpt <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;export_session_transcript&quot;</span>
+<a id="L2339"></a><span class="ln">2339</span>  
+<a id="L2340"></a><span class="ln">2340</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2341"></a><span class="ln">2341</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get the message journal — a structured audit log of eval events.</span>
+<a id="L2342"></a><span class="ln">2342</span>  
+<a id="L2343"></a><span class="ln">2343</span>  <span class="hljs-string">Synthesizes journal entries from eval history, classifying successful evals as Info</span>
+<a id="L2344"></a><span class="ln">2344</span>  <span class="hljs-string">and failed evals as Error. Supports filtering by minimum severity level and source.</span>
+<a id="L2345"></a><span class="ln">2345</span>  
+<a id="L2346"></a><span class="ln">2346</span>  <span class="hljs-string">OUTPUT: Journal summary statistics followed by timestamped, level-tagged entries.</span>
+<a id="L2347"></a><span class="ln">2347</span>  
+<a id="L2348"></a><span class="ln">2348</span>  <span class="hljs-string">WORKFLOW: Use this for observability — review what happened, filter to errors only, or trace eval activity.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2349"></a><span class="ln">2349</span>      <span class="hljs-keyword">member</span> _.get_message_journal(
+<a id="L2350"></a><span class="ln">2350</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Minimum severity level to include: &#39;debug&#39;, &#39;info&#39;, &#39;warn&#39;, or &#39;error&#39; (defaults to all)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2351"></a><span class="ln">2351</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2352"></a><span class="ln">2352</span>          min_level<span class="hljs-symbol">:</span> string,
+<a id="L2353"></a><span class="ln">2353</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Optional source filter — only show entries from matching sources (case-insensitive)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2354"></a><span class="ln">2354</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2355"></a><span class="ln">2355</span>          source<span class="hljs-symbol">:</span> string
+<a id="L2356"></a><span class="ln">2356</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2357"></a><span class="ln">2357</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_message_journal called, level={Level}, source={Source}&quot;</span>, min_level, source)
+<a id="L2358"></a><span class="ln">2358</span>          <span class="hljs-keyword">let</span> levelOpt <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> min_level <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> min_level
+<a id="L2359"></a><span class="ln">2359</span>          <span class="hljs-keyword">let</span> sourceOpt <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> source <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> source
+<a id="L2360"></a><span class="ln">2360</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpJournalViews</span>.getMessageJournal ctx levelOpt sourceOpt <span class="hljs-symbol">|&gt;</span> withEchoResult ctx <span class="hljs-string">&quot;get_message_journal&quot;</span>
+<a id="L2361"></a><span class="ln">2361</span>  
+<a id="L2362"></a><span class="ln">2362</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2363"></a><span class="ln">2363</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get eval timeline with performance sparkline and percentile statistics.</span>
+<a id="L2364"></a><span class="ln">2364</span>  
+<a id="L2365"></a><span class="ln">2365</span>  <span class="hljs-string">Shows a visual sparkline of recent eval durations, plus P50/P95/P99 and mean latency.</span>
+<a id="L2366"></a><span class="ln">2366</span>  <span class="hljs-string">Also lists the most recent evaluations with their cell IDs, status icons, and durations.</span>
+<a id="L2367"></a><span class="ln">2367</span>  
+<a id="L2368"></a><span class="ln">2368</span>  <span class="hljs-string">OUTPUT: Sparkline visualization, percentile statistics, and recent eval entries.</span>
+<a id="L2369"></a><span class="ln">2369</span>  
+<a id="L2370"></a><span class="ln">2370</span>  <span class="hljs-string">WORKFLOW: Use this to monitor eval performance trends and identify slow cells.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2371"></a><span class="ln">2371</span>      <span class="hljs-keyword">member</span> _.get_eval_timeline(
+<a id="L2372"></a><span class="ln">2372</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Width of the sparkline in characters (defaults to 20)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2373"></a><span class="ln">2373</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-number">0</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2374"></a><span class="ln">2374</span>          sparkline_width<span class="hljs-symbol">:</span> int
+<a id="L2375"></a><span class="ln">2375</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2376"></a><span class="ln">2376</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_eval_timeline called, width={Width}&quot;</span>, sparkline_width)
+<a id="L2377"></a><span class="ln">2377</span>          <span class="hljs-keyword">let</span> widthOpt <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> sparkline_width <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> w <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> w
+<a id="L2378"></a><span class="ln">2378</span>          getEvalTimeline ctx widthOpt <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_eval_timeline&quot;</span>
+<a id="L2379"></a><span class="ln">2379</span>  
+<a id="L2380"></a><span class="ln">2380</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2381"></a><span class="ln">2381</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Manage the session scratch pad — view, export, or promote ephemeral code snippets.</span>
+<a id="L2382"></a><span class="ln">2382</span>  
+<a id="L2383"></a><span class="ln">2383</span>  <span class="hljs-string">Actions:</span>
+<a id="L2384"></a><span class="ln">2384</span>  <span class="hljs-string">- &#39;list&#39;: Show all snippets with their IDs, code, and results</span>
+<a id="L2385"></a><span class="ln">2385</span>  <span class="hljs-string">- &#39;export&#39;: Export all snippets as a .fsx script</span>
+<a id="L2386"></a><span class="ln">2386</span>  <span class="hljs-string">- &#39;promote&#39;: Extract only the successfully evaluated snippets as clean code</span>
+<a id="L2387"></a><span class="ln">2387</span>  
+<a id="L2388"></a><span class="ln">2388</span>  <span class="hljs-string">The scratch pad is built from the current session&#39;s eval history.</span>
+<a id="L2389"></a><span class="ln">2389</span>  
+<a id="L2390"></a><span class="ln">2390</span>  <span class="hljs-string">OUTPUT: Depends on action — list of snippets, .fsx script, or promoted code.</span>
+<a id="L2391"></a><span class="ln">2391</span>  
+<a id="L2392"></a><span class="ln">2392</span>  <span class="hljs-string">WORKFLOW: Use &#39;list&#39; to review snippets, &#39;export&#39; for a full dump, &#39;promote&#39; to keep only working code.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2393"></a><span class="ln">2393</span>      <span class="hljs-keyword">member</span> _.manage_scratch_pad(
+<a id="L2394"></a><span class="ln">2394</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Action to perform: &#39;list&#39;, &#39;export&#39;, or &#39;promote&#39;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2395"></a><span class="ln">2395</span>          action<span class="hljs-symbol">:</span> string
+<a id="L2396"></a><span class="ln">2396</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2397"></a><span class="ln">2397</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: manage_scratch_pad called, action={Action}&quot;</span>, action)
+<a id="L2398"></a><span class="ln">2398</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpScratchPadViews</span>.manageScratchPad ctx action <span class="hljs-title">None</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;manage_scratch_pad&quot;</span>
+<a id="L2399"></a><span class="ln">2399</span>  
+<a id="L2400"></a><span class="ln">2400</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2401"></a><span class="ln">2401</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get a diff between recent eval outputs — before vs after comparison.</span>
+<a id="L2402"></a><span class="ln">2402</span>  
+<a id="L2403"></a><span class="ln">2403</span>  <span class="hljs-string">Compares the two most recent eval outputs (or outputs for a specific cell) and shows</span>
+<a id="L2404"></a><span class="ln">2404</span>  <span class="hljs-string">a line-by-line diff with added/removed/modified/unchanged classifications.</span>
+<a id="L2405"></a><span class="ln">2405</span>  
+<a id="L2406"></a><span class="ln">2406</span>  <span class="hljs-string">OUTPUT: Diff summary with counts of changes and line-by-line breakdown.</span>
+<a id="L2407"></a><span class="ln">2407</span>  
+<a id="L2408"></a><span class="ln">2408</span>  <span class="hljs-string">WORKFLOW: Use after re-evaluating a cell to see exactly what changed in the output.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2409"></a><span class="ln">2409</span>      <span class="hljs-keyword">member</span> _.get_eval_diff(
+<a id="L2410"></a><span class="ln">2410</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Optional cell index to diff (defaults to comparing the two most recent evals)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2411"></a><span class="ln">2411</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-number">0</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2412"></a><span class="ln">2412</span>          cell_index<span class="hljs-symbol">:</span> int
+<a id="L2413"></a><span class="ln">2413</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2414"></a><span class="ln">2414</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_eval_diff called, cellIndex={Idx}&quot;</span>, cell_index)
+<a id="L2415"></a><span class="ln">2415</span>          <span class="hljs-keyword">let</span> idxOpt <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> cell_index <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> i <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> i
+<a id="L2416"></a><span class="ln">2416</span>          getEvalDiff ctx idxOpt <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;get_eval_diff&quot;</span>
+<a id="L2417"></a><span class="ln">2417</span>  
+<a id="L2418"></a><span class="ln">2418</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2419"></a><span class="ln">2419</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Run the session&#39;s discovered tests and get a receipt for that run. This is the one way to run tests in a SageFs session: do not run &#39;dotnet test&#39; from an agent, because that is a second engine whose answers can disagree with list_tests and the dashboard.</span>
+<a id="L2420"></a><span class="ln">2420</span>  
+<a id="L2421"></a><span class="ln">2421</span>  <span class="hljs-string">It asks the same live-testing engine the dashboard and the editors use, so the answer is the engine&#39;s own record of this run, not a separate runner&#39;s guess.</span>
+<a id="L2422"></a><span class="ln">2422</span>  
+<a id="L2423"></a><span class="ln">2423</span>  <span class="hljs-string">Parameters (all optional):</span>
+<a id="L2424"></a><span class="ln">2424</span>  <span class="hljs-string">- pattern: substring filter on test name</span>
+<a id="L2425"></a><span class="ln">2425</span>  <span class="hljs-string">- file_path: only tests from this source file</span>
+<a id="L2426"></a><span class="ln">2426</span>  <span class="hljs-string">- category: unit, integration, browser, benchmark, architecture, property, or a custom name</span>
+<a id="L2427"></a><span class="ln">2427</span>  <span class="hljs-string">- wait_seconds: how long to wait for the run to finish (default 30, at most 60)</span>
+<a id="L2428"></a><span class="ln">2428</span>  <span class="hljs-string">- receipt_id: a receipt_id from an earlier run_tests call that was still running. Re-reads that run instead of starting a new one.</span>
+<a id="L2429"></a><span class="ln">2429</span>  <span class="hljs-string">- session_id / working_directory: which session (see list_sessions)</span>
+<a id="L2430"></a><span class="ln">2430</span>  
+<a id="L2431"></a><span class="ln">2431</span>  <span class="hljs-string">OUTPUT: text plus structured JSON with status (Refused, Pending, Started, Ran, Unattributable). A finished run has a verdict (AllPassed, SomeFailed, Incomplete, PassedOnStaleSource, PassedWhileRebuilding, PassedOnUnknownSource), counts, and one line per requested test saying what happened to it IN THIS RUN.</span>
+<a id="L2432"></a><span class="ln">2432</span>  
+<a id="L2433"></a><span class="ln">2433</span>  <span class="hljs-string">Incomplete is not green. It means nothing failed but not every test passed in this run: a test was skipped, was cut off, never reported, or only has a result from an earlier run. A pass from an earlier run is never counted. PassedOnStaleSource, PassedWhileRebuilding and PassedOnUnknownSource mean every requested test passed but the run does not vouch for your current edits: the build the tests ran against is older than your files on disk, a rebuild was in progress, or SageFs could not tell whether the build is current; none of them is green, and the receipt&#39;s `source` field says which and why. A refusal says why (session still warming up, nothing discovered, no test matched your filter) and what to do.</span>
+<a id="L2434"></a><span class="ln">2434</span>  
+<a id="L2435"></a><span class="ln">2435</span>  <span class="hljs-string">If the run is still going when wait_seconds ends, the result carries a receipt_id. Call run_tests again with it (and wait_seconds) instead of polling anything else.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2436"></a><span class="ln">2436</span>      <span class="hljs-keyword">member</span> _.run_tests(
+<a id="L2437"></a><span class="ln">2437</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Substring of the test name.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2438"></a><span class="ln">2438</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2439"></a><span class="ln">2439</span>          pattern<span class="hljs-symbol">:</span> string,
+<a id="L2440"></a><span class="ln">2440</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Source file of the tests.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2441"></a><span class="ln">2441</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2442"></a><span class="ln">2442</span>          file_path<span class="hljs-symbol">:</span> string,
+<a id="L2443"></a><span class="ln">2443</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Test category, e.g. unit or integration.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2444"></a><span class="ln">2444</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2445"></a><span class="ln">2445</span>          category<span class="hljs-symbol">:</span> string,
+<a id="L2446"></a><span class="ln">2446</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Seconds to wait (default 30, at most 60), then you get a receipt_id.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2447"></a><span class="ln">2447</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-number">30</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2448"></a><span class="ln">2448</span>          wait_seconds<span class="hljs-symbol">:</span> int,
+<a id="L2449"></a><span class="ln">2449</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;receipt_id of a run still going; re-reads it.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2450"></a><span class="ln">2450</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2451"></a><span class="ln">2451</span>          receipt_id<span class="hljs-symbol">:</span> string,
+<a id="L2452"></a><span class="ln">2452</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2453"></a><span class="ln">2453</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2454"></a><span class="ln">2454</span>          session_id<span class="hljs-symbol">:</span> string,
+<a id="L2455"></a><span class="ln">2455</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2456"></a><span class="ln">2456</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2457"></a><span class="ln">2457</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L2458"></a><span class="ln">2458</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2459"></a><span class="ln">2459</span>          <span class="hljs-keyword">let</span> opt (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> text <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> text
+<a id="L2460"></a><span class="ln">2460</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: run_tests called, pattern={Pattern}, file={File}, category={Category}&quot;</span>, pattern, file_path, category)
+<a id="L2461"></a><span class="ln">2461</span>          <span class="hljs-keyword">let</span> continuation <span class="hljs-symbol">=</span>
+<a id="L2462"></a><span class="ln">2462</span>              <span class="hljs-keyword">match</span> opt receipt_id <span class="hljs-keyword">with</span>
+<a id="L2463"></a><span class="ln">2463</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">None</span>
+<a id="L2464"></a><span class="ln">2464</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> raw <span class="hljs-symbol">-&gt;</span>
+<a id="L2465"></a><span class="ln">2465</span>                  <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">Guid</span>.<span class="hljs-title">TryParse</span> raw <span class="hljs-keyword">with</span>
+<a id="L2466"></a><span class="ln">2466</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, guid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> (<span class="hljs-title">Some</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">RunRequestId</span> guid))
+<a id="L2467"></a><span class="ln">2467</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;receipt_id &#39;%s&#39; is not a receipt_id from an earlier run_tests call.&quot;</span> raw)
+<a id="L2468"></a><span class="ln">2468</span>          <span class="hljs-keyword">match</span> continuation <span class="hljs-keyword">with</span>
+<a id="L2469"></a><span class="ln">2469</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> message <span class="hljs-symbol">-&gt;</span>
+<a id="L2470"></a><span class="ln">2470</span>              withEchoRunTests ctx (<span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">Unknown</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">FreshnessUnknown</span>.<span class="hljs-title">NotRead</span>) (<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpRunTests</span>.<span class="hljs-title">RunTestsOutcome</span>.<span class="hljs-title">NotRoutable</span> (message, <span class="hljs-title">None</span>)))
+<a id="L2471"></a><span class="ln">2471</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> continueWith <span class="hljs-symbol">-&gt;</span>
+<a id="L2472"></a><span class="ln">2472</span>              <span class="hljs-keyword">let</span> request <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpRunTests</span>.<span class="hljs-title">RunTestsRequest</span> <span class="hljs-symbol">=</span>
+<a id="L2473"></a><span class="ln">2473</span>                  { <span class="hljs-title">SessionId</span> <span class="hljs-symbol">=</span> opt session_id
+<a id="L2474"></a><span class="ln">2474</span>                    <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> opt working_directory
+<a id="L2475"></a><span class="ln">2475</span>                    <span class="hljs-title">Pattern</span> <span class="hljs-symbol">=</span> opt pattern
+<a id="L2476"></a><span class="ln">2476</span>                    <span class="hljs-title">File</span> <span class="hljs-symbol">=</span> opt file_path
+<a id="L2477"></a><span class="ln">2477</span>                    <span class="hljs-title">Category</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpRunTests</span>.parseCategory category
+<a id="L2478"></a><span class="ln">2478</span>                    <span class="hljs-title">Continue</span> <span class="hljs-symbol">=</span> continueWith
+<a id="L2479"></a><span class="ln">2479</span>                    <span class="hljs-title">Wait</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionStatusPayload</span>.<span class="hljs-title">StatusWait</span>.clampSeconds wait_seconds }
+<a id="L2480"></a><span class="ln">2480</span>              task {
+<a id="L2481"></a><span class="ln">2481</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolution <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> request.<span class="hljs-title">SessionId</span> request.<span class="hljs-title">WorkingDirectory</span>
+<a id="L2482"></a><span class="ln">2482</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> freshness <span class="hljs-symbol">=</span>
+<a id="L2483"></a><span class="ln">2483</span>                      <span class="hljs-keyword">match</span> resolution <span class="hljs-keyword">with</span>
+<a id="L2484"></a><span class="ln">2484</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">Routable</span> sid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionStatusPayload</span>.replFreshnessOf ctx.<span class="hljs-title">SessionOps</span> sid
+<a id="L2485"></a><span class="ln">2485</span>                      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">Unknown</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">FreshnessUnknown</span>.<span class="hljs-title">NotRead</span>)
+<a id="L2486"></a><span class="ln">2486</span>                  <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> withEchoRunTests ctx freshness (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpRunTests</span>.runTests ctx <span class="hljs-string">&quot;mcp&quot;</span> request)
+<a id="L2487"></a><span class="ln">2487</span>              }
+<a id="L2488"></a><span class="ln">2488</span>  
+<a id="L2489"></a><span class="ln">2489</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2490"></a><span class="ln">2490</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;List all discovered tests in the current session, optionally filtered by name pattern or file path.</span>
+<a id="L2491"></a><span class="ln">2491</span>  
+<a id="L2492"></a><span class="ln">2492</span>  <span class="hljs-string">Returned data includes total count, grouping by source file, and per-test line numbers for editor navigation.</span>
+<a id="L2493"></a><span class="ln">2493</span>  
+<a id="L2494"></a><span class="ln">2494</span>  <span class="hljs-string">Parameters:</span>
+<a id="L2495"></a><span class="ln">2495</span>  <span class="hljs-string">- pattern: substring filter on test name (empty = all tests)</span>
+<a id="L2496"></a><span class="ln">2496</span>  <span class="hljs-string">- file_path: filter by source file path (empty = all files)</span>
+<a id="L2497"></a><span class="ln">2497</span>  
+<a id="L2498"></a><span class="ln">2498</span>  <span class="hljs-string">OUTPUT: JSON with TotalCount, Returned, FilterApplied, Summary, and GroupedByFile with StartLine/EndLine for each test.</span>
+<a id="L2499"></a><span class="ln">2499</span>  
+<a id="L2500"></a><span class="ln">2500</span>  <span class="hljs-string">WORKFLOW: Use this to discover what tests exist, or to build a pattern for send_fsharp_code-based test runs.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2501"></a><span class="ln">2501</span>      <span class="hljs-keyword">member</span> _.list_tests(
+<a id="L2502"></a><span class="ln">2502</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Optional substring filter on test name (empty for all tests)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2503"></a><span class="ln">2503</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2504"></a><span class="ln">2504</span>          pattern<span class="hljs-symbol">:</span> string,
+<a id="L2505"></a><span class="ln">2505</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Optional file path filter (empty for all files)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2506"></a><span class="ln">2506</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2507"></a><span class="ln">2507</span>          file_path<span class="hljs-symbol">:</span> string
+<a id="L2508"></a><span class="ln">2508</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2509"></a><span class="ln">2509</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: list_tests called, pattern={Pattern}, file={File}&quot;</span>, pattern, file_path)
+<a id="L2510"></a><span class="ln">2510</span>          <span class="hljs-keyword">let</span> patOpt <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> pattern <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> s
+<a id="L2511"></a><span class="ln">2511</span>          <span class="hljs-keyword">let</span> fileOpt <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> file_path <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> s
+<a id="L2512"></a><span class="ln">2512</span>          listTests ctx patOpt fileOpt <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;list_tests&quot;</span>
+<a id="L2513"></a><span class="ln">2513</span>  
+<a id="L2514"></a><span class="ln">2514</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2515"></a><span class="ln">2515</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Get the cell dependency graph of ONE session: what each of its evals produced and consumed, and the wiring between them.</span>
+<a id="L2516"></a><span class="ln">2516</span>  
+<a id="L2517"></a><span class="ln">2517</span>  <span class="hljs-string">A cell is one send_fsharp_code eval recorded in this session (what send_fsharp_code recorded for it, nothing from another session). The graph says which cells use a name another cell bound. It is about REPL cells, not source files or tests.</span>
+<a id="L2518"></a><span class="ln">2518</span>  
+<a id="L2519"></a><span class="ln">2519</span>  <span class="hljs-string">OUTPUT: JSON with TotalCells, TotalEdges, Summary, Staleness and per-node details (Id, Produces, Consumes, UpstreamIds, DownstreamIds). Staleness is always &#39;NotMeasured&#39;: this tool does not know which cells are out of date, so it reports no stale count at all instead of a zero. Ask plan_ripple what a change would invalidate. A session with no recorded evals is NotAvailable (NoEvalsYet).</span>
+<a id="L2520"></a><span class="ln">2520</span>  
+<a id="L2521"></a><span class="ln">2521</span>  <span class="hljs-string">WORKFLOW: After editing code, use this to understand the ripple impact before deciding which cells to re-evaluate. Pair with plan_ripple for the full re-eval plan.&quot;&quot;&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">AnswerShapeNote</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2522"></a><span class="ln">2522</span>      <span class="hljs-keyword">member</span> _.get_cell_dependencies(
+<a id="L2523"></a><span class="ln">2523</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2524"></a><span class="ln">2524</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2525"></a><span class="ln">2525</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L2526"></a><span class="ln">2526</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2527"></a><span class="ln">2527</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2528"></a><span class="ln">2528</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L2529"></a><span class="ln">2529</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ModelContextProtocol</span>.<span class="hljs-title">Protocol</span>.<span class="hljs-title">CallToolResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2530"></a><span class="ln">2530</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2531"></a><span class="ln">2531</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L2532"></a><span class="ln">2532</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_cell_dependencies called&quot;</span>)
+<a id="L2533"></a><span class="ln">2533</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.cellDependencies ctx sid wd <span class="hljs-symbol">|&gt;</span> withEchoAnswer ctx <span class="hljs-string">&quot;get_cell_dependencies&quot;</span>
+<a id="L2534"></a><span class="ln">2534</span>  
+<a id="L2535"></a><span class="ln">2535</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2536"></a><span class="ln">2536</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Discover and rank the tools this daemon registers by relevance to ONE session&#39;s state.</span>
+<a id="L2537"></a><span class="ln">2537</span>  
+<a id="L2538"></a><span class="ln">2538</span>  <span class="hljs-string">The list is read from the registered tool set itself, so every tool in it is one you can call and every tool you can call is in it. TotalKnownFeatures is that count. The name, summary and example call shape come from each tool&#39;s own registration.</span>
+<a id="L2539"></a><span class="ln">2539</span>  
+<a id="L2540"></a><span class="ln">2540</span>  <span class="hljs-string">It ranks by that session&#39;s own evals and tests (failing tests, eval count, discovered tests) and surfaces the most useful tools first. When it cannot resolve a session it says so in ContextSummary instead of ranking as if the session were fresh.</span>
+<a id="L2541"></a><span class="ln">2541</span>  
+<a id="L2542"></a><span class="ln">2542</span>  <span class="hljs-string">Parameters:</span>
+<a id="L2543"></a><span class="ln">2543</span>  <span class="hljs-string">- topic: optional focus keyword (e.g. &quot;testing&quot;, &quot;performance&quot;, &quot;export&quot;) to narrow suggestions</span>
+<a id="L2544"></a><span class="ln">2544</span>  <span class="hljs-string">- tool: optional tool name. Returns that tool&#39;s full manual (its rules and every parameter) instead of ranking. `tools/list` carries one sentence per tool, so this is where the rest of a tool is read. Every registered tool can be called by name whether or not the list shows it.</span>
+<a id="L2545"></a><span class="ln">2545</span>  
+<a id="L2546"></a><span class="ln">2546</span>  <span class="hljs-string">OUTPUT: JSON with ContextSummary, TotalKnownFeatures, Returned count, and Suggestions ranked Essential &gt; High &gt; Medium &gt; Contextual. Each suggestion includes ToolName, ShortDescription, ExampleUsage, WhyNow and Relevance. With `tool`, plain text: the tool&#39;s name, its description and its parameters.</span>
+<a id="L2547"></a><span class="ln">2547</span>  
+<a id="L2548"></a><span class="ln">2548</span>  <span class="hljs-string">WORKFLOW: Call this at the start of a session to see what to do next, or any time you feel lost.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2549"></a><span class="ln">2549</span>      <span class="hljs-keyword">member</span> _.discover_features(
+<a id="L2550"></a><span class="ln">2550</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;A focus keyword such as &#39;testing&#39; or &#39;export&#39;.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2551"></a><span class="ln">2551</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2552"></a><span class="ln">2552</span>          topic<span class="hljs-symbol">:</span> string,
+<a id="L2553"></a><span class="ln">2553</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2554"></a><span class="ln">2554</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2555"></a><span class="ln">2555</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L2556"></a><span class="ln">2556</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2557"></a><span class="ln">2557</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2558"></a><span class="ln">2558</span>          session_id<span class="hljs-symbol">:</span> string,
+<a id="L2559"></a><span class="ln">2559</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;A tool name: returns its manual.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2560"></a><span class="ln">2560</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2561"></a><span class="ln">2561</span>          tool<span class="hljs-symbol">:</span> string
+<a id="L2562"></a><span class="ln">2562</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2563"></a><span class="ln">2563</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2564"></a><span class="ln">2564</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L2565"></a><span class="ln">2565</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: discover_features called, topic={Topic}, tool={Tool}&quot;</span>, topic, tool)
+<a id="L2566"></a><span class="ln">2566</span>          <span class="hljs-keyword">let</span> topicOpt <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> topic <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> s
+<a id="L2567"></a><span class="ln">2567</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> tool <span class="hljs-keyword">with</span>
+<a id="L2568"></a><span class="ln">2568</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2569"></a><span class="ln">2569</span>            <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(
+<a id="L2570"></a><span class="ln">2570</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">RegisteredTools</span>.manual typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFsTools</span><span class="hljs-symbol">&gt;</span> (tool.<span class="hljs-title">Trim</span>()) <span class="hljs-keyword">with</span>
+<a id="L2571"></a><span class="ln">2571</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> manual <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">EchoResult</span>.<span class="hljs-title">Answered</span> manual
+<a id="L2572"></a><span class="ln">2572</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">ManualRefusal</span>.<span class="hljs-title">UnknownTool</span>(requested, known)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">EchoResult</span>.<span class="hljs-title">Failed</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">UnknownTool</span>(requested, known)))
+<a id="L2573"></a><span class="ln">2573</span>            <span class="hljs-symbol">|&gt;</span> withEchoResult ctx <span class="hljs-string">&quot;discover_features&quot;</span>
+<a id="L2574"></a><span class="ln">2574</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2575"></a><span class="ln">2575</span>            <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpAnalysis</span>.discoverFeatures ctx (<span class="hljs-title">RegisteredTools</span>.describe typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFsTools</span><span class="hljs-symbol">&gt;</span>) topicOpt sid wd <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;discover_features&quot;</span>
+<a id="L2576"></a><span class="ln">2576</span>  
+<a id="L2577"></a><span class="ln">2577</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2578"></a><span class="ln">2578</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;The members of a qualified name (a namespace, module or type): one rung of the symbol ladder. Names only, never bodies, so a walk stays bounded. The reply gives the total (an exact count, or &quot;at least&quot; when the list was cut at the worker&#39;s bound) and a count per kind (modules, methods, types and so on, the kind the compiler gave each member) before the names, lists drillable kinds first, and ends with the offset for the next page. A name with no members says why: a leaf such as a method, a name that does not resolve, or a session that could not be asked. Ask a drillable child&#39;s qualified name next to descend.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2579"></a><span class="ln">2579</span>      <span class="hljs-keyword">member</span> _.list_members(
+<a id="L2580"></a><span class="ln">2580</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Fully qualified name whose members to list, e.g. &#39;SageFs.SessionManager&#39;. No trailing dot.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2581"></a><span class="ln">2581</span>          qualified_name<span class="hljs-symbol">:</span> string,
+<a id="L2582"></a><span class="ln">2582</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Skip this many members; 0 for the first page. The reply&#39;s footer names the offset to use.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2583"></a><span class="ln">2583</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-number">0</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2584"></a><span class="ln">2584</span>          offset<span class="hljs-symbol">:</span> int,
+<a id="L2585"></a><span class="ln">2585</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2586"></a><span class="ln">2586</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2587"></a><span class="ln">2587</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L2588"></a><span class="ln">2588</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2589"></a><span class="ln">2589</span>          <span class="hljs-keyword">let</span> target <span class="hljs-symbol">=</span> <span class="hljs-title">RouteTarget</span>.ofArgument working_directory
+<a id="L2590"></a><span class="ln">2590</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: list_members called, name={Name}, offset={Offset}&quot;</span>, qualified_name, offset)
+<a id="L2591"></a><span class="ln">2591</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpMembersRoute</span>.listMembers ctx <span class="hljs-string">&quot;mcp&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">QualifiedName</span> qualified_name) offset target <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;list_members&quot;</span>
+<a id="L2592"></a><span class="ln">2592</span>  
+<a id="L2593"></a><span class="ln">2593</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2594"></a><span class="ln">2594</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Every definition and use of a qualified name across the session&#39;s projects, one rung below list_members on the symbol ladder. The first line of the reply is the scope: &quot;project-wide&quot; when the compiler checked every project of the session, &quot;partial&quot; naming the projects it did not reach, or &quot;unavailable&quot; with the reason. A count never appears without that line, so a count under &quot;partial&quot; covers only the projects it names. The compiler&#39;s own full name decides what matches, so a call through an alias, an open or a pipeline counts and a same-spelled name in another module does not; overloads of one method count together. One budget covers all projects together, and a failure states the budget used. Lists file, line, column and whether each is a definition or a use, a page at a time, ending with the offset for the next page.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2595"></a><span class="ln">2595</span>      <span class="hljs-keyword">member</span> _.list_references(
+<a id="L2596"></a><span class="ln">2596</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Fully qualified name to find references to, e.g. &#39;SageFs.Features.CallerCheck.callersAsync&#39;. No trailing dot.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2597"></a><span class="ln">2597</span>          qualified_name<span class="hljs-symbol">:</span> string,
+<a id="L2598"></a><span class="ln">2598</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Skip this many references; 0 for the first page. The reply&#39;s footer names the offset to use.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2599"></a><span class="ln">2599</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-number">0</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2600"></a><span class="ln">2600</span>          offset<span class="hljs-symbol">:</span> int,
+<a id="L2601"></a><span class="ln">2601</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2602"></a><span class="ln">2602</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2603"></a><span class="ln">2603</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L2604"></a><span class="ln">2604</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2605"></a><span class="ln">2605</span>          <span class="hljs-keyword">let</span> target <span class="hljs-symbol">=</span> <span class="hljs-title">RouteTarget</span>.ofArgument working_directory
+<a id="L2606"></a><span class="ln">2606</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: list_references called, name={Name}, offset={Offset}&quot;</span>, qualified_name, offset)
+<a id="L2607"></a><span class="ln">2607</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpReferencesRoute</span>.listReferences ctx <span class="hljs-string">&quot;mcp&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">QualifiedName</span> qualified_name) offset target <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;list_references&quot;</span>
+<a id="L2608"></a><span class="ln">2608</span>  
+<a id="L2609"></a><span class="ln">2609</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2610"></a><span class="ln">2610</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;The inferred signature at a 1-based (line, column) caret in a source file, from the session&#39;s live compiler. Reply: name and signature, then kind, or a named reason (bad path or address, caret not on an identifier, name not found, no session). No file is changed.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2611"></a><span class="ln">2611</span>      <span class="hljs-keyword">member</span> _.signature_at_caret(
+<a id="L2612"></a><span class="ln">2612</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Source file the caret is in.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2613"></a><span class="ln">2613</span>          file_path<span class="hljs-symbol">:</span> string,
+<a id="L2614"></a><span class="ln">2614</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;1-based caret line.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2615"></a><span class="ln">2615</span>          line<span class="hljs-symbol">:</span> int,
+<a id="L2616"></a><span class="ln">2616</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;1-based caret column; one past the last character is end-of-line.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2617"></a><span class="ln">2617</span>          column<span class="hljs-symbol">:</span> int,
+<a id="L2618"></a><span class="ln">2618</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2619"></a><span class="ln">2619</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2620"></a><span class="ln">2620</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L2621"></a><span class="ln">2621</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2622"></a><span class="ln">2622</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2623"></a><span class="ln">2623</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L2624"></a><span class="ln">2624</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2625"></a><span class="ln">2625</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2626"></a><span class="ln">2626</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L2627"></a><span class="ln">2627</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: signature_at_caret called, file={File}, line={Line}, column={Column}&quot;</span>, file_path, line, column)
+<a id="L2628"></a><span class="ln">2628</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpSignatureRoute</span>.signatureAt ctx (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpSignatureRoute</span>.<span class="hljs-title">Agent</span> <span class="hljs-string">&quot;mcp&quot;</span>) sid wd (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpSignatureRoute</span>.<span class="hljs-title">SourcePath</span> file_path) (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpSignatureRoute</span>.<span class="hljs-title">CaretLine</span> line) (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpSignatureRoute</span>.<span class="hljs-title">CaretColumn</span> column) <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;signature_at_caret&quot;</span>
+<a id="L2629"></a><span class="ln">2629</span>  
+<a id="L2630"></a><span class="ln">2630</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2631"></a><span class="ln">2631</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Run F# in the session like send_fsharp_code while the daemon records the session&#39;s FSI host from outside it with an installed dotnet-trace, then reply with the eval&#39;s own output followed by a ranked table. mode=cpu (the default): where managed CPU time went, methods by self time and your own code by total time, each with its share, and what was not counted (time in native code or waiting, which is where idle threads sit). mode=alloc: the bytes the runtime sampled allocating (about one sample for every 100 KB), by type and by type at the nearest frame of your code. Bindings persist, as with send_fsharp_code. Code you type into the session is yours (FSI-ASSEMBLY frames), and so are frames of the projects the session loaded. The eval needs to run about a second or more (cpu) or allocate a few hundred KB (alloc) to be sampled; percentages are of what was sampled, and sampled time runs under the wall clock. A refusal names what to do next and the code did not run: dotnet-trace missing (the reply gives the install command), the recorder could not attach, the session has no process of its own (an in-process session) or no running FSI. A host that ends while recorded gives HostGone, and the eval&#39;s own reply is kept. Linux and macOS only. The recording and its files are removed when the call returns.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2632"></a><span class="ln">2632</span>      <span class="hljs-keyword">member</span> _.profile(
+<a id="L2633"></a><span class="ln">2633</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameIdentifyParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2634"></a><span class="ln">2634</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L2635"></a><span class="ln">2635</span>          code<span class="hljs-symbol">:</span> string,
+<a id="L2636"></a><span class="ln">2636</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&#39;cpu&#39; (the default) or &#39;alloc&#39;.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2637"></a><span class="ln">2637</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2638"></a><span class="ln">2638</span>          mode<span class="hljs-symbol">:</span> string,
+<a id="L2639"></a><span class="ln">2639</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">WorkingDirectoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2640"></a><span class="ln">2640</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2641"></a><span class="ln">2641</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L2642"></a><span class="ln">2642</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SessionIdParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2643"></a><span class="ln">2643</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2644"></a><span class="ln">2644</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L2645"></a><span class="ln">2645</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2646"></a><span class="ln">2646</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: profile called by {AgentName}, mode={Mode}&quot;</span>, agentName, mode)
+<a id="L2647"></a><span class="ln">2647</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ProfileMode</span>.parse mode <span class="hljs-keyword">with</span>
+<a id="L2648"></a><span class="ln">2648</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> failure <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ProfileFailure</span>.describe failure) <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;profile&quot;</span>
+<a id="L2649"></a><span class="ln">2649</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> parsed <span class="hljs-symbol">-&gt;</span>
+<a id="L2650"></a><span class="ln">2650</span>            <span class="hljs-keyword">let</span> call <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpProfile</span>.<span class="hljs-title">ProfileCall</span> <span class="hljs-symbol">=</span>
+<a id="L2651"></a><span class="ln">2651</span>              { <span class="hljs-title">Agent</span> <span class="hljs-symbol">=</span> agentName
+<a id="L2652"></a><span class="ln">2652</span>                <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> code
+<a id="L2653"></a><span class="ln">2653</span>                <span class="hljs-title">Mode</span> <span class="hljs-symbol">=</span> parsed
+<a id="L2654"></a><span class="ln">2654</span>                <span class="hljs-title">SessionId</span> <span class="hljs-symbol">=</span> session_id
+<a id="L2655"></a><span class="ln">2655</span>                <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> working_directory }
+<a id="L2656"></a><span class="ln">2656</span>            <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpProfile</span>.profile ctx call <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;profile&quot;</span>
+<a id="L2657"></a><span class="ln">2657</span>  
+<a id="L2658"></a><span class="ln">2658</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2659"></a><span class="ln">2659</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Given a failing test, compose explain_test_failure → extract causal symbol → preview ripple into a single repair plan.</span>
+<a id="L2660"></a><span class="ln">2660</span>  
+<a id="L2661"></a><span class="ln">2661</span>  <span class="hljs-string">V1 does NOT suggest a new value for the binding — it surfaces the causal symbol, its current code, and the ripple of cells that would re-evaluate on any change. The developer supplies the new value.</span>
+<a id="L2662"></a><span class="ln">2662</span>  
+<a id="L2663"></a><span class="ln">2663</span>  <span class="hljs-string">Steps performed automatically:</span>
+<a id="L2664"></a><span class="ln">2664</span>  <span class="hljs-string">1. Find the failure narrative for the test (which symbols/files changed, when it last passed)</span>
+<a id="L2665"></a><span class="ln">2665</span>  <span class="hljs-string">2. Extract the top causal symbol from CausalChanges</span>
+<a id="L2666"></a><span class="ln">2666</span>  <span class="hljs-string">3. Look up the symbol&#39;s current binding value and type in the session</span>
+<a id="L2667"></a><span class="ln">2667</span>  <span class="hljs-string">4. Build a what-if ripple plan for that symbol (how many downstream cells re-evaluate)</span>
+<a id="L2668"></a><span class="ln">2668</span>  <span class="hljs-string">5. Return a structured suggestion: &quot;Change X — call preview_what_if to test your fix&quot;</span>
+<a id="L2669"></a><span class="ln">2669</span>  
+<a id="L2670"></a><span class="ln">2670</span>  <span class="hljs-string">INPUT: test_name — substring to match against test FullName or DisplayName.</span>
+<a id="L2671"></a><span class="ln">2671</span>  <span class="hljs-string">OUTPUT: JSON with TestName, Summary, TimeSinceLastPass, CausalChanges, PrimarySymbol, RipplePlan (Symbol, CurrentCode, TypeSig, AffectedCellCount, RippleSteps), and Suggestion.</span>
+<a id="L2672"></a><span class="ln">2672</span>  
+<a id="L2673"></a><span class="ln">2673</span>  <span class="hljs-string">WORKFLOW: When list_tests shows a failure, call suggest_repair with the test name. Read PrimarySymbol and RipplePlan. Call preview_what_if with your candidate fix before applying it.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2674"></a><span class="ln">2674</span>      <span class="hljs-keyword">member</span> _.suggest_repair(
+<a id="L2675"></a><span class="ln">2675</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Test name or substring to match against FullName or DisplayName&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2676"></a><span class="ln">2676</span>          test_name<span class="hljs-symbol">:</span> string
+<a id="L2677"></a><span class="ln">2677</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2678"></a><span class="ln">2678</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: suggest_repair called, test={Test}&quot;</span>, test_name)
+<a id="L2679"></a><span class="ln">2679</span>          suggestRepair ctx test_name <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;suggest_repair&quot;</span>
+<a id="L2680"></a><span class="ln">2680</span>  
+<a id="L2681"></a><span class="ln">2681</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2682"></a><span class="ln">2682</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Run the session&#39;s executable project (OutputType=Exe) inside the session, the way `dotnet run` would, with hot reload.</span>
+<a id="L2683"></a><span class="ln">2683</span>  
+<a id="L2684"></a><span class="ln">2684</span>  <span class="hljs-string">Invokes the compiled entry point, applies the project&#39;s Properties/launchSettings.json (the first &quot;Project&quot; profile&#39;s environment variables and applicationUrl), and uses a free loopback port when the project configures no URL. An Interactive session is first restarted into HotReload so hot reload is installed — its REPL bindings are lost. Saving the project&#39;s source files then hot-patches the running app.</span>
+<a id="L2685"></a><span class="ln">2685</span>  
+<a id="L2686"></a><span class="ln">2686</span>  <span class="hljs-string">Parameters:</span>
+<a id="L2687"></a><span class="ln">2687</span>  <span class="hljs-string">- project: project name, file name or path (optional — the active project, or the only executable)</span>
+<a id="L2688"></a><span class="ln">2688</span>  
+<a id="L2689"></a><span class="ln">2689</span>  <span class="hljs-string">OUTPUT: JSON with State (Running|Exited|Crashed), Message, Urls, EntryPoint and RunId — or an error that says what to do next.</span>
+<a id="L2690"></a><span class="ln">2690</span>  
+<a id="L2691"></a><span class="ln">2691</span>  <span class="hljs-string">WORKFLOW: list_runnable_projects to see what can run → run_app → edit and save to hot reload → stop_app. The dashboard&#39;s Run button does the same.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2692"></a><span class="ln">2692</span>      <span class="hljs-keyword">member</span> _.run_app(
+<a id="L2693"></a><span class="ln">2693</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Project name, file name or path (optional — the active project, or the only executable)&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2694"></a><span class="ln">2694</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2695"></a><span class="ln">2695</span>          project<span class="hljs-symbol">:</span> string
+<a id="L2696"></a><span class="ln">2696</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2697"></a><span class="ln">2697</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: run_app called, project={Project}&quot;</span>, project)
+<a id="L2698"></a><span class="ln">2698</span>          runApp ctx project <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;run_app&quot;</span>
+<a id="L2699"></a><span class="ln">2699</span>  
+<a id="L2700"></a><span class="ln">2700</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2701"></a><span class="ln">2701</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Stop the app started by run_app. Its web host stops gracefully and frees its port; the session keeps running. A console app without a web host cannot be stopped in place — hard-reset the session instead.</span>
+<a id="L2702"></a><span class="ln">2702</span>  
+<a id="L2703"></a><span class="ln">2703</span>  <span class="hljs-string">OUTPUT: JSON with State (NotRunning) and Message — or an error that says what to do next.</span>
+<a id="L2704"></a><span class="ln">2704</span>  
+<a id="L2705"></a><span class="ln">2705</span>  <span class="hljs-string">WORKFLOW: Use after run_app. The dashboard&#39;s Stop App button does the same.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2706"></a><span class="ln">2706</span>      <span class="hljs-keyword">member</span> _.stop_app() <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2707"></a><span class="ln">2707</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: stop_app called&quot;</span>)
+<a id="L2708"></a><span class="ln">2708</span>          stopApp ctx <span class="hljs-symbol">|&gt;</span> withEcho ctx <span class="hljs-string">&quot;stop_app&quot;</span>
+<a id="L2709"></a><span class="ln">2709</span>  
+<a id="L2710"></a><span class="ln">2710</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2711"></a><span class="ln">2711</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;List the session&#39;s projects and which of them run_app can run (OutputType=Exe).</span>
+<a id="L2712"></a><span class="ln">2712</span>  
+<a id="L2713"></a><span class="ln">2713</span>  <span class="hljs-string">OUTPUT: JSON with TotalProjects, ExecutableCount, ActiveProject, App (the current app state) and Projects (Path, Role, PackageRefs).</span>
+<a id="L2714"></a><span class="ln">2714</span>  
+<a id="L2715"></a><span class="ln">2715</span>  <span class="hljs-string">WORKFLOW: Call before run_app to see what can run.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2716"></a><span class="ln">2716</span>      <span class="hljs-keyword">member</span> _.list_runnable_projects() <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2717"></a><span class="ln">2717</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: list_runnable_projects called&quot;</span>)
+<a id="L2718"></a><span class="ln">2718</span>          listRunnableProjects ctx <span class="hljs-symbol">|&gt;</span> withEchoResult ctx <span class="hljs-string">&quot;list_runnable_projects&quot;</span>
+<a id="L2719"></a><span class="ln">2719</span>  
+<a id="L2720"></a><span class="ln">2720</span>      <span class="hljs-comment">// ── Cohort tools v1 (cohort-integration-plan.md Slice 2, item 9) ──────</span>
+<a id="L2721"></a><span class="ln">2721</span>      <span class="hljs-comment">//</span>
+<a id="L2722"></a><span class="ln">2722</span>      <span class="hljs-comment">// One implicit cohort per daemon. Every tool resolves the caller&#39;s</span>
+<a id="L2723"></a><span class="ln">2723</span>      <span class="hljs-comment">// identity from the BOUND MCP connection (memberIdFor agentName), never</span>
+<a id="L2724"></a><span class="ln">2724</span>      <span class="hljs-comment">// from a self-declared argument — see Mcp.fs&#39;s memberIdFor doc. No</span>
+<a id="L2725"></a><span class="ln">2725</span>      <span class="hljs-comment">// affordance gating yet (that is Slice 3): these tools are always listed.</span>
+<a id="L2726"></a><span class="ln">2726</span>  
+<a id="L2727"></a><span class="ln">2727</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2728"></a><span class="ln">2728</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Join a repository&#39;s cohort — the shared multi-agent coordination session that tracks who else is working in THAT repository, file/project claims, and landing requests.</span>
+<a id="L2729"></a><span class="ln">2729</span>  
+<a id="L2730"></a><span class="ln">2730</span>  <span class="hljs-string">COHORTS ARE PER REPOSITORY. Pass working_directory (the repository you are working in) on this call and on every later cohort tool: acquire_claim, release_claim, request_landing, leave_cohort and get_cohort_status. A call that names no directory acts in the cohort of the repository the DAEMON was started in, which is usually not yours, and there you are a stranger. If a cohort tool answers &quot;you have not joined it&quot;, you joined a different repository&#39;s cohort: call join_cohort again with the same working_directory you pass to that tool.</span>
+<a id="L2731"></a><span class="ln">2731</span>  
+<a id="L2732"></a><span class="ln">2732</span>  <span class="hljs-string">ROLES. &#39;Implementer&#39; evaluates, builds, runs, claims files and requests landings (every tool except the conductor-only ones). &#39;Verifier&#39; reads and runs tests, and cannot evaluate code or claim files. &#39;Observer&#39; only reads. The first agent to join a repository&#39;s cohort becomes its conductor, the only member who can reassign a claim, set the integration ref or mint member tokens; delegate_conductor hands the seat on.</span>
+<a id="L2733"></a><span class="ln">2733</span>  
+<a id="L2734"></a><span class="ln">2734</span>  <span class="hljs-string">WHEN TO USE: Once per agent per repository, before acquiring claims or requesting a landing, when more than one agent or sub-agent may be touching that repository.</span>
+<a id="L2735"></a><span class="ln">2735</span>  
+<a id="L2736"></a><span class="ln">2736</span>  <span class="hljs-string">OUTPUT: Confirmation text, naming the cohort you joined, whether you became its conductor, and which session (if any) you were bound to for the per-session test matrix.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2737"></a><span class="ln">2737</span>      <span class="hljs-keyword">member</span> _.join_cohort(
+<a id="L2738"></a><span class="ln">2738</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameIdentifyParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2739"></a><span class="ln">2739</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L2740"></a><span class="ln">2740</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Your role: &#39;Implementer&#39;, &#39;Verifier&#39;, or &#39;Observer&#39;.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2741"></a><span class="ln">2741</span>          role<span class="hljs-symbol">:</span> string,
+<a id="L2742"></a><span class="ln">2742</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2743"></a><span class="ln">2743</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2744"></a><span class="ln">2744</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L2745"></a><span class="ln">2745</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2746"></a><span class="ln">2746</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2747"></a><span class="ln">2747</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: join_cohort called by {AgentName}, role={Role}, workingDir={Dir}&quot;</span>, agentName, role, working_directory)
+<a id="L2748"></a><span class="ln">2748</span>          task {
+<a id="L2749"></a><span class="ln">2749</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortTools</span>.joinCohort ctx agentName role wd
+<a id="L2750"></a><span class="ln">2750</span>            <span class="hljs-keyword">return</span>
+<a id="L2751"></a><span class="ln">2751</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L2752"></a><span class="ln">2752</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L2753"></a><span class="ln">2753</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L2754"></a><span class="ln">2754</span>          }
+<a id="L2755"></a><span class="ln">2755</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;join_cohort&quot;</span>
+<a id="L2756"></a><span class="ln">2756</span>  
+<a id="L2757"></a><span class="ln">2757</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2758"></a><span class="ln">2758</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Leave this repository&#39;s cohort. Your claims are orphaned and a seat you hold goes vacant.</span>
+<a id="L2759"></a><span class="ln">2759</span>  
+<a id="L2760"></a><span class="ln">2760</span>  <span class="hljs-string">WHEN TO USE: your work here is done. A sub-agent on its parent&#39;s connection IS the parent: leaving departs it.</span>
+<a id="L2761"></a><span class="ln">2761</span>  
+<a id="L2762"></a><span class="ln">2762</span>  <span class="hljs-string">OUTPUT: Confirmation text.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2763"></a><span class="ln">2763</span>      <span class="hljs-keyword">member</span> _.leave_cohort(
+<a id="L2764"></a><span class="ln">2764</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2765"></a><span class="ln">2765</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L2766"></a><span class="ln">2766</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2767"></a><span class="ln">2767</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2768"></a><span class="ln">2768</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L2769"></a><span class="ln">2769</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2770"></a><span class="ln">2770</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: leave_cohort called by {AgentName}&quot;</span>, agentName)
+<a id="L2771"></a><span class="ln">2771</span>          task {
+<a id="L2772"></a><span class="ln">2772</span>            <span class="hljs-comment">// WHY THE SAME RESOLUTION `join_cohort` USES, AND NOT A &quot;SMARTER&quot; ONE: `leave_cohort`</span>
+<a id="L2773"></a><span class="ln">2773</span>            <span class="hljs-comment">// used to fall back to the ACTIVE SESSION&#39;s directory when none was named, and</span>
+<a id="L2774"></a><span class="ln">2774</span>            <span class="hljs-comment">// `join_cohort` does not. A join and a leave that both omitted the directory could</span>
+<a id="L2775"></a><span class="ln">2775</span>            <span class="hljs-comment">// therefore land in DIFFERENT cohorts — the member stayed Present forever, the</span>
+<a id="L2776"></a><span class="ln">2776</span>            <span class="hljs-comment">// cohort panel never went away, and nothing said why.</span>
+<a id="L2777"></a><span class="ln">2777</span>            <span class="hljs-comment">//</span>
+<a id="L2778"></a><span class="ln">2778</span>            <span class="hljs-comment">// One sentence: a tool resolves the directory it was GIVEN, and `None` means the</span>
+<a id="L2779"></a><span class="ln">2779</span>            <span class="hljs-comment">// daemon&#39;s own scope. Both ends of a member&#39;s lifecycle must read it the same way or</span>
+<a id="L2780"></a><span class="ln">2780</span>            <span class="hljs-comment">// the pair is not a pair. `resolveJoinSession` still decides which SESSION a join is</span>
+<a id="L2781"></a><span class="ln">2781</span>            <span class="hljs-comment">// attributed to, which is a different question from which COHORT it joins.</span>
+<a id="L2782"></a><span class="ln">2782</span>            <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span>
+<a id="L2783"></a><span class="ln">2783</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">then</span> <span class="hljs-title">None</span>
+<a id="L2784"></a><span class="ln">2784</span>              <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2785"></a><span class="ln">2785</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortTools</span>.leaveCohort ctx agentName wd
+<a id="L2786"></a><span class="ln">2786</span>            <span class="hljs-keyword">return</span>
+<a id="L2787"></a><span class="ln">2787</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L2788"></a><span class="ln">2788</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L2789"></a><span class="ln">2789</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L2790"></a><span class="ln">2790</span>          }
+<a id="L2791"></a><span class="ln">2791</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;leave_cohort&quot;</span>
+<a id="L2792"></a><span class="ln">2792</span>  
+<a id="L2793"></a><span class="ln">2793</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2794"></a><span class="ln">2794</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Acquire an exclusive claim over a file or project directory, so other cohort members know it is yours to edit right now.</span>
+<a id="L2795"></a><span class="ln">2795</span>  
+<a id="L2796"></a><span class="ln">2796</span>  <span class="hljs-string">Claims are exclusive within their scope: a File claim conflicts with any other Held claim over the same path or an overlapping Project claim; a Project claim conflicts with any Held claim on or under its directory.</span>
+<a id="L2797"></a><span class="ln">2797</span>  
+<a id="L2798"></a><span class="ln">2798</span>  <span class="hljs-string">WHEN TO USE: Before editing a file/project another cohort member might also touch. Present the returned fence when you later release or land it — presenting a stale fence is refused.</span>
+<a id="L2799"></a><span class="ln">2799</span>  
+<a id="L2800"></a><span class="ln">2800</span>  <span class="hljs-string">OUTPUT: Confirmation text with the new claim id and fence, or a conflict error naming the current holder.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2801"></a><span class="ln">2801</span>      <span class="hljs-keyword">member</span> _.acquire_claim(
+<a id="L2802"></a><span class="ln">2802</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2803"></a><span class="ln">2803</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L2804"></a><span class="ln">2804</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The scope to claim: &#39;file:&lt;repo-relative-path&gt;&#39; or &#39;project:&lt;repo-relative-.fsproj-path&gt;&#39;.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2805"></a><span class="ln">2805</span>          scope<span class="hljs-symbol">:</span> string,
+<a id="L2806"></a><span class="ln">2806</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;One-line reason for the claim (max 200 chars, no newlines) — shown to other cohort members.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2807"></a><span class="ln">2807</span>          purpose<span class="hljs-symbol">:</span> string,
+<a id="L2808"></a><span class="ln">2808</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2809"></a><span class="ln">2809</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2810"></a><span class="ln">2810</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L2811"></a><span class="ln">2811</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2812"></a><span class="ln">2812</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: acquire_claim called by {AgentName}, scope={Scope}&quot;</span>, agentName, scope)
+<a id="L2813"></a><span class="ln">2813</span>          task {
+<a id="L2814"></a><span class="ln">2814</span>            <span class="hljs-comment">// The SAME resolution `join_cohort` uses, for the reason `leave_cohort` was changed:</span>
+<a id="L2815"></a><span class="ln">2815</span>            <span class="hljs-comment">// a tool resolves the directory it was GIVEN, and `None` means the daemon&#39;s own</span>
+<a id="L2816"></a><span class="ln">2816</span>            <span class="hljs-comment">// scope. Falling back to the ACTIVE SESSION made which cohort an operation touched</span>
+<a id="L2817"></a><span class="ln">2817</span>            <span class="hljs-comment">// depend on ambient state that can change between two calls about the same member.</span>
+<a id="L2818"></a><span class="ln">2818</span>            <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span>
+<a id="L2819"></a><span class="ln">2819</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">then</span> <span class="hljs-title">None</span>
+<a id="L2820"></a><span class="ln">2820</span>              <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2821"></a><span class="ln">2821</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortTools</span>.acquireClaim ctx agentName scope purpose wd
+<a id="L2822"></a><span class="ln">2822</span>            <span class="hljs-keyword">return</span>
+<a id="L2823"></a><span class="ln">2823</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L2824"></a><span class="ln">2824</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L2825"></a><span class="ln">2825</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L2826"></a><span class="ln">2826</span>          }
+<a id="L2827"></a><span class="ln">2827</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;acquire_claim&quot;</span>
+<a id="L2828"></a><span class="ln">2828</span>  
+<a id="L2829"></a><span class="ln">2829</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2830"></a><span class="ln">2830</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Release a claim you hold, freeing its scope for others.</span>
+<a id="L2831"></a><span class="ln">2831</span>  
+<a id="L2832"></a><span class="ln">2832</span>  <span class="hljs-string">The presented fence must match the claim&#39;s current fence exactly (from acquire_claim&#39;s or get_cohort_status&#39;s output) — a stale fence is refused, and only the current holder may release.</span>
+<a id="L2833"></a><span class="ln">2833</span>  
+<a id="L2834"></a><span class="ln">2834</span>  <span class="hljs-string">THE CONDUCTOR CAN ALSO CLEAR a claim that is not its own, when its holder has gone: the holder&#39;s lease has gone unrenewed for two minutes (no open stream, no call), or the claim is orphaned (the holder left). get_cohort_status marks such a claim &quot;clearable&quot; on its line. Naming a claim whose holder is here is refused with how long it has been silent. Clearing is a release: the fence moves on, so the old holder&#39;s late release_claim is refused as stale, and a landing it had queued is blocked as stale when it comes to land (withdraw it and request it again). A call under a member token never clears, and a member that is not the conductor is refused.</span>
+<a id="L2835"></a><span class="ln">2835</span>  
+<a id="L2836"></a><span class="ln">2836</span>  <span class="hljs-string">OUTPUT: Confirmation text (for a clear, who held the claim and how long it had been silent), or an error naming why the release was refused.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2837"></a><span class="ln">2837</span>      <span class="hljs-keyword">member</span> _.release_claim(
+<a id="L2838"></a><span class="ln">2838</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2839"></a><span class="ln">2839</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L2840"></a><span class="ln">2840</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The claim id, from get_cohort_status or acquire_claim.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2841"></a><span class="ln">2841</span>          claimId<span class="hljs-symbol">:</span> string,
+<a id="L2842"></a><span class="ln">2842</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The claim&#39;s current fence, as get_cohort_status prints it; a stale one is refused.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2843"></a><span class="ln">2843</span>          fence<span class="hljs-symbol">:</span> int64,
+<a id="L2844"></a><span class="ln">2844</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2845"></a><span class="ln">2845</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2846"></a><span class="ln">2846</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L2847"></a><span class="ln">2847</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2848"></a><span class="ln">2848</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: release_claim called by {AgentName}, claim={ClaimId}&quot;</span>, agentName, claimId)
+<a id="L2849"></a><span class="ln">2849</span>          task {
+<a id="L2850"></a><span class="ln">2850</span>            <span class="hljs-comment">// The SAME resolution `join_cohort` uses, for the reason `leave_cohort` was changed:</span>
+<a id="L2851"></a><span class="ln">2851</span>            <span class="hljs-comment">// a tool resolves the directory it was GIVEN, and `None` means the daemon&#39;s own</span>
+<a id="L2852"></a><span class="ln">2852</span>            <span class="hljs-comment">// scope. Falling back to the ACTIVE SESSION made which cohort an operation touched</span>
+<a id="L2853"></a><span class="ln">2853</span>            <span class="hljs-comment">// depend on ambient state that can change between two calls about the same member.</span>
+<a id="L2854"></a><span class="ln">2854</span>            <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span>
+<a id="L2855"></a><span class="ln">2855</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">then</span> <span class="hljs-title">None</span>
+<a id="L2856"></a><span class="ln">2856</span>              <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2857"></a><span class="ln">2857</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortTools</span>.releaseClaim ctx agentName (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Cohort</span>.<span class="hljs-title">ClaimId</span> claimId) fence wd
+<a id="L2858"></a><span class="ln">2858</span>            <span class="hljs-keyword">return</span>
+<a id="L2859"></a><span class="ln">2859</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L2860"></a><span class="ln">2860</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L2861"></a><span class="ln">2861</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L2862"></a><span class="ln">2862</span>          }
+<a id="L2863"></a><span class="ln">2863</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;release_claim&quot;</span>
+<a id="L2864"></a><span class="ln">2864</span>  
+<a id="L2865"></a><span class="ln">2865</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2866"></a><span class="ln">2866</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Reassign an ORPHANED claim (its holder departed without releasing it) to another present cohort member. CONDUCTOR-ONLY — refused with a &quot;not the cohort conductor&quot; error for anyone else.</span>
+<a id="L2867"></a><span class="ln">2867</span>  
+<a id="L2868"></a><span class="ln">2868</span>  <span class="hljs-string">WHEN TO USE: You are the conductor, a claim shows as Orphaned in get_cohort_status, and someone needs to take it over.</span>
+<a id="L2869"></a><span class="ln">2869</span>  
+<a id="L2870"></a><span class="ln">2870</span>  <span class="hljs-string">OUTPUT: Confirmation text, or an error (not conductor / claim not orphaned / target not present / scope conflict).&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2871"></a><span class="ln">2871</span>      <span class="hljs-keyword">member</span> _.reassign_claim(
+<a id="L2872"></a><span class="ln">2872</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2873"></a><span class="ln">2873</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L2874"></a><span class="ln">2874</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The orphaned claim&#39;s id (from get_cohort_status).&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2875"></a><span class="ln">2875</span>          claimId<span class="hljs-symbol">:</span> string,
+<a id="L2876"></a><span class="ln">2876</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The recipient&#39;s display name exactly as get_cohort_status prints it (e.g. &#39;mcp:...&#39; or a plain agent name).&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2877"></a><span class="ln">2877</span>          toMember<span class="hljs-symbol">:</span> string,
+<a id="L2878"></a><span class="ln">2878</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2879"></a><span class="ln">2879</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2880"></a><span class="ln">2880</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L2881"></a><span class="ln">2881</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2882"></a><span class="ln">2882</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: reassign_claim called by {AgentName}, claim={ClaimId}, to={ToMember}&quot;</span>, agentName, claimId, toMember)
+<a id="L2883"></a><span class="ln">2883</span>          task {
+<a id="L2884"></a><span class="ln">2884</span>            <span class="hljs-comment">// The SAME resolution `join_cohort` uses, for the reason `leave_cohort` was changed:</span>
+<a id="L2885"></a><span class="ln">2885</span>            <span class="hljs-comment">// a tool resolves the directory it was GIVEN, and `None` means the daemon&#39;s own</span>
+<a id="L2886"></a><span class="ln">2886</span>            <span class="hljs-comment">// scope. Falling back to the ACTIVE SESSION made which cohort an operation touched</span>
+<a id="L2887"></a><span class="ln">2887</span>            <span class="hljs-comment">// depend on ambient state that can change between two calls about the same member.</span>
+<a id="L2888"></a><span class="ln">2888</span>            <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span>
+<a id="L2889"></a><span class="ln">2889</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">then</span> <span class="hljs-title">None</span>
+<a id="L2890"></a><span class="ln">2890</span>              <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2891"></a><span class="ln">2891</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortTools</span>.reassignClaim ctx agentName claimId toMember wd
+<a id="L2892"></a><span class="ln">2892</span>            <span class="hljs-keyword">return</span>
+<a id="L2893"></a><span class="ln">2893</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L2894"></a><span class="ln">2894</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L2895"></a><span class="ln">2895</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L2896"></a><span class="ln">2896</span>          }
+<a id="L2897"></a><span class="ln">2897</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;reassign_claim&quot;</span>
+<a id="L2898"></a><span class="ln">2898</span>  
+<a id="L2899"></a><span class="ln">2899</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2900"></a><span class="ln">2900</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Hand the conductor seat to another PRESENT cohort member. CONDUCTOR-ONLY, and only from a SITTING conductor — refused with a &quot;not the cohort conductor&quot; error for anyone else, and refused with &quot;the conductor seat is VACANT&quot; when nobody holds it (this tool cannot fill an empty seat).</span>
+<a id="L2901"></a><span class="ln">2901</span>  
+<a id="L2902"></a><span class="ln">2902</span>  <span class="hljs-string">You stop being the conductor the moment it succeeds; the new conductor alone can then run reassign_claim, delegate_conductor, resolve_veto, set_integration_ref, mint_member and revoke_member. A member acting under a member token cannot be the recipient (no token may call the conductor&#39;s tools, so the seat would be stranded).</span>
+<a id="L2903"></a><span class="ln">2903</span>  
+<a id="L2904"></a><span class="ln">2904</span>  <span class="hljs-string">WHEN TO USE: You are the conductor and are leaving, or another member should run the cohort from here.</span>
+<a id="L2905"></a><span class="ln">2905</span>  
+<a id="L2906"></a><span class="ln">2906</span>  <span class="hljs-string">OUTPUT: Confirmation naming the new conductor, or a refusal: not conductor, vacant seat, the target is not present (the reply lists the members who are), the target is yourself, or the target holds a member token.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2907"></a><span class="ln">2907</span>      <span class="hljs-keyword">member</span> _.delegate_conductor(
+<a id="L2908"></a><span class="ln">2908</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2909"></a><span class="ln">2909</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L2910"></a><span class="ln">2910</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The new conductor&#39;s display name exactly as get_cohort_status prints it (e.g. &#39;mcp:...&#39; or a plain agent name). Must be a present member.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2911"></a><span class="ln">2911</span>          toMember<span class="hljs-symbol">:</span> string,
+<a id="L2912"></a><span class="ln">2912</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2913"></a><span class="ln">2913</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2914"></a><span class="ln">2914</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L2915"></a><span class="ln">2915</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2916"></a><span class="ln">2916</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: delegate_conductor called by {AgentName}, to={ToMember}&quot;</span>, agentName, toMember)
+<a id="L2917"></a><span class="ln">2917</span>          task {
+<a id="L2918"></a><span class="ln">2918</span>            <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span>
+<a id="L2919"></a><span class="ln">2919</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">then</span> <span class="hljs-title">None</span>
+<a id="L2920"></a><span class="ln">2920</span>              <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2921"></a><span class="ln">2921</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortTools</span>.delegateConductor ctx agentName toMember wd
+<a id="L2922"></a><span class="ln">2922</span>            <span class="hljs-keyword">return</span>
+<a id="L2923"></a><span class="ln">2923</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L2924"></a><span class="ln">2924</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L2925"></a><span class="ln">2925</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L2926"></a><span class="ln">2926</span>          }
+<a id="L2927"></a><span class="ln">2927</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;delegate_conductor&quot;</span>
+<a id="L2928"></a><span class="ln">2928</span>  
+<a id="L2929"></a><span class="ln">2929</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2930"></a><span class="ln">2930</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Ask for an EMPTY conductor seat to be filled, or a silent holder replaced. The daemon asks the PERSON at your client (MCP elicitation), naming the repository, the member and the seat; only an explicit yes changes it. A decline, silence or a client that cannot be asked is refused and nothing changes. Not callable under a member token.</span>
+<a id="L2931"></a><span class="ln">2931</span>  
+<a id="L2932"></a><span class="ln">2932</span>  <span class="hljs-string">WHEN TO USE: get_cohort_status says the seat is vacant or its holder is silent. toMember defaults to you; replaces names the holder.</span>
+<a id="L2933"></a><span class="ln">2933</span>  
+<a id="L2934"></a><span class="ln">2934</span>  <span class="hljs-string">OUTPUT: who is the conductor now, or the refusal and the other routes.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2935"></a><span class="ln">2935</span>      <span class="hljs-keyword">member</span> _.seat_conductor(
+<a id="L2936"></a><span class="ln">2936</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2937"></a><span class="ln">2937</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L2938"></a><span class="ln">2938</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The member to seat, as get_cohort_status prints it; defaults to you.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2939"></a><span class="ln">2939</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2940"></a><span class="ln">2940</span>          toMember<span class="hljs-symbol">:</span> string,
+<a id="L2941"></a><span class="ln">2941</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The holder to replace, as get_cohort_status prints it. Blank fills an empty seat.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2942"></a><span class="ln">2942</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2943"></a><span class="ln">2943</span>          replaces<span class="hljs-symbol">:</span> string,
+<a id="L2944"></a><span class="ln">2944</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2945"></a><span class="ln">2945</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2946"></a><span class="ln">2946</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L2947"></a><span class="ln">2947</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2948"></a><span class="ln">2948</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: seat_conductor called by {AgentName}, to={ToMember}, replaces={Replaces}&quot;</span>, agentName, toMember, replaces)
+<a id="L2949"></a><span class="ln">2949</span>          task {
+<a id="L2950"></a><span class="ln">2950</span>            <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span>
+<a id="L2951"></a><span class="ln">2951</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">then</span> <span class="hljs-title">None</span>
+<a id="L2952"></a><span class="ln">2952</span>              <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2953"></a><span class="ln">2953</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpSeating</span>.run ctx agentName toMember replaces wd
+<a id="L2954"></a><span class="ln">2954</span>            <span class="hljs-keyword">return</span>
+<a id="L2955"></a><span class="ln">2955</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L2956"></a><span class="ln">2956</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L2957"></a><span class="ln">2957</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L2958"></a><span class="ln">2958</span>          }
+<a id="L2959"></a><span class="ln">2959</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;seat_conductor&quot;</span>
+<a id="L2960"></a><span class="ln">2960</span>  
+<a id="L2961"></a><span class="ln">2961</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2962"></a><span class="ln">2962</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Withdraw a landing YOU requested, whatever state it is in short of Landed or already withdrawn (queued, rebasing, verifying, or blocked — including blocked by a veto). Only the landing&#39;s own requester may withdraw it; nobody else can, not even the conductor.</span>
+<a id="L2963"></a><span class="ln">2963</span>  
+<a id="L2964"></a><span class="ln">2964</span>  <span class="hljs-string">WHEN TO USE: Your landing should not go ahead (you found a mistake, a veto was raised and you would rather resubmit, or its blocker means you will redo it).</span>
+<a id="L2965"></a><span class="ln">2965</span>  
+<a id="L2966"></a><span class="ln">2966</span>  <span class="hljs-string">OUTPUT: Confirmation, or a refusal: not the requester, no such landing, or the landing is already over. The landing id comes from request_landing&#39;s output or get_cohort_status.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2967"></a><span class="ln">2967</span>      <span class="hljs-keyword">member</span> _.withdraw_landing(
+<a id="L2968"></a><span class="ln">2968</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2969"></a><span class="ln">2969</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L2970"></a><span class="ln">2970</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The landing id (from request_landing&#39;s output or get_cohort_status).&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2971"></a><span class="ln">2971</span>          landingId<span class="hljs-symbol">:</span> string,
+<a id="L2972"></a><span class="ln">2972</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2973"></a><span class="ln">2973</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2974"></a><span class="ln">2974</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L2975"></a><span class="ln">2975</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2976"></a><span class="ln">2976</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: withdraw_landing called by {AgentName}, landing={LandingId}&quot;</span>, agentName, landingId)
+<a id="L2977"></a><span class="ln">2977</span>          task {
+<a id="L2978"></a><span class="ln">2978</span>            <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span>
+<a id="L2979"></a><span class="ln">2979</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">then</span> <span class="hljs-title">None</span>
+<a id="L2980"></a><span class="ln">2980</span>              <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> working_directory
+<a id="L2981"></a><span class="ln">2981</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortTools</span>.withdrawLanding ctx agentName (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Cohort</span>.<span class="hljs-title">LandingId</span> landingId) wd
+<a id="L2982"></a><span class="ln">2982</span>            <span class="hljs-keyword">return</span>
+<a id="L2983"></a><span class="ln">2983</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L2984"></a><span class="ln">2984</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L2985"></a><span class="ln">2985</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L2986"></a><span class="ln">2986</span>          }
+<a id="L2987"></a><span class="ln">2987</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;withdraw_landing&quot;</span>
+<a id="L2988"></a><span class="ln">2988</span>  
+<a id="L2989"></a><span class="ln">2989</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L2990"></a><span class="ln">2990</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Object to someone&#39;s landing, with a reason. The landing is blocked (awaiting the conductor) and taken out of the queue, so it holds nobody behind it. Allowed for a seated Implementer, Verifier or the conductor; an Observer, someone who never joined, or a member who left is refused. Only a LIVE landing can be vetoed (queued, rebasing or verifying): a landing that already landed or was withdrawn, one that is blocked for another reason, and one that is already vetoed are all refused, and the first veto and its reason stand.</span>
+<a id="L2991"></a><span class="ln">2991</span>  
+<a id="L2992"></a><span class="ln">2992</span>  <span class="hljs-string">The conductor clears a veto with resolve_veto (the landing queues again, its claims re-checked at the front); the requester can instead withdraw_landing. get_cohort_status shows who vetoed and why.</span>
+<a id="L2993"></a><span class="ln">2993</span>  
+<a id="L2994"></a><span class="ln">2994</span>  <span class="hljs-string">WHEN TO USE: The landing is wrong or premature and you can say why in a sentence.</span>
+<a id="L2995"></a><span class="ln">2995</span>  
+<a id="L2996"></a><span class="ln">2996</span>  <span class="hljs-string">OUTPUT: Confirmation, or a refusal naming the rule: no seat, read-only role, blank or over-long reason, unknown landing, or the landing is not live.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2997"></a><span class="ln">2997</span>      <span class="hljs-keyword">member</span> _.veto_landing(
+<a id="L2998"></a><span class="ln">2998</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L2999"></a><span class="ln">2999</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L3000"></a><span class="ln">3000</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The landing id to veto (from request_landing&#39;s output or get_cohort_status).&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3001"></a><span class="ln">3001</span>          landingId<span class="hljs-symbol">:</span> string,
+<a id="L3002"></a><span class="ln">3002</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Why the landing should not go ahead (1-1000 chars). The requester and the conductor read it in get_cohort_status.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3003"></a><span class="ln">3003</span>          reason<span class="hljs-symbol">:</span> string,
+<a id="L3004"></a><span class="ln">3004</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3005"></a><span class="ln">3005</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3006"></a><span class="ln">3006</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L3007"></a><span class="ln">3007</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L3008"></a><span class="ln">3008</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: veto_landing called by {AgentName}, landing={LandingId}&quot;</span>, agentName, landingId)
+<a id="L3009"></a><span class="ln">3009</span>          task {
+<a id="L3010"></a><span class="ln">3010</span>            <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span>
+<a id="L3011"></a><span class="ln">3011</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">then</span> <span class="hljs-title">None</span>
+<a id="L3012"></a><span class="ln">3012</span>              <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> working_directory
+<a id="L3013"></a><span class="ln">3013</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortTools</span>.vetoLanding ctx agentName landingId reason wd
+<a id="L3014"></a><span class="ln">3014</span>            <span class="hljs-keyword">return</span>
+<a id="L3015"></a><span class="ln">3015</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L3016"></a><span class="ln">3016</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L3017"></a><span class="ln">3017</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L3018"></a><span class="ln">3018</span>          }
+<a id="L3019"></a><span class="ln">3019</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;veto_landing&quot;</span>
+<a id="L3020"></a><span class="ln">3020</span>  
+<a id="L3021"></a><span class="ln">3021</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L3022"></a><span class="ln">3022</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Clear a veto on a landing, and queue it again as it was. CONDUCTOR-ONLY — refused with a &quot;not the cohort conductor&quot; error for anyone else, and with &quot;the conductor seat is VACANT&quot; when nobody holds the seat.</span>
+<a id="L3023"></a><span class="ln">3023</span>  
+<a id="L3024"></a><span class="ln">3024</span>  <span class="hljs-string">The landing goes to the back of the queue; its claims are checked again when it reaches the front, so a claim that went stale while it sat vetoed surfaces then. Only a landing that is currently vetoed can be cleared.</span>
+<a id="L3025"></a><span class="ln">3025</span>  
+<a id="L3026"></a><span class="ln">3026</span>  <span class="hljs-string">WHEN TO USE: get_cohort_status shows a landing blocked by a veto, and you have read the reason and decided it should proceed.</span>
+<a id="L3027"></a><span class="ln">3027</span>  
+<a id="L3028"></a><span class="ln">3028</span>  <span class="hljs-string">OUTPUT: Confirmation, or a refusal: not the conductor, no such landing, or the landing is not vetoed.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3029"></a><span class="ln">3029</span>      <span class="hljs-keyword">member</span> _.resolve_veto(
+<a id="L3030"></a><span class="ln">3030</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3031"></a><span class="ln">3031</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L3032"></a><span class="ln">3032</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The vetoed landing&#39;s id (from get_cohort_status).&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3033"></a><span class="ln">3033</span>          landingId<span class="hljs-symbol">:</span> string,
+<a id="L3034"></a><span class="ln">3034</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3035"></a><span class="ln">3035</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3036"></a><span class="ln">3036</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L3037"></a><span class="ln">3037</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L3038"></a><span class="ln">3038</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: resolve_veto called by {AgentName}, landing={LandingId}&quot;</span>, agentName, landingId)
+<a id="L3039"></a><span class="ln">3039</span>          task {
+<a id="L3040"></a><span class="ln">3040</span>            <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span>
+<a id="L3041"></a><span class="ln">3041</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">then</span> <span class="hljs-title">None</span>
+<a id="L3042"></a><span class="ln">3042</span>              <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> working_directory
+<a id="L3043"></a><span class="ln">3043</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortTools</span>.resolveVeto ctx agentName (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Cohort</span>.<span class="hljs-title">LandingId</span> landingId) wd
+<a id="L3044"></a><span class="ln">3044</span>            <span class="hljs-keyword">return</span>
+<a id="L3045"></a><span class="ln">3045</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L3046"></a><span class="ln">3046</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L3047"></a><span class="ln">3047</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L3048"></a><span class="ln">3048</span>          }
+<a id="L3049"></a><span class="ln">3049</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;resolve_veto&quot;</span>
+<a id="L3050"></a><span class="ln">3050</span>  
+<a id="L3051"></a><span class="ln">3051</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L3052"></a><span class="ln">3052</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Queue a landing request: your commits are rebased onto the integration head, verified (affected tests, served from the content-addressed cache when inputs are unchanged), and fast-forwarded in. v1 landings are strictly serial (one FIFO queue): the daemon&#39;s landing performer processes them in order through real git rebase/fast-forward — so this queues the request AND the pipeline runs it; watch its progress via get_cohort_status / the cohort://status resource.</span>
+<a id="L3053"></a><span class="ln">3053</span>  
+<a id="L3054"></a><span class="ln">3054</span>  <span class="hljs-string">OUTPUT: Confirmation text with the new landing id, or a validation error (invalid statement, unknown/stale claim).&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3055"></a><span class="ln">3055</span>      <span class="hljs-keyword">member</span> _.request_landing(
+<a id="L3056"></a><span class="ln">3056</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3057"></a><span class="ln">3057</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L3058"></a><span class="ln">3058</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Comma-separated &#39;claimId:fence&#39; pairs backing this landing (from acquire_claim&#39;s output). Empty string if none.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3059"></a><span class="ln">3059</span>          claims<span class="hljs-symbol">:</span> string,
+<a id="L3060"></a><span class="ln">3060</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Comma-separated commit SHAs this landing would bring in.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3061"></a><span class="ln">3061</span>          commits<span class="hljs-symbol">:</span> string,
+<a id="L3062"></a><span class="ln">3062</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Why this landing should happen (max 1000 chars) — becomes the merge/squash message body.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3063"></a><span class="ln">3063</span>          statement<span class="hljs-symbol">:</span> string,
+<a id="L3064"></a><span class="ln">3064</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3065"></a><span class="ln">3065</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3066"></a><span class="ln">3066</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L3067"></a><span class="ln">3067</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L3068"></a><span class="ln">3068</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: request_landing called by {AgentName}&quot;</span>, agentName)
+<a id="L3069"></a><span class="ln">3069</span>          task {
+<a id="L3070"></a><span class="ln">3070</span>            <span class="hljs-comment">// The SAME resolution `join_cohort` uses, for the reason `leave_cohort` was changed:</span>
+<a id="L3071"></a><span class="ln">3071</span>            <span class="hljs-comment">// a tool resolves the directory it was GIVEN, and `None` means the daemon&#39;s own</span>
+<a id="L3072"></a><span class="ln">3072</span>            <span class="hljs-comment">// scope. Falling back to the ACTIVE SESSION made which cohort an operation touched</span>
+<a id="L3073"></a><span class="ln">3073</span>            <span class="hljs-comment">// depend on ambient state that can change between two calls about the same member.</span>
+<a id="L3074"></a><span class="ln">3074</span>            <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span>
+<a id="L3075"></a><span class="ln">3075</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">then</span> <span class="hljs-title">None</span>
+<a id="L3076"></a><span class="ln">3076</span>              <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> working_directory
+<a id="L3077"></a><span class="ln">3077</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortTools</span>.requestLanding ctx agentName claims commits statement wd
+<a id="L3078"></a><span class="ln">3078</span>            <span class="hljs-keyword">return</span>
+<a id="L3079"></a><span class="ln">3079</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L3080"></a><span class="ln">3080</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L3081"></a><span class="ln">3081</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L3082"></a><span class="ln">3082</span>          }
+<a id="L3083"></a><span class="ln">3083</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;request_landing&quot;</span>
+<a id="L3084"></a><span class="ln">3084</span>  
+<a id="L3085"></a><span class="ln">3085</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L3086"></a><span class="ln">3086</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Read this repository&#39;s cohort: members and roles/presence, claims and their holders/fences, and the ledger head/conductor. Wait-free — reads a published snapshot, never waits on other cohort activity.</span>
+<a id="L3087"></a><span class="ln">3087</span>  
+<a id="L3088"></a><span class="ln">3088</span>  <span class="hljs-string">WHEN TO USE: Before acquiring a claim (check for conflicts), to see who else is in the cohort, or to find a claim/landing id to act on.</span>
+<a id="L3089"></a><span class="ln">3089</span>  
+<a id="L3090"></a><span class="ln">3090</span>  <span class="hljs-string">OUTPUT: Plain-text summary of members, claims, the test matrix, AND the landing queue — each landing&#39;s id, requester, state (Queued/Rebasing/Verifying/Blocked/Landed/Withdrawn), queue position, and the current integration head. A vetoed landing reads `Blocked(vetoed by &lt;member&gt;: &quot;&lt;reason&gt;&quot;)`, followed by the two ways out: the conductor&#39;s resolve_veto or the requester&#39;s withdraw_landing. The same landing state is on the cohort://status MCP resource, so you can subscribe instead of polling.</span>
+<a id="L3091"></a><span class="ln">3091</span>  
+<a id="L3092"></a><span class="ln">3092</span>  <span class="hljs-string">Once an integration is configured it ends with the trunk: one `trunk &lt;landing id&gt;: ...` line per landing that landed, saying what the trunk session&#39;s running app did with it (the file, the outcome such as PatchPending, Patched or Restarted, the mechanism such as metadata-delta or detour, and the cause of a restart), or that there is no running app to update.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3093"></a><span class="ln">3093</span>      <span class="hljs-keyword">member</span> _.get_cohort_status(
+<a id="L3094"></a><span class="ln">3094</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3095"></a><span class="ln">3095</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3096"></a><span class="ln">3096</span>          <span class="hljs-comment">// `working_directory`, SNAKE CASE, like every other tool in this file. The MCP SDK</span>
+<a id="L3097"></a><span class="ln">3097</span>          <span class="hljs-comment">// matches the parameter by name, so a camelCase `workingDirectory` here was never</span>
+<a id="L3098"></a><span class="ln">3098</span>          <span class="hljs-comment">// bound: a caller passing `working_directory` got the default, and the tool answered</span>
+<a id="L3099"></a><span class="ln">3099</span>          <span class="hljs-comment">// about the DAEMON&#39;s cohort — a correct-looking frame about the wrong repository,</span>
+<a id="L3100"></a><span class="ln">3100</span>          <span class="hljs-comment">// which is the defect this parameter exists to remove. It compiled, and it was</span>
+<a id="L3101"></a><span class="ln">3101</span>          <span class="hljs-comment">// green in every test that did not pass the directory.</span>
+<a id="L3102"></a><span class="ln">3102</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L3103"></a><span class="ln">3103</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L3104"></a><span class="ln">3104</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: get_cohort_status called&quot;</span>)
+<a id="L3105"></a><span class="ln">3105</span>          task {
+<a id="L3106"></a><span class="ln">3106</span>            <span class="hljs-comment">// `working_directory` selects WHICH cohort is reported. It is optional because a</span>
+<a id="L3107"></a><span class="ln">3107</span>            <span class="hljs-comment">// caller naming none is asking about the daemon&#39;s own cohort, which is the answer</span>
+<a id="L3108"></a><span class="ln">3108</span>            <span class="hljs-comment">// it gave before any repository could be asked about — but an agent working in a</span>
+<a id="L3109"></a><span class="ln">3109</span>            <span class="hljs-comment">// second repository MUST pass it, or it reads back the first one&#39;s members.</span>
+<a id="L3110"></a><span class="ln">3110</span>            <span class="hljs-keyword">let</span> dir <span class="hljs-symbol">=</span>
+<a id="L3111"></a><span class="ln">3111</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">then</span> <span class="hljs-title">None</span> <span class="hljs-keyword">else</span> <span class="hljs-title">Some</span> working_directory
+<a id="L3112"></a><span class="ln">3112</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortIntegration</span>.getCohortStatus ctx dir
+<a id="L3113"></a><span class="ln">3113</span>            <span class="hljs-keyword">return</span>
+<a id="L3114"></a><span class="ln">3114</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L3115"></a><span class="ln">3115</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L3116"></a><span class="ln">3116</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L3117"></a><span class="ln">3117</span>          }
+<a id="L3118"></a><span class="ln">3118</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;get_cohort_status&quot;</span>
+<a id="L3119"></a><span class="ln">3119</span>  
+<a id="L3120"></a><span class="ln">3120</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L3121"></a><span class="ln">3121</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Configure this cohort&#39;s integration branch/worktree — the git ref real landings rebase onto and fast-forward into (item 14c of the multi-agent landing pipeline). CONDUCTOR-ONLY — refused with a &quot;not the cohort conductor&quot; error for anyone else.</span>
+<a id="L3122"></a><span class="ln">3122</span>  
+<a id="L3123"></a><span class="ln">3123</span>  <span class="hljs-string">Resolves integration_ref (a branch, tag, or commit sha) to a commit in the repository named by working_directory (the daemon&#39;s own directory only when you name none: pass it, because a daemon started by an installer runs in the installer&#39;s folder), creates a dedicated integration git worktree on a fresh branch at that commit, binds Cohort&#39;s IntegrationHead to it, builds the test projects the session needs, and starts a daemon-owned FSI session on the worktree so landings can be test-verified. The integration serves the cohort of that repository; get_cohort_status for any other cohort says so. It also creates the trunk checkout, a second detached worktree that is moved to each landing&#39;s commit once the landing has landed. A session whose working directory is the trunk checkout and that runs an app (create_project_session with workflow hotreload, then run_app) has each landing carried into the running app.</span>
+<a id="L3124"></a><span class="ln">3124</span>  
+<a id="L3125"></a><span class="ln">3125</span>  <span class="hljs-string">WHEN TO USE: Once per cohort, before the first request_landing, by whoever is the conductor (the first member to join_cohort). Calling it again re-points the integration worktree at a new ref on a branch of its own (an earlier branch may hold landings and is never reset), stops the previous integration session first, and is the retry a faulted integration session asks for. It is REFUSED while the cohort has a landing in its queue (queued, rebasing or verifying): the refusal names the landings and withdraw_landing, and nothing is stopped or removed. Each repository gets a worktree path of its own, and moving the integration to another repository removes the old worktree from the repository that made it.</span>
+<a id="L3126"></a><span class="ln">3126</span>  
+<a id="L3127"></a><span class="ln">3127</span>  <span class="hljs-string">OUTPUT: Confirmation text naming the resolved head sha, worktree path, branch, trunk checkout path (trunk=), and session id — or an error naming what failed (an unresolvable ref, a worktree that could not be created, or — non-fatal — an integration session that failed to start).&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3128"></a><span class="ln">3128</span>      <span class="hljs-keyword">member</span> _.set_integration_ref(
+<a id="L3129"></a><span class="ln">3129</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3130"></a><span class="ln">3130</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L3131"></a><span class="ln">3131</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;A branch, tag, or commit sha in the repository named by working_directory to configure as the integration head.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3132"></a><span class="ln">3132</span>          integrationRef<span class="hljs-symbol">:</span> string,
+<a id="L3133"></a><span class="ln">3133</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3134"></a><span class="ln">3134</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3135"></a><span class="ln">3135</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L3136"></a><span class="ln">3136</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The projects the integration session loads, repository-relative, comma separated (for example SageFs.Tests/SageFs.Tests.fsproj). Empty loads every test project the repository&#39;s solution declares, or the repository&#39;s projects when it declares no test project. Name the one project your landings are verified by when the solution lists samples that are slow to build.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3137"></a><span class="ln">3137</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3138"></a><span class="ln">3138</span>          projects<span class="hljs-symbol">:</span> string
+<a id="L3139"></a><span class="ln">3139</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L3140"></a><span class="ln">3140</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: set_integration_ref called by {AgentName}, ref={Ref}&quot;</span>, agentName, integrationRef)
+<a id="L3141"></a><span class="ln">3141</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L3142"></a><span class="ln">3142</span>          <span class="hljs-keyword">let</span> named <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> projects <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> projects
+<a id="L3143"></a><span class="ln">3143</span>          task {
+<a id="L3144"></a><span class="ln">3144</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCohortIntegration</span>.setIntegrationRef ctx agentName integrationRef wd named
+<a id="L3145"></a><span class="ln">3145</span>            <span class="hljs-keyword">return</span>
+<a id="L3146"></a><span class="ln">3146</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L3147"></a><span class="ln">3147</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L3148"></a><span class="ln">3148</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L3149"></a><span class="ln">3149</span>          }
+<a id="L3150"></a><span class="ln">3150</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;set_integration_ref&quot;</span>
+<a id="L3151"></a><span class="ln">3151</span>  
+<a id="L3152"></a><span class="ln">3152</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L3153"></a><span class="ln">3153</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Mint a per-run member token: a distinct, scoped, expiring, revocable cohort member for one agent run. CONDUCTOR-ONLY, refused with a &quot;not the cohort conductor&quot; error for anyone else.</span>
+<a id="L3154"></a><span class="ln">3154</span>  
+<a id="L3155"></a><span class="ln">3155</span>  <span class="hljs-string">The token is returned ONCE and never stored: SageFs keeps only its hash, so it cannot be shown again and is in no ledger row, log line or status text. Present it on every call of that run in the X-SageFs-Member-Token HTTP header (per connection), or in the request&#39;s _meta[&quot;sagefs/memberToken&quot;] (per call, when one connection speaks for several members), or set SAGEFS_MEMBER_TOKEN for `sagefs mcp`. Never pass it as a tool argument: an agent&#39;s transcript keeps every argument. The platform that runs the agent sets the header or _meta; the model never sees the token.</span>
+<a id="L3156"></a><span class="ln">3156</span>  
+<a id="L3157"></a><span class="ln">3157</span>  <span class="hljs-string">A token IS a cohort member (cap:&lt;id&gt; in get_cohort_status) and outranks the connection it arrives on, so sub-agents sharing one connection are as many members as they have tokens, each with real claim exclusivity. It is bound to:</span>
+<a id="L3158"></a><span class="ln">3158</span>  <span class="hljs-string">- a role, one of a closed set: Observer (read the cohort and status), Analysis (Observer plus read-only analysis of code and history; no eval, no tests), Verifier (Analysis plus run_tests and build/test leases; no eval), Implementer (everything a working member does: eval, sessions, apps, claims, landings). No role can mint, revoke, reassign claims, configure the integration, clear local data or tidy the workspace.</span>
+<a id="L3159"></a><span class="ln">3159</span>  <span class="hljs-string">- a scope: ONE repo-relative directory prefix, never a list (a comma or a semicolon is refused). The token can claim only inside it; src/Foo/../Bar counts as src/Bar. A scope is policy, not a sandbox: it refuses claims, it does not stop a process from writing files.</span>
+<a id="L3160"></a><span class="ln">3160</span>  <span class="hljs-string">- a route: the ONE place it may act, which you name with working_directory (an absolute path to the checkout the run works in: every session rooted in it, a git worktree nested under it excluded) or with session_id (one session). Name exactly one; naming neither or both is refused, and no token is ever unbound. A call from the token that names another session or directory is refused with what the token is bound to, and the sessions outside the route are not listed to it at all. A token bound to a session creates none; one bound to a checkout creates sessions inside it. Like the scope this is policy for the tool surface, not a sandbox: an Implementer token can run code.</span>
+<a id="L3161"></a><span class="ln">3161</span>  <span class="hljs-string">- an expiry: ttl_minutes from now (0 = 120, at most 480), and it also lapses after 30 minutes without a call, the way a silent member&#39;s seat does.</span>
+<a id="L3162"></a><span class="ln">3162</span>  
+<a id="L3163"></a><span class="ln">3163</span>  <span class="hljs-string">A token can only be narrower than the one that mints it. A request that is wider is refused with the widenings named, never clamped. Tokens do not survive a daemon restart; mint new ones.</span>
+<a id="L3164"></a><span class="ln">3164</span>  
+<a id="L3165"></a><span class="ln">3165</span>  <span class="hljs-string">WHEN TO USE: An orchestrator starting an agent run that should be a distinct member with limited tools and a limited scope. Cut a run off with revoke_member.</span>
+<a id="L3166"></a><span class="ln">3166</span>  
+<a id="L3167"></a><span class="ln">3167</span>  <span class="hljs-string">OUTPUT: The member id (cap:&lt;id&gt;), the grant, the token (once), and how to present it. Set SAGEFS_IDENTITY_POLICY=TokenRequired on the daemon so a connection with no token can only read status.&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3168"></a><span class="ln">3168</span>      <span class="hljs-keyword">member</span> _.mint_member(
+<a id="L3169"></a><span class="ln">3169</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3170"></a><span class="ln">3170</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L3171"></a><span class="ln">3171</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The role: &#39;Observer&#39;, &#39;Analysis&#39;, &#39;Verifier&#39; or &#39;Implementer&#39;.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3172"></a><span class="ln">3172</span>          role<span class="hljs-symbol">:</span> string,
+<a id="L3173"></a><span class="ln">3173</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;ONE repo-relative directory prefix the token may claim inside, e.g. &#39;src/Foo/&#39;; never a list. Empty or &#39;.&#39; = the whole repo.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3174"></a><span class="ln">3174</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3175"></a><span class="ln">3175</span>          scope<span class="hljs-symbol">:</span> string,
+<a id="L3176"></a><span class="ln">3176</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;Minutes the token lives. 0 = the default (120). At most 480.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3177"></a><span class="ln">3177</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-number">0</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3178"></a><span class="ln">3178</span>          ttl_minutes<span class="hljs-symbol">:</span> int,
+<a id="L3179"></a><span class="ln">3179</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">Checkout</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3180"></a><span class="ln">3180</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3181"></a><span class="ln">3181</span>          working_directory<span class="hljs-symbol">:</span> string,
+<a id="L3182"></a><span class="ln">3182</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">SharedParameters</span>.<span class="hljs-title">SessionId</span>.<span class="hljs-title">Mint</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3183"></a><span class="ln">3183</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3184"></a><span class="ln">3184</span>          session_id<span class="hljs-symbol">:</span> string
+<a id="L3185"></a><span class="ln">3185</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L3186"></a><span class="ln">3186</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L3187"></a><span class="ln">3187</span>          <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> session_id <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> session_id
+<a id="L3188"></a><span class="ln">3188</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: mint_member called by {AgentName}, role={Role}, scope={Scope}, ttl={Ttl}&quot;</span>, agentName, role, scope, ttl_minutes)
+<a id="L3189"></a><span class="ln">3189</span>          task {
+<a id="L3190"></a><span class="ln">3190</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCapability</span>.mintMember ctx <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpTools</span>.capabilityStore <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> agentName (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCapability</span>.callerMinter agentName) role scope ttl_minutes wd sid
+<a id="L3191"></a><span class="ln">3191</span>            <span class="hljs-keyword">return</span>
+<a id="L3192"></a><span class="ln">3192</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L3193"></a><span class="ln">3193</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> minted <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCapability</span>.describeMinted minted, <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCapability</span>.describeMintedForLog minted, <span class="hljs-title">None</span>
+<a id="L3194"></a><span class="ln">3194</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>, <span class="hljs-string">&quot;&quot;</span>, <span class="hljs-title">Some</span> err
+<a id="L3195"></a><span class="ln">3195</span>          }
+<a id="L3196"></a><span class="ln">3196</span>          <span class="hljs-symbol">|&gt;</span> withEchoSecret ctx <span class="hljs-string">&quot;mint_member&quot;</span>
+<a id="L3197"></a><span class="ln">3197</span>  
+<a id="L3198"></a><span class="ln">3198</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">McpServerTool</span><span class="hljs-symbol">&gt;</span>]
+<a id="L3199"></a><span class="ln">3199</span>      [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;&quot;&quot;Revoke a member token. CONDUCTOR-ONLY, refused with a &quot;not the cohort conductor&quot; error for anyone else.</span>
+<a id="L3200"></a><span class="ln">3200</span>  
+<a id="L3201"></a><span class="ln">3201</span>  <span class="hljs-string">The token is refused from the next call, for ever (a revoked token stays revoked and its hash cannot be minted again), the member&#39;s seat departs, and every claim it held is orphaned so the conductor can reassign_claim it. Revoking does not stop a process that already holds a build or test lease; the lease runs out on its own.</span>
+<a id="L3202"></a><span class="ln">3202</span>  
+<a id="L3203"></a><span class="ln">3203</span>  <span class="hljs-string">WHEN TO USE: An agent run is finished, leaked its token, or must be cut off without touching the other members.</span>
+<a id="L3204"></a><span class="ln">3204</span>  
+<a id="L3205"></a><span class="ln">3205</span>  <span class="hljs-string">OUTPUT: Confirmation text, or an error saying why (not the conductor, no such member token, already revoked).&quot;&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3206"></a><span class="ln">3206</span>      <span class="hljs-keyword">member</span> _.revoke_member(
+<a id="L3207"></a><span class="ln">3207</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">AgentNameMemberParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3208"></a><span class="ln">3208</span>          agentName<span class="hljs-symbol">:</span> string,
+<a id="L3209"></a><span class="ln">3209</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-string">&quot;The member id exactly as get_cohort_status or mint_member printed it: &#39;cap:&lt;id&gt;&#39;.&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3210"></a><span class="ln">3210</span>          member_id<span class="hljs-symbol">:</span> string,
+<a id="L3211"></a><span class="ln">3211</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Description</span>(<span class="hljs-title">RepositoryParam</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3212"></a><span class="ln">3212</span>          [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Optional</span>; <span class="hljs-title">DefaultParameterValue</span>(<span class="hljs-string">&quot;&quot;</span>)<span class="hljs-symbol">&gt;</span>]
+<a id="L3213"></a><span class="ln">3213</span>          working_directory<span class="hljs-symbol">:</span> string
+<a id="L3214"></a><span class="ln">3214</span>      ) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L3215"></a><span class="ln">3215</span>          logger.<span class="hljs-title">LogDebug</span>(<span class="hljs-string">&quot;MCP-TOOL: revoke_member called by {AgentName}, member={Member}&quot;</span>, agentName, member_id)
+<a id="L3216"></a><span class="ln">3216</span>          <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> working_directory <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> working_directory
+<a id="L3217"></a><span class="ln">3217</span>          task {
+<a id="L3218"></a><span class="ln">3218</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpCapability</span>.revokeMemberIn ctx <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpTools</span>.capabilityStore <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> agentName member_id wd
+<a id="L3219"></a><span class="ln">3219</span>            <span class="hljs-keyword">return</span>
+<a id="L3220"></a><span class="ln">3220</span>              <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L3221"></a><span class="ln">3221</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> text <span class="hljs-symbol">-&gt;</span> text, <span class="hljs-title">None</span>
+<a id="L3222"></a><span class="ln">3222</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error: %s&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describeForAgent err), <span class="hljs-title">Some</span> err
+<a id="L3223"></a><span class="ln">3223</span>          }
+<a id="L3224"></a><span class="ln">3224</span>          <span class="hljs-symbol">|&gt;</span> withEchoOutcome ctx <span class="hljs-string">&quot;revoke_member&quot;</span>
+<a id="L3225"></a><span class="ln">3225</span>  
+<a id="L3226"></a><span class="ln">3226</span>  
+</pre></body></html>

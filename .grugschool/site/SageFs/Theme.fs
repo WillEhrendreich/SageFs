@@ -1,237 +1,250 @@
-namespace SageFs
-
-/// Theme configuration record — all named color values as hex RGB strings (e.g. "#c8d3f5").
-type ThemeConfig = {
-  FgDefault: string; FgDim: string; FgGreen: string; FgRed: string
-  FgYellow: string; FgCyan: string; FgBlue: string; FgMagenta: string
-  BgDefault: string; BgPanel: string; BgEditor: string
-  BgSelection: string; BgStatus: string; BgFocus: string
-  BorderNormal: string; BorderFocus: string
-  ColorPass: string; ColorFail: string; ColorWarn: string; ColorInfo: string
-  // Syntax highlighting token colors
-  SynKeyword: string; SynString: string; SynComment: string; SynNumber: string
-  SynOperator: string; SynType: string; SynFunction: string; SynVariable: string
-  SynPunctuation: string; SynConstant: string; SynModule: string
-  SynAttribute: string; SynDirective: string; SynProperty: string
-}
-
-/// Named color palette — hex RGB strings.
-/// TUI converts to truecolor ANSI (38;2;r;g;b). Raylib parses hex directly. Dashboard passes through to CSS.
-module Theme =
-  let defaults : ThemeConfig = {
-    FgDefault = "#ffffff"; FgDim = "#b4b4b4"; FgGreen = "#87d787"; FgRed = "#ff5f5f"
-    FgYellow = "#d7af5f"; FgCyan = "#87d7d7"; FgBlue = "#5fafff"; FgMagenta = "#d787d7"
-    BgDefault = "#000000"; BgPanel = "#262626"; BgEditor = "#1c1c1c"
-    BgSelection = "#444444"; BgStatus = "#303030"; BgFocus = "#3a3a3a"
-    BorderNormal = "#585858"; BorderFocus = "#5fafff"
-    ColorPass = "#87d787"; ColorFail = "#ff5f5f"; ColorWarn = "#d7af5f"; ColorInfo = "#87d7d7"
-    // Syntax tokens — One Dark inspired
-    SynKeyword = "#d787d7"    // magenta — let, match, type, if
-    SynString = "#87d787"     // green — "hello"
-    SynComment = "#8b8b8b"    // dim gray — // comment
-    SynNumber = "#d7af5f"     // yellow — 42, 3.14
-    SynOperator = "#87d7d7"   // cyan — |>, +, =
-    SynType = "#d7af5f"       // yellow — string, int, MyType
-    SynFunction = "#5fafff"   // blue — function names
-    SynVariable = "#ffffff"   // white — identifiers
-    SynPunctuation = "#8b8b8b" // dim — ( ) { } [ ]
-    SynConstant = "#d7af5f"   // yellow — DU cases, Literal values
-    SynModule = "#87d7d7"     // cyan — module names (List, Array, Seq)
-    SynAttribute = "#d787d7"  // magenta — [<Test>]
-    SynDirective = "#d787d7"  // magenta — #r, #load, #if
-    SynProperty = "#87d7d7"   // cyan — record fields
-  }
-
-  /// Apply partial overrides from a map of name -> hex value onto a base config
-  let withOverrides (overrides: Map<string, string>) (base': ThemeConfig) : ThemeConfig =
-    let g key def = overrides |> Map.tryFind key |> Option.defaultValue def
-    { FgDefault = g "fgDefault" base'.FgDefault
-      FgDim = g "fgDim" base'.FgDim
-      FgGreen = g "fgGreen" base'.FgGreen
-      FgRed = g "fgRed" base'.FgRed
-      FgYellow = g "fgYellow" base'.FgYellow
-      FgCyan = g "fgCyan" base'.FgCyan
-      FgBlue = g "fgBlue" base'.FgBlue
-      FgMagenta = g "fgMagenta" base'.FgMagenta
-      BgDefault = g "bgDefault" base'.BgDefault
-      BgPanel = g "bgPanel" base'.BgPanel
-      BgEditor = g "bgEditor" base'.BgEditor
-      BgSelection = g "bgSelection" base'.BgSelection
-      BgStatus = g "bgStatus" base'.BgStatus
-      BgFocus = g "bgFocus" base'.BgFocus
-      BorderNormal = g "borderNormal" base'.BorderNormal
-      BorderFocus = g "borderFocus" base'.BorderFocus
-      ColorPass = g "colorPass" base'.ColorPass
-      ColorFail = g "colorFail" base'.ColorFail
-      ColorWarn = g "colorWarn" base'.ColorWarn
-      ColorInfo = g "colorInfo" base'.ColorInfo
-      SynKeyword = g "synKeyword" base'.SynKeyword
-      SynString = g "synString" base'.SynString
-      SynComment = g "synComment" base'.SynComment
-      SynNumber = g "synNumber" base'.SynNumber
-      SynOperator = g "synOperator" base'.SynOperator
-      SynType = g "synType" base'.SynType
-      SynFunction = g "synFunction" base'.SynFunction
-      SynVariable = g "synVariable" base'.SynVariable
-      SynPunctuation = g "synPunctuation" base'.SynPunctuation
-      SynConstant = g "synConstant" base'.SynConstant
-      SynModule = g "synModule" base'.SynModule
-      SynAttribute = g "synAttribute" base'.SynAttribute
-      SynDirective = g "synDirective" base'.SynDirective
-      SynProperty = g "synProperty" base'.SynProperty }
-
-  // Module-level convenience aliases (backward-compatible)
-  let fgDefault   = defaults.FgDefault
-  let fgDim       = defaults.FgDim
-  let fgGreen     = defaults.FgGreen
-  let fgRed       = defaults.FgRed
-  let fgYellow    = defaults.FgYellow
-  let fgCyan      = defaults.FgCyan
-  let fgBlue      = defaults.FgBlue
-  let fgMagenta   = defaults.FgMagenta
-  let bgDefault   = defaults.BgDefault
-  let bgPanel     = defaults.BgPanel
-  let bgEditor    = defaults.BgEditor
-  let bgSelection = defaults.BgSelection
-  let bgStatus    = defaults.BgStatus
-  let bgFocus     = defaults.BgFocus
-  let borderNormal = defaults.BorderNormal
-  let borderFocus  = defaults.BorderFocus
-  let colorPass    = defaults.ColorPass
-  let colorFail    = defaults.ColorFail
-  let colorWarn    = defaults.ColorWarn
-  let colorInfo    = defaults.ColorInfo
-
-  // Syntax token aliases
-  let synKeyword     = defaults.SynKeyword
-  let synString      = defaults.SynString
-  let synComment     = defaults.SynComment
-  let synNumber      = defaults.SynNumber
-  let synOperator    = defaults.SynOperator
-  let synType        = defaults.SynType
-  let synFunction    = defaults.SynFunction
-  let synVariable    = defaults.SynVariable
-  let synPunctuation = defaults.SynPunctuation
-  let synConstant    = defaults.SynConstant
-  let synModule      = defaults.SynModule
-  let synAttribute   = defaults.SynAttribute
-  let synDirective   = defaults.SynDirective
-  let synProperty    = defaults.SynProperty
-
-  /// Parse hex RGB string "#RRGGBB" to packed uint32 (0x00RRGGBB).
-  let hexToRgb (hex: string) : uint32 =
-    match hex.Length >= 7 && hex.[0] = '#' with
-    | true -> System.UInt32.Parse(hex.Substring(1, 6), System.Globalization.NumberStyles.HexNumber)
-    | false -> 0u
-
-  /// Extract R, G, B bytes from packed uint32 RGB.
-  let inline rgbR (rgb: uint32) = byte (rgb >>> 16)
-  let inline rgbG (rgb: uint32) = byte (rgb >>> 8)
-  let inline rgbB (rgb: uint32) = byte rgb
-
-  /// Map a tree-sitter capture name (e.g. "keyword", "string") to a theme hex color.
-  let tokenColorOfCapture (theme: ThemeConfig) (capture: string) : string =
-    match capture with
-    | s when s.StartsWith("keyword", System.StringComparison.Ordinal) -> theme.SynKeyword
-    | s when s.StartsWith("string", System.StringComparison.Ordinal) -> theme.SynString
-    | s when s.StartsWith("comment", System.StringComparison.Ordinal) -> theme.SynComment
-    | s when s.StartsWith("number", System.StringComparison.Ordinal) -> theme.SynNumber
-    | s when s.StartsWith("operator", System.StringComparison.Ordinal) -> theme.SynOperator
-    | s when s.StartsWith("type", System.StringComparison.Ordinal) -> theme.SynType
-    | s when s.StartsWith("function", System.StringComparison.Ordinal) -> theme.SynFunction
-    | s when s.StartsWith("variable.parameter", System.StringComparison.Ordinal) -> theme.SynVariable
-    | s when s.StartsWith("variable.member", System.StringComparison.Ordinal) -> theme.SynProperty
-    | s when s.StartsWith("variable", System.StringComparison.Ordinal) -> theme.SynVariable
-    | s when s.StartsWith("punctuation", System.StringComparison.Ordinal) -> theme.SynPunctuation
-    | s when s.StartsWith("constant.macro", System.StringComparison.Ordinal) -> theme.SynModule
-    | s when s.StartsWith("constant", System.StringComparison.Ordinal) -> theme.SynConstant
-    | s when s.StartsWith("module", System.StringComparison.Ordinal) -> theme.SynModule
-    | s when s.StartsWith("attribute", System.StringComparison.Ordinal) -> theme.SynAttribute
-    | s when s.StartsWith("property", System.StringComparison.Ordinal) -> theme.SynProperty
-    | s when s.StartsWith("boolean", System.StringComparison.Ordinal) -> theme.SynConstant
-    | s when s.StartsWith("character", System.StringComparison.Ordinal) -> theme.SynOperator
-    | s when s.StartsWith("spell", System.StringComparison.Ordinal) -> theme.FgDefault // ignore @spell
-    | _ -> theme.FgDefault
-
-  /// Generate CSS custom properties from a theme config (hex passthrough).
-  let toCssVariables (theme: ThemeConfig) : string =
-    [| sprintf "--fg-default: %s;" theme.FgDefault
-       sprintf "--fg-dim: %s;" theme.FgDim
-       sprintf "--fg-green: %s;" theme.FgGreen
-       sprintf "--fg-red: %s;" theme.FgRed
-       sprintf "--fg-yellow: %s;" theme.FgYellow
-       sprintf "--fg-cyan: %s;" theme.FgCyan
-       sprintf "--fg-blue: %s;" theme.FgBlue
-       sprintf "--fg-magenta: %s;" theme.FgMagenta
-       sprintf "--bg-default: %s;" theme.BgDefault
-       sprintf "--bg-panel: %s;" theme.BgPanel
-       sprintf "--bg-editor: %s;" theme.BgEditor
-       sprintf "--bg-selection: %s;" theme.BgSelection
-       sprintf "--bg-status: %s;" theme.BgStatus
-       sprintf "--bg-focus: %s;" theme.BgFocus
-       sprintf "--border-normal: %s;" theme.BorderNormal
-       sprintf "--border-focus: %s;" theme.BorderFocus
-       sprintf "--syn-keyword: %s;" theme.SynKeyword
-       sprintf "--syn-string: %s;" theme.SynString
-       sprintf "--syn-comment: %s;" theme.SynComment
-       sprintf "--syn-number: %s;" theme.SynNumber
-       sprintf "--syn-operator: %s;" theme.SynOperator
-       sprintf "--syn-type: %s;" theme.SynType
-       sprintf "--syn-function: %s;" theme.SynFunction
-       sprintf "--syn-variable: %s;" theme.SynVariable
-       sprintf "--syn-punctuation: %s;" theme.SynPunctuation
-       sprintf "--syn-constant: %s;" theme.SynConstant
-       sprintf "--syn-module: %s;" theme.SynModule
-       sprintf "--syn-attribute: %s;" theme.SynAttribute
-       sprintf "--syn-directive: %s;" theme.SynDirective
-       sprintf "--syn-property: %s;" theme.SynProperty
-    |]
-    |> String.concat "\n  "
-
-  /// Parse theme lines from config.fsx format:
-  ///   let theme = [ "fgDefault", "#ffffff"; "bgPanel", "#262626" ]
-  let parseConfigLines (lines: string array) : Map<string, string> =
-    let mutable overrides = Map.empty
-    let mutable inTheme = false
-    for line in lines do
-      let trimmed = line.Trim()
-      match trimmed.StartsWith("let theme", System.StringComparison.Ordinal) || trimmed.StartsWith("let Theme", System.StringComparison.Ordinal) with
-      | true -> inTheme <- true
-      | false -> ()
-      match inTheme with
-      | true ->
-        let mutable i = 0
-        while i < trimmed.Length do
-          let q1 = trimmed.IndexOf('"', i)
-          match q1 >= 0 with
-          | true ->
-            let q2 = trimmed.IndexOf('"', q1 + 1)
-            match q2 > q1 with
-            | true ->
-              let name = trimmed.Substring(q1 + 1, q2 - q1 - 1)
-              let comma = trimmed.IndexOf(',', q2 + 1)
-              match comma >= 0 with
-              | true ->
-                let rest = trimmed.Substring(comma + 1).Trim()
-                // Look for quoted hex value like "#ffffff"
-                let vq1 = rest.IndexOf('"')
-                match vq1 >= 0 with
-                | true ->
-                  let vq2 = rest.IndexOf('"', vq1 + 1)
-                  match vq2 > vq1 with
-                  | true ->
-                    let value = rest.Substring(vq1 + 1, vq2 - vq1 - 1)
-                    match value.StartsWith("#", System.StringComparison.Ordinal) with
-                    | true -> overrides <- Map.add name value overrides
-                    | false -> ()
-                    i <- comma + 1 + vq2 + 1
-                  | false -> i <- trimmed.Length
-                | false -> i <- trimmed.Length
-              | false -> i <- trimmed.Length
-            | false -> i <- trimmed.Length
-          | false -> i <- trimmed.Length
-        match trimmed.Contains(']') && inTheme && not (trimmed.StartsWith("let", System.StringComparison.Ordinal)) with
-        | true -> inTheme <- false
-        | false -> ()
-      | false -> ()
-    overrides
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs/Theme.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs/Theme.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// Theme configuration record — all named color values as hex RGB strings (e.g. &quot;#c8d3f5&quot;).</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ThemeConfig</span> <span class="hljs-symbol">=</span> {
+<a id="L5"></a><span class="ln">   5</span>    <span class="hljs-title">FgDefault</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">FgDim</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">FgGreen</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">FgRed</span><span class="hljs-symbol">:</span> string
+<a id="L6"></a><span class="ln">   6</span>    <span class="hljs-title">FgYellow</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">FgCyan</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">FgBlue</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">FgMagenta</span><span class="hljs-symbol">:</span> string
+<a id="L7"></a><span class="ln">   7</span>    <span class="hljs-title">BgDefault</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">BgPanel</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">BgEditor</span><span class="hljs-symbol">:</span> string
+<a id="L8"></a><span class="ln">   8</span>    <span class="hljs-title">BgSelection</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">BgStatus</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">BgFocus</span><span class="hljs-symbol">:</span> string
+<a id="L9"></a><span class="ln">   9</span>    <span class="hljs-title">BorderNormal</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">BorderFocus</span><span class="hljs-symbol">:</span> string
+<a id="L10"></a><span class="ln">  10</span>    <span class="hljs-title">ColorPass</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">ColorFail</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">ColorWarn</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">ColorInfo</span><span class="hljs-symbol">:</span> string
+<a id="L11"></a><span class="ln">  11</span>    <span class="hljs-comment">// Syntax highlighting token colors</span>
+<a id="L12"></a><span class="ln">  12</span>    <span class="hljs-title">SynKeyword</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">SynString</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">SynComment</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">SynNumber</span><span class="hljs-symbol">:</span> string
+<a id="L13"></a><span class="ln">  13</span>    <span class="hljs-title">SynOperator</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">SynType</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">SynFunction</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">SynVariable</span><span class="hljs-symbol">:</span> string
+<a id="L14"></a><span class="ln">  14</span>    <span class="hljs-title">SynPunctuation</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">SynConstant</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">SynModule</span><span class="hljs-symbol">:</span> string
+<a id="L15"></a><span class="ln">  15</span>    <span class="hljs-title">SynAttribute</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">SynDirective</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">SynProperty</span><span class="hljs-symbol">:</span> string
+<a id="L16"></a><span class="ln">  16</span>  }
+<a id="L17"></a><span class="ln">  17</span>  
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">/// Named color palette — hex RGB strings.</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">/// TUI converts to truecolor ANSI (38;2;r;g;b). Raylib parses hex directly. Dashboard passes through to CSS.</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Theme</span> <span class="hljs-symbol">=</span>
+<a id="L21"></a><span class="ln">  21</span>    <span class="hljs-keyword">let</span> defaults <span class="hljs-symbol">:</span> <span class="hljs-title">ThemeConfig</span> <span class="hljs-symbol">=</span> {
+<a id="L22"></a><span class="ln">  22</span>      <span class="hljs-title">FgDefault</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#ffffff&quot;</span>; <span class="hljs-title">FgDim</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#b4b4b4&quot;</span>; <span class="hljs-title">FgGreen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#87d787&quot;</span>; <span class="hljs-title">FgRed</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#ff5f5f&quot;</span>
+<a id="L23"></a><span class="ln">  23</span>      <span class="hljs-title">FgYellow</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#d7af5f&quot;</span>; <span class="hljs-title">FgCyan</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#87d7d7&quot;</span>; <span class="hljs-title">FgBlue</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#5fafff&quot;</span>; <span class="hljs-title">FgMagenta</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#d787d7&quot;</span>
+<a id="L24"></a><span class="ln">  24</span>      <span class="hljs-title">BgDefault</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#000000&quot;</span>; <span class="hljs-title">BgPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#262626&quot;</span>; <span class="hljs-title">BgEditor</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#1c1c1c&quot;</span>
+<a id="L25"></a><span class="ln">  25</span>      <span class="hljs-title">BgSelection</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#444444&quot;</span>; <span class="hljs-title">BgStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#303030&quot;</span>; <span class="hljs-title">BgFocus</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#3a3a3a&quot;</span>
+<a id="L26"></a><span class="ln">  26</span>      <span class="hljs-title">BorderNormal</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#585858&quot;</span>; <span class="hljs-title">BorderFocus</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#5fafff&quot;</span>
+<a id="L27"></a><span class="ln">  27</span>      <span class="hljs-title">ColorPass</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#87d787&quot;</span>; <span class="hljs-title">ColorFail</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#ff5f5f&quot;</span>; <span class="hljs-title">ColorWarn</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#d7af5f&quot;</span>; <span class="hljs-title">ColorInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#87d7d7&quot;</span>
+<a id="L28"></a><span class="ln">  28</span>      <span class="hljs-comment">// Syntax tokens — One Dark inspired</span>
+<a id="L29"></a><span class="ln">  29</span>      <span class="hljs-title">SynKeyword</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#d787d7&quot;</span>    <span class="hljs-comment">// magenta — let, match, type, if</span>
+<a id="L30"></a><span class="ln">  30</span>      <span class="hljs-title">SynString</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#87d787&quot;</span>     <span class="hljs-comment">// green — &quot;hello&quot;</span>
+<a id="L31"></a><span class="ln">  31</span>      <span class="hljs-title">SynComment</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#8b8b8b&quot;</span>    <span class="hljs-comment">// dim gray — // comment</span>
+<a id="L32"></a><span class="ln">  32</span>      <span class="hljs-title">SynNumber</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#d7af5f&quot;</span>     <span class="hljs-comment">// yellow — 42, 3.14</span>
+<a id="L33"></a><span class="ln">  33</span>      <span class="hljs-title">SynOperator</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#87d7d7&quot;</span>   <span class="hljs-comment">// cyan — |&gt;, +, =</span>
+<a id="L34"></a><span class="ln">  34</span>      <span class="hljs-title">SynType</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#d7af5f&quot;</span>       <span class="hljs-comment">// yellow — string, int, MyType</span>
+<a id="L35"></a><span class="ln">  35</span>      <span class="hljs-title">SynFunction</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#5fafff&quot;</span>   <span class="hljs-comment">// blue — function names</span>
+<a id="L36"></a><span class="ln">  36</span>      <span class="hljs-title">SynVariable</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#ffffff&quot;</span>   <span class="hljs-comment">// white — identifiers</span>
+<a id="L37"></a><span class="ln">  37</span>      <span class="hljs-title">SynPunctuation</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#8b8b8b&quot;</span> <span class="hljs-comment">// dim — ( ) { } [ ]</span>
+<a id="L38"></a><span class="ln">  38</span>      <span class="hljs-title">SynConstant</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#d7af5f&quot;</span>   <span class="hljs-comment">// yellow — DU cases, Literal values</span>
+<a id="L39"></a><span class="ln">  39</span>      <span class="hljs-title">SynModule</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#87d7d7&quot;</span>     <span class="hljs-comment">// cyan — module names (List, Array, Seq)</span>
+<a id="L40"></a><span class="ln">  40</span>      <span class="hljs-title">SynAttribute</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#d787d7&quot;</span>  <span class="hljs-comment">// magenta — [&lt;Test&gt;]</span>
+<a id="L41"></a><span class="ln">  41</span>      <span class="hljs-title">SynDirective</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#d787d7&quot;</span>  <span class="hljs-comment">// magenta — #r, #load, #if</span>
+<a id="L42"></a><span class="ln">  42</span>      <span class="hljs-title">SynProperty</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;#87d7d7&quot;</span>   <span class="hljs-comment">// cyan — record fields</span>
+<a id="L43"></a><span class="ln">  43</span>    }
+<a id="L44"></a><span class="ln">  44</span>  
+<a id="L45"></a><span class="ln">  45</span>    <span class="hljs-comment">/// Apply partial overrides from a map of name -&gt; hex value onto a base config</span>
+<a id="L46"></a><span class="ln">  46</span>    <span class="hljs-keyword">let</span> withOverrides (overrides<span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>) (base&#39;<span class="hljs-symbol">:</span> <span class="hljs-title">ThemeConfig</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ThemeConfig</span> <span class="hljs-symbol">=</span>
+<a id="L47"></a><span class="ln">  47</span>      <span class="hljs-keyword">let</span> g key def <span class="hljs-symbol">=</span> overrides <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind key <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue def
+<a id="L48"></a><span class="ln">  48</span>      { <span class="hljs-title">FgDefault</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;fgDefault&quot;</span> base&#39;.<span class="hljs-title">FgDefault</span>
+<a id="L49"></a><span class="ln">  49</span>        <span class="hljs-title">FgDim</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;fgDim&quot;</span> base&#39;.<span class="hljs-title">FgDim</span>
+<a id="L50"></a><span class="ln">  50</span>        <span class="hljs-title">FgGreen</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;fgGreen&quot;</span> base&#39;.<span class="hljs-title">FgGreen</span>
+<a id="L51"></a><span class="ln">  51</span>        <span class="hljs-title">FgRed</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;fgRed&quot;</span> base&#39;.<span class="hljs-title">FgRed</span>
+<a id="L52"></a><span class="ln">  52</span>        <span class="hljs-title">FgYellow</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;fgYellow&quot;</span> base&#39;.<span class="hljs-title">FgYellow</span>
+<a id="L53"></a><span class="ln">  53</span>        <span class="hljs-title">FgCyan</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;fgCyan&quot;</span> base&#39;.<span class="hljs-title">FgCyan</span>
+<a id="L54"></a><span class="ln">  54</span>        <span class="hljs-title">FgBlue</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;fgBlue&quot;</span> base&#39;.<span class="hljs-title">FgBlue</span>
+<a id="L55"></a><span class="ln">  55</span>        <span class="hljs-title">FgMagenta</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;fgMagenta&quot;</span> base&#39;.<span class="hljs-title">FgMagenta</span>
+<a id="L56"></a><span class="ln">  56</span>        <span class="hljs-title">BgDefault</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;bgDefault&quot;</span> base&#39;.<span class="hljs-title">BgDefault</span>
+<a id="L57"></a><span class="ln">  57</span>        <span class="hljs-title">BgPanel</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;bgPanel&quot;</span> base&#39;.<span class="hljs-title">BgPanel</span>
+<a id="L58"></a><span class="ln">  58</span>        <span class="hljs-title">BgEditor</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;bgEditor&quot;</span> base&#39;.<span class="hljs-title">BgEditor</span>
+<a id="L59"></a><span class="ln">  59</span>        <span class="hljs-title">BgSelection</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;bgSelection&quot;</span> base&#39;.<span class="hljs-title">BgSelection</span>
+<a id="L60"></a><span class="ln">  60</span>        <span class="hljs-title">BgStatus</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;bgStatus&quot;</span> base&#39;.<span class="hljs-title">BgStatus</span>
+<a id="L61"></a><span class="ln">  61</span>        <span class="hljs-title">BgFocus</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;bgFocus&quot;</span> base&#39;.<span class="hljs-title">BgFocus</span>
+<a id="L62"></a><span class="ln">  62</span>        <span class="hljs-title">BorderNormal</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;borderNormal&quot;</span> base&#39;.<span class="hljs-title">BorderNormal</span>
+<a id="L63"></a><span class="ln">  63</span>        <span class="hljs-title">BorderFocus</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;borderFocus&quot;</span> base&#39;.<span class="hljs-title">BorderFocus</span>
+<a id="L64"></a><span class="ln">  64</span>        <span class="hljs-title">ColorPass</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;colorPass&quot;</span> base&#39;.<span class="hljs-title">ColorPass</span>
+<a id="L65"></a><span class="ln">  65</span>        <span class="hljs-title">ColorFail</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;colorFail&quot;</span> base&#39;.<span class="hljs-title">ColorFail</span>
+<a id="L66"></a><span class="ln">  66</span>        <span class="hljs-title">ColorWarn</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;colorWarn&quot;</span> base&#39;.<span class="hljs-title">ColorWarn</span>
+<a id="L67"></a><span class="ln">  67</span>        <span class="hljs-title">ColorInfo</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;colorInfo&quot;</span> base&#39;.<span class="hljs-title">ColorInfo</span>
+<a id="L68"></a><span class="ln">  68</span>        <span class="hljs-title">SynKeyword</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synKeyword&quot;</span> base&#39;.<span class="hljs-title">SynKeyword</span>
+<a id="L69"></a><span class="ln">  69</span>        <span class="hljs-title">SynString</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synString&quot;</span> base&#39;.<span class="hljs-title">SynString</span>
+<a id="L70"></a><span class="ln">  70</span>        <span class="hljs-title">SynComment</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synComment&quot;</span> base&#39;.<span class="hljs-title">SynComment</span>
+<a id="L71"></a><span class="ln">  71</span>        <span class="hljs-title">SynNumber</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synNumber&quot;</span> base&#39;.<span class="hljs-title">SynNumber</span>
+<a id="L72"></a><span class="ln">  72</span>        <span class="hljs-title">SynOperator</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synOperator&quot;</span> base&#39;.<span class="hljs-title">SynOperator</span>
+<a id="L73"></a><span class="ln">  73</span>        <span class="hljs-title">SynType</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synType&quot;</span> base&#39;.<span class="hljs-title">SynType</span>
+<a id="L74"></a><span class="ln">  74</span>        <span class="hljs-title">SynFunction</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synFunction&quot;</span> base&#39;.<span class="hljs-title">SynFunction</span>
+<a id="L75"></a><span class="ln">  75</span>        <span class="hljs-title">SynVariable</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synVariable&quot;</span> base&#39;.<span class="hljs-title">SynVariable</span>
+<a id="L76"></a><span class="ln">  76</span>        <span class="hljs-title">SynPunctuation</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synPunctuation&quot;</span> base&#39;.<span class="hljs-title">SynPunctuation</span>
+<a id="L77"></a><span class="ln">  77</span>        <span class="hljs-title">SynConstant</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synConstant&quot;</span> base&#39;.<span class="hljs-title">SynConstant</span>
+<a id="L78"></a><span class="ln">  78</span>        <span class="hljs-title">SynModule</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synModule&quot;</span> base&#39;.<span class="hljs-title">SynModule</span>
+<a id="L79"></a><span class="ln">  79</span>        <span class="hljs-title">SynAttribute</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synAttribute&quot;</span> base&#39;.<span class="hljs-title">SynAttribute</span>
+<a id="L80"></a><span class="ln">  80</span>        <span class="hljs-title">SynDirective</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synDirective&quot;</span> base&#39;.<span class="hljs-title">SynDirective</span>
+<a id="L81"></a><span class="ln">  81</span>        <span class="hljs-title">SynProperty</span> <span class="hljs-symbol">=</span> g <span class="hljs-string">&quot;synProperty&quot;</span> base&#39;.<span class="hljs-title">SynProperty</span> }
+<a id="L82"></a><span class="ln">  82</span>  
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-comment">// Module-level convenience aliases (backward-compatible)</span>
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-keyword">let</span> fgDefault   <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">FgDefault</span>
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-keyword">let</span> fgDim       <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">FgDim</span>
+<a id="L86"></a><span class="ln">  86</span>    <span class="hljs-keyword">let</span> fgGreen     <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">FgGreen</span>
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-keyword">let</span> fgRed       <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">FgRed</span>
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-keyword">let</span> fgYellow    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">FgYellow</span>
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-keyword">let</span> fgCyan      <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">FgCyan</span>
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-keyword">let</span> fgBlue      <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">FgBlue</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-keyword">let</span> fgMagenta   <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">FgMagenta</span>
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-keyword">let</span> bgDefault   <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">BgDefault</span>
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-keyword">let</span> bgPanel     <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">BgPanel</span>
+<a id="L94"></a><span class="ln">  94</span>    <span class="hljs-keyword">let</span> bgEditor    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">BgEditor</span>
+<a id="L95"></a><span class="ln">  95</span>    <span class="hljs-keyword">let</span> bgSelection <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">BgSelection</span>
+<a id="L96"></a><span class="ln">  96</span>    <span class="hljs-keyword">let</span> bgStatus    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">BgStatus</span>
+<a id="L97"></a><span class="ln">  97</span>    <span class="hljs-keyword">let</span> bgFocus     <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">BgFocus</span>
+<a id="L98"></a><span class="ln">  98</span>    <span class="hljs-keyword">let</span> borderNormal <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">BorderNormal</span>
+<a id="L99"></a><span class="ln">  99</span>    <span class="hljs-keyword">let</span> borderFocus  <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">BorderFocus</span>
+<a id="L100"></a><span class="ln"> 100</span>    <span class="hljs-keyword">let</span> colorPass    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">ColorPass</span>
+<a id="L101"></a><span class="ln"> 101</span>    <span class="hljs-keyword">let</span> colorFail    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">ColorFail</span>
+<a id="L102"></a><span class="ln"> 102</span>    <span class="hljs-keyword">let</span> colorWarn    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">ColorWarn</span>
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-keyword">let</span> colorInfo    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">ColorInfo</span>
+<a id="L104"></a><span class="ln"> 104</span>  
+<a id="L105"></a><span class="ln"> 105</span>    <span class="hljs-comment">// Syntax token aliases</span>
+<a id="L106"></a><span class="ln"> 106</span>    <span class="hljs-keyword">let</span> synKeyword     <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynKeyword</span>
+<a id="L107"></a><span class="ln"> 107</span>    <span class="hljs-keyword">let</span> synString      <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynString</span>
+<a id="L108"></a><span class="ln"> 108</span>    <span class="hljs-keyword">let</span> synComment     <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynComment</span>
+<a id="L109"></a><span class="ln"> 109</span>    <span class="hljs-keyword">let</span> synNumber      <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynNumber</span>
+<a id="L110"></a><span class="ln"> 110</span>    <span class="hljs-keyword">let</span> synOperator    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynOperator</span>
+<a id="L111"></a><span class="ln"> 111</span>    <span class="hljs-keyword">let</span> synType        <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynType</span>
+<a id="L112"></a><span class="ln"> 112</span>    <span class="hljs-keyword">let</span> synFunction    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynFunction</span>
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-keyword">let</span> synVariable    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynVariable</span>
+<a id="L114"></a><span class="ln"> 114</span>    <span class="hljs-keyword">let</span> synPunctuation <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynPunctuation</span>
+<a id="L115"></a><span class="ln"> 115</span>    <span class="hljs-keyword">let</span> synConstant    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynConstant</span>
+<a id="L116"></a><span class="ln"> 116</span>    <span class="hljs-keyword">let</span> synModule      <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynModule</span>
+<a id="L117"></a><span class="ln"> 117</span>    <span class="hljs-keyword">let</span> synAttribute   <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynAttribute</span>
+<a id="L118"></a><span class="ln"> 118</span>    <span class="hljs-keyword">let</span> synDirective   <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynDirective</span>
+<a id="L119"></a><span class="ln"> 119</span>    <span class="hljs-keyword">let</span> synProperty    <span class="hljs-symbol">=</span> defaults.<span class="hljs-title">SynProperty</span>
+<a id="L120"></a><span class="ln"> 120</span>  
+<a id="L121"></a><span class="ln"> 121</span>    <span class="hljs-comment">/// Parse hex RGB string &quot;#RRGGBB&quot; to packed uint32 (0x00RRGGBB).</span>
+<a id="L122"></a><span class="ln"> 122</span>    <span class="hljs-keyword">let</span> hexToRgb (hex<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> uint32 <span class="hljs-symbol">=</span>
+<a id="L123"></a><span class="ln"> 123</span>      <span class="hljs-keyword">match</span> hex.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;=</span> <span class="hljs-number">7</span> <span class="hljs-symbol">&amp;&amp;</span> hex.[<span class="hljs-number">0</span>] <span class="hljs-symbol">=</span> &#39;#&#39; <span class="hljs-keyword">with</span>
+<a id="L124"></a><span class="ln"> 124</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">UInt32</span>.<span class="hljs-title">Parse</span>(hex.<span class="hljs-title">Substring</span>(<span class="hljs-number">1</span>, <span class="hljs-number">6</span>), <span class="hljs-title">System</span>.<span class="hljs-title">Globalization</span>.<span class="hljs-title">NumberStyles</span>.<span class="hljs-title">HexNumber</span>)
+<a id="L125"></a><span class="ln"> 125</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0u</span>
+<a id="L126"></a><span class="ln"> 126</span>  
+<a id="L127"></a><span class="ln"> 127</span>    <span class="hljs-comment">/// Extract R, G, B bytes from packed uint32 RGB.</span>
+<a id="L128"></a><span class="ln"> 128</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">inline</span> rgbR (rgb<span class="hljs-symbol">:</span> uint32) <span class="hljs-symbol">=</span> byte (rgb <span class="hljs-symbol">&gt;&gt;&gt;</span> <span class="hljs-number">16</span>)
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">inline</span> rgbG (rgb<span class="hljs-symbol">:</span> uint32) <span class="hljs-symbol">=</span> byte (rgb <span class="hljs-symbol">&gt;&gt;&gt;</span> <span class="hljs-number">8</span>)
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">inline</span> rgbB (rgb<span class="hljs-symbol">:</span> uint32) <span class="hljs-symbol">=</span> byte rgb
+<a id="L131"></a><span class="ln"> 131</span>  
+<a id="L132"></a><span class="ln"> 132</span>    <span class="hljs-comment">/// Map a tree-sitter capture name (e.g. &quot;keyword&quot;, &quot;string&quot;) to a theme hex color.</span>
+<a id="L133"></a><span class="ln"> 133</span>    <span class="hljs-keyword">let</span> tokenColorOfCapture (theme<span class="hljs-symbol">:</span> <span class="hljs-title">ThemeConfig</span>) (capture<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L134"></a><span class="ln"> 134</span>      <span class="hljs-keyword">match</span> capture <span class="hljs-keyword">with</span>
+<a id="L135"></a><span class="ln"> 135</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;keyword&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynKeyword</span>
+<a id="L136"></a><span class="ln"> 136</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;string&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynString</span>
+<a id="L137"></a><span class="ln"> 137</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;comment&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynComment</span>
+<a id="L138"></a><span class="ln"> 138</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;number&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynNumber</span>
+<a id="L139"></a><span class="ln"> 139</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;operator&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynOperator</span>
+<a id="L140"></a><span class="ln"> 140</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;type&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynType</span>
+<a id="L141"></a><span class="ln"> 141</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;function&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynFunction</span>
+<a id="L142"></a><span class="ln"> 142</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;variable.parameter&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynVariable</span>
+<a id="L143"></a><span class="ln"> 143</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;variable.member&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynProperty</span>
+<a id="L144"></a><span class="ln"> 144</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;variable&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynVariable</span>
+<a id="L145"></a><span class="ln"> 145</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;punctuation&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynPunctuation</span>
+<a id="L146"></a><span class="ln"> 146</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;constant.macro&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynModule</span>
+<a id="L147"></a><span class="ln"> 147</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;constant&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynConstant</span>
+<a id="L148"></a><span class="ln"> 148</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;module&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynModule</span>
+<a id="L149"></a><span class="ln"> 149</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;attribute&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynAttribute</span>
+<a id="L150"></a><span class="ln"> 150</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;property&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynProperty</span>
+<a id="L151"></a><span class="ln"> 151</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;boolean&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynConstant</span>
+<a id="L152"></a><span class="ln"> 152</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;character&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">SynOperator</span>
+<a id="L153"></a><span class="ln"> 153</span>      <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> s.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;spell&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">FgDefault</span> <span class="hljs-comment">// ignore @spell</span>
+<a id="L154"></a><span class="ln"> 154</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> theme.<span class="hljs-title">FgDefault</span>
+<a id="L155"></a><span class="ln"> 155</span>  
+<a id="L156"></a><span class="ln"> 156</span>    <span class="hljs-comment">/// Generate CSS custom properties from a theme config (hex passthrough).</span>
+<a id="L157"></a><span class="ln"> 157</span>    <span class="hljs-keyword">let</span> toCssVariables (theme<span class="hljs-symbol">:</span> <span class="hljs-title">ThemeConfig</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L158"></a><span class="ln"> 158</span>      [<span class="hljs-symbol">|</span> sprintf <span class="hljs-string">&quot;--fg-default: %s;&quot;</span> theme.<span class="hljs-title">FgDefault</span>
+<a id="L159"></a><span class="ln"> 159</span>         sprintf <span class="hljs-string">&quot;--fg-dim: %s;&quot;</span> theme.<span class="hljs-title">FgDim</span>
+<a id="L160"></a><span class="ln"> 160</span>         sprintf <span class="hljs-string">&quot;--fg-green: %s;&quot;</span> theme.<span class="hljs-title">FgGreen</span>
+<a id="L161"></a><span class="ln"> 161</span>         sprintf <span class="hljs-string">&quot;--fg-red: %s;&quot;</span> theme.<span class="hljs-title">FgRed</span>
+<a id="L162"></a><span class="ln"> 162</span>         sprintf <span class="hljs-string">&quot;--fg-yellow: %s;&quot;</span> theme.<span class="hljs-title">FgYellow</span>
+<a id="L163"></a><span class="ln"> 163</span>         sprintf <span class="hljs-string">&quot;--fg-cyan: %s;&quot;</span> theme.<span class="hljs-title">FgCyan</span>
+<a id="L164"></a><span class="ln"> 164</span>         sprintf <span class="hljs-string">&quot;--fg-blue: %s;&quot;</span> theme.<span class="hljs-title">FgBlue</span>
+<a id="L165"></a><span class="ln"> 165</span>         sprintf <span class="hljs-string">&quot;--fg-magenta: %s;&quot;</span> theme.<span class="hljs-title">FgMagenta</span>
+<a id="L166"></a><span class="ln"> 166</span>         sprintf <span class="hljs-string">&quot;--bg-default: %s;&quot;</span> theme.<span class="hljs-title">BgDefault</span>
+<a id="L167"></a><span class="ln"> 167</span>         sprintf <span class="hljs-string">&quot;--bg-panel: %s;&quot;</span> theme.<span class="hljs-title">BgPanel</span>
+<a id="L168"></a><span class="ln"> 168</span>         sprintf <span class="hljs-string">&quot;--bg-editor: %s;&quot;</span> theme.<span class="hljs-title">BgEditor</span>
+<a id="L169"></a><span class="ln"> 169</span>         sprintf <span class="hljs-string">&quot;--bg-selection: %s;&quot;</span> theme.<span class="hljs-title">BgSelection</span>
+<a id="L170"></a><span class="ln"> 170</span>         sprintf <span class="hljs-string">&quot;--bg-status: %s;&quot;</span> theme.<span class="hljs-title">BgStatus</span>
+<a id="L171"></a><span class="ln"> 171</span>         sprintf <span class="hljs-string">&quot;--bg-focus: %s;&quot;</span> theme.<span class="hljs-title">BgFocus</span>
+<a id="L172"></a><span class="ln"> 172</span>         sprintf <span class="hljs-string">&quot;--border-normal: %s;&quot;</span> theme.<span class="hljs-title">BorderNormal</span>
+<a id="L173"></a><span class="ln"> 173</span>         sprintf <span class="hljs-string">&quot;--border-focus: %s;&quot;</span> theme.<span class="hljs-title">BorderFocus</span>
+<a id="L174"></a><span class="ln"> 174</span>         sprintf <span class="hljs-string">&quot;--syn-keyword: %s;&quot;</span> theme.<span class="hljs-title">SynKeyword</span>
+<a id="L175"></a><span class="ln"> 175</span>         sprintf <span class="hljs-string">&quot;--syn-string: %s;&quot;</span> theme.<span class="hljs-title">SynString</span>
+<a id="L176"></a><span class="ln"> 176</span>         sprintf <span class="hljs-string">&quot;--syn-comment: %s;&quot;</span> theme.<span class="hljs-title">SynComment</span>
+<a id="L177"></a><span class="ln"> 177</span>         sprintf <span class="hljs-string">&quot;--syn-number: %s;&quot;</span> theme.<span class="hljs-title">SynNumber</span>
+<a id="L178"></a><span class="ln"> 178</span>         sprintf <span class="hljs-string">&quot;--syn-operator: %s;&quot;</span> theme.<span class="hljs-title">SynOperator</span>
+<a id="L179"></a><span class="ln"> 179</span>         sprintf <span class="hljs-string">&quot;--syn-type: %s;&quot;</span> theme.<span class="hljs-title">SynType</span>
+<a id="L180"></a><span class="ln"> 180</span>         sprintf <span class="hljs-string">&quot;--syn-function: %s;&quot;</span> theme.<span class="hljs-title">SynFunction</span>
+<a id="L181"></a><span class="ln"> 181</span>         sprintf <span class="hljs-string">&quot;--syn-variable: %s;&quot;</span> theme.<span class="hljs-title">SynVariable</span>
+<a id="L182"></a><span class="ln"> 182</span>         sprintf <span class="hljs-string">&quot;--syn-punctuation: %s;&quot;</span> theme.<span class="hljs-title">SynPunctuation</span>
+<a id="L183"></a><span class="ln"> 183</span>         sprintf <span class="hljs-string">&quot;--syn-constant: %s;&quot;</span> theme.<span class="hljs-title">SynConstant</span>
+<a id="L184"></a><span class="ln"> 184</span>         sprintf <span class="hljs-string">&quot;--syn-module: %s;&quot;</span> theme.<span class="hljs-title">SynModule</span>
+<a id="L185"></a><span class="ln"> 185</span>         sprintf <span class="hljs-string">&quot;--syn-attribute: %s;&quot;</span> theme.<span class="hljs-title">SynAttribute</span>
+<a id="L186"></a><span class="ln"> 186</span>         sprintf <span class="hljs-string">&quot;--syn-directive: %s;&quot;</span> theme.<span class="hljs-title">SynDirective</span>
+<a id="L187"></a><span class="ln"> 187</span>         sprintf <span class="hljs-string">&quot;--syn-property: %s;&quot;</span> theme.<span class="hljs-title">SynProperty</span>
+<a id="L188"></a><span class="ln"> 188</span>      <span class="hljs-symbol">|</span>]
+<a id="L189"></a><span class="ln"> 189</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;\n  &quot;</span>
+<a id="L190"></a><span class="ln"> 190</span>  
+<a id="L191"></a><span class="ln"> 191</span>    <span class="hljs-comment">/// Parse theme lines from config.fsx format:</span>
+<a id="L192"></a><span class="ln"> 192</span>    <span class="hljs-comment">///   let theme = [ &quot;fgDefault&quot;, &quot;#ffffff&quot;; &quot;bgPanel&quot;, &quot;#262626&quot; ]</span>
+<a id="L193"></a><span class="ln"> 193</span>    <span class="hljs-keyword">let</span> parseConfigLines (lines<span class="hljs-symbol">:</span> string array) <span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L194"></a><span class="ln"> 194</span>      <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> overrides <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty
+<a id="L195"></a><span class="ln"> 195</span>      <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> inTheme <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L196"></a><span class="ln"> 196</span>      <span class="hljs-keyword">for</span> line <span class="hljs-keyword">in</span> lines <span class="hljs-keyword">do</span>
+<a id="L197"></a><span class="ln"> 197</span>        <span class="hljs-keyword">let</span> trimmed <span class="hljs-symbol">=</span> line.<span class="hljs-title">Trim</span>()
+<a id="L198"></a><span class="ln"> 198</span>        <span class="hljs-keyword">match</span> trimmed.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;let theme&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">||</span> trimmed.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;let Theme&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-keyword">with</span>
+<a id="L199"></a><span class="ln"> 199</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> inTheme <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L200"></a><span class="ln"> 200</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L201"></a><span class="ln"> 201</span>        <span class="hljs-keyword">match</span> inTheme <span class="hljs-keyword">with</span>
+<a id="L202"></a><span class="ln"> 202</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L203"></a><span class="ln"> 203</span>          <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> i <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L204"></a><span class="ln"> 204</span>          <span class="hljs-keyword">while</span> i <span class="hljs-symbol">&lt;</span> trimmed.<span class="hljs-title">Length</span> <span class="hljs-keyword">do</span>
+<a id="L205"></a><span class="ln"> 205</span>            <span class="hljs-keyword">let</span> q1 <span class="hljs-symbol">=</span> trimmed.<span class="hljs-title">IndexOf</span>(&#39;<span class="hljs-string">&quot;&#39;, i)</span>
+<a id="L206"></a><span class="ln"> 206</span>            <span class="hljs-keyword">match</span> q1 <span class="hljs-symbol">&gt;=</span> <span class="hljs-number">0</span> <span class="hljs-keyword">with</span>
+<a id="L207"></a><span class="ln"> 207</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L208"></a><span class="ln"> 208</span>              <span class="hljs-keyword">let</span> q2 <span class="hljs-symbol">=</span> trimmed.<span class="hljs-title">IndexOf</span>(&#39;<span class="hljs-string">&quot;&#39;, q1 + 1)</span>
+<a id="L209"></a><span class="ln"> 209</span>              <span class="hljs-keyword">match</span> q2 <span class="hljs-symbol">&gt;</span> q1 <span class="hljs-keyword">with</span>
+<a id="L210"></a><span class="ln"> 210</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L211"></a><span class="ln"> 211</span>                <span class="hljs-keyword">let</span> name <span class="hljs-symbol">=</span> trimmed.<span class="hljs-title">Substring</span>(q1 <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>, q2 <span class="hljs-symbol">-</span> q1 <span class="hljs-symbol">-</span> <span class="hljs-number">1</span>)
+<a id="L212"></a><span class="ln"> 212</span>                <span class="hljs-keyword">let</span> comma <span class="hljs-symbol">=</span> trimmed.<span class="hljs-title">IndexOf</span>(&#39;,&#39;, q2 <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>)
+<a id="L213"></a><span class="ln"> 213</span>                <span class="hljs-keyword">match</span> comma <span class="hljs-symbol">&gt;=</span> <span class="hljs-number">0</span> <span class="hljs-keyword">with</span>
+<a id="L214"></a><span class="ln"> 214</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L215"></a><span class="ln"> 215</span>                  <span class="hljs-keyword">let</span> rest <span class="hljs-symbol">=</span> trimmed.<span class="hljs-title">Substring</span>(comma <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>).<span class="hljs-title">Trim</span>()
+<a id="L216"></a><span class="ln"> 216</span>                  <span class="hljs-comment">// Look for quoted hex value like &quot;#ffffff&quot;</span>
+<a id="L217"></a><span class="ln"> 217</span>                  <span class="hljs-keyword">let</span> vq1 <span class="hljs-symbol">=</span> rest.<span class="hljs-title">IndexOf</span>(&#39;<span class="hljs-string">&quot;&#39;)</span>
+<a id="L218"></a><span class="ln"> 218</span>                  <span class="hljs-keyword">match</span> vq1 <span class="hljs-symbol">&gt;=</span> <span class="hljs-number">0</span> <span class="hljs-keyword">with</span>
+<a id="L219"></a><span class="ln"> 219</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L220"></a><span class="ln"> 220</span>                    <span class="hljs-keyword">let</span> vq2 <span class="hljs-symbol">=</span> rest.<span class="hljs-title">IndexOf</span>(&#39;<span class="hljs-string">&quot;&#39;, vq1 + 1)</span>
+<a id="L221"></a><span class="ln"> 221</span>                    <span class="hljs-keyword">match</span> vq2 <span class="hljs-symbol">&gt;</span> vq1 <span class="hljs-keyword">with</span>
+<a id="L222"></a><span class="ln"> 222</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L223"></a><span class="ln"> 223</span>                      <span class="hljs-keyword">let</span> value <span class="hljs-symbol">=</span> rest.<span class="hljs-title">Substring</span>(vq1 <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>, vq2 <span class="hljs-symbol">-</span> vq1 <span class="hljs-symbol">-</span> <span class="hljs-number">1</span>)
+<a id="L224"></a><span class="ln"> 224</span>                      <span class="hljs-keyword">match</span> value.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;#&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-keyword">with</span>
+<a id="L225"></a><span class="ln"> 225</span>                      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> overrides <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Map</span>.add name value overrides
+<a id="L226"></a><span class="ln"> 226</span>                      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L227"></a><span class="ln"> 227</span>                      i <span class="hljs-symbol">&lt;-</span> comma <span class="hljs-symbol">+</span> <span class="hljs-number">1</span> <span class="hljs-symbol">+</span> vq2 <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L228"></a><span class="ln"> 228</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> i <span class="hljs-symbol">&lt;-</span> trimmed.<span class="hljs-title">Length</span>
+<a id="L229"></a><span class="ln"> 229</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> i <span class="hljs-symbol">&lt;-</span> trimmed.<span class="hljs-title">Length</span>
+<a id="L230"></a><span class="ln"> 230</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> i <span class="hljs-symbol">&lt;-</span> trimmed.<span class="hljs-title">Length</span>
+<a id="L231"></a><span class="ln"> 231</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> i <span class="hljs-symbol">&lt;-</span> trimmed.<span class="hljs-title">Length</span>
+<a id="L232"></a><span class="ln"> 232</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> i <span class="hljs-symbol">&lt;-</span> trimmed.<span class="hljs-title">Length</span>
+<a id="L233"></a><span class="ln"> 233</span>          <span class="hljs-keyword">match</span> trimmed.<span class="hljs-title">Contains</span>(&#39;]&#39;) <span class="hljs-symbol">&amp;&amp;</span> inTheme <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (trimmed.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;let&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>)) <span class="hljs-keyword">with</span>
+<a id="L234"></a><span class="ln"> 234</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> inTheme <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">false</span>
+<a id="L235"></a><span class="ln"> 235</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L236"></a><span class="ln"> 236</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L237"></a><span class="ln"> 237</span>      overrides
+<a id="L238"></a><span class="ln"> 238</span>  
+</pre></body></html>

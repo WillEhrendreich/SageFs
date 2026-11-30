@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>design alternatives</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="design-alternatives">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="design-alternatives.html" data-page="design-alternatives" aria-current="page">design alternatives</a></li></ol></nav></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<h1 id="design-alternatives">design alternatives</h1>
+<p class="lede">the paths this school considered. Each alternative keeps the standing it was given; a proposal stays a proposal.</p>
+<section id="design-session-manager-snapshot-bypass">
+<h2>One mailbox owns session mutations and publishes an immutable QuerySnapshot that daemon reads use instead of posting to the actor</h2>
+<p class="design-id">id: <code>session-manager-snapshot-bypass</code></p>
+<p class="design-standing">current standing: <span class="standing-observed">observed</span></p>
+<p class="design-sources">sources: <a href="SageFs.Core/SessionManager.fs.html#L11">SageFs.Core/SessionManager.fs:11#ROLE</a> <a href="SageFs.Core/SessionManager.fs.html#L452">SageFs.Core/SessionManager.fs:452#publishSnapshot</a> <a href="SageFs.Core/SessionManager.fs.html#L231">SageFs.Core/SessionManager.fs:231#QuerySnapshot</a> <a href="SageFs/DaemonMode.fs.html#L708">SageFs/DaemonMode.fs:708#allSessions</a></p>
+<h3>current implementation</h3>
+<p class="design-current"><b>current:</b> The mailbox serializes mutations; after each command an immutable snapshot is published through Interlocked.Exchange and read paths use it</p>
+<p class="design-why"><b>why:</b> A dated source header records reads blocking behind a dotnet build with p99 above 200 ms; ADR-1 records the same concern for six concurrent frontends</p>
+<p class="design-cost"><b>cost:</b> Reads can lag canonical state; the projection step and compare-and-swap health path add machinery; the size of the staleness is not measured</p>
+<h3>requirements</h3>
+<p class="design-requirement">Reads must not queue behind slow writes <span class="standing-historically-established">historically-established</span></p>
+<p class="design-requirement">Reads must not queue behind slow writes <span class="standing-historically-established">historically-established</span></p>
+<h3>alternatives</h3>
+<article class="design-alternative">
+<h4>Route reads through the mailbox with no published snapshot</h4>
+<p class="design-standing">standing: <span class="standing-hypothetical">hypothetical</span></p>
+<p class="design-improves"><b>improves:</b> One source of truth, no projection step, no staleness window and no Exchange machinery; inferred from the code shape</p>
+<p class="design-sacrifices"><b>sacrifices:</b> Reads queue behind writes, the failure the source header warns about; the size of the loss is unknown</p>
+<p class="design-migration"><b>migration:</b> Convert readSnapshot callers in DaemonMode.fs to mailbox posts and remove QuerySnapshot, snapshotRef, publishSnapshot and the perf test; CohortOwner copies this discipline; inferred from call sites</p>
+<p class="design-uncertainty"><b>uncertainty:</b> No measured p99 comparison, no measurement of snapshot staleness or of fromState projection cost at large session counts, and no ADR for the snapshot bypass itself</p>
+<p class="design-question"><b>question:</b> What is the measured p99 of a dashboard read during a dotnet build, and does it cross the 200 ms line the source header names?</p>
+</article>
+<article class="design-alternative">
+<h4>Persist an append-only event log and rebuild a read model from it</h4>
+<p class="design-standing">standing: <span class="standing-hypothetical">hypothetical</span></p>
+<p class="design-improves"><b>improves:</b> Multi-node daemons and offline clients with durable replay, matching the condition ADR-1 names for changing its decision</p>
+<p class="design-sacrifices"><b>sacrifices:</b> Persistence cost, reconstruction logic and new consistency rules; the latency profile is unknown</p>
+<p class="design-migration"><b>migration:</b> Add an event log and a read-model builder, keep the current snapshot as the in-memory projection, then move consumers incrementally; no event schema exists here so scope is unknown</p>
+<p class="design-uncertainty"><b>uncertainty:</b> No record of funded demand for multi-node or offline clients, and no evidence that an event log would meet the 5 ms read target</p>
+<p class="design-question"><b>question:</b> Is multi-node or offline-client support a funded requirement, or only a hypothetical condition recorded in ADR-1?</p>
+</article>
+</section>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

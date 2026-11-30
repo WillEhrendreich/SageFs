@@ -16,6 +16,22 @@
     $$('.qa-prompt', host).forEach(h => { h.hidden = true; });
     const one = $('.qa-prompt', host); if (one) one.hidden = true;
   };
+  // The visible feedback starts hidden, so it cannot be relied on to announce: a live region that appears with its
+  // text is not consistently read out. Every question also ships one visually hidden status region that is present
+  // from first paint. The same sentence goes into it, and that region is the one that speaks.
+  const sayInto = (q, text) => {
+    const live = $('.sr-only', q);
+    if (live && live.getAttribute('role') === 'status') live.textContent = text;
+  };
+  // A button that reaches the page with no text and no label is nameless for a screen reader. The map's icon-only
+  // close button carries the word its own panel script will print into it; copy that word into an aria-label now so
+  // the control is named from first paint and stays named without that script. A button already named is left alone.
+  $$('button').forEach(b => {
+    if (b.textContent && b.textContent.trim()) return;
+    if (b.getAttribute('aria-label') || b.getAttribute('aria-labelledby') || b.getAttribute('title')) return;
+    const word = b.getAttribute('data-detail-word');
+    if (word) b.setAttribute('aria-label', word);
+  });
   const store = {
     get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
     set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window: it just will not remember */ } },
@@ -23,6 +39,25 @@
 
   // ── navigation: the sidebar is written once for the school, not copied into every page. The mount is replaced
   // before any listener is attached, so the buttons in the injected tree get their handlers below. ──
+  // The aside is the page's scroll box. Replacing it would drop the reader's place in a long school, so the offset
+  // lives in the tab's session under one stable key. A page with no saved offset starts where the browser puts it.
+  const sideScrollKey = 'grug.sidebar.scroll';
+  const sideScroll = {
+    // No key means a fresh reader. A saved zero is a real choice: the reader came back to the top, and the next
+    // page must start at the top too instead of restoring an older, lower offset.
+    read: () => {
+      try {
+        const raw = sessionStorage.getItem(sideScrollKey);
+        if (raw === null) return null;
+        const value = Number(raw);
+        return Number.isFinite(value) ? Math.max(0, value) : null;
+      } catch { return null; }
+    },
+    write: value => {
+      if (!Number.isFinite(value)) return;
+      try { sessionStorage.setItem(sideScrollKey, String(Math.max(0, value))); } catch { /* private window: it just will not remember */ }
+    },
+  };
   const markCurrentNav = page => $$('nav a[data-page]').forEach(a => {
     if (a.dataset.page !== page) return;
     a.setAttribute('aria-current', 'page');
@@ -31,7 +66,18 @@
   });
   const sideMount = document.getElementById('side-mount');
   if (sideMount && window.GRUG_NAV) {
+    // The mount is a placeholder with no offset. Only an actual scrolled mount carries one worth keeping; writing
+    // its default zero here would erase the offset the reader left on the previous page. Read the saved offset after
+    // that write, so a scrolled mount wins over the older value the tab was holding.
+    if (sideMount.scrollTop > 0) sideScroll.write(sideMount.scrollTop);
+    const savedScroll = sideScroll.read();
     sideMount.outerHTML = window.GRUG_NAV;
+    const side = document.querySelector('aside.side');
+    if (side) {
+      if (savedScroll !== null) side.scrollTop = savedScroll;
+      side.addEventListener('scroll', () => sideScroll.write(side.scrollTop), { passive: true });
+      window.addEventListener('pagehide', () => sideScroll.write(side.scrollTop));
+    }
     markCurrentNav(document.body.dataset.page || '');
   }
 
@@ -49,110 +95,8 @@
   // voice state is read or written any more; the page renders its lesson once and that is what the reader sees.
 
   // ── in-page grill: the answer and its reason are feedback on an attempt, not a free preview. The pop quiz
-  // has its own guard. A grill question's reveal is gated by the prediction below, so the reader says what they
-  // think before the canonical answer opens, the same rule a walk step follows.
-  const guardReveal = q => {
-    const det = $('.qa', q);
-    if (!det) return;
-    const hint = document.createElement('p');
-    hint.className = 'qa-prompt'; hint.hidden = true;
-    hint.textContent = 'pick an option or type an answer before you open this.';
-    det.parentNode.insertBefore(hint, det);
-    let tried = q.classList.contains('answered');
-    const triedNow = () => { if (!tried) { tried = true; hint.hidden = true; } };
-    $$('.opt', q).forEach(o => o.addEventListener('click', triedNow));
-    const typed = $('.exact input', q);
-    if (typed) typed.addEventListener('input', () => { if (typed.value.trim()) triedNow(); });
-    const summary = $('summary', det);
-    if (summary) summary.addEventListener('click', e => {
-      if (tried) return;
-      e.preventDefault(); hint.hidden = false;
-    });
-    det.addEventListener('toggle', () => { if (det.open && !tried) { det.open = false; hint.hidden = false; } });
-  };
-
-  // A walk prediction is a guess said before the answer opens. Typing a guess or saying "i said it" is the attempt;
-  // the guess is stored beside the Leitner answers, so a reader can see what they said next to what grug said.
-  const guardPrediction = (host, det, key) => {
-    // The answer box holds the canonical answer in its first <p> and the explanation after it. Compare against
-    // only that paragraph; reading the whole box glued the answer to the why paragraph in the learner's feedback.
-    const answer = ($('.rec > p', det)?.textContent || $('.rec', det)?.textContent || '').trim();
-    const input = document.createElement('input');
-    input.type = 'text'; input.className = 'predict-input'; input.autocomplete = 'off';
-    input.setAttribute('aria-label', 'your prediction'); input.placeholder = 'say your prediction';
-    const commit = document.createElement('button');
-    commit.type = 'button'; commit.className = 'pill-btn predict-commit'; commit.textContent = 'i said it';
-    const hint = document.createElement('p');
-    hint.className = 'qa-prompt'; hint.hidden = true;
-    hint.textContent = 'say your prediction first, then open the answer.';
-    // A walk step already sits in its own .predict frame, so the controls go straight in and keep their walk order.
-    // Its only sibling is the .qa reveal, so anchor on that: without one the inserts would land after the answer
-    // and a reader would meet "say it, then open" before the input. A grill question has no frame: give the controls
-    // one and put it ahead of the options or the exact form, so a reader meets "say it first" before those controls.
-    const before = $('.opts', host) || $('.exact', host) || $('.qa', host);
-    if (host.classList.contains('predict')) {
-      host.insertBefore(input, before); host.insertBefore(commit, before); host.insertBefore(hint, before);
-    } else {
-      const frame = document.createElement('div'); frame.className = 'predict';
-      frame.append(input, commit, hint);
-      host.insertBefore(frame, before);
-    }
-    let tried = false;
-    const markTried = () => { tried = true; hint.hidden = true; det.dataset.predicted = 'true'; };
-    const guess = () => input.value.trim();
-    const rememberGuess = () => {
-      const m = mem();
-      m[key] = { ...(m[key] || {}), predict: guess(), answer, at: Date.now() };
-      store.set('grug.q', m);
-      const rec = $('.rec', det);
-      if (rec && guess() && !$('.predict-compare', rec)) {
-        const cmp = document.createElement('p'); cmp.className = 'predict-compare';
-        cmp.textContent = 'you said: ' + guess() + '. grug said: ' + answer + '.';
-        rec.append(cmp);
-      }
-    };
-    // Restore a committed prediction after the theme reload so "you said / grug said" survives it.
-    const saved = ((store.get('grug.q', {}) || {})[key] || {}).predict;
-    if (saved) {
-      input.value = saved; markTried();
-      const rec = $('.rec', det);
-      if (rec && !$('.predict-compare', rec)) {
-        const cmp = document.createElement('p'); cmp.className = 'predict-compare';
-        cmp.textContent = 'you said: ' + saved + '. grug said: ' + answer + '.';
-        rec.append(cmp);
-      }
-    }
-    input.addEventListener('input', () => { if (guess()) markTried(); });
-    // A wrong try already sent the reader back to the prediction. Once they say it, open the answer and its reason;
-    // a right try has no answer owed, so it keeps the same reveal a later tap earns.
-    commit.addEventListener('click', () => {
-      if (!guess()) { input.focus(); hint.hidden = false; return; }
-      markTried(); rememberGuess();
-      if (host.classList.contains('wrong')) { det.dataset.settled = 'true'; det.open = true; }
-    });
-    const summary = $('summary', det);
-    if (summary) summary.addEventListener('click', e => {
-      if (!tried) { e.preventDefault(); hint.hidden = false; }
-    });
-    det.addEventListener('toggle', () => {
-      // A settled answer opens its reveal as feedback on a try. That opening is not an attempt to peek, so the
-      // prediction gate must not slam it shut; the guard still holds for a hand-opened summary.
-      if (det.open && !tried && !det.dataset.settled) { det.open = false; hint.hidden = false; return; }
-      if (det.open) rememberGuess();
-    });
-  };
-  // The store is shared by every page, so a page-local index would give the same slot to the first walk step on
-  // five different walk pages. The page name from the body keeps each page's predictions apart.
-  const walkKey = i => (document.body.dataset.page || '') + '/walk:' + i;
-  $$('.walk .predict').forEach((host, i) => {
-    const det = $('.qa', host); if (det) guardPrediction(host, det, walkKey(i));
-  });
-  // Every grill question gets the same gate. The guess lands under a question-scoped key beside the Leitner
-  // record, so a prediction never overwrites what the answer runner remembers.
-  $$('section.round .q').forEach(q => {
-    const det = $('.qa', q);
-    if (det) guardPrediction(q, det, q.dataset.q + '/predict');
-  });
+  // has its own guard: its reveal stays shut until the reader has tried. A grill question's answer opens straight
+  // from its summary, and an attempt still settles the card the same way. ──
 
   // ── theme: night (the cave) or day. The head already applied the saved one before first paint. ──
   const root = document.documentElement;
@@ -278,6 +222,16 @@
     const open = side?.classList.toggle('open') ?? false;
     menu?.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
+  // Escape is the native way out of a disclosure. Close the phone topics and give the key back to the button that
+  // opened it, so a keyboard reader can reopen it without hunting for the control again.
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    const side = $('.side'), menu = $('#menu');
+    if (!side || !side.classList.contains('open')) return;
+    side.classList.remove('open');
+    menu?.setAttribute('aria-expanded', 'false');
+    menu?.focus();
+  });
 
   // ── headings get anchors, and the page gets its "on this page" list ──
   const heads = $$('main h2, main h3');
@@ -393,6 +347,19 @@
       .replace(/[ \t\r\n\f\v]*([:.,;!?])[ \t\r\n\f\v]*/g, '$1')
       .replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, '');
   const same = (a, b) => normalized(a) === normalized(b);
+  // Grading without a key. The renderer ships the FNV-1a digest of the folded UTF-8 bytes; the page recomputes it
+  // from a tap or a typed answer. FNV-1a's multiply must stay in 32 bits, so imul carries the wrap on every browser.
+  // TextEncoder replaces an unpaired surrogate the same way .NET's UTF8 encoder does, so the two ends agree there too.
+  const utf8 = new TextEncoder();
+  const digest = s => {
+    let hash = 0x811c9dc5;
+    for (const byte of utf8.encode(normalized(s))) {
+      hash ^= byte;
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(16).padStart(8, '0');
+  };
+  const keyed = (candidate, hash) => !!hash && digest(candidate) === hash;
 
   // Where the learner stands. One right answer at a high difficulty is only a hint. Two distinct questions right
   // at a rung and every rung below it prove the rung, and the top rung needs one transfer answer among the two.
@@ -568,33 +535,28 @@
     if (el) el.textContent = got === qs.length ? `grug proud. junior know all ${qs.length}.` : `grug know ${got} of ${qs.length} so far.`;
   });
 
+  // A miss names why the keyed answer is right in the feedback the reader is looking at. The reason travels on the
+  // question, from the explanation its study reveal already holds. One plain sentence needs no markup to be read.
+  const reasonOf = q => ((q && q.dataset && q.dataset.why) || '').trim();
+  const wrongSay = (shown, why) => {
+    const reason = (why || '').trim();
+    return 'wrong. the answer is ' + shown + '.'
+      + (reason ? ' ' + reason + (/[.!?]$/.test(reason) ? '' : '.') : '')
+      + ' grug ask again later.';
+  };
+  const rightSay = 'right. grug nod.';
+
   const settle = (q, ok, shown) => {
     q.classList.toggle('right', ok); q.classList.toggle('wrong', !ok); q.classList.add('answered');
-    // The answer is committed here. Clear the try hint now, on the pop quiz and the grill alike; the gated branch
-    // below puts the prediction hint back only while the reader still owes a guess.
+    // The answer is committed here. Clear the try hint now, on the pop quiz and the grill alike; the feedback
+    // below already answered the question.
     clearHints(q);
     const fb = $('.fb', q); fb.hidden = false;
-    // A prediction-gated question keeps its answer shut until the reader says a guess. Tapping an option without
-    // one is still a try, but printing the answer here would give the guess away and make the later comparison
-    // meaningless. Point back to the prediction instead. The pop quiz has no gate: there a try may show the answer.
+    // A miss says the reason now. The reader can still open the study reveal to work through it before trying again.
+    const say = ok ? rightSay : wrongSay(shown, reasonOf(q));
+    fb.textContent = say;
+    sayInto(q, say);
     const det = $('details.qa', q);
-    const gated = !!$('.predict', q);
-    const predicted = !!(det && det.dataset.predicted === 'true');
-    fb.innerHTML =
-      ok ? '<b>right.</b> grug nod.'
-      : gated ? (predicted
-          ? `<b>wrong.</b> answer is <b>${esc(shown)}</b>. grug ask again later.`
-          : '<b>wrong.</b> say your prediction to see the answer and why.')
-      : (() => {
-          // The pop quiz has no prediction gate. A first miss earns another try, not the answer; naming it on the
-          // first click turns recall into copying. The grill's gated path above keeps its committed-try feedback.
-          const misses = Number(q.dataset.misses || '0') + 1;
-          q.dataset.misses = String(misses);
-          return misses >= 2
-            ? `<b>wrong.</b> answer is <b>${esc(shown)}</b>. grug ask again later.`
-            : '<b>wrong.</b> think again. grug ask again later.';
-        })();
-    const live = $('.sr-only', q); if (live) live.textContent = fb.textContent;
     $$('.opt', q).forEach(b => { b.disabled = true; });
     const input = $('.exact input', q); if (input) input.disabled = true;
     const btn = $('.exact button', q); if (btn) btn.disabled = true;
@@ -603,7 +565,7 @@
     again.addEventListener('click', () => {
       recordRetry(q.dataset.q);
       q.classList.remove('right', 'wrong', 'answered'); fb.hidden = true; again.remove();
-      // The "say a prediction first" hint belongs to the try that earned it. A fresh try clears it, or the page
+      // The "pick an option first" hint belongs to the try that earned it. A fresh try clears it, or the page
       // shows two contradictory messages: the answer feedback and a stale "pick an option first".
       clearHints(q);
       $$('.opt', q).forEach(b => { b.disabled = false; b.classList.remove('is-right', 'is-wrong'); });
@@ -611,43 +573,49 @@
       if (btn) btn.disabled = false;
     });
     fb.append(' ', again);
-    // A gated answer opens its reveal only after a prediction was said. Tapping an option without one still records
-    // the try and shows the feedback, but the canonical answer stays shut and the hint points back to the prediction.
-    // The pop quiz has no gate, so an answer there settles the card and clears the guard for good.
+    // The reveal stays openable either way: the answer inside it is the same one the feedback names after a
+    // second miss, and a right try owes no answer at all.
     if (det) {
-      const pending = $('.qa-prompt', q);
-      if (predicted || !gated) {
-        det.dataset.settled = 'true';
-        if (predicted) det.open = true;
-        if (pending) pending.hidden = true;
-      }
-      else { if (pending) pending.hidden = false; }
+      det.dataset.settled = 'true';
       again.addEventListener('click', () => { det.open = false; });
     }
     remember(q.dataset.q, ok, +q.dataset.level || 1, retriedThisSession.has(q.dataset.q), transferOf(q));
     paintScore(); window.dispatchEvent(new Event('grug-answered'));
   };
 
-  const shownFor = q => q.dataset.kind === 'choice'
-    ? `${q.dataset.answer}. ${$$('.opt', q)[+q.dataset.answer - 1]?.textContent ?? ''}`
-    : q.dataset.answer;
+  // A wrong try still names the answer, from the study reveal or from the option whose index matches the digest.
+  // Neither source is a grading key a reader can read before trying: the reveal is a deliberate after-try aid, and
+  // the option's words are the question the reader already sees.
+  const shownFor = q => {
+    if (q.dataset.kind === 'choice') {
+      const right = $$('.opt', q).find(b => keyed(b.dataset.i, q.dataset.answerHash));
+      if (right) return `${right.dataset.i}. ${right.textContent}`;
+    }
+    const reveal = $('details.qa', q), rec = reveal && $('.rec p', reveal);
+    return rec ? rec.textContent.trim() : '';
+  };
 
   document.addEventListener('click', e => {
     const b = e.target.closest('.q .opt'); if (!b || b.disabled) return;
-    const q = b.closest('.q'), ok = b.dataset.i === q.dataset.answer;
-    const det = $('.qa', q), predicted = !!(det && det.dataset.predicted === 'true');
+    const q = b.closest('.q'), ok = keyed(b.dataset.i, q.dataset.answerHash);
     b.classList.add(ok ? 'is-right' : 'is-wrong');
-    // A wrong try shows the right option only after the reader has said a prediction. Painting it green before that
-    // gives away the answer the guess was meant to test, and the feedback has to send the reader back to the guess.
-    if (!ok && predicted) $$('.opt', q)[+q.dataset.answer - 1]?.classList.add('is-right');
     settle(q, ok, shownFor(q));
   });
   document.addEventListener('submit', e => {
     const f = e.target.closest('.q .exact'); if (!f) return;
     e.preventDefault();
-    const q = f.closest('.q'), given = $('input', f).value;
-    if (!given.trim()) return;
-    settle(q, same(given, q.dataset.answer), shownFor(q));
+    const q = f.closest('.q'), input = $('input', f), given = input.value;
+    if (!given.trim()) {
+      // An empty submit is a dead control if it returns silently. Say what the reader owes, in the same announced
+      // feedback the answered question uses, and leave the caret where the answer must be typed.
+      const message = 'type an answer first';
+      const fb = $('.fb', q);
+      if (fb) { fb.hidden = false; fb.textContent = message; }
+      sayInto(q, message);
+      input.focus();
+      return;
+    }
+    settle(q, keyed(given, q.dataset.answerHash), shownFor(q));
   });
   paintScore();
   // The same reload also wipes per-question feedback. The outcome already sits in the shared store, so paint it
@@ -659,7 +627,9 @@
     q.classList.add('answered');
     q.classList.toggle('right', ok); q.classList.toggle('wrong', !ok);
     const fb = $('.fb', q);
-    if (fb) { fb.hidden = false; fb.innerHTML = ok ? '<b>right.</b> grug nod.' : `<b>wrong.</b> answer is <b>${esc(shownFor(q))}</b>. grug ask again later.`; }
+    const say = ok ? rightSay : wrongSay(shownFor(q), reasonOf(q));
+    if (fb) { fb.hidden = false; fb.textContent = say; }
+    sayInto(q, say);
     $$('.opt', q).forEach(b => { b.disabled = true; });
     const input = $('.exact input', q); if (input) input.disabled = true;
     const btn = $('.exact button', q); if (btn) btn.disabled = true;
@@ -667,7 +637,7 @@
     clearHints(q);
   });
 
-  // ── walkthroughs: one step at a time, predict first, then open the answer ──
+  // ── walkthroughs: one step at a time, then open the answer ──
   // A theme toggle on a page with a diagram reloads it so the drawing can take the new colours. Keep the step and
   // the set of steps seen in the shared store, keyed by page and walk, so a reload lands the reader back here.
   const walkStateKey = wi => (document.body.dataset.page || '') + '/walk-state:' + wi;
@@ -702,7 +672,7 @@
         d.classList.toggle('here', k === at); d.classList.toggle('seen', seen.has(k) && k !== at);
         if (k === at) d.setAttribute('aria-current', 'step'); else d.removeAttribute('aria-current');
       });
-      $('b', bar).textContent = w.dataset.title || 'walk through it, say your guess before you open';
+      $('b', bar).textContent = w.dataset.title || 'walk through it';
       $('.meter', foot).setAttribute('aria-live', 'polite');
       $('.meter', foot).textContent = `step ${at + 1} of ${steps.length}`;
       $('.prev', foot).disabled = at === 0; $('.next-step', foot).disabled = at === steps.length - 1;
@@ -757,8 +727,8 @@
     const show = () => {
       stats(); const b = pick();
       if (!b) { card.innerHTML = '<p><b>nothing is due.</b> grug is proud. change "show" to "anything at all" to keep going, or come back tomorrow.</p>'; return; }
-      card.innerHTML = `<div class="q" data-q="${esc(b.id)}" data-level="${b.level}" data-kind="${b.kind}" data-answer="${esc(b.answer)}" data-transfer="${b.transfer ? 'true' : 'false'}">
-        <div class="qt"><span class="tag lv ${b.colour}">level ${b.level} of 6</span> ${esc(b.prompt)}</div>${input(b)}<div class="fb" hidden></div>
+      card.innerHTML = `<div class="q" data-q="${esc(b.id)}" data-level="${b.level}" data-kind="${b.kind}" data-answer-hash="${esc(b.answerHash)}" data-why="${esc(b.whyText || '')}" data-transfer="${b.transfer ? 'true' : 'false'}">
+        <div class="qt"><span class="tag lv ${b.colour}">level ${b.level} of 6</span> ${esc(b.prompt)}</div>${input(b)}<div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
         <p class="qa-prompt" hidden>pick an option or type an answer first. grug wants to see a try.</p>
         <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>${esc(b.shown)}</p>${b.why || ''}</div></details></div>
         <p class="meta">from <a href="${esc(b.topic)}.html#grill">${esc(b.title)}</a></p>`;
@@ -807,6 +777,27 @@
     return -1;
   };
   const searchTierName = t => ({ 0: 'exact heading', 1: 'phrase in text', 2: 'all words', 3: 'any word' })[t] || 'none';
+
+  // ── the resources page: the rows are already in the document, so the box only hides what does not match ──
+  const filterResources = () => {
+    const input = $('[data-resource-filter]');
+    if (!input) return;
+    const terms = searchTerms(input.value), rows = $$('[data-resource-row]');
+    let shown = 0;
+    for (const row of rows) {
+      const text = searchNorm(row.textContent);
+      const hit = terms.length === 0 || terms.every(w => text.includes(w));
+      row.hidden = !hit;
+      if (hit) shown += 1;
+    }
+    const count = $('[data-resource-count]');
+    if (count) count.textContent = shown + ' of ' + rows.length + ' resource(s) shown';
+    const none = $('[data-resource-none]');
+    if (none) none.hidden = shown > 0;
+  };
+  const resourceBox = $('[data-resource-filter]');
+  if (resourceBox) resourceBox.addEventListener('input', filterResources);
+
   const box = $('#q'), out = $('#results');
   if (box && out) {
     let at = -1, loading = null, kind = 'all', indexFailed = false;
@@ -914,10 +905,11 @@
   // a test can read what they compute; a page never sets it, so the browser gets no extra global.
   if (window.GRUG_TEST_HOOK) {
     window.GRUG_ENGINE = {
-      same, normalized, evidence, rungLabel, remember, recordRetry, transferOf, cueWideDiagrams, boxDays,
+      same, normalized, digest, keyed, evidence, rungLabel, remember, recordRetry, transferOf, cueWideDiagrams, boxDays,
+      wrongSay, reasonOf,
       transferQuestionAt, quizTitleOf, keyOfHref, rungHintLink, paintRung, walkStateKey, savedWalkOf,
-      themeOf: () => root.dataset.theme, markCurrentNav, tocLabelOf, guardReveal, guardPrediction, quizFns,
-      searchNorm, searchTerms, searchTierOf, searchTierName,
+      themeOf: () => root.dataset.theme, markCurrentNav, tocLabelOf, quizFns,
+      searchNorm, searchTerms, searchTierOf, searchTierName, filterResources,
     };
   }
 })();

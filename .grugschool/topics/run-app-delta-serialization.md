@@ -3,6 +3,9 @@ tier: 5
 requires: native-binder-boundary
 concepts: serialized-delta-route, fault-answers-restart, delta-route-twins
 covers: SageFs.Host/RunAppDelta.fs, SageFs.Simulation/DeltaRouteSim.fs, SageFs.Simulation/DeltaRouteInvariants.fs
+already: You know how a session's host gets its private root with the candidate Core.
+learns: This page reads the run_app delta route, so you can say why saves are serialized, what a fault owes the caller, and what the simulations pin with twins.
+tools: proof, grill, quiz-why, demon-watch, fit-map
 ---
 
 # a run_app save continues one serialized delta chain
@@ -14,6 +17,11 @@ Grug serializes a `run_app` save because each metadata delta continues the chain
 Every save owes an answer. `answerFaults` turns an escaping exception into a restart that names it (SageFs.Host/RunAppDelta.fs:51#names). Once the runtime has received the delta, a later exception retires the route (SageFs.Host/RunAppDelta.fs:199#retires). Grug refuses to keep serving from a chain whose process state is unknown.
 
 `DeltaRouteSim` folds the real decisions through reordered operations, and `DeltaRouteInvariants` names what a trace must preserve (SageFs.Simulation/DeltaRouteSim.fs:31#Twins, SageFs.Simulation/DeltaRouteInvariants.fs:33#anything). The twins put back the bad rules so a vacuous invariant has somewhere to fail.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-binary-files.svg" alt="A paper-cutout diagram: one file holds a header, a payload and a CRC with its own bytes zeroed; a save writes a unique temp file, keeps one backup and renames the temp over the primary; a reader checks the format version and then the whole-file CRC, and a permanently corrupt file goes to quarantine.">
+  <figcaption>A careful save is an ordered sequence with one writer at a time. Two saves in flight would prepare from the same generation.</figcaption>
+</figure>
 
 ## what breaks
 

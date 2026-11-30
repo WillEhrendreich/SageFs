@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="A server-rendered main region morphs while shell signals and a native details element keep their state">
+  <title>One main region morphs; the shell keeps the browser's state</title>
+  <desc>A paper-cutout dashboard page. A shell shelf holds two banners, a connection monitor, an OutputPinned signal canister, an elapsed clock and the dock's own filter and pin signals, all declared outside the region a stream replaces. Inside a dashed hash main window one server-rendered snapshot is morphed into place by an SSE push. Beside it a native details element keeps its open attribute through the morph while a reactive bind slip is crossed out. Grounded in SageFs/Dashboard.fs, SageFs/DashboardTypes.fs and SageFs/DashboardFragments.fs.</desc>
+  <defs>
+    <pattern id="cbsGrit" width="44" height="44" patternUnits="userSpaceOnUse">
+      <circle cx="7" cy="9" r="2" fill="#1a120c" opacity="0.45"/>
+      <circle cx="29" cy="31" r="1.6" fill="#f0e6d2" opacity="0.07"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="900" fill="#2a1d14"/>
+  <rect width="1600" height="900" fill="url(#cbsGrit)"/>
+  <path d="M0 0 H1600 V96 L1510 84 L1380 104 L1220 88 L1030 108 L840 86 L660 106 L470 88 L280 110 L90 90 L0 104 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+  <path d="M0 900 V812 L160 830 L330 808 L510 832 L700 810 L890 834 L1080 808 L1270 830 L1440 806 L1600 826 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+
+  <text x="800" y="148" fill="#f2a33a" font-family="sans-serif" font-size="60.00" font-weight="700" text-anchor="middle">one region morphs; the shell keeps what the browser owns</text>
+
+  <!-- the page shell -->
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
+    <path d="M96 220 L1508 214 L1524 726 L112 732 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M96 220 L1508 214 L1524 726 L112 732 Z" fill="#3d2c1e"/>
+  </g>
+  <text x="806" y="258" fill="#f0e6d2" font-family="sans-serif" font-size="42.86" font-weight="700" text-anchor="middle">the dashboard shell</text>
+  <text x="806" y="286" fill="#cdbfa6" font-family="sans-serif" font-size="27.43" text-anchor="middle">server-rendered reader, no Elm runtime and no component tree here</text>
+
+  <!-- banners and monitor -->
+  <g stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
+    <path d="M126 304 L560 302 L564 352 L130 354 Z" fill="#ee7048"/>
+    <path d="M580 302 L880 300 L884 350 L584 352 Z" fill="#f2a33a"/>
+    <path d="M900 300 L1490 298 L1494 348 L904 350 Z" fill="#9cc27f"/>
+  </g>
+  <g fill="#1a120c" font-family="sans-serif" font-size="29.14" font-weight="700" text-anchor="middle">
+    <text x="345" y="334">connection monitor · hard banner</text>
+    <text x="732" y="332">soft banner</text>
+    <text x="1197" y="330">per-session facts, no active-session getter</text>
+  </g>
+
+  <!-- shell pocket: browser-owned signals -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M126 378 L470 374 L482 700 L138 704 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M126 378 L470 374 L482 700 L138 704 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="304" y="414" fill="#1a120c" font-family="sans-serif" font-size="36.00" font-weight="700" text-anchor="middle">shell: browser state</text>
+  <text x="304" y="440" fill="#ee7048" font-family="sans-serif" font-size="25.71" text-anchor="middle">declared once, outside #main</text>
+  <g fill="#f2a33a" stroke="#1a120c" stroke-width="5" stroke-linejoin="round" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="25.71">
+    <rect x="150" y="462" width="296" height="40" transform="rotate(-1 298 482)"/>
+    <rect x="152" y="512" width="296" height="40" transform="rotate(1 300 532)"/>
+    <rect x="154" y="562" width="296" height="40" transform="rotate(-1 302 582)"/>
+    <rect x="156" y="612" width="296" height="40" transform="rotate(1 304 632)"/>
+  </g>
+  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="25.71" text-anchor="middle">
+    <text x="298" y="488" transform="rotate(-1 298 482)">OutputPinned</text>
+    <text x="300" y="538" transform="rotate(1 300 532)">elapsed clock</text>
+    <text x="302" y="588" transform="rotate(-1 302 582)">dock filter + pins</text>
+    <text x="304" y="638" transform="rotate(1 304 632)">pane pin</text>
+  </g>
+  <text x="304" y="686" fill="#6e4c30" font-family="sans-serif" font-size="24.00" text-anchor="middle">a morph never resets these</text>
+
+  <!-- the one #main window -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M512 380 L1120 376 L1136 700 L528 704 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M512 380 L1120 376 L1136 700 L528 704 Z" fill="#2a1d14"/>
+  </g>
+  <path d="M528 396 L1112 392 L1126 686 L544 690 Z" fill="none" stroke="#f0e6d2" stroke-width="6" stroke-dasharray="16 12"/>
+  <text x="920" y="424" fill="#f2a33a" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="37.71" font-weight="700" text-anchor="middle">#main</text>
+  <text x="920" y="452" fill="#cdbfa6" font-family="sans-serif" font-size="25.71" text-anchor="middle">one region, one render per push</text>
+  <g stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
+    <path d="M556 480 L1088 476 L1092 600 L560 604 Z" fill="#cdbfa6"/>
+  </g>
+  <text x="824" y="524" fill="#1a120c" font-family="sans-serif" font-size="32.57" font-weight="700" text-anchor="middle">server-rendered snapshot</text>
+  <text x="824" y="554" fill="#1a120c" font-family="sans-serif" font-size="25.71" text-anchor="middle">per-session facts, fragments, panels</text>
+  <text x="824" y="584" fill="#ee7048" font-family="sans-serif" font-size="25.71" text-anchor="middle">browser keeps only one diff job</text>
+  <path d="M700 356 L700 470" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
+  <path d="M700 470 L678 442 L722 442 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
+  <text x="560" y="374" fill="#f2a33a" font-family="sans-serif" font-size="27.43" text-anchor="middle">SSE push morphs this region only</text>
+  <text x="824" y="676" fill="#9cc27f" font-family="sans-serif" font-size="25.71" text-anchor="middle">signals decide what a morph may touch</text>
+
+  <!-- native details beside the morph -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M1166 380 L1488 376 L1500 700 L1178 704 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M1166 380 L1488 376 L1500 700 L1178 704 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="1332" y="414" fill="#1a120c" font-family="sans-serif" font-size="34.29" font-weight="700" text-anchor="middle">native &lt;details&gt;</text>
+  <g stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
+    <path d="M1194 444 L1466 442 L1470 490 L1198 492 Z" fill="#9cc27f"/>
+  </g>
+  <text x="1332" y="476" fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="27.43" font-weight="700" text-anchor="middle">open → summary</text>
+  <g transform="rotate(-5 1332 528)">
+    <path d="M1198 508 L1466 506 L1470 550 L1202 552 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
+    <text x="1334" y="538" fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" text-anchor="middle">data-preserve-attr: open</text>
+  </g>
+  <text x="1332" y="580" fill="#6e4c30" font-family="sans-serif" font-size="25.71" text-anchor="middle">the click belongs to the element</text>
+  <g transform="rotate(7 1332 622)">
+    <path d="M1200 606 L1464 604 L1468 646 L1204 648 Z" fill="#cdbfa6" stroke="#1a120c" stroke-width="6"/>
+    <path d="M1220 626 L1444 624 M1444 626 L1220 628" stroke="#ee7048" stroke-width="7" stroke-linecap="round"/>
+  </g>
+  <text x="1332" y="682" fill="#ee7048" font-family="sans-serif" font-size="24.00" text-anchor="middle">a bound signal reverts the click</text>
+
+  <text x="800" y="782" fill="#9cc27f" font-family="sans-serif" font-size="37.71" text-anchor="middle">shell state outside the region; native open state preserved inside it</text>
+  <text x="800" y="816" fill="#cdbfa6" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="27.43" text-anchor="middle" opacity="0.85">SageFs/Dashboard.fs · DashboardTypes.fs · DashboardFragments.fs</text>
+</svg>

@@ -1,2453 +1,2466 @@
-module SageFs.Server.WorkerMain
-
-open System
-open System.Threading
-open SageFs
-open SageFs.Utils
-open SageFs.WorkerProtocol
-open SageFs.AppState
-open SageFs.WarmUp
-
-/// The version of SageFs.Core THIS WORKER PROCESS has loaded, reflected from
-/// inside the process that actually loaded it — not the daemon's. Computed
-/// once: the assembly a running process has loaded cannot change under it.
-/// get_fsi_status (SageFs/Mcp.fs) reports this as the session's real loaded
-/// version, separately from the daemon's own — they can legitimately differ,
-/// since a `hard_reset_fsi_session rebuild=true` respawns and rebuilds THIS
-/// worker without redeploying the daemon.
-let workerCoreVersion : string =
-  typeof<SageFsError>.Assembly.GetName().Version
-  |> Option.ofObj
-  |> Option.map (fun v -> v.ToString())
-  |> Option.defaultValue "unknown"
-
-/// Convert the session's status + EvalStats to WorkerStatusSnapshot.
-let toStatusSnapshot
-  (status: SessionStatus)
-  (stats: Affordances.EvalStats)
-  (statusMsg: string option)
-  (projects: SageFs.ProjectLoading.ClassifiedProject list)
-  : WorkerStatusSnapshot =
-  let avg =
-    match stats.EvalCount > 0 with
-    | true -> stats.TotalDuration.TotalMilliseconds / float stats.EvalCount |> int64
-    | false -> 0L
-  { Status = status
-    StatusMessage = statusMsg
-    EvalCount = stats.EvalCount
-    AvgDurationMs = avg
-    MinDurationMs = stats.MinDuration.TotalMilliseconds |> int64
-    MaxDurationMs = stats.MaxDuration.TotalMilliseconds |> int64
-    Projects = projects
-    CoreVersion = workerCoreVersion }
-
-let mergeInitialDiscoveryResults
-  (results: Features.LiveTesting.LiveTestHookResult array)
-  : Features.LiveTesting.TestCase array * Features.LiveTesting.ProviderDescription list =
-  let tests =
-    results
-    |> Array.collect (fun r -> r.DiscoveredTests)
-    |> Array.distinctBy (fun test -> test.Id)
-
-  let providers =
-    results
-    |> Array.collect (fun r -> r.DetectedProviders |> List.toArray)
-    |> Array.distinctBy (fun provider ->
-      match provider with
-      | Features.LiveTesting.ProviderDescription.AttributeBased d -> d.Name
-      | Features.LiveTesting.ProviderDescription.Custom d -> d.Name)
-    |> Array.toList
-
-  tests, providers
-
-let workerRuntimeCriticalAssemblyNames =
-  set [
-    "fsharp.core.dll"
-    "fsharp.systemtextjson.dll"
-    "mono.cecil.dll"
-    "mono.cecil.rocks.dll"
-    "mono.cecil.mdb.dll"
-    "mono.cecil.pdb.dll"
-  ]
-
-let isWorkerRuntimeCritical (assemblyName: string) =
-  workerRuntimeCriticalAssemblyNames
-  |> Set.contains (assemblyName.ToLowerInvariant())
-
-let shouldQuarantineAssembly (assemblyName: string) =
-  not (assemblyName.EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase))
-  && not (isWorkerRuntimeCritical assemblyName)
-
-/// How the worker runs its session's executable project (see AppRunner).
-type AppRunHandlers = {
-  Run: string -> AppRun.PreviousAddress -> Async<Result<AppRun.AppRunState, SageFsError>>
-  Stop: AppRun.StopScope -> Async<Result<AppRun.AppRunState, SageFsError>>
-  AwaitChange: string -> Async<AppRun.AppRunState>
-}
-
-/// For hosts that do not run apps (test harnesses).
-let noAppRuns : AppRunHandlers = {
-  Run = fun project _ -> async { return Error (SageFsError.AppRunFailed (project, "This host does not run apps.")) }
-  Stop = fun _ -> async { return Ok AppRun.AppRunState.NotRunning }
-  AwaitChange = fun _ -> async { return AppRun.AppRunState.NotRunning }
-}
-
-/// How the worker holds a test for a debugger: asks the session's agent, which holds the test where the test runs.
-type DebugTestHandlers = {
-  Begin: Features.LiveTesting.TestCase -> Async<HostAgent.AgentReply<HostAgent.TestDebug.DebugBegin>>
-  Continue: HostAgent.TestDebug.DebugTicket -> TimeSpan -> Async<HostAgent.AgentReply<HostAgent.TestDebug.DebugProgress>>
-}
-
-/// For hosts that do not debug tests (test harnesses).
-let noDebugTests : DebugTestHandlers = {
-  Begin = fun _ -> async { return HostAgent.AgentUnavailable "this host does not debug tests." }
-  Continue = fun _ _ -> async { return HostAgent.AgentUnavailable "this host does not debug tests." }
-}
-
-/// The error a failed eval reports across the process boundary: a structured
-/// SageFsError the actor raised (e.g. EvalSupersededByReset) keeps its case;
-/// any other exception becomes `fallback` with the full exception text.
-let rec private rootCause (e: exn) : exn =
-  match box e.InnerException with
-  | null -> e
-  | _ -> rootCause e.InnerException
-
-let private toWorkerError (fallback: string -> SageFsError) (ex: exn) : SageFsError =
-  match ex with
-  | :? SageFsErrorException as e -> e.Error
-  | _ ->
-    // Lead with the real (root-cause) exception type + message and the first
-    // line of the user's own code in the stack, then the full text — so a
-    // runtime failure reads like an actionable location, not a raw stack dump
-    // (roast UX-3). The full ex.ToString() (with inner stacks) is kept below.
-    let root = rootCause ex
-    fallback (ErrorMessages.runtimeExceptionSummary { TypeName = root.GetType().Name; Message = root.Message } (ex.ToString()))
-
-/// The cancellation source of every `EvalCode` call in flight on this worker, by the request id the call carried. A timeout's
-/// `CancelEvalRequest` cancels the source of ITS request only: the cancel reaches that eval's own token, so it can never touch the
-/// eval of another caller that happens to be running or queued ahead of it.
-let private inFlightEvals = System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource>()
-
-/// Cancel the eval of request `replyId`. False when it is not in flight (it answered, or never arrived).
-let private cancelInFlight (replyId: string) : bool =
-  match inFlightEvals.TryGetValue replyId with
-  | true, source ->
-    try
-      source.Cancel()
-      true
-    with :? ObjectDisposedException -> false
-  | false, _ -> false
-
-/// Handle a single WorkerMessage by dispatching to the actor.
-let handleMessage
-  (actor: AppActor)
-  (getStatus: unit -> SessionStatus)
-  (getStats: unit -> Affordances.EvalStats)
-  (getStatusMessage: unit -> string option)
-  (projects: SageFs.ProjectLoading.ClassifiedProject list)
-  (getRunTest: unit -> (Features.LiveTesting.TestCase -> Async<Features.LiveTesting.TestResult>))
-  (setRunTest: (Features.LiveTesting.TestCase -> Async<Features.LiveTesting.TestResult>) -> unit)
-  (getInitialDiscovery: unit -> Features.LiveTesting.TestCase array * Features.LiveTesting.ProviderDescription list)
-  (evalLiveTestFile: string -> string -> Async<Result<Features.LiveTesting.TestCase array * Features.LiveTesting.ProviderDescription list, SageFsError>>)
-  (appRuns: AppRunHandlers)
-  (debugTests: DebugTestHandlers)
-  (msg: WorkerMessage)
-  : Async<WorkerResponse> =
-  async {
-    match msg with
-    | WorkerMessage.EvalCode(code, replyId) ->
-      let request = { Code = code; Args = Map.empty }
-      // Bound the eval the same way the daemon's HTTP client does — a wedged
-      // actor must not hang the eval forever even if the client disconnects
-      // without cancelling. (Roast-2 item 11 worker side.)
-      use cts = new CancellationTokenSource(Timeouts.workerHttpRequest)
-      inFlightEvals[replyId] <- cts
-      use _ = { new IDisposable with member _.Dispose() = inFlightEvals.TryRemove replyId |> ignore }
-      let! response =
-        actor.PostAndAsyncReply(fun rc -> Eval(request, cts.Token, rc))
-        |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Repl
-      let diags = response.Diagnostics |> Array.map WorkerWireHelpers.toWorkerDiagnostic |> Array.toList
-      let result = response.EvaluationResult |> Result.mapError (toWorkerError SageFsError.EvalFailed)
-      let metadata =
-        response.Metadata
-        |> Map.fold (fun acc k v ->
-          match v with
-          | :? SageFs.Features.LiveTesting.LiveTestHookResultDto as dto ->
-            acc |> Map.add k (WorkerProtocol.Serialization.serialize dto)
-          | :? EvalCost as cost -> acc |> Map.add k (WorkerProtocol.Serialization.serialize cost)
-          | _ -> acc) Map.empty
-      // Capture RunTest closure from the latest discovery
-      let metaKeys = response.Metadata |> Map.toList |> List.map fst |> String.concat ", "
-      Log.debug "[WorkerMain] Metadata keys after eval: [%s]" metaKeys
-      match response.Metadata |> Map.tryFind "liveTestRunTest" with
-      | Some (:? (Features.LiveTesting.TestCase -> Async<Features.LiveTesting.TestResult>) as runTest) ->
-        Log.debug "[WorkerMain] RunTest captured from eval metadata"
-        setRunTest runTest
-      | Some v ->
-        Log.warn "[WorkerMain] liveTestRunTest found but wrong type: %s" (v.GetType().FullName)
-      | None ->
-        Log.debug "[WorkerMain] liveTestRunTest NOT found in metadata"
-      return WorkerResponse.EvalResult(replyId, result, diags, metadata)
-
-    | WorkerMessage.CheckCode(code, replyId) ->
-      let! diags =
-        actor.PostAndAsyncReply(fun rc -> GetDiagnostics(code, rc))
-        |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Check
-      let workerDiags = diags |> Array.map WorkerWireHelpers.toWorkerDiagnostic |> Array.toList
-      return WorkerResponse.CheckResult(replyId, workerDiags)
-
-    | WorkerMessage.TypeCheckWithSymbols(code, filePath, replyId) ->
-      let! result =
-        actor.PostAndAsyncReply(fun rc -> GetTypeCheckWithSymbols(code, filePath, rc))
-        |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Check
-      let workerDiags = result.Diagnostics |> Array.map WorkerWireHelpers.toWorkerDiagnostic |> Array.toList
-      let workerSymRefs = result.SymbolRefs |> List.map WorkerProtocol.WorkerSymbolRef.fromDomain
-      return WorkerResponse.TypeCheckWithSymbolsResult(replyId, workerDiags, workerSymRefs)
-
-    | WorkerMessage.GetCompletions(code, cursorPos, limit, replyId) ->
-      let word = ""
-      let! answer =
-        actor.PostAndAsyncReply(fun rc -> Autocomplete(code, cursorPos, word, limit, rc))
-        |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Completion
-      // The kind FCS gave each candidate and the size of the set cross the wire with the names.
-      return WorkerResponse.CompletionResult(replyId, answer |> SageFs.Features.AutoCompletion.CompletionAnswer.map SageFs.Features.AutoCompletion.CompletionEntry.ofItem)
-
-    | WorkerMessage.DescribeCompletion(code, cursorPos, name, replyId) ->
-      let! description = WorkerWireHelpers.describe actor (WorkerWireHelpers.CompletionSource code) cursorPos (WorkerWireHelpers.Candidate name)
-      return WorkerResponse.DescriptionResult(replyId, description)
-    | WorkerMessage.CancelEval ->
-      let! cancelled = actor.PostAndAsyncReply(fun rc -> CancelEval rc)
-      return WorkerResponse.EvalCancelled cancelled
-
-    | WorkerMessage.CancelEvalRequest replyId -> return WorkerResponse.EvalCancelled(cancelInFlight replyId)
-
-    | WorkerMessage.LoadScript(filePath, replyId) ->
-      let code = sprintf "#load @\"%s\"" filePath
-      let request = { Code = code; Args = Map.ofList ["hotReload", box true] }
-      use cts = new CancellationTokenSource()
-      let! response =
-        actor.PostAndAsyncReply(fun rc -> Eval(request, cts.Token, rc))
-        |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.HotReload
-      let result = response.EvaluationResult |> Result.mapError (toWorkerError SageFsError.ScriptLoadFailed)
-      return WorkerResponse.ScriptLoaded(replyId, result)
-
-    | WorkerMessage.ResetSession replyId ->
-      let! result =
-        actor.PostAndAsyncReply(fun rc -> ResetSession rc)
-        |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Warmup
-      return WorkerResponse.ResetResult(replyId, result)
-
-    | WorkerMessage.HardResetSession(rebuild, replyId) ->
-      let! result =
-        actor.PostAndAsyncReply(fun rc -> HardResetSession(rebuild, rc))
-        |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.Warmup
-      return WorkerResponse.HardResetResult(replyId, result)
-
-    // The worker's own `run` answers this before a message gets here, with its test-run gate and its run-test slot in the
-    // facts. A host with neither (a test harness) has no runs and no buffer tests to lose, so the actor alone decides.
-    | WorkerMessage.LevelRepl replyId ->
-      let outside : OutsideFacts = { DynamicTests = DynamicTests.Absent; TestRuns = TestRuns.Idle }
-      let! answer = actor.PostAndAsyncReply(fun rc -> LevelSession(outside, rc))
-      return WorkerResponse.LevelResult(replyId, answer)
-
-    | WorkerMessage.GetStatus replyId ->
-      let status = getStatus ()
-      let stats = getStats ()
-      return WorkerResponse.StatusResult(replyId, toStatusSnapshot status stats (getStatusMessage()) projects)
-
-    | WorkerMessage.GetLiveValues replyId ->
-      let! json = actor.PostAndAsyncReply(fun rc -> GetLiveValues rc)
-      return WorkerResponse.LiveValuesResult(replyId, json)
-
-    | WorkerMessage.EvaluateLiveMember(binding, path, replyId) ->
-      let! json = actor.PostAndAsyncReply(fun rc -> EvaluateLiveMember(binding, path, rc))
-      return WorkerResponse.LiveMemberResult(replyId, json)
-
-    | WorkerMessage.SetValueWalk(mode, replyId) ->
-      let! json = actor.PostAndAsyncReply(fun rc -> SetValueWalk(mode, rc))
-      return WorkerResponse.LiveValuesResult(replyId, json)
-
-    | WorkerMessage.RunTests(tests, maxParallelism, replyId) ->
-      let runTest = getRunTest()
-      let results = System.Collections.Concurrent.ConcurrentBag<Features.LiveTesting.TestRunResult>()
-      // The run ends when it finishes or when no test has reported for a stall window, never at a clock while it is still
-      // reporting (it was cut at 30 s plus a tenth of a second per test). A stall names the tests that did not report.
-      let window = Features.LiveTesting.RunStall.effectiveWindow (Timeouts.testRunStallWindow ()) (Timeouts.perTestDefault ())
-      let! ended =
-        Features.LiveTesting.RunStall.watch window tests.Length CancellationToken.None (fun reported token ->
-          Features.LiveTesting.TestOrchestrator.executeFiltered
-            runTest (fun r -> reported (); results.Add r) maxParallelism tests token)
-      match ended with
-      | Features.LiveTesting.RunStall.RunEnd.Stalled (cause, stalledWindow) ->
-        Log.warn "[WorkerMain] a test run was cancelled: %s" (Features.LiveTesting.RunStall.describeCause stalledWindow cause)
-      | Features.LiveTesting.RunStall.RunEnd.Completed
-      | Features.LiveTesting.RunStall.RunEnd.Cancelled -> ()
-      return WorkerResponse.TestRunResults(replyId, results.ToArray())
-
-    | WorkerMessage.GetTestDiscovery(replyId) ->
-      let tests, providers = getInitialDiscovery()
-      return WorkerResponse.InitialTestDiscovery(tests, providers)
-
-    | WorkerMessage.EvalLiveTestFile(filePath, content, replyId) ->
-      let! result = evalLiveTestFile filePath content
-      return WorkerResponse.EvalLiveTestFileResult(replyId, result)
-
-    | WorkerMessage.GetInstrumentationMaps _ ->
-      return WorkerResponse.InstrumentationMapsResult("", [||])
-
-    | WorkerMessage.RunApp(project, previous, replyId) ->
-      let! result = appRuns.Run project previous
-      return WorkerResponse.AppRunResult(replyId, result)
-
-    | WorkerMessage.StopApp(scope, replyId) ->
-      let! result = appRuns.Stop scope
-      return WorkerResponse.AppRunResult(replyId, result)
-
-    | WorkerMessage.AwaitAppChange(runId, replyId) ->
-      let! state = appRuns.AwaitChange runId
-      return WorkerResponse.AppRunResult(replyId, Ok state)
-
-    | WorkerMessage.DebugTestBegin(test, replyId) ->
-      let! reply = debugTests.Begin test
-      let answer =
-        match reply with
-        | HostAgent.AgentAnswered answer -> answer
-        | HostAgent.AgentUnavailable reason ->
-          HostAgent.TestDebug.DebugBegin.Unsupported(HostAgent.TestDebug.UnsupportedReason.HostUnavailable reason)
-      return WorkerResponse.DebugTestAnswer(replyId, WorkerProtocol.Serialization.serialize answer)
-
-    | WorkerMessage.DebugTestContinue(ticket, park, replyId) ->
-      let! reply = debugTests.Continue (HostAgent.TestDebug.DebugTicket ticket) park
-      let progress =
-        match reply with
-        | HostAgent.AgentAnswered progress -> progress
-        | HostAgent.AgentUnavailable reason ->
-          HostAgent.TestDebug.DebugProgress.Ended(HostAgent.TestDebug.DebugEnd.HostLost reason)
-      return WorkerResponse.DebugTestAnswer(replyId, WorkerProtocol.Serialization.serialize progress)
-
-    // The save pipeline lives with the file watcher in `run`, not with the actor, so `run`'s ready handler answers these
-    // before a message gets here. A host that has no pipeline says so rather than pretending it applied a save.
-    | WorkerMessage.SetSaveSource(source, replyId) ->
-      return WorkerResponse.SaveSourceSet(replyId, source)
-
-    | WorkerMessage.ApplySaves(_, replyId) ->
-      return WorkerResponse.SavesApplied(replyId, Features.TrunkFollow.SessionOutcome.NoPipeline "this host has no hot reload save pipeline")
-
-    // The session's project options live in `run`, so its ready handler answers this before a message gets here. A host
-    // with no project options has no project to check, and says so.
-    | WorkerMessage.GetReferences(_, replyId) ->
-      return WorkerResponse.ReferencesResult(replyId, Features.ReferencesAnswer.NoProjectLoaded)
-
-    // The session's agent knows which process the user's code runs in, and `run`'s ready handler answers this before a
-    // message gets here. A host with no agent has no process to record.
-    | WorkerMessage.GetHostProcess replyId ->
-      return WorkerResponse.HostProcessResult(replyId, HostProcess.NotRunning)
-
-    | WorkerMessage.Shutdown ->
-      return WorkerResponse.WorkerShuttingDown
-  }
-
-/// Constructs the live-merged test-discovery view and the identity-preserving
-/// buffer-eval handler for as-you-type live testing
-/// (live-testing-asyoutype-plan.md Brief 3 — the keystone). Factored out of
-/// `run` so it is directly testable against a real FSI actor
-/// (e.g. TestInfrastructure's `globalActorResult`) without spinning up the
-/// whole worker process (project loading, HTTP server, file watcher).
-///
-/// Returns:
-///  - `getInitialDiscovery`: `GetTestDiscovery`'s live view — the compiled
-///    baseline merged with whatever the latest FSI buffer eval discovered,
-///    dynamic winning by `TestId` (Invariant 2, Brief 1's
-///    `TestDiscoveryMerge.merge`). Before any buffer has been eval'd, the
-///    dynamic side is empty and this is exactly the old frozen compiled set
-///    (`merge x [||] = x`).
-///  - `evalLiveTestFile`: eval a (possibly unsaved) editor buffer's content
-///    through the SAME `parseFileStructureCached` + `preprocessForFsi
-///    ... EvalMode.File` transform the on-disk file-watcher reload uses
-///    (`onFileChanged`'s `ReloadRoute.ReevaluateFile` branch below) so the
-///    re-eval'd test's `DeclaringType.FullName` — and therefore its
-///    `TestId` — matches the compiled test's exactly (Invariant 5 of the
-///    plan's §2): a raw `#load` or bare-body eval would break that identity
-///    and turn an edit into a duplicate instead of an override. Forces
-///    eval-time rediscovery via Brief 2's `liveTestRediscover` flag so a
-///    brand-new `[<Tests>]` value — which detours no existing method — is
-///    scanned too.
-///
-///    FAIL-CLOSED (Invariant 4): on a parse failure OR an eval failure,
-///    NEITHER the compilation-state cache NOR either dynamic slot
-///    (discovery, run-test) is written — the last-good live view is left
-///    exactly as it was, and the caller sees `Error`. A broken intermediate
-///    keystroke can never wipe or falsely flip prior results.
-let mkLiveTestEvalSupportOn
-  (bound: HostBound)
-  (actor: AppActor)
-  (initialDiscoveredTests: Features.LiveTesting.TestCase array)
-  (initialProviders: Features.LiveTesting.ProviderDescription list)
-  (setDynamicRunTest: (Features.LiveTesting.TestCase -> Async<Features.LiveTesting.TestResult>) -> unit)
-  : (unit -> Features.LiveTesting.TestCase array * Features.LiveTesting.ProviderDescription list) * (string -> string -> Async<Result<Features.LiveTesting.TestCase array * Features.LiveTesting.ProviderDescription list, SageFsError>>) =
-
-  // Dynamic test DISCOVERY from FSI evals — the live-merged sibling of the
-  // worker's `latestDynamicRunTest` slot. Same ref + Volatile/Interlocked
-  // discipline: writer is the eval path (HTTP handler thread via
-  // `EvalLiveTestFile`), reader is any thread calling `GetTestDiscovery`. It lives in `bound`, which a reset empties.
-  let getInitialDiscovery () =
-    SageFs.Features.LiveTesting.TestDiscoveryMerge.merge initialDiscoveredTests bound.Discovery, initialProviders
-
-  // Per-eval-file CompilationContext state for `EvalLiveTestFile`, tracking
-  // this handler's own EvaluatedModules/FileCache — deliberately separate
-  // from the file watcher's own `compilationState` (that one only exists
-  // when a watcher is running; buffer-changed evals must work with the
-  // watcher off, e.g. Interactive workflow sessions with live testing on). Also in `bound`.
-
-  let evalLiveTestFile (filePath: string) (content: string)
-    : Async<Result<Features.LiveTesting.TestCase array * Features.LiveTesting.ProviderDescription list, SageFsError>> =
-    async {
-      let cacheState = bound.BufferEvals
-      try
-        let! fileStructure, updatedCache =
-          Middleware.CompilationContext.parseFileStructureCached filePath content cacheState.FileCache
-          |> Async.AwaitTask
-        let preprocessed, updatedModules =
-          Middleware.CompilationContext.preprocessForFsi
-            (Some fileStructure)
-            Middleware.CompilationContext.EvalMode.File
-            None
-            cacheState.EvaluatedModules
-            content
-        let request =
-          { Code = preprocessed.Code
-            Args = Map.ofList [ "hotReload", box true; "liveTestRediscover", box true ] }
-        use cts = new CancellationTokenSource(Timeouts.workerHttpRequest)
-        let! response =
-          actor.PostAndAsyncReply(fun rc -> Eval(request, cts.Token, rc))
-          |> Instrumentation.tracedActorPost Instrumentation.EvalCategory.HotReload
-        match response.EvaluationResult with
-        | Error ex ->
-          // Eval failed (compile error in the buffer) — leave the
-          // compilation-state cache AND both dynamic slots untouched.
-          return Error (toWorkerError SageFsError.EvalFailed ex)
-        | Ok _ ->
-          // Only commit identity-tracking state on a CONFIRMED-good eval —
-          // a failed submission must never be "remembered" as evaluated.
-          bound.SetBufferEvals { cacheState with EvaluatedModules = updatedModules; FileCache = updatedCache }
-          match response.Metadata |> Map.tryFind "liveTestRunTest" with
-          | Some (:? (Features.LiveTesting.TestCase -> Async<Features.LiveTesting.TestResult>) as runTest) ->
-            setDynamicRunTest runTest
-          | _ -> ()
-          let freshDynamic =
-            match response.Metadata |> Map.tryFind "liveTestHookResult" with
-            | Some (:? Features.LiveTesting.LiveTestHookResultDto as dto) -> dto.DiscoveredTests
-            | _ -> bound.Discovery
-          bound.SetDiscovery freshDynamic
-          let merged = SageFs.Features.LiveTesting.TestDiscoveryMerge.merge initialDiscoveredTests freshDynamic
-          return Ok (merged, initialProviders)
-      with ex ->
-        // Parse-level failure (FCS chokes on malformed syntax before an eval
-        // is even attempted) — same fail-closed contract as an eval error.
-        return Error (toWorkerError SageFsError.EvalFailed ex)
-    }
-
-  getInitialDiscovery, evalLiveTestFile
-
-/// The same, with a `HostBound` of its own: for a host that has nothing else to forget with it (a test harness).
-let mkLiveTestEvalSupport
-  (actor: AppActor)
-  (initialDiscoveredTests: Features.LiveTesting.TestCase array)
-  (initialProviders: Features.LiveTesting.ProviderDescription list)
-  (setDynamicRunTest: (Features.LiveTesting.TestCase -> Async<Features.LiveTesting.TestResult>) -> unit)
-  =
-  mkLiveTestEvalSupportOn (HostBound()) actor initialDiscoveredTests initialProviders setDynamicRunTest
-
-/// Wrap a worker's handler so a reset it answers Ok (or a level it answers Leveled) empties what the worker holds about the old
-/// host. The new host holds none of it: a run-test function from a disposed host, the tests a buffer discovered, and the records
-/// of which modules were evaluated into it.
-let forgettingHost (bound: HostBound) (handler: WorkerMessage -> Async<WorkerResponse>) : WorkerMessage -> Async<WorkerResponse> =
-  fun message ->
-    async {
-      let! response = handler message
-      match WorkerResponse.hostChange response with
-      | HostChange.HostRebuilt
-      | HostChange.HostLeveled
-      | HostChange.HostRewarmed -> bound.Forget()
-      | HostChange.HostUntouched -> ()
-      return response
-    }
-
-/// Make this process's stdout line-unbuffered for the rest of its life.
-///
-/// Chesterton's fence: .NET block-buffers stdout as soon as it is REDIRECTED
-/// (which it always is — the daemon spawns the worker with a redirected pipe,
-/// and anyone diagnosing a worker by hand redirects it to a file). The single
-/// explicit `Console.Out.Flush()` after the `WORKER_PORT=` handshake therefore
-/// gets the port out, and then the log goes silent mid-stream for kilobytes at
-/// a time. That silence has twice been read as "the file watcher is dead" and
-/// cost real debugging time on a worker that was working fine. Autoflush pays
-/// for itself the next time anyone looks at a worker log.
-///
-/// Called before anything writes, so no writer captures the buffered stream.
-let enableStdoutAutoFlush () =
-  try
-    let stdout = new IO.StreamWriter(Console.OpenStandardOutput())
-    stdout.AutoFlush <- true
-    Console.SetOut stdout
-  with ex ->
-    // A worker that cannot reconfigure its own stdout still has to run; the
-    // consequence is only a lazier log.
-    Log.warn "[WorkerMain] Could not enable stdout autoflush: %s" ex.Message
-
-/// What a save still needs after the in-place patch route has had its turn.
-/// A DU rather than a bare flag because the fallback has to carry WHY it is
-/// falling back: the reasons are what the whole-file route reports when its
-/// re-evaluation cannot reach the running app either.
-[<RequireQualifiedAccess>]
-type SaveHandling =
-  /// The outcome was decided and broadcast. Nothing further to do.
-  | Reported
-  /// Patching in place was not possible and SageFs does not own the app's
-  /// lifetime, so the whole file is re-evaluated — carrying the reasons the
-  /// patch route refused, because they are still true afterwards.
-  | FallBackWholeFile of reasons: Features.ReloadOutcome.RestartReason list
-
-/// The delta route of this worker's app: not started until `run_app` has loaded a module to take a baseline of.
-[<RequireQualifiedAccess>]
-type DeltaRoute =
-  | NotStarted
-  | Started of RunAppDelta.Session
-
-/// What one eval's mutable-binding detours mean for the save as a whole — not
-/// just for `confirmPatchAsOutcome`'s function-only accounting, which never
-/// sees a binding at all. A named DU (not a bare bool or a `Choice`) because
-/// the two outcomes are handled by entirely different routes below.
-[<RequireQualifiedAccess>]
-type BindingEscalation =
-  /// At least one binding TORE (one accessor re-pointed, the other not): the
-  /// running process is now silently wrong, and nothing else in this eval's
-  /// missed set is dangerous enough to be reported as a mere "did not land"
-  /// — the save must restart the app, the same route a source-level
-  /// `MutableStateChanged` already takes.
-  | ForcesRestart of first: Features.ReloadPlanning.ReloadChange * rest: Features.ReloadPlanning.ReloadChange list
-  /// Nothing tore. A declined orphan leg, or an accessor pair whose
-  /// preflight/Harmony application failed on BOTH legs, moved nothing — safe
-  /// — and is reported as an extra `RestartReason` alongside whatever the
-  /// function-only patch accounting already found.
-  | ExtraReasons of Features.ReloadOutcome.RestartReason list
-
-/// What this eval's mutable-binding detours mean for the save, from the
-/// `BindingOutcome`/`DeclinedBinding` values `HotReloading.fs`'s middleware
-/// forwarded on the eval response. Pure — no I/O, no logging — so the danger
-/// judgement (does this force a restart?) is testable on its own, apart from
-/// the async plumbing that acts on it.
-///
-/// A TORN binding is not a missed patch: reads see the new field, writes
-/// still land in the old one (or the reverse), and nothing throws or logs
-/// past this point to say so. That is categorically different from "this
-/// edit needs a restart to take effect", which is safe to sit in until the
-/// user gets to it — so Torn always wins the whole verdict when it appears
-/// at all, regardless of what else this eval also managed to patch cleanly.
-let escalationOf
-  (bindings: Middleware.HotReloadCore.BindingOutcome list)
-  (declined: Middleware.HotReloadCore.DeclinedBinding list)
-  : BindingEscalation =
-  let torn =
-    bindings
-    |> List.choose (function
-      | Middleware.HotReloadCore.BindingOutcome.Torn(binding, _) -> Some binding
-      | Middleware.HotReloadCore.BindingOutcome.BothLegsRedirected _
-      | Middleware.HotReloadCore.BindingOutcome.NeitherLegRedirected _ -> None)
-  match torn with
-  | first :: rest ->
-    BindingEscalation.ForcesRestart(
-      Features.ReloadPlanning.ReloadChange.MutableBindingTorn first,
-      rest |> List.map Features.ReloadPlanning.ReloadChange.MutableBindingTorn)
-  | [] ->
-    let fromNeither =
-      bindings
-      |> List.choose (function
-        | Middleware.HotReloadCore.BindingOutcome.NeitherLegRedirected(binding, reason) ->
-          Some(
-            Features.ReloadOutcome.RestartReason.NotYetSupported(
-              sprintf "re-pointing the mutable binding '%s' (%s)" binding reason))
-        | Middleware.HotReloadCore.BindingOutcome.BothLegsRedirected _
-        | Middleware.HotReloadCore.BindingOutcome.Torn _ -> None)
-    let fromDeclined =
-      declined |> List.map (fun d -> Features.ReloadOutcome.RestartReason.MutableModuleState d.Binding)
-    BindingEscalation.ExtraReasons(fromNeither @ fromDeclined)
-
-/// The worker's HTTP port, known before anything that needs it starts, and held until the HTTP server binds it.
-type private PortReservation = { Port: int; Release: unit -> unit }
-
-/// The daemon asks for port 0 (OS-assigned), and the HTTP server only binds after the session is created. By then the
-/// FSI host has already run `.SageFs/init.fsx`, which may have started the user's web app, and that app's pages need
-/// the port for their reload script. So the worker takes a port from the OS first and holds it with a listening socket
-/// until the server, built and ready, is about to bind it (`startServerWithShutdown`'s `beforeListen`). A page served in
-/// between gets a script whose connection waits and retries.
-/// A port the caller chose is used as it is.
-let private reservePort (requested: int) : PortReservation =
-  match requested with
-  | 0 ->
-    let listener = new Net.Sockets.TcpListener(Net.IPAddress.Loopback, 0)
-    listener.Start()
-    { Port = (listener.LocalEndpoint :?> Net.IPEndPoint).Port
-      Release = fun () -> listener.Stop() }
-  | chosen -> { Port = chosen; Release = ignore }
-
-/// Run the worker process: create actor, start HTTP server, handle messages.
-let run (sessionId: string) (requestedPort: int) = async {
-  enableStdoutAutoFlush ()
-  // A SIGKILLed daemon cannot send a shutdown, so the kernel closes the gap:
-  // PR_SET_PDEATHSIG ends us with our parent. No liveness decision is made here.
-  if not (SageFs.ParentDeath.arm ()) then
-    Log.error "Worker %s: could not arm the parent-death signal; refusing to run an unowned worker" sessionId
-    System.Environment.Exit 4
-  let reservation = reservePort requestedPort
-  let port = reservation.Port
-  let workerConfig = Args.WorkerConfig.fromEnvironment sessionId port
-  let loadConfig = Args.ProjectLoadConfig.fromWorkerConfig workerConfig
-
-  // The worker process bundles SageFs's OWN dependency versions (e.g. Falco
-  // 5.2.0 for the dashboard). When the user's project uses a DIFFERENT version
-  // of the same library, FSI's runtime probe would load SageFs's copy and #load
-  // of project sources fails with 0x80131040 (assembly manifest mismatch).
-  // Pre-load the project's bin assemblies BEFORE FSI starts so the project's
-  // versions bind first. The worker itself doesn't use Falco/Npgsql/etc. — the
-  // bundled copies exist only because the daemon does — so pre-loading the
-  // project's versions is safe.
-  let projectBinDirs =
-    loadConfig.Projects
-    |> List.map (fun projPath ->
-      let binDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath projPath), "bin")
-      if System.IO.Directory.Exists binDir then
-        System.IO.Directory.EnumerateDirectories binDir
-        |> Seq.sortByDescending (fun d -> System.IO.Directory.GetLastWriteTimeUtc d)
-        |> Seq.tryHead
-        |> Option.map (fun d -> System.IO.Path.GetFullPath d)
-      else None)
-    |> List.choose id
-
-  // Make the hosted project's NATIVE dependencies resolvable. The build copies
-  // native libs (e.g. Raylib-cs's libraylib.so) into the project output's
-  // `runtimes/<rid>/native/`, which CoreCLR's default P/Invoke probe never
-  // searches when the managed assembly is loaded from elsewhere. Without this,
-  // a P/Invoke (Raylib.InitWindow) throws DllNotFoundException; if that throw is
-  // on a user-spawned background thread the runtime FailFasts the whole worker.
-  // Registering the resolver removes the throw at its source. Fail-closed: a miss
-  // defers to the default behavior, so nothing regresses for projects without
-  // native deps. See NativeResolution.fs for the full rationale.
-  //
-  // Probe EVERY <bin>/<config>/<tfm> output dir, not just the newest: a stale or
-  // empty sibling config dir must never hide the config that actually deposited
-  // the native lib (an empty Debug/ newer than a built Release/ was exactly this
-  // trap). candidatePaths appends `runtimes/<rid>/native/` to each root.
-  let nativeSearchRoots =
-    loadConfig.Projects
-    |> List.collect (fun projPath ->
-      let binDir =
-        System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath projPath), "bin")
-      match System.IO.Directory.Exists binDir with
-      | false -> []
-      | true ->
-        System.IO.Directory.EnumerateDirectories binDir
-        |> Seq.collect (fun cfg -> System.IO.Directory.EnumerateDirectories cfg)
-        |> Seq.map System.IO.Path.GetFullPath
-        |> Seq.toList)
-  SageFs.NativeResolution.install
-    (fun m -> Log.info "%s" m)
-    (nativeSearchRoots @ projectBinDirs @ [ System.AppContext.BaseDirectory ])
-
-  match projectBinDirs with
-  | [] -> ()
-  | dirs ->
-    // ALC-equivalent isolation: the worker process's own directory bundles
-    // SageFs's dashboard-only dependencies (Falco 5.2.0, Falco.Datastar, ...).
-    // Those assemblies are NEVER used by the worker code path (only the daemon
-    // renders the dashboard), but their presence in the base dir makes FSI's
-    // runtime probe bind them FIRST — so a user project using a DIFFERENT
-    // version (e.g. Falco 6.0.0-beta1) fails with 0x80131040 on #load.
-    // Quarantine: before FSI init, move any worker-bundled DLL that the
-    // project's bin also provides into a subdir. The project's versions then
-    // resolve cleanly — exactly the isolation a separate ALC would give.
-    let projectBinNames =
-      dirs
-      |> List.collect (fun dir ->
-        System.IO.Directory.EnumerateFiles(dir, "*.dll", System.IO.SearchOption.TopDirectoryOnly)
-        |> Seq.map System.IO.Path.GetFileName
-        |> Seq.toList)
-      |> Set.ofList
-    let baseDir = System.AppContext.BaseDirectory
-    let quarantineDir = System.IO.Path.Combine(baseDir, "_sagefs_quarantine")
-    // NEVER quarantine runtime-critical assemblies the worker itself needs to
-    // function (FSharp.Core is the prime example — the FSI session loads it
-    // from the worker's base dir and must get the worker's own version).
-    let quarantined =
-      projectBinNames
-      |> Seq.filter shouldQuarantineAssembly
-      |> Seq.choose (fun name ->
-        let own = System.IO.Path.Combine(baseDir, name)
-        match System.IO.File.Exists own with
-        | false -> None
-        | true ->
-          try
-            System.IO.Directory.CreateDirectory quarantineDir |> ignore
-            let dest = System.IO.Path.Combine(quarantineDir, name)
-            if System.IO.File.Exists dest then System.IO.File.Delete dest
-            System.IO.File.Move(own, dest)
-            Some name
-          with _ -> None)
-      |> Seq.toList
-    if not (List.isEmpty quarantined) then
-      Log.info "Worker %s: quarantined %d worker-bundled assembly(ies) that collide with project deps: %s"
-        sessionId quarantined.Length (String.concat ", " quarantined)
-
-  let logger =
-    { new Utils.ILogger with
-        member _.LogInfo msg = Log.info "%s" msg
-        member _.LogDebug msg = Log.debug "%s" msg
-        member _.LogWarning msg = Log.warn "%s" msg
-        member _.LogError msg = Log.error "%s" msg }
-  let onEvent (evt: Features.Events.SageFsEvent) =
-    match evt with
-    | Features.Events.SageFsEvent.SessionWarmUpProgress p ->
-      match WarmupProgressLine.tryFormatLine { Step = p.Step; Total = p.Total } p.Message with
-      | Some line ->
-        Console.Out.WriteLine line
-        Console.Out.Flush()
-      | None ->
-        Log.warn "[WorkerMain] Skipping invalid warmup progress %d/%d %s" p.Step p.Total p.Message
-    | _ -> ()
-
-  let actorArgs : ActorCreation.ActorArgs = {
-    Middleware = ActorCreation.commonMiddleware
-    InitFunctions = ActorCreation.commonInitFunctions
-    FsiKind = SessionKinds.Isolated
-    Logger = logger
-    OutStream = IO.TextWriter.Null
-    UseAsp = false
-    LoadConfig = loadConfig
-    AutoOpenNamespaces = workerConfig.AutoOpenNamespaces
-    OnEvent = onEvent
-    Workflow = workerConfig.Workflow
-    // The web DevReload middleware (the WebApplication.Run/RunAsync Harmony patch) is installed by the agent, in the
-    // process that runs the user's app: the isolated FSI host. Chesterton's fence: it used to be installed HERE, after
-    // createActor, which patched this process (where no user app runs) and only after `.SageFs/init.fsx` had already
-    // started the app. The page's script connects back to this port for the reload stream.
-    ReloadPort = Some port
-  }
-
-  let! result =
-    ActorCreation.createActor actorArgs |> Async.AwaitTask
-  let actor = result.Actor
-
-  // The agent lives where the user's code lives (this process, or the isolated FSI host). It scans what that process has
-  // loaded for tests, and it runs them: interactively defined tests first, then the project's.
-  let initialDiscoveredTests, initialProviders =
-    match result.Agent.DiscoverLoaded() with
-    | HostAgent.AgentAnswered discovery -> discovery.Tests, discovery.Providers
-    | HostAgent.AgentUnavailable reason ->
-      Log.warn "[WorkerMain] no initial test discovery: %s" reason
-      [||], []
-
-  let projectRunTest : Features.LiveTesting.TestCase -> Async<Features.LiveTesting.TestResult> =
-    fun test ->
-      async {
-        match! result.Agent.RunTest test with
-        | HostAgent.AgentAnswered outcome -> return outcome
-        | HostAgent.AgentUnavailable _ -> return Features.LiveTesting.TestResult.NotRun
-      }
-
-
-  // Dynamic RunTest from FSI evals (updated on each eval via handleMessage.EvalCode).
-  // Chesterton's fence: ref + Volatile.Read/Interlocked.Exchange instead of mutable.
-  // Writer (file watcher async on ThreadPool) and reader (HTTP handler thread) are
-  // on different threads. Plain mutable has no memory barrier — on ARM64 .NET the
-  // store may not be visible to the reader without volatile semantics.
-  // It lives in `bound` with the other things the worker holds about the host's code, which a reset empties (`forgettingHost`).
-  let bound = HostBound()
-
-  // Composed RunTest: try dynamic first (for interactively defined tests), fall back to project
-  let getRunTest () =
-    match bound.RunTest with
-    | Some dynamicRt ->
-      fun (tc: Features.LiveTesting.TestCase) -> async {
-        let! result = dynamicRt tc
-        match result with
-        | Features.LiveTesting.TestResult.NotRun -> return! projectRunTest tc
-        | found -> return found }
-    | None -> projectRunTest
-  let setDynamicRunTest v = bound.SetRunTest v
-
-  // The test-run gate, and the level that waits for it. Tests an editor buffer defined in the host are in the slot above, so
-  // a set slot means the host holds something a reset would lose.
-  let levelKeeper =
-    LevelKeeper(
-      actor,
-      fun () ->
-        match bound.RunTest with
-        | Some _ -> DynamicTests.Defined
-        | None -> DynamicTests.Absent)
-
-  // Live-testing-asyoutype-plan.md Brief 3 (the keystone): the live-merged
-  // discovery view + identity-preserving buffer-eval handler. Factored out
-  // as `mkLiveTestEvalSupport` (below `handleMessage`) so it is directly
-  // testable against a real FSI actor without spinning up the whole worker
-  // process (project loading, HTTP server, file watcher).
-  let getInitialDiscovery, evalLiveTestFile =
-    mkLiveTestEvalSupportOn bound actor initialDiscoveredTests initialProviders setDynamicRunTest
-
-  let appRunner = AppRunner.create AppRunner.defaultTimeouts AppRunner.processEnv
-
-  // Holder cells the RUNNING APP has created, in THIS process. It is the only
-  // place a liveness answer can come from: .NET exposes no per-type instance
-  // count, so a probe at restart time cannot answer, whereas a cell registered
-  // at construction is a record SageFs holds.
-  //
-  // Per-worker, not per-app, because the worker is the app's process: two apps
-  // never share one, so one app's cell can never make another's restart pay.
-  let holderRegistry = SageFs.HolderRegistry.New ()
-  // PUBLISH it, so app code can register into the registry this worker will
-  // read. Without this the app builds its own registry, the two are unrelated
-  // objects in the SAME process, and `LiveCountOf` answers 0 for every type —
-  // which produces a cheap `RespawnOnly` on the strength of nothing. Measured,
-  // and it is the most expensive defect this work found: every test passed,
-  // because every test registered into and read back from the same instance.
-  SageFs.HolderRegistry.Current <- Some holderRegistry
-
-  // Declared restart boundaries for THIS session, when the id parses.
-  //
-  // The holder registry above answers "what did the app actually do"; a
-  // boundary is the app's statement of "this is what should be restartable".
-  // They are parallel on purpose: one is measured, the other is declared, and
-  // conflating them would let a declaration stand in for evidence.
-  //
-  // `sessionId` arrives as a raw string from the environment, and `SessionId`
-  // is a private DU — so a malformed id yields `None` rather than a guessed
-  // registry. An unparseable id means we cannot key a per-session registry, and
-  // inventing one would put one session's boundaries in another's namespace,
-  // which is the exact isolation property the registry exists to provide.
-  //
-  // `validate` is the same check the HTTP and MCP layers use, so an id that
-  // reaches here has already been through it once and this is a cheap
-  // confirmation rather than a second policy.
-  let boundaryRegistry: SageFs.Registry option =
-    SageFs.WorkerProtocol.SessionId.validate sessionId
-    |> Result.toOption
-    |> Option.map SageFs.Registry.For
-
-  // PUBLISH it, so an app can declare a boundary the restart will actually see.
-  // Without this, `boundaryRegistry` is a local nobody can reach, every
-  // declaration an app makes is invisible, and every type change falls back to
-  // the module-inferred scope — which is exactly what happened before.
-  SageFs.Registry.Current <- boundaryRegistry
-
-  let declaredBoundaryFor (typeName: string) =
-    boundaryRegistry |> Option.bind (fun r -> r.TryRestartScopeFor typeName)
-
-  /// The migration verdict for a change, computed HERE because this is the
-  /// process the app runs in — the only place that holds the live cell.
-  ///
-  /// It is a real decision, not a constant: a boundary's own hook outranks
-  /// everything, because the app is the only thing that can move its own value.
-  /// Everything else is SILENCE, and silence is not consent — an app that has
-  /// declared no migration has not authorised skipping a build, so the answer is
-  /// `NoValueToMigrate` and `RestartCost` prices it against the liveness.
-  /// Decide whether the change is worth carrying, and carry out the type-change
-  /// half of that.
-  ///
-  /// `migrationSubject` is the live value and the NEW type a boundary hook needs.
-  /// It is a PARAMETER, not something this function goes looking for, because
-  /// only the caller that holds the app's cell has the value and only code that
-  /// has just evaluated the patch has the new type — and a decision that needs a
-  /// collaborator is a lookup, not a decision.
-  ///
-  /// `None` is a refusal, not an absence: it means the app never handed over the
-  /// value, or the patch has not been evaluated. Calling a hook with a fabricated
-  /// argument is the "invent it and hope" move this design refuses.
-  /// The live value and the NEW type for a changed type, as the boundary that
-  /// CLAIMS it supplies them.
-  ///
-  /// This is the seam that makes a type change migrateable, and it is honest
-  /// about its two inputs. The live value exists only in the app's own cell; the
-  /// new type exists only after the patch is evaluated. Only the boundary has
-  /// both, so it is asked — rather than the worker resolving a type NAME by
-  /// reflection, which cannot tell a live value from a merely-loaded type. That
-  /// is the same reason the reflection probe was rejected earlier, and it is why
-  /// this is a lookup on the boundary and not a name sweep.
-  ///
-  /// `None` is a REFUSAL, not an absence: nothing was claimed, so nothing is
-  /// migrated, and `RestartCost` prices that against liveness.
-  let migrationSubjectFor (typeName: string) : (obj * System.Type) option =
-    boundaryRegistry
-    |> Option.bind (fun registry ->
-      registry.Declared
-      |> List.tryFind (fun b -> b.Holds = typeName)
-      // A thunk, not a value: the live value must be READ at the moment the
-      // decision is made, not captured when the boundary was declared.
-      |> Option.bind (fun b -> b.Subject)
-      |> Option.bind (fun get -> get ()))
-
-  let migrationWorthFor
-    (migrationSubject: string -> (obj * System.Type) option)
-    (change: Features.ReloadPlanning.ReloadChange)
-    : SageFs.MigrationWorth =
-    match change with
-    // An IMPLEMENTATION change is the case that can actually pay off, and it
-    // needs no new type: a `let` whose body moved leaves the object's LAYOUT
-    // untouched, so the live value is already the new value. `decideRecord` over
-    // two identical shapes answers `Carried` (proven on the real function), and
-    // the write is one assignment through `Cell.Value`.
-    //
-    // A TYPE change is the case this used to give up on, on a premise that was
-    // wrong. A `Migrate` plan skips the build, so it was asserted that the new
-    // type had no compiled form and there was nothing to construct. But a
-    // patched type is compiled by the FSI session at RUNTIME, so it is a real
-    // `System.Type` the moment the patch lands, and a record's constructor takes
-    // one argument per field — so it CAN be built, with no build. Proven in a
-    // live session and pinned by ShapeMigrationTests:
-    //
-    //   MIGRATE the migrated value = { Id = 42; Name = "widget"; Note = "added" }
-    //
-    // The boundary's `Migrate` hook is already typed `obj -> System.Type ->
-    // MigrationWorth`, which is exactly what the executor needs. What was missing
-    // was a CALLER, so this branch now makes one.
-    //
-    // An unanswered question is still a refusal, not a cheap answer: a boundary
-    // that declared no hook prices a rebuild. What changed is that a boundary
-    // which DID declare a hook and DID hand over a value is consulted rather
-    // than discarded.
-    | Features.ReloadPlanning.ReloadChange.ValueChanged name ->
-      SageFs.MigrationWorth.WorthCarrying 1
-    | Features.ReloadPlanning.ReloadChange.TypeChanged typeName ->
-      match boundaryRegistry with
-      | None ->
-        SageFs.MigrationWorth.NoValueToMigrate
-          "no boundary registry is published here, so no migration could be consulted"
-      | Some registry ->
-        match registry.Declared |> List.tryFind (fun b -> b.Holds = typeName) with
-        | None ->
-          SageFs.MigrationWorth.NoValueToMigrate
-            (sprintf "no boundary declares '%s', so there is no migration to consult" typeName)
-        | Some boundary ->
-          match boundary.Migrate with
-          | None ->
-            SageFs.MigrationWorth.NoValueToMigrate
-              (sprintf "boundary '%s' declared no migration hook" boundary.Id)
-          | Some hook ->
-            // The hook needs the live value AND the new type. Either missing is a
-            // refusal that says WHICH, because the two have different fixes: a
-            // missing value means the app has not handed over its cell, and a
-            // missing type means the patch has not been evaluated yet.
-            match migrationSubject typeName with
-            | None ->
-              SageFs.MigrationWorth.NoValueToMigrate
-                (sprintf
-                  "boundary '%s' supplied a migration for '%s', but the live value and the new type are not both available here, so there is nothing honest to migrate"
-                  boundary.Id typeName)
-            | Some (oldValue, newType) -> hook oldValue newType
-    | _ ->
-      SageFs.MigrationWorth.NoValueToMigrate
-        "this change alters a type or a signature, so the value cannot simply be kept"
-  // The source each running app's DLL was built from, advanced after every
-  // applied patch: what a save is compared with to decide patch vs restart.
-  let reloadBaselines = System.Collections.Concurrent.ConcurrentDictionary<string, Features.ReloadPlanning.FileDecls>()
-  // The `[<RequireQualifiedAccess>]` modules of each file as the loaded DLL was built, NOT advanced by a save: a
-  // baseline takes on the edit's attributes after a patch, and the compiled module keeps the attribute it was built with.
-  let compiledQualifiedAccess = System.Collections.Concurrent.ConcurrentDictionary<string, string list list>()
-  // Who is still on the OLD method after a save re-signed or removed a function (`CallerState`). One ledger for this
-  // worker, because one worker is one process with one set of old methods. Every report the worker broadcasts carries its
-  // state (`ReloadBroadcast.standingCallers`), so a save's pending event and the confirmation after it say the same thing.
-  let callerLedger = ref Features.CallerState.CallerLedger.empty
-  let recordCallers (event: Features.CallerState.LedgerEvent) =
-    lock callerLedger (fun () -> callerLedger.Value <- Features.CallerState.CallerLedger.apply event callerLedger.Value)
-  Features.ReloadBroadcast.standingCallers.Value <-
-    fun () -> lock callerLedger (fun () -> Features.CallerState.CallerLedger.stateOf callerLedger.Value)
-  // The source files of a project directory, as a project would compile them (not what a build left behind).
-  let projectSources (projectDir: string) =
-    SafeDirectoryWalk.sourceFileList [ ".fs" ] SafeDirectoryWalk.isBuildOrVcsDir projectDir
-    |> Array.ofList
-  // The callers of whatever a save re-signed or removed, in the project's OTHER files. The compiler is given the options
-  // of the project the file belongs to (without its referenced projects: their built assemblies are in its references,
-  // and re-checking their sources on every such save would cost a project each); without options the answer is by name.
-  // Every way this cannot be answered is a named `CallersCheck.NotChecked` or a name match that says why, never silence.
-  let callersOfSave (filePath: string) (baseline: Features.ReloadPlanning.FileDecls) (current: Features.ReloadPlanning.FileDecls) =
-    async {
-      let full = IO.Path.GetFullPath filePath
-      match Features.CallerCheck.subjectsOf full baseline current with
-      | [] -> return []
-      | subjects ->
-        let options =
-          result.CheckOptions
-          |> List.tryFind (fun o -> o.SourceFiles |> Array.exists (fun f -> String.Equals(IO.Path.GetFullPath f, full, StringComparison.Ordinal)))
-          |> Option.map (fun o -> { o with ReferencedProjects = [||] })
-        let files =
-          match options with
-          | Some o -> Array.toList o.SourceFiles
-          | None -> result.ProjectDirectories |> List.collect (projectSources >> Array.toList)
-        let others = Features.CallerCheck.readOthers full files
-        let! checks = Features.CallerCheck.callersAsync options others subjects
-        for edit, check in checks do
-          Log.info "Hot reload: callers of %s (%s): %A" edit.Declaration (Features.CallerState.SignatureCause.token edit.Cause) check
-        return checks
-    }
-  // What a save that landed tells the ledger: it moved these declarations onto new code, and it may have left callers behind.
-  let recordLanding (filePath: string) (current: Features.ReloadPlanning.FileDecls) (patched: Features.ReloadPlanning.SourceDecl list) (checks: (Features.CallerState.SignatureEdit * Features.CallerState.CallersCheck) list) =
-    recordCallers (Features.CallerState.LedgerEvent.FileLanded(IO.Path.GetFullPath filePath, patched |> List.map (Features.CallerCheck.qualifiedName current)))
-    recordCallers (Features.CallerState.LedgerEvent.Checked checks)
-  // Whether this worker was started to take run_app saves as metadata deltas, as its daemon decided (the daemon
-  // gave it the runtime variable that makes its assemblies editable, and said so in SAGEFS_METADATA_DELTA).
-  let deltaMode = Features.MetadataDelta.MetadataDeltaMode.fromEnvironment ()
-  // The route's baseline, taken when the app starts: the module this process loaded, before any delta.
-  let deltaRoute = ref DeltaRoute.NotStarted
-
-  // The unit→type registry, derived from the baselines on demand rather than
-  // cached: `reloadBaselines` is a live concurrent map that every save advances,
-  // so a cached registry would go stale and could attribute a type to a module
-  // that no longer declares it. Deriving is cheap (a list walk over what is
-  // already in memory) and cannot be wrong out of date.
-  //
-  // A module is the unit because it is an observable F# boundary that owns
-  // types, and it is what a DI singleton / IOptionsMonitor registration / agent
-  // boundary wraps. Empty means "nothing attributed", which resolves to
-  // `Everything` — the safe direction.
-  let knownUnits () =
-    // ConcurrentDictionary enumerates as KeyValuePair, so project the values.
-    Features.RestartAttribution.knownUnitsOf
-      (reloadBaselines
-       |> Seq.map (fun (kv: System.Collections.Generic.KeyValuePair<string, Features.ReloadPlanning.FileDecls>) -> kv.Value)
-       |> Seq.toList)
-  // Initializers a save KEPT the live value for (rule 3 of the state spec),
-  // keyed by qualified binding, waiting for someone to reset them.
-  let keptPending = System.Collections.Concurrent.ConcurrentDictionary<string, Features.KeptState.Pending>()
-  // Re-run ONE kept binding's new initializer and write it into the app's
-  // own field. Nothing else in the file runs.
-  let resetKept (binding: string) : Async<Features.KeptState.ResetOutcome> = async {
-    match keptPending.TryGetValue binding with
-    | false, _ -> return Features.KeptState.ResetOutcome.NothingPending binding
-    | true, pending ->
-      match Features.LiveStateEmit.resetCode pending.Decls pending.Decl with
-      | Error reason -> return Features.KeptState.ResetOutcome.ResetFailed(binding, Features.LiveStateEmit.LiveStateError.describe reason)
-      | Ok code ->
-        let budget = DevReload.DevReloadConfig.defaults.CompileBudgetMs
-        let request = { Code = code; Args = Map.ofList [ "hotReload", box true ] }
-        match! actor.PostAndTryAsyncReply((fun rc -> Eval(request, CancellationToken.None, rc)), budget) with
-        | None -> return Features.KeptState.ResetOutcome.ResetFailed(binding, sprintf "the reset didn't finish within %dms" budget)
-        | Some response ->
-          match response.EvaluationResult with
-          | Error ex -> return Features.KeptState.ResetOutcome.ResetFailed(binding, ex.Message)
-          | Ok output ->
-            match Features.LiveStateEmit.parseReset output with
-            | Error reason -> return Features.KeptState.ResetOutcome.ResetFailed(binding, Features.LiveStateEmit.LiveStateError.describe reason)
-            | Ok value ->
-              keptPending.TryRemove binding |> ignore
-              Log.info "Hot reload: reset '%s' to its new initializer, it's %s now" binding value
-              return Features.KeptState.ResetOutcome.Reset(binding, value) }
-  let keptStateAccess : Features.KeptState.Access =
-    { Pending = fun () -> keptPending.Values |> Seq.map _.Value |> Seq.sortBy _.Binding |> Seq.toList
-      Reset = resetKept
-      ReflectionReads =
-        fun () ->
-          match result.Agent.ReflectionReads () with
-          | HostAgent.AgentAnswered report -> Result.Ok report
-          | HostAgent.AgentUnavailable reason -> Result.Error(Features.KeptState.ReflectionReadsError.NoAgent reason)
-      SetReflectionMode =
-        fun mode ->
-          match result.Agent.SetReflectionMode mode with
-          | HostAgent.AgentAnswered report ->
-            Log.info "Hot reload: reflection reads are %s now" (Middleware.ValueReads.ReflectionReadMode.name mode)
-            Result.Ok report
-          | HostAgent.AgentUnavailable reason -> Result.Error(Features.KeptState.ReflectionReadsError.NoAgent reason) }
-
-  // Where this worker's saves come from, and the save pipeline's entry once the watcher below has built it. A landing hands the
-  // pipeline its saves through this entry (`WorkerMessage.ApplySaves`), so the pipeline a trunk session runs a landing through
-  // is the one a person's save takes.
-  let saveSource = ref Features.TrunkFollow.SaveSource.WatchedFiles
-  let savePipeline : (FileWatcher.FileChange -> Async<unit>) option ref = ref None
-
-  // Start file watcher unless no-watch was set
-  let fileWatcher =
-    match workerConfig.NoWatch || List.isEmpty result.ProjectDirectories with
-    | true ->
-      match workerConfig.NoWatch with
-      | true -> Log.info "File watcher disabled (SAGEFS_NO_WATCH=1)"
-      | false -> Log.warn "File watcher skipped: no project directories found"
-      None
-    | false ->
-      Log.info "File watcher starting for %d directories: %s"
-        result.ProjectDirectories.Length
-        (String.Join(", ", result.ProjectDirectories))
-      let config = FileWatcher.defaultWatchConfig result.ProjectDirectories
-      // Chesterton's fence: per-watcher CompilationState tracks module context
-      // across hot-reload cycles. Without this, each reload is context-free —
-      // preprocessForFsi can't determine which modules are already `open`'d,
-      // leading to duplicate module errors or missing opens.
-      // It is held in `bound`, so a reset of the FSI host empties it with the rest of what described the old host.
-      // Chesterton's fence: SemaphoreSlim(1,1) serializes file change processing.
-      // Without this, two different files changing within the debounce window spawn
-      // two async workflows that race on `compilationState` — the mutable
-      // EvaluatedModules set could lose an entry from a concurrent read-modify-write.
-      let compilationLock = new Threading.SemaphoreSlim(1, 1)
-      // Chesterton's fence: per-file CancellationTokenSource enables cancel-and-restart.
-      // When a user rapid-saves, the new change cancels the previous eval for the same
-      // file (which may be compiling an intermediate broken state), so only the latest
-      // content is evaluated. Without this, rapid saves queue up multiple evals that
-      // flash red errors before the final green.
-      let perFileCts = System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource>()
-      let reloadedMethodsOf (response: EvalResponse) =
-        response.Metadata
-        |> Map.tryFind "reloadedMethods"
-        |> Option.bind (fun v ->
-          match v with
-          | :? (string list) as methods -> Some methods
-          | _ -> None)
-        |> Option.defaultValue []
-      /// The TRUE evidence, straight off `DetourReport.ReachedRunningProcess`:
-      /// the subset of `reloadedMethodsOf` whose re-pointed OLD entry point is
-      /// the exact copy `HotReloadCore.State.AppHolds` recorded the app as
-      /// holding. This is what `confirmPatchAsOutcome` must be given as its
-      /// reached-set — passing `reloadedMethodsOf response` again here (as if
-      /// every redirect reaches the app) is the exact bug that let a save
-      /// report "Hot reloaded 1 of 1" while the app kept serving the old body
-      /// (see FsiEmitSimTests.fs).
-      let reachedRunningProcessOf (response: EvalResponse) =
-        response.Metadata
-        |> Map.tryFind "hotReloadReachedRunningProcess"
-        |> Option.bind (fun v ->
-          match v with
-          | :? (string list) as methods -> Some methods
-          | _ -> None)
-        |> Option.defaultValue []
-      // What HotReloading.fs's middleware forwarded from this eval's
-      // DetourReport, straight off the metadata bag it wrote — see
-      // `reloadedMethodsOf` above for the same pattern.
-      /// Methods Harmony accepted a patch for and whose JIT-compiled bytes the
-      /// canary then found unchanged. These are NOT in `reloadedMethods`: the
-      /// running process provably still executes the old body, so they are
-      /// misses that must reach the user with a remedy, not silent successes.
-      let ineffectiveMethodsOf (response: EvalResponse) =
-        response.Metadata
-        |> Map.tryFind "hotReloadIneffectiveMethods"
-        |> Option.bind (fun v ->
-          match v with
-          | :? (string list) as methods -> Some methods
-          | _ -> None)
-        |> Option.defaultValue []
-      /// Of the redirects that landed, those whose OLD entry point lived in a
-      /// COMPILED assembly. An app running from the project's build output
-      /// calls those; a redirect that only re-pointed a previous FSI copy
-      /// leaves it running the old body, and the two are indistinguishable by
-      /// name because FSI's `FSI_NNNN` wrapper is stripped on both sides.
-      let redirectedFromCompiledOf (response: EvalResponse) =
-        response.Metadata
-        |> Map.tryFind "hotReloadRedirectedFromCompiled"
-        |> Option.bind (fun v ->
-          match v with
-          | :? (string list) as methods -> Some methods
-          | _ -> None)
-        |> Option.defaultValue []
-      /// The probes the host put on the new bodies this eval detoured onto: how
-      /// the host sees a patched function's new code run.
-      let entryProbesOf (response: EvalResponse) : Middleware.EntryProbes.EntryProbe list =
-        response.Metadata
-        |> Map.tryFind "hotReloadEntryProbes"
-        |> Option.bind (fun v ->
-          match v with
-          | :? (Middleware.EntryProbes.EntryProbe list) as probes -> Some probes
-          | _ -> None)
-        |> Option.defaultValue []
-      /// Say what a save did. A patch is announced as PENDING and resolved once
-      /// the host has seen the new code run (or the bound passes): re-pointing a
-      /// function says nothing about whether the app runs its new body. The
-      /// wait runs in the background, so a save is never held up by it.
-      let announce (watched: Features.PatchConfirmation.WatchedDecl list) (outcome: Features.ReloadOutcome.ReloadOutcome) =
-        let waiter : Features.PatchAnnouncer.EntryWaiter =
-          fun probes bound ->
-            async {
-              match! result.Agent.AwaitEntries probes bound with
-              | HostAgent.AgentAnswered reading -> return Features.PatchAnnouncer.EntryAnswer.HostSaw reading
-              | HostAgent.AgentUnavailable reason -> return Features.PatchAnnouncer.EntryAnswer.HostUnreachable reason
-            }
-        Features.PatchAnnouncer.announce waiter Timeouts.patchConfirmation (Features.PatchConfirmation.start watched outcome)
-        |> Async.Start
-      /// Names that HAD a compiled copy among the detour candidates. When a name
-      /// is absent there is no compiled copy to reach — every copy is an FSI one
-      /// (a `#load`ed file), so the running app holds an FSI copy and an
-      /// FSI-to-FSI redirect IS what reaches it.
-      let compiledCandidatesOf (response: EvalResponse) =
-        response.Metadata
-        |> Map.tryFind "hotReloadCompiledCandidates"
-        |> Option.bind (fun v ->
-          match v with
-          | :? (string list) as methods -> Some methods
-          | _ -> None)
-        |> Option.defaultValue []
-      let bindingOutcomesOf (response: EvalResponse) : Middleware.HotReloadCore.BindingOutcome list =
-        response.Metadata
-        |> Map.tryFind "hotReloadBindingOutcomes"
-        |> Option.bind (fun v ->
-          match v with
-          | :? (Middleware.HotReloadCore.BindingOutcome list) as outcomes -> Some outcomes
-          | _ -> None)
-        |> Option.defaultValue []
-      /// Changes the host found it cannot patch once it had the compiled shapes in front of it, as the
-      /// planner's own vocabulary so they restart with a named reason.
-      let refusalsOf (response: EvalResponse) : Features.ReloadPlanning.ReloadChange list =
-        response.Metadata
-        |> Map.tryFind "hotReloadRefusals"
-        |> Option.bind (fun v ->
-          match v with
-          | :? (Middleware.HotReloadCore.DetourRefusal list) as refusals -> Some refusals
-          | _ -> None)
-        |> Option.defaultValue []
-        |> List.map (function
-          | Middleware.HotReloadCore.DetourRefusal.ClosureShapeChanged (declaration, detail) ->
-            Features.ReloadPlanning.ReloadChange.ClosureShapeChanged (declaration, detail)
-          | Middleware.HotReloadCore.DetourRefusal.InstanceLayoutChanged (typeName, detail) ->
-            Features.ReloadPlanning.ReloadChange.InstanceLayoutChanged (typeName, detail)
-          | Middleware.HotReloadCore.DetourRefusal.GenericInstantiationsUnknown (declaration, detail) ->
-            Features.ReloadPlanning.ReloadChange.GenericInstantiationsUnknown (declaration, detail))
-      /// The lambdas a save edited, as the host needs them to find the closures the app already holds.
-      let closuresOf
-        (filePath: string)
-        (baseline: Features.ReloadPlanning.FileDecls)
-        (current: Features.ReloadPlanning.FileDecls)
-        (functions: Features.ReloadPlanning.SourceDecl list)
-        : Middleware.HotReloadCore.ClosureRepoint list =
-        functions
-        |> List.choose (fun d ->
-          Features.ReloadPlanning.lambdaEditsOf baseline current d
-          |> Option.map (fun patch ->
-            { Container = current.ModulePath @ d.Container
-              Binding = d.Name
-              Directive = Middleware.CompilationContext.lineDirective filePath d.StartLine
-              WasStartLine = patch.Was.StartLine
-              Lambdas =
-                patch.First :: patch.Rest
-                |> List.map (fun l ->
-                  ({ WasFirst = l.Was.FirstLine
-                     WasLast = l.Was.LastLine
-                     NowFirst = l.Now.FirstLine
-                     NowLast = l.Now.LastLine } : Middleware.HotReloadCore.ClosureLambda))
-              Strictness =
-                match d.Kind with
-                | Features.ReloadPlanning.DeclKind.ValueClosures -> Middleware.HotReloadCore.ClosureStrictness.Required
-                | _ -> Middleware.HotReloadCore.ClosureStrictness.BestEffort }
-            : Middleware.HotReloadCore.ClosureRepoint))
-      let declinedBindingsOf (response: EvalResponse) : Middleware.HotReloadCore.DeclinedBinding list =
-        response.Metadata
-        |> Map.tryFind "hotReloadDeclinedBindings"
-        |> Option.bind (fun v ->
-          match v with
-          | :? (Middleware.HotReloadCore.DeclinedBinding list) as declined -> Some declined
-          | _ -> None)
-        |> Option.defaultValue []
-      // Chesterton's fence: broadcastCompilationFailed ensures the browser
-      // overlay transitions from "Recompiling..." to the error message.
-      // Without this, compilation errors leave the overlay stuck on blue
-      // "Recompiling..." forever — the #1 reported DX issue.
-      let broadcastEvalFailure (filePath: string) (lineOffset: int) (response: EvalResponse) (ex: exn) =
-        let fileName = IO.Path.GetFileName filePath
-        let summary = sprintf "%s: %s" fileName ex.Message
-        // Extract structured diagnostics with source-mapped line numbers.
-        // Chesterton's fence: lineOffset compensates for lines added/removed by
-        // CompilationContext preprocessing (module wrapper, #load directives).
-        // Without applying this offset, browser error overlay shows FSI-internal
-        // line numbers that don't match the user's source file — the #1 DX
-        // complaint from the expert panel.
-        let diagnostics =
-          response.Diagnostics
-          |> Array.filter (fun d -> d.Severity = Features.Diagnostics.DiagnosticSeverity.Blocking || d.Severity = Features.Diagnostics.DiagnosticSeverity.Warning)
-          |> Array.map (fun d ->
-            ({ File = fileName
-               Line = Middleware.CompilationContext.mapDiagnosticLine lineOffset d.Range.StartLine
-               EndLine = Middleware.CompilationContext.mapDiagnosticLine lineOffset d.Range.EndLine
-               Column = d.Range.StartColumn
-               EndColumn = d.Range.EndColumn
-               Severity = Features.ReloadBroadcast.severityOf d.Severity
-               DiagCode =
-                 match d.Subcategory with
-                 | s when String.IsNullOrWhiteSpace s -> None
-                 | s -> Some s
-               Message = d.Message
-               SourceContext = None
-               SourceContextStartLine = None } : DevReload.DevReloadDiagnostic)
-            |> DevReload.DevReloadDiagnostic.addSourceContext)
-          |> Array.toList
-        // Only a blocking compiler diagnostic is a compile failure. Everything else that ends an eval in Error (a fault in
-        // SageFs's own eval path, an interrupt, a reset, a dead host, code that threw) is reported as what it is, with its
-        // own words and remedy, instead of telling the user to fix a compile error that does not exist.
-        let cause = Features.EvalFailure.classify response.Diagnostics ex
-        match cause with
-        | Features.ReloadOutcome.EvalFailureCause.CompileDiagnostics _ ->
-          Features.ReloadBroadcast.broadcastCompileFailure summary diagnostics
-        | Features.ReloadOutcome.EvalFailureCause.NotACompileError _ ->
-          Features.ReloadBroadcast.broadcastOutcome (Features.ReloadOutcome.ReloadOutcome.ofEvalFailure cause)
-        // The exception FSI raises for a compile error says only "Operation could not be completed due to earlier
-        // error". The error itself is in the diagnostics, so the log carries them too, or the browser overlay would be
-        // the only place a failed save says why.
-        let diagnosticLines =
-          diagnostics
-          |> List.map (fun d -> sprintf "  %s(%d,%d): %s: %s" d.File d.Line d.Column (DevReload.DevReloadSeverity.label d.Severity) d.Message)
-          |> String.concat "\n"
-        Log.warn "Reload failed for %s: %s\n%s\n%s" fileName ex.Message diagnosticLines (ex.StackTrace |> Option.ofObj |> Option.defaultValue "")
-      let compiledQualifiedAccessOf (filePath: string) =
-        match compiledQualifiedAccess.TryGetValue(IO.Path.GetFullPath filePath) with
-        | true, modules -> modules
-        | _ -> []
-      let routeFor (filePath: string) =
-        Features.ReloadPlanning.routeFor
-          (fun path ->
-            match reloadBaselines.TryGetValue(IO.Path.GetFullPath path) with
-            | true, baseline -> Some baseline
-            | _ -> None)
-          filePath
-      /// One save's re-evaluation, bounded.
-      ///
-      /// Chesterton's fence: this budget is what guarantees `compilationLock`
-      /// is handed back. The eval is posted with a token nothing else cancels,
-      /// so without a deadline a single wedged submission owned the compiler
-      /// for the rest of the session and every later save queued behind it
-      /// forever. `PostAndTryAsyncReply` bounds the WAIT (so this workflow
-      /// always reaches its `finally` and releases) and the linked CTS asks the
-      /// eval itself to stop. Reports the budget it blew rather than an
-      /// `Option`, so the caller has something to tell the user.
-      let evalWithinBudget (request: EvalRequest) : Async<Result<EvalResponse, TimeSpan>> = async {
-        let budget = TimeSpan.FromMilliseconds(float DevReload.DevReloadConfig.defaults.CompileBudgetMs)
-        let localCts = new CancellationTokenSource(budget)
-        match! actor.PostAndTryAsyncReply((fun rc -> Eval(request, localCts.Token, rc)), int budget.TotalMilliseconds) with
-        | Some response ->
-          localCts.Dispose()
-          return Ok response
-        | None ->
-          // Deliberately NOT disposed: the abandoned eval still holds this
-          // token, and disposing a source another thread is observing throws.
-          // It releases itself when the budget fires.
-          Log.warn "Hot reload: an eval did not finish within %.0fs — abandoning it so the next save can compile"
-            budget.TotalSeconds
-          return Error budget }
-      // A change that only takes effect at startup restarts the app when SageFs
-      // is the one running it. When the app was started some other way (an init
-      // script, or by hand in the REPL) there is nothing SageFs can restart, so
-      // the save falls back to the whole-file re-evaluation.
-      //
-      // The distinction is the honesty requirement, not an implementation
-      // detail: taking credit for a restart that did not happen, and asking a
-      // user to restart something SageFs already restarted, are both lies.
-      let restartOrFallBack (fileName: string) first rest = async {
-        // The planner owns the change → reason translation
-        // (`ReloadChange.restartReasons`); this pipeline only decides who acts
-        // on it.
-        //
-        // Attribution comes from `reloadBaselines`, which already holds the
-        // parse of every watched file — so the module that owns each type is in
-        // hand and was simply never read. Without this, every type change
-        // resolved to `RestartScope.Everything` and a type edit restarted the
-        // whole app, which is what made granular restart (holder, derived
-        // migration, rewrite side conditions, translation validation)
-        // unreachable no matter how well it was built.
-        //
-        // Fails safe: a type no watched file declares, and an empty baseline
-        // set, both yield `Everything` — a full restart. A wrongly-narrowed
-        // restart would leave a half-restarted app holding a value laid out by
-        // the old type, which is strictly worse.
-        let reasons = Features.RestartAttribution.restartReasonsFor (knownUnits ()) first rest
-
-        // A DECLARED boundary overrides module attribution for a type change,
-        // because a boundary is a statement of intent and module attribution is
-        // an inference from source. Intent beats inference.
-        //
-        // Delegated to `restartReasonWithBoundary` rather than rebuilt here, so
-        // the precedence rule lives in exactly one place and the live path
-        // cannot drift from what the attribution tests pin.
-        //
-        // `changedTypeName` is defined further down, so the name is read from
-        // `first` directly rather than threaded backwards. The match is on the
-        // DU case itself — no predicate — so it cannot silently stop applying.
-        //
-        // Applies ONLY to a type change, and only where a boundary actually
-        // claims that type. An undeclared or ambiguous type keeps the inferred
-        // reason, which fails safe at `Everything`.
-        let reasons =
-          match first with
-          | Features.ReloadPlanning.ReloadChange.TypeChanged typeName ->
-            [ Features.RestartAttribution.restartReasonWithBoundary
-                (declaredBoundaryFor typeName)
-                (knownUnits ())
-                first ]
-          | _ -> reasons
-        // Which subject the restart must act on. `restartsWholeWorker` is the
-        // question that matters, and it is asked ONCE here so the log, the
-        // broadcast and the action cannot disagree about how wide the restart
-        // was — the disagreement that made the scope cosmetic.
-        let subject = SageFs.Core.Features.RestartSubjectDecision.ofReasons reasons
-        match AppRunner.state appRunner with
-        | AppRun.AppRunState.Running _ ->
-          if SageFs.Core.Features.RestartSubjectDecision.restartsWholeWorker subject then
-            Log.info "Run App: %s — %s; restarting the app" fileName (Features.ReloadPlanning.ReloadChange.describeAll first rest)
-          else
-            Log.info
-              "Run App: %s — %s; %s"
-              fileName
-              (Features.ReloadPlanning.ReloadChange.describeAll first rest)
-              (SageFs.Core.Features.RestartSubjectDecision.describe subject)
-          // `requireRestart` ends the run with AppRunState.RestartRequired,
-          // which the daemon's run-ended handler turns straight into a rebuild
-          // and relaunch (AppRun.endRun → RunEnd.RebuildForChanges). SageFs
-          // started this app, so SageFs brings it back: the user is told what
-          // happened, not asked to do anything.
-          // Is a BUILD needed? Only the code that owns the app knows whether
-          // anything alive still holds the old shape, and today that is not
-          // established — so it says so, and the decision pays the build. That
-          // is the deliberate safe direction, and it is a NAMED value rather
-          // than a missing argument: `Unknown` is a claim, and a future
-          // boundary that can answer it plugs in here without changing any
-          // other signature.
-          // The running app's holder registry, when there is one. A holder cell
-          // is registered when it is CREATED, so this is a lookup rather than a
-          // question the runtime refuses to answer — which is what reflection
-          // would be, and why the reflection probe was not taken.
-          //
-          // A process with no registry is `Unknown`, not "none": "no holder was
-          // used here" is evidence of nothing, and reading it as "nothing holds
-          // the old shape" would skip a build for no reason.
-          let changedTypeName =
-            match first with
-            | Features.ReloadPlanning.ReloadChange.TypeChanged name -> Some name
-            | _ -> None
-
-          // A liveness ANSWER, carrying its provenance. `HeldByNothing` is a
-          // CLAIM — a registry was consulted and found nothing — which is not
-          // the same claim as `Unconsulted`, where nothing here could tell us.
-          // Collapsing the two is exactly what would let a missing registry
-          // skip a build for no reason.
-          let liveCount: SageFs.LiveCount =
-            match changedTypeName with
-            | Some typeName -> holderRegistry.LiveCountOf typeName
-            | None -> SageFs.LiveCount.Unconsulted "this change is not a type change"
-
-          let! _ =
-            AppRunner.requireRestart
-              appRunner
-              first
-              rest
-              (SageFs.Core.Features.RestartSubjectDecision.toSubject subject)
-              liveCount
-              // The boundary that claims the changed type is asked for the
-              // migration subject it was DECLARED with. The hook travels on the
-              // boundary rather than being looked up by name, because the app is
-              // the only side that holds its own cell and the only side that
-              // knows what the new type became — and a worker-side reflection
-              // sweep by type name cannot tell a live value from a type that is
-              // merely loaded.
-              //
-              // A boundary that declared no hook, or one that cannot produce the
-              // pair, answers `None`, and `migrationWorthFor` prices that as a
-              // rebuild. That is the safe direction and it is the SAME answer as
-              // before — what changed is that a boundary which DID hand over a
-              // value is now consulted instead of discarded.
-              (migrationWorthFor migrationSubjectFor first)
-            |> Async.AwaitTask
-          // The process the app runs in is new: nothing is on an old method any more.
-          recordCallers Features.CallerState.LedgerEvent.AppRestarted
-          Features.ReloadBroadcast.broadcastOutcome (Features.ReloadOutcome.ReloadOutcome.Restarted reasons)
-          return SaveHandling.Reported
-        | _ ->
-          Log.info "Hot reload: %s — %s; no app is running under SageFs, so the whole file is re-evaluated instead"
-            fileName (Features.ReloadPlanning.ReloadChange.describeAll first rest)
-          return SaveHandling.FallBackWholeFile reasons }
-      // What the running app holds for a kept binding, and whether its edited
-      // initializer is still the same type. Reads only: never runs the
-      // initializer, never writes the field.
-      let probeKept (current: Features.ReloadPlanning.FileDecls) (decl: Features.ReloadPlanning.SourceDecl) = async {
-        match Features.LiveStateEmit.probeCode current decl with
-        | Error reason -> return Error reason
-        | Ok code ->
-          match! evalWithinBudget { Code = code; Args = Map.ofList [ "hotReload", box true ] } with
-          | Error budget -> return Error (Features.LiveStateEmit.LiveStateError.TimedOut budget.TotalSeconds)
-          | Ok response ->
-            match response.EvaluationResult with
-            | Error ex -> return Error (Features.LiveStateEmit.LiveStateError.EvalFailed ex.Message)
-            | Ok output -> return Features.LiveStateEmit.parseProbe output }
-      // Rule 2: where did each redefined value's copies go? Asked of the
-      // agent in the process the app runs in. Every value that isn't provably
-      // safe to patch comes back as the reason to restart, naming who kept it.
-      let redefinitionRefusals
-        (current: Features.ReloadPlanning.FileDecls)
-        (redefined: Features.ReloadPlanning.SourceDecl list)
-        : Features.ReloadPlanning.ReloadChange list =
-        match redefined with
-        | [] -> []
-        | _ ->
-          let named = redefined |> List.map (fun d -> Features.KeptState.Pending.bindingName current d, d)
-          let shortName (binding: string) =
-            named |> List.tryFind (fun (b, _) -> b = binding) |> Option.map (fun (_, d) -> d.Name) |> Option.defaultValue binding
-          match result.Agent.ValueReads (named |> List.map fst) with
-          | HostAgent.AgentUnavailable reason ->
-            named
-            |> List.map (fun (_, d) ->
-              Features.ReloadPlanning.ReloadChange.ValueUntraceable(d.Name, sprintf "the app's agent didn't answer (%s)" reason))
-          | HostAgent.AgentAnswered evidence ->
-            let verdicts =
-              evidence |> List.map (fun e -> Middleware.ValueReads.valueOf e, Middleware.ValueReads.verdictOf e)
-            match Middleware.ValueReads.checkSave verdicts with
-            | Middleware.ValueReads.SaveCheck.AllSafe -> []
-            | Middleware.ValueReads.SaveCheck.Refused(first, rest) ->
-              first :: rest
-              |> List.choose (fun (binding, verdict) ->
-                match verdict with
-                | Middleware.ValueReads.ValueVerdict.SafeToPatch -> None
-                | Middleware.ValueReads.ValueVerdict.HeldBy(site, seen) ->
-                  Some(Features.ReloadPlanning.ReloadChange.ValueCopied(shortName binding, Middleware.ValueReads.describeHolder site seen))
-                | Middleware.ValueReads.ValueVerdict.CannotTell why ->
-                  Some(Features.ReloadPlanning.ReloadChange.ValueUntraceable(shortName binding, why)))
-      // Re-emit the changed functions against the compiled module and report
-      // what reached the running process. `carried` are the unedited private
-      // `let mutable`s those functions use; they get stand-ins bound to the
-      // app's own storage instead of being re-declared (LiveStateEmit).
-      let patchInPlace
-        (fileName: string)
-        (filePath: string)
-        (baseline: Features.ReloadPlanning.FileDecls)
-        (current: Features.ReloadPlanning.FileDecls)
-        (functions: Features.ReloadPlanning.SourceDecl list)
-        (carried: Features.ReloadPlanning.SourceDecl list)
-        (kept: Features.KeptState.Pending list)
-        (recheck: unit -> Features.ReloadOutcome.RestartReason list)
-        : Async<SaveHandling> = async {
-            let keptValues = kept |> List.map _.Value
-            let recordKept () =
-              for k in kept do
-                keptPending.[k.Value.Binding] <- k
-            match functions with
-            | [] ->
-              // Only initializers of live state changed. Nothing to compile:
-              // the app keeps its values and the save says so.
-              reloadBaselines.[IO.Path.GetFullPath filePath] <- current
-              recordKept ()
-              let outcome =
-                Features.ReloadOutcome.ReloadOutcome.ofPatchCounts 0 0 []
-                |> Features.ReloadOutcome.ReloadOutcome.withKept keptValues
-              Features.ReloadBroadcast.broadcastOutcome outcome
-              Log.info "Hot reload: %s — %s" fileName (Features.ReloadOutcome.ReloadOutcome.describe outcome)
-              return SaveHandling.Reported
-            | _ ->
-            // A caller whose file is saved AFTER another file re-signed what it calls: its patch is compiled against the
-            // compiled module, where that function still has its old signature, so the new definition rides in the same
-            // submission (see `emitPatchWithDefinitions`).
-            let definitions : Middleware.CompilationContext.PatchUnit list =
-              let standing = lock callerLedger (fun () -> Features.CallerState.CallerLedger.stateOf callerLedger.Value)
-              Features.CallerCheck.dependenciesOf
-                standing
-                (IO.Path.GetFullPath filePath)
-                (functions |> List.map (Features.CallerCheck.qualifiedName current))
-              |> List.choose (fun edit ->
-                match reloadBaselines.TryGetValue edit.File with
-                | true, declaring ->
-                  Features.CallerCheck.definitionOf declaring edit
-                  |> Option.map (fun d ->
-                    { Middleware.CompilationContext.PatchUnit.FilePath = edit.File
-                      Decls = Features.ReloadPlanning.againstRunningModules (compiledQualifiedAccessOf edit.File) declaring declaring
-                      Functions = [ d ] })
-                | _ -> None)
-            let againstRunning =
-              Features.ReloadPlanning.againstRunningModules (compiledQualifiedAccessOf filePath) baseline current
-            match Middleware.CompilationContext.emitPatchWithDefinitions filePath againstRunning functions carried definitions with
-            | Error (Middleware.CompilationContext.PatchRefusal.QualifiedAccess modulePath) ->
-              let change = Features.ReloadPlanning.ReloadChange.RequiresQualifiedAccess (String.concat "." modulePath)
-              let placement =
-                match AppRunner.state appRunner with
-                | AppRun.AppRunState.Running _ -> Features.ReloadPlanning.AppPlacement.InWorkerProcess
-                | _ -> Features.ReloadPlanning.AppPlacement.InAgentProcess
-              match Features.ReloadPlanning.qualifiedAccessRoute placement current with
-              | Features.ReloadPlanning.QualifiedAccessRoute.RestartApp ->
-                return! restartOrFallBack fileName change []
-              | Features.ReloadPlanning.QualifiedAccessRoute.LeaveStateUntouched ->
-                let outcome = Features.ReloadOutcome.ReloadOutcome.RestartRequired (Features.ReloadPlanning.ReloadChange.restartReasons change [])
-                Features.ReloadBroadcast.broadcastOutcome outcome
-                Log.info "Hot reload: %s — %s (live state left untouched)" fileName (Features.ReloadOutcome.ReloadOutcome.describe outcome)
-                return SaveHandling.Reported
-              | Features.ReloadPlanning.QualifiedAccessRoute.ReevaluateWholeFile ->
-                // No carried reasons: they would make the outcome a restart however the re-evaluation went, and this
-                // one can land. `confirmWholeFileLanding` decides from what reached the running app.
-                Log.info "Hot reload: %s — %s; the whole file is re-evaluated instead" fileName (Features.ReloadPlanning.ReloadChange.describe change)
-                return SaveHandling.FallBackWholeFile []
-            | Error (Middleware.CompilationContext.PatchRefusal.CannotCarry (unreachable, reason)) ->
-              Log.info "Hot reload: %s can't carry '%s' into the patch: %s" fileName unreachable.Name (Features.LiveStateEmit.LiveStateError.describe reason)
-              let user = functions |> List.tryHead |> Option.map _.Name |> Option.defaultValue fileName
-              return! restartOrFallBack fileName (Features.ReloadPlanning.ReloadChange.UsesNonPublicMember (user, unreachable.Name)) []
-            | Ok patch ->
-            DevReload.broadcastCompiling (Some fileName)
-            let request =
-              { Code = patch.Code
-                Args = Map.ofList [ "hotReload", box true; "hotReloadClosures", box (closuresOf filePath baseline current functions) ] }
-            match! evalWithinBudget request with
-            | Error budget ->
-              Features.ReloadBroadcast.broadcastEvent (Features.ReloadBroadcast.evalTimedOut fileName budget)
-              return SaveHandling.Reported
-            | Ok response ->
-              match response.EvaluationResult with
-              | Error ex ->
-                broadcastEvalFailure filePath patch.LineOffset response ex
-                return SaveHandling.Reported
-              | Ok _ ->
-                let reloaded = reloadedMethodsOf response
-                match escalationOf (bindingOutcomesOf response) (declinedBindingsOf response) with
-                | BindingEscalation.ForcesRestart (first, rest) ->
-                  // A mutable binding TORE: the running process is already
-                  // silently wrong (reads and writes now disagree about
-                  // which field is live), no matter what else this eval
-                  // patched cleanly. Restarting is the only outcome that
-                  // clears that danger, so this takes the SAME forced-
-                  // restart route a source-level MutableStateChanged does —
-                  // it is never folded into the patch/no-effect reporting
-                  // below, where a `Patched(n, m)` success could bury it.
-                  return! restartOrFallBack fileName first rest
-                | BindingEscalation.ExtraReasons extraReasons ->
-                // The host looked at the compiled shapes and found a change it cannot patch (a lambda
-                // that now captures something, an object laid out another way, a generic function).
-                // That is a restart with the reason named, never a patch that landed on nothing.
-                match refusalsOf response with
-                | first :: rest -> return! restartOrFallBack fileName first rest
-                | [] ->
-                match Features.ReloadPlanning.confirmPatch baseline functions reloaded with
-                | Features.ReloadPlanning.PatchOutcome.Applied ->
-                  reloadBaselines.[IO.Path.GetFullPath filePath] <- current
-                  // The counts come from the planner, not from a tally invented
-                  // here: `confirmPatchAsOutcome` pairs the functions the user
-                  // actually changed against the methods that were genuinely
-                  // re-pointed, and names anything that was planned and did not
-                  // land. `withExtraMisses` folds in whatever a mutable
-                  // binding's OWN accounting found that confirmPatchAsOutcome
-                  // cannot see on its own — a declined orphan leg, or an
-                  // accessor pair whose preflight/Harmony application failed
-                  // outright — so those no longer die in the log unreported.
-                  // A canary-proven ineffective patch is folded in as a MISS
-                  // with its own reason. Its declaration is named, because
-                  // "nothing changed" is not actionable and "'x' was
-                  // re-pointed but the running code did not change — its
-                  // caller most likely inlined the old body" is.
-                  // NOT folded in as misses: the canary produces false
-                  // negatives (see HotReloadCore), so a BytesUnchanged reading
-                  // must not turn a working reload into a reported no-op.
-                  let ineffectiveReasons : Features.ReloadOutcome.RestartReason list = []
-                  // The evidence a NAME cannot carry: which redirects re-pointed
-                  // an entry point the RUNNING PROCESS actually calls. Under
-                  // `--multiemit-` the single FSI assembly accumulates every
-                  // eval, so a same-named older copy is always available to
-                  // pair with, and re-pointing the wrong one changes nothing an
-                  // app running from a `#load`ed or compiled copy will ever
-                  // call. `reachedRunningProcessOf` is the fix: `HotReloadCore`
-                  // now tracks, in `State.AppHolds`, the exact `MethodInfo` the
-                  // app captured the last time a non-file-save eval (the
-                  // startup/init script, or an interactive eval) defined it,
-                  // and reports a name as reached only when the SPECIFIC copy
-                  // that eval redirected is that recorded value, never by
-                  // assembly kind. A name with no `AppHolds` entry (the app has
-                  // not been observed to capture anything under it) is simply
-                  // absent here, so `confirmPatchAsOutcome` cannot count it as
-                  // landed: no evidence means never `Patched`, by construction.
-                  let reachedRunningProcess = reachedRunningProcessOf response
-                  let landed, planned =
-                    Features.ReloadPlanning.confirmPatchLanding
-                      baseline
-                      functions
-                      reloaded
-                      reachedRunningProcess
-                  let patched =
-                    planned
-                    |> Features.ReloadOutcome.ReloadOutcome.withExtraMisses
-                         (extraReasons @ ineffectiveReasons)
-                    |> Features.ReloadOutcome.ReloadOutcome.withKept keptValues
-                  // Rule 2's second look: a redefined value was checked before
-                  // the patch, and a read that raced the patch (a lazy forced
-                  // in between, say) would have kept the OLD value. Ask again
-                  // now that every read goes to the new getter; if anything
-                  // kept a copy in the meantime, the honest outcome is a
-                  // restart, whatever the count says.
-                  let outcome =
-                    match recheck () with
-                    | [] -> patched
-                    | raced -> Features.ReloadOutcome.ReloadOutcome.RestartRequired raced
-                  recordKept ()
-                  // The callers of whatever this save re-signed or removed, in the project's other files, are still on the
-                  // old method until those files are saved. Recorded BEFORE the first word on the save, so the pending
-                  // event and everything after it carry them.
-                  match Features.ReloadOutcome.ReloadOutcome.processChanged outcome with
-                  | true ->
-                    let! checks = callersOfSave filePath baseline current
-                    recordLanding filePath current functions checks
-                  | false -> ()
-                  announce (Features.PatchConfirmation.watchedOfLanded landed (entryProbesOf response)) outcome
-                  Log.info "Hot reload: %s — %s (%s)"
-                    fileName
-                    (Features.ReloadOutcome.ReloadOutcome.describe outcome)
-                    (functions |> List.map _.Name |> String.concat ", ")
-                  return SaveHandling.Reported
-                | Features.ReloadPlanning.PatchOutcome.RestartNeeded (first, rest) ->
-                  return! restartOrFallBack fileName first rest
-            }
-      // A save the runtime took as a metadata delta, announced as pending and confirmed when the new bodies are
-      // seen running. The probes are in THIS process (the app runs here), so the wait is local, not the host agent's.
-      let announceDelta (watched: Features.PatchConfirmation.WatchedDecl list) (outcome: Features.ReloadOutcome.ReloadOutcome) =
-        let waiter : Features.PatchAnnouncer.EntryWaiter =
-          fun probes bound ->
-            async {
-              let! reading = Middleware.EntryProbes.ProbeRegistry.Shared.Await(probes, bound)
-              return Features.PatchAnnouncer.EntryAnswer.HostSaw reading
-            }
-        Features.PatchAnnouncer.announce waiter Timeouts.patchConfirmation (Features.PatchConfirmation.start watched outcome)
-        |> Async.Start
-      // Build the project and hand the runtime the difference between that build and the module this process
-      // loaded. Every way this cannot happen is a restart that names why (`RestartReason.RudeEdit` when the edit
-      // is one a delta cannot carry, `MetadataDeltaUnavailable` when the route cannot be used right now).
-      let patchByDelta
-        (fileName: string)
-        (filePath: string)
-        (current: Features.ReloadPlanning.FileDecls)
-        (functions: Features.ReloadPlanning.SourceDecl list)
-        : Async<SaveHandling> = async {
-        match deltaRoute.Value with
-        | DeltaRoute.NotStarted ->
-          return!
-            restartOrFallBack
-              fileName
-              (Features.ReloadPlanning.ReloadChange.DeltaUnavailable "no baseline was captured when the app started")
-              []
-        | DeltaRoute.Started session ->
-          DevReload.broadcastCompiling (Some fileName)
-          match! session.Save() with
-          | RunAppDelta.SaveResult.Unchanged ->
-            reloadBaselines.[IO.Path.GetFullPath filePath] <- current
-            Log.info "Hot reload: %s saved with no change to the compiled code — the running app is already current" fileName
-            Features.ReloadBroadcast.broadcastEvent (Features.ReloadBroadcast.unchanged fileName)
-            return SaveHandling.Reported
-          | RunAppDelta.SaveResult.BuildFailed message ->
-            Log.warn "Hot reload: the build for %s failed: %s" fileName message
-            Features.ReloadBroadcast.broadcastOutcome
-              (Features.ReloadOutcome.ReloadOutcome.CompileFailed (sprintf "%s: %s" fileName message))
-            return SaveHandling.Reported
-          | RunAppDelta.SaveResult.Restart (first, rest) ->
-            let changeOf (refusal: Features.MetadataDelta.Refusal) =
-              match refusal with
-              | Features.MetadataDelta.Refusal.Rude cause -> Features.ReloadPlanning.ReloadChange.RefusedByDelta cause
-              | Features.MetadataDelta.Refusal.Unavailable why -> Features.ReloadPlanning.ReloadChange.DeltaUnavailable why
-              | Features.MetadataDelta.Refusal.Faulted (exnType, message) -> Features.ReloadPlanning.ReloadChange.DeltaFaulted (exnType, message)
-            return! restartOrFallBack fileName (changeOf first) (rest |> List.map changeOf)
-          | RunAppDelta.SaveResult.Landed landed ->
-            reloadBaselines.[IO.Path.GetFullPath filePath] <- current
-            let considered = landed.Watched.Length
-            let outcome =
-              Features.ReloadOutcome.ReloadOutcome.ByMetadataDelta
-                (Features.ReloadOutcome.MetadataDeltaOutcome.Pending (considered, considered, landed.Watched |> List.map _.Declaration))
-            for failure in landed.HandlerFailures do
-              Log.warn "Hot reload: a metadata-update handler threw after the delta landed: %s" failure
-            // A delta refuses a signature change, so this save re-signed nothing; it moved these declarations onto new code.
-            recordLanding filePath current functions []
-            announceDelta landed.Watched outcome
-            Log.info "Hot reload: %s — %s (%s; by metadata delta: build %.0f ms, diff and write %.0f ms, apply %.0f ms)"
-              fileName
-              (Features.ReloadOutcome.ReloadOutcome.describe outcome)
-              (functions |> List.map _.Name |> String.concat ", ")
-              landed.Timings.BuildMs
-              landed.Timings.PrepareMs
-              landed.Timings.ApplyMs
-            return SaveHandling.Reported }
-      // Patch the process in place when only function bodies changed; anything
-      // that takes effect at startup restarts the app (see ReloadPlanning).
-      // Every exit reports exactly one terminal outcome, so a Compiling overlay
-      // can never be left open and a refresh can never be sent for a save the
-      // running process did not take.
-      let reloadRunningApp (filePath: string) (baseline: Features.ReloadPlanning.FileDecls) : Async<SaveHandling> = async {
-        let fileName = IO.Path.GetFileName filePath
-        match Features.ReloadPlanning.extractDecls (IO.File.ReadAllText filePath) with
-        | Error reason ->
-          Features.ReloadBroadcast.broadcastOutcome
-            (Features.ReloadOutcome.ReloadOutcome.CompileFailed (sprintf "%s does not parse: %s" fileName reason))
-          return SaveHandling.Reported
-        | Ok current ->
-          // An app SageFs started with run_app runs in THIS process, and the
-          // agent that applies a patch lives in the FSI host. A patch would
-          // re-point the host's copy and report success while the app went on
-          // running the old body, so for that app a function change is a restart.
-          let placement =
-            match AppRunner.state appRunner with
-            | AppRun.AppRunState.Running _ -> Features.ReloadPlanning.AppPlacement.InWorkerProcess
-            | _ -> Features.ReloadPlanning.AppPlacement.InAgentProcess
-          let! plan = Features.ReloadPlanning.planReloadAsync baseline current
-          match Features.PatchRoute.choose placement deltaMode plan with
-          | Features.SaveRoute.ByMetadataDelta functions -> return! patchByDelta fileName filePath current functions
-          | Features.SaveRoute.PerPlan (Features.ReloadPlanning.ReloadPlan.PatchFunctions []) ->
-            // The file's declarations are byte-identical to the running build.
-            // Nothing to fetch and nothing to do, so this is reported as the
-            // non-event it is — the old code broadcast a browser reload here,
-            // which is the byte-identical refresh users read as breakage.
-            Log.info "Hot reload: %s saved with no declaration change — the running app is already current" fileName
-            Features.ReloadBroadcast.broadcastEvent (Features.ReloadBroadcast.unchanged fileName)
-            return SaveHandling.Reported
-          | Features.SaveRoute.PerPlan (Features.ReloadPlanning.ReloadPlan.PatchFunctions functions) ->
-            return! patchInPlace fileName filePath baseline current functions [] [] (fun () -> [])
-          | Features.SaveRoute.PerPlan (Features.ReloadPlanning.ReloadPlan.PatchKeepingState (functions, first, rest)) ->
-            let state = first :: rest
-            let carried =
-              state
-              |> List.choose (function
-                | Features.ReloadPlanning.LiveState.Carried d -> Some d
-                | Features.ReloadPlanning.LiveState.Kept _
-                | Features.ReloadPlanning.LiveState.Redefined _ -> None)
-            let keptDecls =
-              state
-              |> List.choose (function
-                | Features.ReloadPlanning.LiveState.Kept d -> Some d
-                | Features.ReloadPlanning.LiveState.Carried _
-                | Features.ReloadPlanning.LiveState.Redefined _ -> None)
-            let redefined =
-              state
-              |> List.choose (function
-                | Features.ReloadPlanning.LiveState.Redefined d -> Some d
-                | Features.ReloadPlanning.LiveState.Carried _
-                | Features.ReloadPlanning.LiveState.Kept _ -> None)
-            // Ask the running app about each kept binding BEFORE patching
-            // anything: its live value for the notice, and whether the edited
-            // initializer is still the same type. A retype, or a probe that
-            // can't answer, means there's nothing safe to keep.
-            let! probed =
-              keptDecls
-              |> List.map (fun d -> async {
-                let! reading = probeKept current d
-                return d, reading })
-              |> Async.Sequential
-            let refusals =
-              probed
-              |> Array.toList
-              |> List.choose (fun (d, reading) ->
-                match reading with
-                | Ok (Features.LiveStateEmit.ProbeReading.Keeps _) -> None
-                | Ok (Features.LiveStateEmit.ProbeReading.Retyped (was, now)) ->
-                  Some (Features.ReloadPlanning.ReloadChange.MutableStateRetyped (d.Name, was, now))
-                | Error reason ->
-                  Log.warn "Hot reload: couldn't check the live value of '%s', so it isn't kept: %s" d.Name (Features.LiveStateEmit.LiveStateError.describe reason)
-                  Some (Features.ReloadPlanning.ReloadChange.MutableStateChanged d.Name))
-            // Rule 2: redefined values are patched only on the running app's
-            // word that nothing kept a copy. SageFs running the app itself
-            // (run_app) is a different process from the one the evidence
-            // comes from, and a restart picks the value up anyway.
-            let valueRefusals =
-              match redefined, AppRunner.state appRunner with
-              | [], _ -> []
-              | _, AppRun.AppRunState.Running _ -> redefined |> List.map (fun d -> Features.ReloadPlanning.ReloadChange.ValueChanged d.Name)
-              | _ -> redefinitionRefusals current redefined
-            match valueRefusals @ refusals with
-            | r :: rs -> return! restartOrFallBack fileName r rs
-            | [] ->
-              let kept =
-                probed
-                |> Array.toList
-                |> List.choose (fun (d, reading) ->
-                  match reading, Features.LiveStateEmit.initializerOf d with
-                  | Ok (Features.LiveStateEmit.ProbeReading.Keeps preview), Ok init ->
-                    Some
-                      ({ Value =
-                           { Binding = Features.KeptState.Pending.bindingName current d
-                             KeptValue = preview
-                             NewInitializer = init }
-                         Decls = current
-                         Decl = d } : Features.KeptState.Pending)
-                  | _ -> None)
-              // The redefined values go into the patch with the functions, in
-              // file order, so a function that uses one compiles against it.
-              let emitted = functions @ redefined |> List.sortBy _.StartLine
-              let recheck () =
-                redefinitionRefusals current redefined
-                |> List.map (Features.RestartAttribution.restartReasonFor (knownUnits ()))
-              return! patchInPlace fileName filePath baseline current emitted carried kept recheck
-          | Features.SaveRoute.PerPlan (Features.ReloadPlanning.ReloadPlan.RestartRequired (first, rest)) ->
-            return! restartOrFallBack fileName first rest }
-      /// The save pipeline for one change. The part that has to happen the moment the change arrives (counting it, and
-      /// cancelling an older eval of the same file) happens when this is called; the returned async is the rest.
-      let beginChange (change: FileWatcher.FileChange) : Async<unit> =
-        let ext = IO.Path.GetExtension(change.FilePath)
-        let kind = match change.Kind with
-                   | FileWatcher.FileChangeKind.Changed -> "Modified"
-                   | FileWatcher.FileChangeKind.Created -> "Created"
-                   | FileWatcher.FileChangeKind.Deleted -> "Deleted"
-                   | FileWatcher.FileChangeKind.Renamed -> "Renamed"
-                   | FileWatcher.FileChangeKind.Overflow -> "Overflow"
-        Instrumentation.fileWatcherChanges.Add(
-          1L,
-          System.Collections.Generic.KeyValuePair("file.extension", ext :> obj),
-          System.Collections.Generic.KeyValuePair("change.kind", kind :> obj))
-        // Cancel any in-flight eval for this exact file — only latest save matters.
-        // Chesterton's fence: AddOrUpdate is atomic — eliminates the TOCTOU race where
-        // TryGetValue + manual cancel + indexer assignment could interleave with another
-        // thread's update for the same file path.
-        let filePath = change.FilePath
-        let newCts = new CancellationTokenSource()
-        perFileCts.AddOrUpdate(
-          filePath,
-          newCts,
-          fun _key oldCts ->
-            try oldCts.Cancel()
-            with
-            | :? ObjectDisposedException -> ()
-            | ex -> Log.warn "[WorkerMain] CTS cancel failed for %s: %s\n%s" filePath ex.Message (ex.StackTrace |> Option.ofObj |> Option.defaultValue "")
-            oldCts.Dispose()
-            newCts)
-        |> ignore
-        let ct = newCts.Token
-        async {
-          // Chesterton's fence: the wait for the compiler is BOUNDED, and the
-          // timeout is REPORTED. An unbounded wait here was the subsystem's
-          // worst failure mode: `ct` is cancelled only by a newer change to
-          // THIS file, so one wedged eval held the semaphore and silently
-          // disabled hot reload for every other file for the rest of the
-          // session — no log, no SSE, no signal at all. An agent debugging it
-          // concluded the file watcher was dead. The eval itself is now bounded
-          // too (evalWithinBudget), which is what makes the holder always hand
-          // the compiler back; this bound is what makes the wait visible in the
-          // meantime instead of silent.
-          let queueWait = TimeSpan.FromMilliseconds(float DevReload.DevReloadConfig.defaults.CompileQueueWaitMs)
-          let! acquired = async {
-            try return! compilationLock.WaitAsync(queueWait, ct) |> Async.AwaitTask
-            with :? OperationCanceledException -> return false }
-          match acquired with
-          | false ->
-            match ct.IsCancellationRequested with
-            | true ->
-              // Superseded by a newer save of the same file — the normal,
-              // healthy case, and the newer save reports for both.
-              Log.debug "File change cancelled while queued (superseded by newer save): %s"
-                (IO.Path.GetFileName change.FilePath)
-            | false ->
-              let fileName = IO.Path.GetFileName change.FilePath
-              Log.warn
-                "Hot reload: %s waited %.0fs for the compiler and gave up — a previous compile is still holding it"
-                fileName queueWait.TotalSeconds
-              DevReload.DevReloadHealthTracker.transition
-                (DevReload.Degraded (sprintf "a hot-reload compile has held the compiler for over %.0fs" queueWait.TotalSeconds))
-              Features.ReloadBroadcast.broadcastEvent (Features.ReloadBroadcast.compilerBusy fileName queueWait)
-          | true ->
-          try
-            try
-              ct.ThrowIfCancellationRequested()
-              match FileWatcher.fileChangeAction change with
-              | FileWatcher.FileChangeAction.Reload filePath ->
-                match HotReloadState.isWatched filePath !result.HotReloadStateRef with
-                | false ->
-                  Log.debug "File changed but not in hot-reload watch set: %s (watched: %d files)"
-                    (IO.Path.GetFileName filePath) (HotReloadState.watchedCount !result.HotReloadStateRef)
-                | true ->
-                let! handling =
-                  match routeFor filePath with
-                  | Features.ReloadPlanning.ReloadRoute.PatchInPlace baseline -> reloadRunningApp filePath baseline
-                  | Features.ReloadPlanning.ReloadRoute.ReevaluateWholeFile ->
-                    // No baseline to diff against. Re-evaluating the whole file
-                    // happens in the FSI host, which an app started with run_app
-                    // (running in this process) never sees, so that app restarts.
-                    match AppRunner.state appRunner with
-                    | AppRun.AppRunState.Running _ ->
-                      let fileName = IO.Path.GetFileName filePath
-                      restartOrFallBack fileName (Features.ReloadPlanning.ReloadChange.RunsOutsideAgent fileName) []
-                    | _ -> async { return SaveHandling.FallBackWholeFile [] }
-                match handling with
-                | SaveHandling.Reported -> ()
-                // A mutable's own value changed. Do NOT re-evaluate the whole
-                // file: that re-declares every `let mutable` in it, and the
-                // accessor-pair machinery then moves each getter AND setter onto
-                // the fresh backing field — coherent (it cannot tear), but the
-                // running app's LIVE value is replaced by the edited initializer.
-                // Measured against a real host: the shape matrix's `mutable`
-                // cell served the new initializer while this path reported
-                // "Restart needed" — state silently reset behind a message that
-                // said nothing had happened. `RestartReason.MutableModuleState`
-                // already promises the opposite ("SageFs will not carry the old
-                // value forward or reset it, because both silently lose
-                // something"), so the running process is left exactly as it was
-                // and the restart it needs is reported. The baseline is NOT
-                // advanced, so the change stays pending until that restart.
-                | SaveHandling.FallBackWholeFile restartReasons
-                    when restartReasons
-                         |> List.exists (function
-                           | Features.ReloadOutcome.RestartReason.MutableModuleState _
-                           | Features.ReloadOutcome.RestartReason.MutableStateTypeChanged _
-                           // Rule 2: re-evaluating the whole file can't reach
-                           // a copy the app kept either, and it would reset
-                           // every `let mutable` in the file on the way.
-                           | Features.ReloadOutcome.RestartReason.ValueCopiedByApp _
-                           | Features.ReloadOutcome.RestartReason.ValueUntraceable _
-                           // The host already looked at the compiled shapes and found these cannot
-                           // be patched. Re-evaluating the whole file would not change that, and it
-                           // would re-declare every `let mutable` in the file on the way.
-                           | Features.ReloadOutcome.RestartReason.ClosureShapeChanged _
-                           | Features.ReloadOutcome.RestartReason.InstanceLayoutChanged _
-                           | Features.ReloadOutcome.RestartReason.GenericInstantiationsUnknown _ -> true
-                           | _ -> false) ->
-                  let outcome = Features.ReloadOutcome.ReloadOutcome.RestartRequired restartReasons
-                  Features.ReloadBroadcast.broadcastOutcome outcome
-                  Log.info "Hot reload: %s — %s (live state left untouched)"
-                    (IO.Path.GetFileName filePath)
-                    (Features.ReloadOutcome.ReloadOutcome.describe outcome)
-                | SaveHandling.FallBackWholeFile restartReasons ->
-                Log.debug "[DevReload] Reloading watched file: %s" (IO.Path.GetFileName filePath)
-                DevReload.broadcastCompiling (Some (IO.Path.GetFileName filePath))
-                // Chesterton's fence: read file and preprocess through CompilationContext
-                // instead of using `#load`. `#load` re-executes the entire file including
-                // module-level side effects (server startup, DB connections), causing type
-                // errors ("unit doesn't match Task") in files with effectful top-level code.
-                // CompilationContext strips the module declaration and wraps definitions
-                // properly for FSI, preserving only type/function definitions. The existing
-                // HotReloading middleware then applies NoInlining + Harmony detours.
-                let fileContent = IO.File.ReadAllText(filePath)
-                let! fileStructure, updatedCache = async {
-                  try
-                    let! fs, cache =
-                      Middleware.CompilationContext.parseFileStructureCached
-                        filePath fileContent bound.WatcherEvals.FileCache
-                      |> Async.AwaitTask
-                    return Some fs, cache
-                  with exn ->
-                    // Chesterton's fence: do NOT fall back to #load here. #load re-executes
-                    // the entire file including module-level side effects (app.RunAsync(),
-                    // DB connections), which is the exact bug CompilationContext was built
-                    // to fix. Instead, broadcast the parse failure to the browser and skip
-                    // the reload. The user sees the error, fixes the file, saves again.
-                    Log.warn "CompilationContext parse failed for %s — file not reloaded: %s"
-                      filePath exn.Message
-                    Features.ReloadBroadcast.broadcastOutcome
-                      (Features.ReloadOutcome.ReloadOutcome.CompileFailed
-                        (sprintf "%s does not parse: %s" (IO.Path.GetFileName filePath) exn.Message))
-                    return None, bound.WatcherEvals.FileCache
-                }
-                match fileStructure with
-                | None -> () // parse failed — error already broadcast, skip reload
-                | Some _ ->
-                Log.debug "[DevReload] Parse succeeded for %s — preprocessing" (IO.Path.GetFileName filePath)
-                let preprocessed, updatedModules =
-                  Middleware.CompilationContext.preprocessForFsi
-                    fileStructure
-                    Middleware.CompilationContext.EvalMode.File
-                    None
-                    bound.WatcherEvals.EvaluatedModules
-                    fileContent
-                bound.SetWatcherEvals
-                  { bound.WatcherEvals with
-                      EvaluatedModules = updatedModules
-                      FileCache = updatedCache }
-                let code = preprocessed.Code
-                let request = { Code = code; Args = Map.ofList ["hotReload", box true] }
-                match! evalWithinBudget request with
-                | Error budget ->
-                  Features.ReloadBroadcast.broadcastEvent
-                    (Features.ReloadBroadcast.evalTimedOut (IO.Path.GetFileName filePath) budget)
-                | Ok response ->
-                match response.EvaluationResult with
-                | Ok _ ->
-                  // The file the session now holds IS the file on disk, so it is
-                  // the baseline the NEXT save is diffed against. Without this the
-                  // same startup-only change is re-reported on every later save.
-                  let declsOnDisk = Features.ReloadPlanning.extractDecls fileContent
-                  match declsOnDisk with
-                  | Ok decls -> reloadBaselines.[IO.Path.GetFullPath filePath] <- decls
-                  | Error _ -> reloadBaselines.TryRemove(IO.Path.GetFullPath filePath) |> ignore
-                  // Capture RunTest from hot-reload discovery
-                  match response.Metadata |> Map.tryFind "liveTestRunTest" with
-                  | Some (:? (Features.LiveTesting.TestCase -> Async<Features.LiveTesting.TestResult>) as runTest) ->
-                    setDynamicRunTest runTest
-                  | _ -> ()
-                  let reloaded = reloadedMethodsOf response
-                  let reachedRunningProcess = reachedRunningProcessOf response
-                  let fileName = IO.Path.GetFileName filePath
-                  // THE original fix this comment used to describe: the code
-                  // here logged "Hot reloaded <file>" whenever ANY method had
-                  // been detoured, counting every declaration on disk as
-                  // "considered" with no check that the redirect reached the
-                  // running process. A whole-file re-evaluation re-declares
-                  // the file's own types, so the handlers the user edited
-                  // fail the detour matcher's parameter-type check while a
-                  // few incidental BCL-signature helpers match — "reloaded"
-                  // was reported, the page refreshed, and it served the old
-                  // code. `confirmWholeFileReeval` is the fail-closed
-                  // replacement: nothing counts as landed without
-                  // `reachedRunningProcess` (AppHolds) evidence, the same
-                  // proof an ordinary baselined save requires. Without it, a
-                  // `.SageFs/init.fsx`-started app (which takes exactly this
-                  // no-baseline route during warmup) could get "Hot reloaded
-                  // 1 of 1" for a body edit that redirected some OTHER copy
-                  // of the function than the one the running app calls.
-                  let probes = entryProbesOf response
-                  let watched, baseOutcome =
-                    match declsOnDisk with
-                    | Ok decls ->
-                      let landed, planned = Features.ReloadPlanning.confirmWholeFileLanding decls.Decls reloaded reachedRunningProcess
-                      // A file with no baseline cannot say what it re-signed, but what it moved onto new code still lands.
-                      recordLanding filePath decls landed []
-                      Features.PatchConfirmation.watchedOfLanded landed probes, planned
-                    | Error _ ->
-                      // Nothing was diffed, so the functions watched are the ones the
-                      // detours reached. A function with no probe cannot be watched
-                      // and is counted as considered, never as applied.
-                      let observable =
-                        Features.PatchConfirmation.watchedOfRedirected reloaded probes
-                        |> List.filter (fun w -> not (List.isEmpty w.Probes))
-                      observable, Features.ReloadOutcome.ReloadOutcome.ofPatchCounts (List.length observable) (List.length reloaded) []
-                  //
-                  // `restartReasons` is non-empty exactly when the planner
-                  // already established that the user's change takes effect at
-                  // startup. No number of incidental detours makes that change
-                  // live, so the outcome is RestartRequired regardless: SageFs
-                  // did not start this app (that is why this path was taken at
-                  // all), so the message carries the remedy instead of claiming
-                  // a restart that never happened.
-                  let outcome =
-                    match escalationOf (bindingOutcomesOf response) (declinedBindingsOf response) with
-                    | BindingEscalation.ForcesRestart (first, rest) ->
-                      // A mutable binding TORE while re-evaluating the whole
-                      // file. This route is already the one SageFs takes
-                      // when it cannot patch the running process in place —
-                      // the loudest honest outcome is RestartRequired, same
-                      // as any other startup-only change on this path, never
-                      // a Patched success that buries the danger.
-                      Features.ReloadOutcome.ReloadOutcome.RestartRequired(
-                        Features.RestartAttribution.restartReasonsFor (knownUnits ()) first rest @ restartReasons)
-                    | BindingEscalation.ExtraReasons extraReasons ->
-                      match restartReasons, extraReasons with
-                      | [], [] -> baseOutcome
-                      | [], _ :: _ ->
-                        match baseOutcome with
-                        | Features.ReloadOutcome.ReloadOutcome.NoEffect _ ->
-                          baseOutcome |> Features.ReloadOutcome.ReloadOutcome.withExtraMisses extraReasons
-                        | Features.ReloadOutcome.ReloadOutcome.Patched _
-                        | Features.ReloadOutcome.ReloadOutcome.PatchPending _ ->
-                          // `Patched` has no reasons field to carry a decline
-                          // in (see `ReloadOutcome.withExtraMisses`) — a save
-                          // that patched some functions cleanly while a
-                          // mutable binding declined must still report the
-                          // decline, so the honest overall verdict here is a
-                          // restart rather than a success that buries it.
-                          Features.ReloadOutcome.ReloadOutcome.RestartRequired extraReasons
-                        | other -> other
-                      | reasons, extra -> Features.ReloadOutcome.ReloadOutcome.RestartRequired (reasons @ extra)
-                  announce watched outcome
-                  Log.info "Hot reload: %s — %s" fileName (Features.ReloadOutcome.ReloadOutcome.describe outcome)
-                | Error ex -> broadcastEvalFailure filePath preprocessed.LineOffset response ex
-              | FileWatcher.FileChangeAction.SoftReset ->
-                Log.info "Project file changed — soft reset needed"
-                let! _ = actor.PostAndAsyncReply(fun rc -> ResetSession rc)
-                ()
-              | FileWatcher.FileChangeAction.RecoverFromOverflow directory ->
-                // The watch buffer overflowed: we cannot know which files
-                // changed, so we cannot reload just one. Reset the whole
-                // session to bring FSI back in sync with disk — but a reset
-                // that happens in silence is exactly the bug this case
-                // exists to fix. A save that got lost to the overflow must
-                // still produce an outcome the user can see.
-                Log.warn "File watcher buffer overflowed under %s — resetting session to recover" directory
-                let! _ = actor.PostAndAsyncReply(fun rc -> ResetSession rc)
-                Features.ReloadBroadcast.broadcastEvent (Features.ReloadBroadcast.watcherOverflow directory)
-              | FileWatcher.FileChangeAction.Ignore -> ()
-            with
-            | :? OperationCanceledException ->
-              Log.debug "File change cancelled (superseded by newer save): %s"
-                (IO.Path.GetFileName change.FilePath)
-            | ex ->
-              // Chesterton's fence: if the actor mailbox crashes or the reply
-              // throws, we must still close the Compiling→terminal lifecycle.
-              // Without this catch-all, an unhandled exception leaves the
-              // browser stuck on "⟳ Recompiling..." with no recovery path.
-              Features.ReloadBroadcast.broadcastOutcome
-                (Features.ReloadOutcome.ReloadOutcome.EvalFailed(Features.ReloadOutcome.EvalFault.InternalFault(ex.GetType().Name, ex.Message)))
-              Log.error "File watcher async failed: %s" (ex.ToString())
-          finally
-            compilationLock.Release() |> ignore
-        }
-      // A save is one pipeline whoever hands it in. The watcher hands it saves it saw, and a landing hands it the files it moved.
-      // A worker told to take its saves from landings only drops what the watcher saw: the daemon wrote those files itself and
-      // is about to hand them over, and the pipeline would otherwise run the same save twice.
-      let onFileChanged (change: FileWatcher.FileChange) =
-        match saveSource.Value with
-        | Features.TrunkFollow.SaveSource.WatchedFiles -> Async.Start (beginChange change)
-        | Features.TrunkFollow.SaveSource.LandedOnly ->
-          Log.debug "File change left to the landing that made it: %s" (IO.Path.GetFileName change.FilePath)
-      savePipeline.Value <- Some beginChange
-      Some (FileWatcher.start config DevReload.DevReloadConfig.defaults onFileChanged)
-
-  /// Record the source each loaded project's assembly was built from. That baseline
-  /// is what makes a save patchable in place (see ReloadPlanning.routeFor): without
-  /// it the save falls back to re-evaluating the whole file, which re-declares the
-  /// file's own types and so can never re-point a handler the app captured at
-  /// startup. Seeded for EVERY loaded project when the session starts, not just for
-  /// a project `run_app` launched — a user who starts their app from an init script
-  /// or by hand in the REPL gets the same hot reload.
-  let seedReloadBaselines (projectDir: string) (assemblyPath: string) (sources: string array) =
-    // Fail closed: if the assembly's write time can't be read, treat every source
-    // file as untrustworthy rather than risk silently baking an unbuilt edit into
-    // the baseline (see ReloadPlanning.baselineIsTrustworthy).
-    let assemblyWriteTimeUtc =
-      try IO.File.GetLastWriteTimeUtc assemblyPath
-      with _ -> DateTime.MinValue
-    for source in sources do
-      let sourceWriteTimeUtc =
-        try IO.File.GetLastWriteTimeUtc source
-        with _ -> DateTime.MaxValue
-      match Features.ReloadPlanning.baselineIsTrustworthy assemblyWriteTimeUtc sourceWriteTimeUtc with
-      | false ->
-        Log.warn "Hot reload: %s was modified after the build — it will be fully re-evaluated (not diff-patched) on its next save. → Rebuild the project so saves can be patched into the running process." source
-      | true ->
-        match Features.ReloadPlanning.extractDecls (IO.File.ReadAllText source) with
-        | Ok decls ->
-          reloadBaselines.TryAdd(IO.Path.GetFullPath source, decls) |> ignore
-          compiledQualifiedAccess.TryAdd(IO.Path.GetFullPath source, decls.QualifiedAccessModules) |> ignore
-        | Error reason -> Log.warn "Hot reload: %s cannot be patched in place (%s)" source reason
-    Log.debug "Hot reload: baselined %d source file(s) in %s" sources.Length projectDir
-
-  let watchForHotReload (projectPath: string) (assemblyPath: string) =
-    match workerConfig.Workflow, IO.Path.GetDirectoryName(IO.Path.GetFullPath projectPath) with
-    | WorkflowTypes.SessionWorkflow.HotReload _, (NonNull projectDir) ->
-      let sources = projectSources projectDir
-      result.HotReloadStateRef.Value <- HotReloadState.watchByDirectory projectDir sources result.HotReloadStateRef.Value
-      seedReloadBaselines projectDir assemblyPath sources
-      Log.info "Run App: watching %d source file(s) in %s for hot reload"
-        (HotReloadState.watchedInDirectory projectDir result.HotReloadStateRef.Value).Length projectDir
-    | _ -> ()
-
-  // Every loaded project gets its baseline at session start, so a save can be
-  // patched in place however the user started their app. `run_app` re-seeds for
-  // the project it launched (TryAdd, so this wins) and additionally opts that
-  // project's files into the hot-reload watch set.
-  match workerConfig.Workflow with
-  | WorkflowTypes.SessionWorkflow.HotReload _ ->
-    for projectPath, assemblyPath in result.ProjectTargets do
-      match IO.Path.GetDirectoryName(IO.Path.GetFullPath projectPath) with
-      | NonNull projectDir -> seedReloadBaselines projectDir assemblyPath (projectSources projectDir)
-      | _ -> ()
-  | _ -> ()
-
-  // The baseline of the delta route is the module this process loaded for the app, taken once. A second run of the
-  // app in this process loads the same module (patched by whatever deltas landed), so its chain carries on.
-  let startDeltaRoute (asm: Reflection.Assembly) (project: string) =
-    match deltaMode, workerConfig.Workflow with
-    | Features.MetadataDelta.MetadataDeltaMode.On, WorkflowTypes.SessionWorkflow.HotReload _ ->
-      match deltaRoute.Value with
-      | DeltaRoute.Started session when obj.ReferenceEquals(session.Assembly, asm) -> ()
-      | DeltaRoute.Started _
-      | DeltaRoute.NotStarted ->
-        let session = RunAppDelta.Session.Start(asm, project, Environment.CurrentDirectory)
-        deltaRoute.Value <- DeltaRoute.Started session
-        match session.Standing with
-        | Features.MetadataDelta.Standing.Unusable why ->
-          Log.warn "Run App: saves cannot be patched by metadata delta in this process (%s), so an edit restarts the app" why
-        | Features.MetadataDelta.Standing.Tracking _ ->
-          Log.info "Run App: saves are patched by metadata delta against %s" asm.Location
-    | Features.MetadataDelta.MetadataDeltaMode.Off, _
-    | Features.MetadataDelta.MetadataDeltaMode.On, _ -> ()
-
-  let appRuns : AppRunHandlers = {
-    Run = fun project previous -> async {
-      let prepared =
-        AppRunner.resolveProjectAssembly result.ProjectTargets result.ProjectRoles project
-        |> Result.bind (fun asm -> AppRunner.entryPointOf asm |> Result.map (fun entry -> asm, entry))
-        |> Result.bind (fun (asm, entry) -> AppRunner.readLaunchConfig project |> Result.map (fun config -> asm, entry, config))
-      match prepared with
-      | Error reason -> return Error (SageFsError.AppRunFailed (project, reason))
-      | Ok (asm, entry, config) ->
-        let! state = AppRunner.start appRunner project entry (AppRun.planLaunch project config previous) |> Async.AwaitTask
-        match state with
-        | AppRun.AppRunState.Running _ ->
-          watchForHotReload project asm.Location
-          startDeltaRoute asm project
-        | _ -> ()
-        return Ok state }
-    Stop = fun scope -> async {
-      let project =
-        match AppRunner.state appRunner with
-        | AppRun.AppRunState.Running app -> app.Project
-        | _ -> ""
-      let! stopped = AppRunner.stop appRunner scope |> Async.AwaitTask
-      return stopped |> Result.mapError (fun reason -> SageFsError.AppStopFailed (project, reason)) }
-    AwaitChange = fun runId -> async {
-      use cts = new CancellationTokenSource(Timeouts.appChangeAwait)
-      return! AppRunner.awaitChange appRunner runId cts.Token |> Async.AwaitTask } }
-
-  // A test held for a debugger runs in the host until the hold ends, so a level must not replace the host under it. The hold is not
-  // a gate entry (the editor may take as long as it likes, and a level waiting for it would hold every other run back): beginning
-  // it enters the gate for the length of the call, sets the keeper's debug hold before leaving, and the level refuses on it.
-  let debugTests : DebugTestHandlers = {
-    Begin = fun test ->
-      async {
-        let! hold = levelKeeper.Hold.Hold()
-        use _hold = hold
-        let! reply = result.Agent.DebugBegin test
-        match reply with
-        | HostAgent.AgentAnswered (HostAgent.TestDebug.DebugBegin.Held _) -> levelKeeper.SetDebugHold DebugHold.HoldsATest
-        | HostAgent.AgentAnswered (HostAgent.TestDebug.DebugBegin.Unsupported _)
-        | HostAgent.AgentUnavailable _ -> ()
-        return reply
-      }
-    Continue = fun ticket park ->
-      async {
-        let! reply = result.Agent.DebugContinue ticket park
-        match reply with
-        // A silent host still holds the test, so the level keeps refusing on it: the hold is not over until the host says so.
-        | HostAgent.AgentAnswered HostAgent.TestDebug.DebugProgress.StillRunning
-        | HostAgent.AgentAnswered (HostAgent.TestDebug.DebugProgress.HostSilent _) -> ()
-        | HostAgent.AgentAnswered (HostAgent.TestDebug.DebugProgress.Ended _)
-        | HostAgent.AgentUnavailable _ -> levelKeeper.SetDebugHold DebugHold.HoldsNothing
-        return reply
-      }
-  }
-
-  /// Run the save pipeline over the files a landing moved, one at a time and in the order given, and say what it said about each.
-  ///
-  /// The verdict is read from the same record a polling client reads (`DevReload.LastReload`), and only when the pipeline
-  /// recorded something for THIS file: the record's count is compared before and after, so a file the pipeline had nothing to say
-  /// about (it was superseded, or the compiler stayed busy) is `NoVerdict` and never an older save's verdict.
-  let applyLandedSaves (files: Features.TrunkFollow.SavedFile list) : Async<Features.TrunkFollow.SessionOutcome> =
-    async {
-      match savePipeline.Value with
-      | None ->
-        return
-          Features.TrunkFollow.SessionOutcome.NoPipeline
-            "the worker watches no project directory (watching is off, or no project was loaded), so it has no save pipeline"
-      | Some pipeline ->
-        let applyOne (file: Features.TrunkFollow.SavedFile) : Async<Features.TrunkFollow.FileVerdict> =
-          async {
-            let kind =
-              match file.Kind with
-              | Features.TrunkFollow.SaveKind.Changed -> FileWatcher.FileChangeKind.Changed
-              | Features.TrunkFollow.SaveKind.Created -> FileWatcher.FileChangeKind.Created
-              | Features.TrunkFollow.SaveKind.Deleted -> FileWatcher.FileChangeKind.Deleted
-            let change : FileWatcher.FileChange = { FilePath = file.Path; Kind = kind; Timestamp = DateTimeOffset.UtcNow }
-            let verdict (outcome: Features.TrunkFollow.FileOutcome) : Features.TrunkFollow.FileVerdict =
-              { File = file.Path; Outcome = outcome }
-            match FileWatcher.fileChangeAction change with
-            | FileWatcher.FileChangeAction.Reload path when HotReloadState.isWatched path !result.HotReloadStateRef ->
-              let before = DevReload.LastReload.sequence ()
-              do! pipeline change
-              // The first terminal event the save recorded is what the save said. Later ones (a restarted app coming back, a patch
-              // confirmed) are about the process, and reach the daemon on the reload stream.
-              match DevReload.LastReload.since before with
-              | [] ->
-                return verdict (Features.TrunkFollow.FileOutcome.NoVerdict "the save pipeline recorded no outcome for it (it was superseded, or the compiler stayed busy)")
-              | said :: _ -> return verdict (Features.TrunkFollow.outcomeOfPayload said)
-            | FileWatcher.FileChangeAction.Reload _ -> return verdict Features.TrunkFollow.FileOutcome.NotWatched
-            | FileWatcher.FileChangeAction.SoftReset ->
-              return
-                verdict (
-                  Features.TrunkFollow.FileOutcome.NeedsRebuild
-                    "a project file changed, so the project's references or its compile list changed, which a running process cannot take in place"
-                )
-            | FileWatcher.FileChangeAction.RecoverFromOverflow _
-            | FileWatcher.FileChangeAction.Ignore -> return verdict Features.TrunkFollow.FileOutcome.NotWatched
-          }
-        let! verdicts = files |> List.map applyOne |> Async.Sequential
-        return Features.TrunkFollow.SessionOutcome.Delivered (Array.toList verdicts)
-    }
-
-  // Signal readiness over the pipe
-  let ungatedHandler =
-    forgettingHost bound (
-      handleMessage actor result.GetSessionStatus result.GetEvalStats result.GetStatusMessage result.ProjectRoles
-        getRunTest setDynamicRunTest getInitialDiscovery evalLiveTestFile appRuns debugTests)
-
-  // The messages that run code in the FSI host for a test hold the gate while they do, so a level never replaces the host under one.
-  let handler (msg: WorkerMessage) : Async<WorkerResponse> =
-    match msg with
-    | WorkerMessage.RunTests _
-    | WorkerMessage.EvalLiveTestFile _ ->
-      async {
-        let! hold = levelKeeper.Hold.Hold()
-        use _hold = hold
-        return! ungatedHandler msg
-      }
-    | _ -> ungatedHandler msg
-
-  let readyHandler (msg: WorkerMessage) = async {
-    match msg with
-    | WorkerMessage.LevelRepl(replyId) ->
-      let level (_: WorkerMessage) = async { let! answer = levelKeeper.Level() in return WorkerResponse.LevelResult(replyId, answer) }
-      return! forgettingHost bound level msg
-    | WorkerMessage.GetInstrumentationMaps(replyId) ->
-      // The LIVE holder, not the array frozen at actor creation: an in-worker hard reset
-      // re-instruments a fresh copy and writes the holder (AppState's EvalHardReset), so the
-      // daemon's refetch after a swap gets the probe numbering of the copy that actually runs.
-      return WorkerResponse.InstrumentationMapsResult(replyId, result.InstrumentationMapsRef.Value)
-    | WorkerMessage.SetSaveSource(source, replyId) ->
-      saveSource.Value <- source
-      Log.info "Save pipeline: saves now come from %A" source
-      return WorkerResponse.SaveSourceSet(replyId, source)
-    | WorkerMessage.ApplySaves(files, replyId) ->
-      let! outcome = applyLandedSaves files
-      return WorkerResponse.SavesApplied(replyId, outcome)
-    | WorkerMessage.GetReferences(qualifiedName, replyId) ->
-      let! answer = Features.SymbolReferenceCheck.answerAsync Timeouts.referencesCheck result.CheckOptions qualifiedName
-      return WorkerResponse.ReferencesResult(replyId, answer)
-    | WorkerMessage.GetHostProcess replyId -> return WorkerResponse.HostProcessResult(replyId, result.Agent.HostProcess())
-    | _ -> return! handler msg
-  }
-
-  use cts = new CancellationTokenSource()
-
-  // Handle process signals — guard against ObjectDisposedException
-  // if the CTS is disposed before the event fires (e.g. daemon kills worker)
-  Console.CancelKeyPress.Add(fun e ->
-    e.Cancel <- true
-    try cts.Cancel() with :? ObjectDisposedException -> ())
-
-  AppDomain.CurrentDomain.ProcessExit.Add(fun _ ->
-    try cts.Cancel() with :? ObjectDisposedException -> ())
-
-  // Worker lifetime is owned by the daemon, never decided by the worker.
-  // A worker that used to watch its daemon's pid and start time killed itself
-  // whenever the two disagreed — a stale fence reaped healthy sessions minutes
-  // after they finished loading. Orphan cleanup belongs to the daemon: it stops
-  // sessions through StopSession (graceful worker shutdown) when they are idle
-  // beyond Timeouts.abandonedSessionBound, and its startup sweep reclaims stale
-  // private roots. One owner, one decision, no identity to compare.
-  Log.debug "Worker %s leaves lifetime to its daemon (pid %A)" sessionId workerConfig.DaemonPid
-
-  try
-    // Start the HTTP server on the port reserved at startup (see reservePort)
-    // Collect all .fs/.fsx files from project directories for hot-reload UI
-    let projectFiles =
-      result.ProjectDirectories
-      |> List.collect (fun dir ->
-        match IO.Directory.Exists(dir) with
-        | true ->
-          // Pruned BEFORE descending: a bin/obj/node_modules subtree is never listed, and a directory
-          // symlink is never followed, so a cycle under a project directory ends the walk instead of the worker.
-          SafeDirectoryWalk.sourceFileList [ ".fs"; ".fsx" ] SafeDirectoryWalk.isBuildOrVcsDir dir
-        | false -> [])
-
-    // Hot-reload is OFF by default — nothing watched until the user explicitly
-    // opts in via the dashboard or the watch-all environment variable. The file
-    // watcher still runs (it's cheap OS infrastructure shared with live testing),
-    // but no files are marked for hot-reload detouring.
-    let _, watchAllFiles = SageFs.Args.WorkerConfig.hotReloadChoice Environment.GetEnvironmentVariable
-    if watchAllFiles then
-      result.HotReloadStateRef.Value <-
-        HotReloadState.watchAll projectFiles HotReloadState.empty
-      Log.info "Hot reload: watching %d project files (SAGEFS_HOT_RELOAD_ALL_FILES)" projectFiles.Length
-    else
-      Log.info "Hot reload: off by default (0 files watched)"
-    let! server =
-      WorkerHttpTransport.startServerGated
-        levelKeeper.Hold
-        (fun () -> try cts.Cancel() with :? ObjectDisposedException -> ())
-        reservation.Release
-        readyHandler result.HotReloadStateRef keptStateAccess projectFiles result.GetWarmupContext getRunTest result.Agent.TakeCoverage port
-      |> Async.AwaitTask
-    // Print actual port to stdout so daemon can discover it
-    printfn "WORKER_PORT=%s" server.BaseUrl
-    Console.Out.Flush()
-
-    // Block until cancellation
-    let tcs = Threading.Tasks.TaskCompletionSource<unit>()
-    use _reg = cts.Token.Register(fun () -> tcs.TrySetResult() |> ignore)
-    do! tcs.Task |> Async.AwaitTask
-
-    // Graceful shutdown
-    (server :> IDisposable).Dispose()
-  with
-  | :? OperationCanceledException -> ()
-  | ex ->
-    Log.error "Worker %s error: %s" sessionId (ex.ToString())
-
-  // Clean up file watcher
-  fileWatcher |> Option.iter (fun w -> w.Dispose())
-}
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Host/WorkerMain.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Host/WorkerMain.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">WorkerMain</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Utils</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppState</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WarmUp</span>
+<a id="L10"></a><span class="ln">  10</span>  
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">/// The version of SageFs.Core THIS WORKER PROCESS has loaded, reflected from</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">/// inside the process that actually loaded it — not the daemon&#39;s. Computed</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">/// once: the assembly a running process has loaded cannot change under it.</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">/// get_fsi_status (SageFs/Mcp.fs) reports this as the session&#39;s real loaded</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// version, separately from the daemon&#39;s own — they can legitimately differ,</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">/// since a `hard_reset_fsi_session rebuild=true` respawns and rebuilds THIS</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">/// worker without redeploying the daemon.</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">let</span> workerCoreVersion <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L19"></a><span class="ln">  19</span>    typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span>.<span class="hljs-title">Assembly</span>.<span class="hljs-title">GetName</span>().<span class="hljs-title">Version</span>
+<a id="L20"></a><span class="ln">  20</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj
+<a id="L21"></a><span class="ln">  21</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span> v.<span class="hljs-title">ToString</span>())
+<a id="L22"></a><span class="ln">  22</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;unknown&quot;</span>
+<a id="L23"></a><span class="ln">  23</span>  
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-comment">/// Convert the session&#39;s status + EvalStats to WorkerStatusSnapshot.</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-keyword">let</span> toStatusSnapshot
+<a id="L26"></a><span class="ln">  26</span>    (status<span class="hljs-symbol">:</span> <span class="hljs-title">SessionStatus</span>)
+<a id="L27"></a><span class="ln">  27</span>    (stats<span class="hljs-symbol">:</span> <span class="hljs-title">Affordances</span>.<span class="hljs-title">EvalStats</span>)
+<a id="L28"></a><span class="ln">  28</span>    (statusMsg<span class="hljs-symbol">:</span> string option)
+<a id="L29"></a><span class="ln">  29</span>    (projects<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProjectLoading</span>.<span class="hljs-title">ClassifiedProject</span> list)
+<a id="L30"></a><span class="ln">  30</span>    <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerStatusSnapshot</span> <span class="hljs-symbol">=</span>
+<a id="L31"></a><span class="ln">  31</span>    <span class="hljs-keyword">let</span> avg <span class="hljs-symbol">=</span>
+<a id="L32"></a><span class="ln">  32</span>      <span class="hljs-keyword">match</span> stats.<span class="hljs-title">EvalCount</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span> <span class="hljs-keyword">with</span>
+<a id="L33"></a><span class="ln">  33</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> stats.<span class="hljs-title">TotalDuration</span>.<span class="hljs-title">TotalMilliseconds</span> <span class="hljs-symbol">/</span> float stats.<span class="hljs-title">EvalCount</span> <span class="hljs-symbol">|&gt;</span> int64
+<a id="L34"></a><span class="ln">  34</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0L</span>
+<a id="L35"></a><span class="ln">  35</span>    { <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> status
+<a id="L36"></a><span class="ln">  36</span>      <span class="hljs-title">StatusMessage</span> <span class="hljs-symbol">=</span> statusMsg
+<a id="L37"></a><span class="ln">  37</span>      <span class="hljs-title">EvalCount</span> <span class="hljs-symbol">=</span> stats.<span class="hljs-title">EvalCount</span>
+<a id="L38"></a><span class="ln">  38</span>      <span class="hljs-title">AvgDurationMs</span> <span class="hljs-symbol">=</span> avg
+<a id="L39"></a><span class="ln">  39</span>      <span class="hljs-title">MinDurationMs</span> <span class="hljs-symbol">=</span> stats.<span class="hljs-title">MinDuration</span>.<span class="hljs-title">TotalMilliseconds</span> <span class="hljs-symbol">|&gt;</span> int64
+<a id="L40"></a><span class="ln">  40</span>      <span class="hljs-title">MaxDurationMs</span> <span class="hljs-symbol">=</span> stats.<span class="hljs-title">MaxDuration</span>.<span class="hljs-title">TotalMilliseconds</span> <span class="hljs-symbol">|&gt;</span> int64
+<a id="L41"></a><span class="ln">  41</span>      <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> projects
+<a id="L42"></a><span class="ln">  42</span>      <span class="hljs-title">CoreVersion</span> <span class="hljs-symbol">=</span> workerCoreVersion }
+<a id="L43"></a><span class="ln">  43</span>  
+<a id="L44"></a><span class="ln">  44</span>  <span class="hljs-keyword">let</span> mergeInitialDiscoveryResults
+<a id="L45"></a><span class="ln">  45</span>    (results<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LiveTestHookResult</span> array)
+<a id="L46"></a><span class="ln">  46</span>    <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> array <span class="hljs-symbol">*</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ProviderDescription</span> list <span class="hljs-symbol">=</span>
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span>
+<a id="L48"></a><span class="ln">  48</span>      results
+<a id="L49"></a><span class="ln">  49</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.collect (<span class="hljs-keyword">fun</span> r <span class="hljs-symbol">-&gt;</span> r.<span class="hljs-title">DiscoveredTests</span>)
+<a id="L50"></a><span class="ln">  50</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.distinctBy (<span class="hljs-keyword">fun</span> test <span class="hljs-symbol">-&gt;</span> test.<span class="hljs-title">Id</span>)
+<a id="L51"></a><span class="ln">  51</span>  
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-keyword">let</span> providers <span class="hljs-symbol">=</span>
+<a id="L53"></a><span class="ln">  53</span>      results
+<a id="L54"></a><span class="ln">  54</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.collect (<span class="hljs-keyword">fun</span> r <span class="hljs-symbol">-&gt;</span> r.<span class="hljs-title">DetectedProviders</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.toArray)
+<a id="L55"></a><span class="ln">  55</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.distinctBy (<span class="hljs-keyword">fun</span> provider <span class="hljs-symbol">-&gt;</span>
+<a id="L56"></a><span class="ln">  56</span>        <span class="hljs-keyword">match</span> provider <span class="hljs-keyword">with</span>
+<a id="L57"></a><span class="ln">  57</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ProviderDescription</span>.<span class="hljs-title">AttributeBased</span> d <span class="hljs-symbol">-&gt;</span> d.<span class="hljs-title">Name</span>
+<a id="L58"></a><span class="ln">  58</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ProviderDescription</span>.<span class="hljs-title">Custom</span> d <span class="hljs-symbol">-&gt;</span> d.<span class="hljs-title">Name</span>)
+<a id="L59"></a><span class="ln">  59</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L60"></a><span class="ln">  60</span>  
+<a id="L61"></a><span class="ln">  61</span>    tests, providers
+<a id="L62"></a><span class="ln">  62</span>  
+<a id="L63"></a><span class="ln">  63</span>  <span class="hljs-keyword">let</span> workerRuntimeCriticalAssemblyNames <span class="hljs-symbol">=</span>
+<a id="L64"></a><span class="ln">  64</span>    set [
+<a id="L65"></a><span class="ln">  65</span>      <span class="hljs-string">&quot;fsharp.core.dll&quot;</span>
+<a id="L66"></a><span class="ln">  66</span>      <span class="hljs-string">&quot;fsharp.systemtextjson.dll&quot;</span>
+<a id="L67"></a><span class="ln">  67</span>      <span class="hljs-string">&quot;mono.cecil.dll&quot;</span>
+<a id="L68"></a><span class="ln">  68</span>      <span class="hljs-string">&quot;mono.cecil.rocks.dll&quot;</span>
+<a id="L69"></a><span class="ln">  69</span>      <span class="hljs-string">&quot;mono.cecil.mdb.dll&quot;</span>
+<a id="L70"></a><span class="ln">  70</span>      <span class="hljs-string">&quot;mono.cecil.pdb.dll&quot;</span>
+<a id="L71"></a><span class="ln">  71</span>    ]
+<a id="L72"></a><span class="ln">  72</span>  
+<a id="L73"></a><span class="ln">  73</span>  <span class="hljs-keyword">let</span> isWorkerRuntimeCritical (assemblyName<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L74"></a><span class="ln">  74</span>    workerRuntimeCriticalAssemblyNames
+<a id="L75"></a><span class="ln">  75</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.contains (assemblyName.<span class="hljs-title">ToLowerInvariant</span>())
+<a id="L76"></a><span class="ln">  76</span>  
+<a id="L77"></a><span class="ln">  77</span>  <span class="hljs-keyword">let</span> shouldQuarantineAssembly (assemblyName<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-keyword">not</span> (assemblyName.<span class="hljs-title">EndsWith</span>(<span class="hljs-string">&quot;.resources.dll&quot;</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">OrdinalIgnoreCase</span>))
+<a id="L79"></a><span class="ln">  79</span>    <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (isWorkerRuntimeCritical assemblyName)
+<a id="L80"></a><span class="ln">  80</span>  
+<a id="L81"></a><span class="ln">  81</span>  <span class="hljs-comment">/// How the worker runs its session&#39;s executable project (see AppRunner).</span>
+<a id="L82"></a><span class="ln">  82</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">AppRunHandlers</span> <span class="hljs-symbol">=</span> {
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-title">Run</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">PreviousAddress</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-title">Stop</span><span class="hljs-symbol">:</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">StopScope</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-title">AwaitChange</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span><span class="hljs-symbol">&gt;</span>
+<a id="L86"></a><span class="ln">  86</span>  }
+<a id="L87"></a><span class="ln">  87</span>  
+<a id="L88"></a><span class="ln">  88</span>  <span class="hljs-comment">/// For hosts that do not run apps (test harnesses).</span>
+<a id="L89"></a><span class="ln">  89</span>  <span class="hljs-keyword">let</span> noAppRuns <span class="hljs-symbol">:</span> <span class="hljs-title">AppRunHandlers</span> <span class="hljs-symbol">=</span> {
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-title">Run</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> project _ <span class="hljs-symbol">-&gt;</span> async { <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">AppRunFailed</span> (project, <span class="hljs-string">&quot;This host does not run apps.&quot;</span>)) }
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-title">Stop</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> async { <span class="hljs-keyword">return</span> <span class="hljs-title">Ok</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span> }
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-title">AwaitChange</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> async { <span class="hljs-keyword">return</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span> }
+<a id="L93"></a><span class="ln">  93</span>  }
+<a id="L94"></a><span class="ln">  94</span>  
+<a id="L95"></a><span class="ln">  95</span>  <span class="hljs-comment">/// How the worker holds a test for a debugger: asks the session&#39;s agent, which holds the test where the test runs.</span>
+<a id="L96"></a><span class="ln">  96</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DebugTestHandlers</span> <span class="hljs-symbol">=</span> {
+<a id="L97"></a><span class="ln">  97</span>    <span class="hljs-title">Begin</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentReply</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugBegin</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L98"></a><span class="ln">  98</span>    <span class="hljs-title">Continue</span><span class="hljs-symbol">:</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugTicket</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">TimeSpan</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentReply</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugProgress</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L99"></a><span class="ln">  99</span>  }
+<a id="L100"></a><span class="ln"> 100</span>  
+<a id="L101"></a><span class="ln"> 101</span>  <span class="hljs-comment">/// For hosts that do not debug tests (test harnesses).</span>
+<a id="L102"></a><span class="ln"> 102</span>  <span class="hljs-keyword">let</span> noDebugTests <span class="hljs-symbol">:</span> <span class="hljs-title">DebugTestHandlers</span> <span class="hljs-symbol">=</span> {
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-title">Begin</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> async { <span class="hljs-keyword">return</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> <span class="hljs-string">&quot;this host does not debug tests.&quot;</span> }
+<a id="L104"></a><span class="ln"> 104</span>    <span class="hljs-title">Continue</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> async { <span class="hljs-keyword">return</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> <span class="hljs-string">&quot;this host does not debug tests.&quot;</span> }
+<a id="L105"></a><span class="ln"> 105</span>  }
+<a id="L106"></a><span class="ln"> 106</span>  
+<a id="L107"></a><span class="ln"> 107</span>  <span class="hljs-comment">/// The error a failed eval reports across the process boundary: a structured</span>
+<a id="L108"></a><span class="ln"> 108</span>  <span class="hljs-comment">/// SageFsError the actor raised (e.g. EvalSupersededByReset) keeps its case;</span>
+<a id="L109"></a><span class="ln"> 109</span>  <span class="hljs-comment">/// any other exception becomes `fallback` with the full exception text.</span>
+<a id="L110"></a><span class="ln"> 110</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> <span class="hljs-keyword">private</span> rootCause (e<span class="hljs-symbol">:</span> exn) <span class="hljs-symbol">:</span> exn <span class="hljs-symbol">=</span>
+<a id="L111"></a><span class="ln"> 111</span>    <span class="hljs-keyword">match</span> box e.<span class="hljs-title">InnerException</span> <span class="hljs-keyword">with</span>
+<a id="L112"></a><span class="ln"> 112</span>    <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> e
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> rootCause e.<span class="hljs-title">InnerException</span>
+<a id="L114"></a><span class="ln"> 114</span>  
+<a id="L115"></a><span class="ln"> 115</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> toWorkerError (fallback<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFsError</span>) (ex<span class="hljs-symbol">:</span> exn) <span class="hljs-symbol">:</span> <span class="hljs-title">SageFsError</span> <span class="hljs-symbol">=</span>
+<a id="L116"></a><span class="ln"> 116</span>    <span class="hljs-keyword">match</span> ex <span class="hljs-keyword">with</span>
+<a id="L117"></a><span class="ln"> 117</span>    <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">SageFsErrorException</span> <span class="hljs-keyword">as</span> e <span class="hljs-symbol">-&gt;</span> e.<span class="hljs-title">Error</span>
+<a id="L118"></a><span class="ln"> 118</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L119"></a><span class="ln"> 119</span>      <span class="hljs-comment">// Lead with the real (root-cause) exception type + message and the first</span>
+<a id="L120"></a><span class="ln"> 120</span>      <span class="hljs-comment">// line of the user&#39;s own code in the stack, then the full text — so a</span>
+<a id="L121"></a><span class="ln"> 121</span>      <span class="hljs-comment">// runtime failure reads like an actionable location, not a raw stack dump</span>
+<a id="L122"></a><span class="ln"> 122</span>      <span class="hljs-comment">// (roast UX-3). The full ex.ToString() (with inner stacks) is kept below.</span>
+<a id="L123"></a><span class="ln"> 123</span>      <span class="hljs-keyword">let</span> root <span class="hljs-symbol">=</span> rootCause ex
+<a id="L124"></a><span class="ln"> 124</span>      fallback (<span class="hljs-title">ErrorMessages</span>.runtimeExceptionSummary { <span class="hljs-title">TypeName</span> <span class="hljs-symbol">=</span> root.<span class="hljs-title">GetType</span>().<span class="hljs-title">Name</span>; <span class="hljs-title">Message</span> <span class="hljs-symbol">=</span> root.<span class="hljs-title">Message</span> } (ex.<span class="hljs-title">ToString</span>()))
+<a id="L125"></a><span class="ln"> 125</span>  
+<a id="L126"></a><span class="ln"> 126</span>  <span class="hljs-comment">/// The cancellation source of every `EvalCode` call in flight on this worker, by the request id the call carried. A timeout&#39;s</span>
+<a id="L127"></a><span class="ln"> 127</span>  <span class="hljs-comment">/// `CancelEvalRequest` cancels the source of ITS request only: the cancel reaches that eval&#39;s own token, so it can never touch the</span>
+<a id="L128"></a><span class="ln"> 128</span>  <span class="hljs-comment">/// eval of another caller that happens to be running or queued ahead of it.</span>
+<a id="L129"></a><span class="ln"> 129</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> inFlightEvals <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">CancellationTokenSource</span><span class="hljs-symbol">&gt;</span>()
+<a id="L130"></a><span class="ln"> 130</span>  
+<a id="L131"></a><span class="ln"> 131</span>  <span class="hljs-comment">/// Cancel the eval of request `replyId`. False when it is not in flight (it answered, or never arrived).</span>
+<a id="L132"></a><span class="ln"> 132</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> cancelInFlight (replyId<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L133"></a><span class="ln"> 133</span>    <span class="hljs-keyword">match</span> inFlightEvals.<span class="hljs-title">TryGetValue</span> replyId <span class="hljs-keyword">with</span>
+<a id="L134"></a><span class="ln"> 134</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, source <span class="hljs-symbol">-&gt;</span>
+<a id="L135"></a><span class="ln"> 135</span>      <span class="hljs-keyword">try</span>
+<a id="L136"></a><span class="ln"> 136</span>        source.<span class="hljs-title">Cancel</span>()
+<a id="L137"></a><span class="ln"> 137</span>        <span class="hljs-literal">true</span>
+<a id="L138"></a><span class="ln"> 138</span>      <span class="hljs-keyword">with</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">ObjectDisposedException</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L139"></a><span class="ln"> 139</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L140"></a><span class="ln"> 140</span>  
+<a id="L141"></a><span class="ln"> 141</span>  <span class="hljs-comment">/// Handle a single WorkerMessage by dispatching to the actor.</span>
+<a id="L142"></a><span class="ln"> 142</span>  <span class="hljs-keyword">let</span> handleMessage
+<a id="L143"></a><span class="ln"> 143</span>    (actor<span class="hljs-symbol">:</span> <span class="hljs-title">AppActor</span>)
+<a id="L144"></a><span class="ln"> 144</span>    (getStatus<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionStatus</span>)
+<a id="L145"></a><span class="ln"> 145</span>    (getStats<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Affordances</span>.<span class="hljs-title">EvalStats</span>)
+<a id="L146"></a><span class="ln"> 146</span>    (getStatusMessage<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> string option)
+<a id="L147"></a><span class="ln"> 147</span>    (projects<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProjectLoading</span>.<span class="hljs-title">ClassifiedProject</span> list)
+<a id="L148"></a><span class="ln"> 148</span>    (getRunTest<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span><span class="hljs-symbol">&gt;</span>))
+<a id="L149"></a><span class="ln"> 149</span>    (setRunTest<span class="hljs-symbol">:</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L150"></a><span class="ln"> 150</span>    (getInitialDiscovery<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> array <span class="hljs-symbol">*</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ProviderDescription</span> list)
+<a id="L151"></a><span class="ln"> 151</span>    (evalLiveTestFile<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> array <span class="hljs-symbol">*</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ProviderDescription</span> list, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>)
+<a id="L152"></a><span class="ln"> 152</span>    (appRuns<span class="hljs-symbol">:</span> <span class="hljs-title">AppRunHandlers</span>)
+<a id="L153"></a><span class="ln"> 153</span>    (debugTests<span class="hljs-symbol">:</span> <span class="hljs-title">DebugTestHandlers</span>)
+<a id="L154"></a><span class="ln"> 154</span>    (msg<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerMessage</span>)
+<a id="L155"></a><span class="ln"> 155</span>    <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerResponse</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L156"></a><span class="ln"> 156</span>    async {
+<a id="L157"></a><span class="ln"> 157</span>      <span class="hljs-keyword">match</span> msg <span class="hljs-keyword">with</span>
+<a id="L158"></a><span class="ln"> 158</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">EvalCode</span>(code, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L159"></a><span class="ln"> 159</span>        <span class="hljs-keyword">let</span> request <span class="hljs-symbol">=</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> code; <span class="hljs-title">Args</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty }
+<a id="L160"></a><span class="ln"> 160</span>        <span class="hljs-comment">// Bound the eval the same way the daemon&#39;s HTTP client does — a wedged</span>
+<a id="L161"></a><span class="ln"> 161</span>        <span class="hljs-comment">// actor must not hang the eval forever even if the client disconnects</span>
+<a id="L162"></a><span class="ln"> 162</span>        <span class="hljs-comment">// without cancelling. (Roast-2 item 11 worker side.)</span>
+<a id="L163"></a><span class="ln"> 163</span>        <span class="hljs-keyword">use</span> cts <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">CancellationTokenSource</span>(<span class="hljs-title">Timeouts</span>.workerHttpRequest)
+<a id="L164"></a><span class="ln"> 164</span>        inFlightEvals[replyId] <span class="hljs-symbol">&lt;-</span> cts
+<a id="L165"></a><span class="ln"> 165</span>        <span class="hljs-keyword">use</span> _ <span class="hljs-symbol">=</span> { <span class="hljs-keyword">new</span> <span class="hljs-title">IDisposable</span> <span class="hljs-keyword">with</span> <span class="hljs-keyword">member</span> _.<span class="hljs-title">Dispose</span>() <span class="hljs-symbol">=</span> inFlightEvals.<span class="hljs-title">TryRemove</span> replyId <span class="hljs-symbol">|&gt;</span> ignore }
+<a id="L166"></a><span class="ln"> 166</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> response <span class="hljs-symbol">=</span>
+<a id="L167"></a><span class="ln"> 167</span>          actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Eval</span>(request, cts.<span class="hljs-title">Token</span>, rc))
+<a id="L168"></a><span class="ln"> 168</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Instrumentation</span>.tracedActorPost <span class="hljs-title">Instrumentation</span>.<span class="hljs-title">EvalCategory</span>.<span class="hljs-title">Repl</span>
+<a id="L169"></a><span class="ln"> 169</span>        <span class="hljs-keyword">let</span> diags <span class="hljs-symbol">=</span> response.<span class="hljs-title">Diagnostics</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map <span class="hljs-title">WorkerWireHelpers</span>.toWorkerDiagnostic <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L170"></a><span class="ln"> 170</span>        <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> response.<span class="hljs-title">EvaluationResult</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.mapError (toWorkerError <span class="hljs-title">SageFsError</span>.<span class="hljs-title">EvalFailed</span>)
+<a id="L171"></a><span class="ln"> 171</span>        <span class="hljs-keyword">let</span> metadata <span class="hljs-symbol">=</span>
+<a id="L172"></a><span class="ln"> 172</span>          response.<span class="hljs-title">Metadata</span>
+<a id="L173"></a><span class="ln"> 173</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.fold (<span class="hljs-keyword">fun</span> acc k v <span class="hljs-symbol">-&gt;</span>
+<a id="L174"></a><span class="ln"> 174</span>            <span class="hljs-keyword">match</span> v <span class="hljs-keyword">with</span>
+<a id="L175"></a><span class="ln"> 175</span>            <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LiveTestHookResultDto</span> <span class="hljs-keyword">as</span> dto <span class="hljs-symbol">-&gt;</span>
+<a id="L176"></a><span class="ln"> 176</span>              acc <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.add k (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">Serialization</span>.serialize dto)
+<a id="L177"></a><span class="ln"> 177</span>            <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">EvalCost</span> <span class="hljs-keyword">as</span> cost <span class="hljs-symbol">-&gt;</span> acc <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.add k (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">Serialization</span>.serialize cost)
+<a id="L178"></a><span class="ln"> 178</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> acc) <span class="hljs-title">Map</span>.empty
+<a id="L179"></a><span class="ln"> 179</span>        <span class="hljs-comment">// Capture RunTest closure from the latest discovery</span>
+<a id="L180"></a><span class="ln"> 180</span>        <span class="hljs-keyword">let</span> metaKeys <span class="hljs-symbol">=</span> response.<span class="hljs-title">Metadata</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map fst <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span>
+<a id="L181"></a><span class="ln"> 181</span>        <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;[WorkerMain] Metadata keys after eval: [%s]&quot;</span> metaKeys
+<a id="L182"></a><span class="ln"> 182</span>        <span class="hljs-keyword">match</span> response.<span class="hljs-title">Metadata</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;liveTestRunTest&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L183"></a><span class="ln"> 183</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (<span class="hljs-symbol">:?</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-keyword">as</span> runTest) <span class="hljs-symbol">-&gt;</span>
+<a id="L184"></a><span class="ln"> 184</span>          <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;[WorkerMain] RunTest captured from eval metadata&quot;</span>
+<a id="L185"></a><span class="ln"> 185</span>          setRunTest runTest
+<a id="L186"></a><span class="ln"> 186</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L187"></a><span class="ln"> 187</span>          <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[WorkerMain] liveTestRunTest found but wrong type: %s&quot;</span> (v.<span class="hljs-title">GetType</span>().<span class="hljs-title">FullName</span>)
+<a id="L188"></a><span class="ln"> 188</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L189"></a><span class="ln"> 189</span>          <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;[WorkerMain] liveTestRunTest NOT found in metadata&quot;</span>
+<a id="L190"></a><span class="ln"> 190</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">EvalResult</span>(replyId, result, diags, metadata)
+<a id="L191"></a><span class="ln"> 191</span>  
+<a id="L192"></a><span class="ln"> 192</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">CheckCode</span>(code, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L193"></a><span class="ln"> 193</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> diags <span class="hljs-symbol">=</span>
+<a id="L194"></a><span class="ln"> 194</span>          actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">GetDiagnostics</span>(code, rc))
+<a id="L195"></a><span class="ln"> 195</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Instrumentation</span>.tracedActorPost <span class="hljs-title">Instrumentation</span>.<span class="hljs-title">EvalCategory</span>.<span class="hljs-title">Check</span>
+<a id="L196"></a><span class="ln"> 196</span>        <span class="hljs-keyword">let</span> workerDiags <span class="hljs-symbol">=</span> diags <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map <span class="hljs-title">WorkerWireHelpers</span>.toWorkerDiagnostic <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L197"></a><span class="ln"> 197</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">CheckResult</span>(replyId, workerDiags)
+<a id="L198"></a><span class="ln"> 198</span>  
+<a id="L199"></a><span class="ln"> 199</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">TypeCheckWithSymbols</span>(code, filePath, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L200"></a><span class="ln"> 200</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span>
+<a id="L201"></a><span class="ln"> 201</span>          actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">GetTypeCheckWithSymbols</span>(code, filePath, rc))
+<a id="L202"></a><span class="ln"> 202</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Instrumentation</span>.tracedActorPost <span class="hljs-title">Instrumentation</span>.<span class="hljs-title">EvalCategory</span>.<span class="hljs-title">Check</span>
+<a id="L203"></a><span class="ln"> 203</span>        <span class="hljs-keyword">let</span> workerDiags <span class="hljs-symbol">=</span> result.<span class="hljs-title">Diagnostics</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map <span class="hljs-title">WorkerWireHelpers</span>.toWorkerDiagnostic <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L204"></a><span class="ln"> 204</span>        <span class="hljs-keyword">let</span> workerSymRefs <span class="hljs-symbol">=</span> result.<span class="hljs-title">SymbolRefs</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerSymbolRef</span>.fromDomain
+<a id="L205"></a><span class="ln"> 205</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">TypeCheckWithSymbolsResult</span>(replyId, workerDiags, workerSymRefs)
+<a id="L206"></a><span class="ln"> 206</span>  
+<a id="L207"></a><span class="ln"> 207</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetCompletions</span>(code, cursorPos, limit, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L208"></a><span class="ln"> 208</span>        <span class="hljs-keyword">let</span> word <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L209"></a><span class="ln"> 209</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> answer <span class="hljs-symbol">=</span>
+<a id="L210"></a><span class="ln"> 210</span>          actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Autocomplete</span>(code, cursorPos, word, limit, rc))
+<a id="L211"></a><span class="ln"> 211</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Instrumentation</span>.tracedActorPost <span class="hljs-title">Instrumentation</span>.<span class="hljs-title">EvalCategory</span>.<span class="hljs-title">Completion</span>
+<a id="L212"></a><span class="ln"> 212</span>        <span class="hljs-comment">// The kind FCS gave each candidate and the size of the set cross the wire with the names.</span>
+<a id="L213"></a><span class="ln"> 213</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">CompletionResult</span>(replyId, answer <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">AutoCompletion</span>.<span class="hljs-title">CompletionAnswer</span>.map <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">AutoCompletion</span>.<span class="hljs-title">CompletionEntry</span>.ofItem)
+<a id="L214"></a><span class="ln"> 214</span>  
+<a id="L215"></a><span class="ln"> 215</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">DescribeCompletion</span>(code, cursorPos, name, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L216"></a><span class="ln"> 216</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> description <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerWireHelpers</span>.describe actor (<span class="hljs-title">WorkerWireHelpers</span>.<span class="hljs-title">CompletionSource</span> code) cursorPos (<span class="hljs-title">WorkerWireHelpers</span>.<span class="hljs-title">Candidate</span> name)
+<a id="L217"></a><span class="ln"> 217</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">DescriptionResult</span>(replyId, description)
+<a id="L218"></a><span class="ln"> 218</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">CancelEval</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L219"></a><span class="ln"> 219</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> cancelled <span class="hljs-symbol">=</span> actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CancelEval</span> rc)
+<a id="L220"></a><span class="ln"> 220</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">EvalCancelled</span> cancelled
+<a id="L221"></a><span class="ln"> 221</span>  
+<a id="L222"></a><span class="ln"> 222</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">CancelEvalRequest</span> replyId <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">EvalCancelled</span>(cancelInFlight replyId)
+<a id="L223"></a><span class="ln"> 223</span>  
+<a id="L224"></a><span class="ln"> 224</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">LoadScript</span>(filePath, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L225"></a><span class="ln"> 225</span>        <span class="hljs-keyword">let</span> code <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;#load @\&quot;%s\&quot;&quot;</span> filePath
+<a id="L226"></a><span class="ln"> 226</span>        <span class="hljs-keyword">let</span> request <span class="hljs-symbol">=</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> code; <span class="hljs-title">Args</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;hotReload&quot;</span>, box <span class="hljs-literal">true</span>] }
+<a id="L227"></a><span class="ln"> 227</span>        <span class="hljs-keyword">use</span> cts <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">CancellationTokenSource</span>()
+<a id="L228"></a><span class="ln"> 228</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> response <span class="hljs-symbol">=</span>
+<a id="L229"></a><span class="ln"> 229</span>          actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Eval</span>(request, cts.<span class="hljs-title">Token</span>, rc))
+<a id="L230"></a><span class="ln"> 230</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Instrumentation</span>.tracedActorPost <span class="hljs-title">Instrumentation</span>.<span class="hljs-title">EvalCategory</span>.<span class="hljs-title">HotReload</span>
+<a id="L231"></a><span class="ln"> 231</span>        <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> response.<span class="hljs-title">EvaluationResult</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.mapError (toWorkerError <span class="hljs-title">SageFsError</span>.<span class="hljs-title">ScriptLoadFailed</span>)
+<a id="L232"></a><span class="ln"> 232</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">ScriptLoaded</span>(replyId, result)
+<a id="L233"></a><span class="ln"> 233</span>  
+<a id="L234"></a><span class="ln"> 234</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">ResetSession</span> replyId <span class="hljs-symbol">-&gt;</span>
+<a id="L235"></a><span class="ln"> 235</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span>
+<a id="L236"></a><span class="ln"> 236</span>          actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ResetSession</span> rc)
+<a id="L237"></a><span class="ln"> 237</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Instrumentation</span>.tracedActorPost <span class="hljs-title">Instrumentation</span>.<span class="hljs-title">EvalCategory</span>.<span class="hljs-title">Warmup</span>
+<a id="L238"></a><span class="ln"> 238</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">ResetResult</span>(replyId, result)
+<a id="L239"></a><span class="ln"> 239</span>  
+<a id="L240"></a><span class="ln"> 240</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">HardResetSession</span>(rebuild, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L241"></a><span class="ln"> 241</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span>
+<a id="L242"></a><span class="ln"> 242</span>          actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">HardResetSession</span>(rebuild, rc))
+<a id="L243"></a><span class="ln"> 243</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Instrumentation</span>.tracedActorPost <span class="hljs-title">Instrumentation</span>.<span class="hljs-title">EvalCategory</span>.<span class="hljs-title">Warmup</span>
+<a id="L244"></a><span class="ln"> 244</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">HardResetResult</span>(replyId, result)
+<a id="L245"></a><span class="ln"> 245</span>  
+<a id="L246"></a><span class="ln"> 246</span>      <span class="hljs-comment">// The worker&#39;s own `run` answers this before a message gets here, with its test-run gate and its run-test slot in the</span>
+<a id="L247"></a><span class="ln"> 247</span>      <span class="hljs-comment">// facts. A host with neither (a test harness) has no runs and no buffer tests to lose, so the actor alone decides.</span>
+<a id="L248"></a><span class="ln"> 248</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">LevelRepl</span> replyId <span class="hljs-symbol">-&gt;</span>
+<a id="L249"></a><span class="ln"> 249</span>        <span class="hljs-keyword">let</span> outside <span class="hljs-symbol">:</span> <span class="hljs-title">OutsideFacts</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">DynamicTests</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DynamicTests</span>.<span class="hljs-title">Absent</span>; <span class="hljs-title">TestRuns</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestRuns</span>.<span class="hljs-title">Idle</span> }
+<a id="L250"></a><span class="ln"> 250</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> answer <span class="hljs-symbol">=</span> actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LevelSession</span>(outside, rc))
+<a id="L251"></a><span class="ln"> 251</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">LevelResult</span>(replyId, answer)
+<a id="L252"></a><span class="ln"> 252</span>  
+<a id="L253"></a><span class="ln"> 253</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetStatus</span> replyId <span class="hljs-symbol">-&gt;</span>
+<a id="L254"></a><span class="ln"> 254</span>        <span class="hljs-keyword">let</span> status <span class="hljs-symbol">=</span> getStatus ()
+<a id="L255"></a><span class="ln"> 255</span>        <span class="hljs-keyword">let</span> stats <span class="hljs-symbol">=</span> getStats ()
+<a id="L256"></a><span class="ln"> 256</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">StatusResult</span>(replyId, toStatusSnapshot status stats (getStatusMessage()) projects)
+<a id="L257"></a><span class="ln"> 257</span>  
+<a id="L258"></a><span class="ln"> 258</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetLiveValues</span> replyId <span class="hljs-symbol">-&gt;</span>
+<a id="L259"></a><span class="ln"> 259</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> json <span class="hljs-symbol">=</span> actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">GetLiveValues</span> rc)
+<a id="L260"></a><span class="ln"> 260</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">LiveValuesResult</span>(replyId, json)
+<a id="L261"></a><span class="ln"> 261</span>  
+<a id="L262"></a><span class="ln"> 262</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">EvaluateLiveMember</span>(binding, path, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L263"></a><span class="ln"> 263</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> json <span class="hljs-symbol">=</span> actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">EvaluateLiveMember</span>(binding, path, rc))
+<a id="L264"></a><span class="ln"> 264</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">LiveMemberResult</span>(replyId, json)
+<a id="L265"></a><span class="ln"> 265</span>  
+<a id="L266"></a><span class="ln"> 266</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">SetValueWalk</span>(mode, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L267"></a><span class="ln"> 267</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> json <span class="hljs-symbol">=</span> actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SetValueWalk</span>(mode, rc))
+<a id="L268"></a><span class="ln"> 268</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">LiveValuesResult</span>(replyId, json)
+<a id="L269"></a><span class="ln"> 269</span>  
+<a id="L270"></a><span class="ln"> 270</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">RunTests</span>(tests, maxParallelism, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L271"></a><span class="ln"> 271</span>        <span class="hljs-keyword">let</span> runTest <span class="hljs-symbol">=</span> getRunTest()
+<a id="L272"></a><span class="ln"> 272</span>        <span class="hljs-keyword">let</span> results <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentBag</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestRunResult</span><span class="hljs-symbol">&gt;</span>()
+<a id="L273"></a><span class="ln"> 273</span>        <span class="hljs-comment">// The run ends when it finishes or when no test has reported for a stall window, never at a clock while it is still</span>
+<a id="L274"></a><span class="ln"> 274</span>        <span class="hljs-comment">// reporting (it was cut at 30 s plus a tenth of a second per test). A stall names the tests that did not report.</span>
+<a id="L275"></a><span class="ln"> 275</span>        <span class="hljs-keyword">let</span> window <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">RunStall</span>.effectiveWindow (<span class="hljs-title">Timeouts</span>.testRunStallWindow ()) (<span class="hljs-title">Timeouts</span>.perTestDefault ())
+<a id="L276"></a><span class="ln"> 276</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> ended <span class="hljs-symbol">=</span>
+<a id="L277"></a><span class="ln"> 277</span>          <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">RunStall</span>.watch window tests.<span class="hljs-title">Length</span> <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span> (<span class="hljs-keyword">fun</span> reported token <span class="hljs-symbol">-&gt;</span>
+<a id="L278"></a><span class="ln"> 278</span>            <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestOrchestrator</span>.executeFiltered
+<a id="L279"></a><span class="ln"> 279</span>              runTest (<span class="hljs-keyword">fun</span> r <span class="hljs-symbol">-&gt;</span> reported (); results.<span class="hljs-title">Add</span> r) maxParallelism tests token)
+<a id="L280"></a><span class="ln"> 280</span>        <span class="hljs-keyword">match</span> ended <span class="hljs-keyword">with</span>
+<a id="L281"></a><span class="ln"> 281</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">RunStall</span>.<span class="hljs-title">RunEnd</span>.<span class="hljs-title">Stalled</span> (cause, stalledWindow) <span class="hljs-symbol">-&gt;</span>
+<a id="L282"></a><span class="ln"> 282</span>          <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[WorkerMain] a test run was cancelled: %s&quot;</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">RunStall</span>.describeCause stalledWindow cause)
+<a id="L283"></a><span class="ln"> 283</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">RunStall</span>.<span class="hljs-title">RunEnd</span>.<span class="hljs-title">Completed</span>
+<a id="L284"></a><span class="ln"> 284</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">RunStall</span>.<span class="hljs-title">RunEnd</span>.<span class="hljs-title">Cancelled</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L285"></a><span class="ln"> 285</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">TestRunResults</span>(replyId, results.<span class="hljs-title">ToArray</span>())
+<a id="L286"></a><span class="ln"> 286</span>  
+<a id="L287"></a><span class="ln"> 287</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetTestDiscovery</span>(replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L288"></a><span class="ln"> 288</span>        <span class="hljs-keyword">let</span> tests, providers <span class="hljs-symbol">=</span> getInitialDiscovery()
+<a id="L289"></a><span class="ln"> 289</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">InitialTestDiscovery</span>(tests, providers)
+<a id="L290"></a><span class="ln"> 290</span>  
+<a id="L291"></a><span class="ln"> 291</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">EvalLiveTestFile</span>(filePath, content, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L292"></a><span class="ln"> 292</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> evalLiveTestFile filePath content
+<a id="L293"></a><span class="ln"> 293</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">EvalLiveTestFileResult</span>(replyId, result)
+<a id="L294"></a><span class="ln"> 294</span>  
+<a id="L295"></a><span class="ln"> 295</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetInstrumentationMaps</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L296"></a><span class="ln"> 296</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">InstrumentationMapsResult</span>(<span class="hljs-string">&quot;&quot;</span>, [<span class="hljs-symbol">||</span>])
+<a id="L297"></a><span class="ln"> 297</span>  
+<a id="L298"></a><span class="ln"> 298</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">RunApp</span>(project, previous, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L299"></a><span class="ln"> 299</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> appRuns.<span class="hljs-title">Run</span> project previous
+<a id="L300"></a><span class="ln"> 300</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">AppRunResult</span>(replyId, result)
+<a id="L301"></a><span class="ln"> 301</span>  
+<a id="L302"></a><span class="ln"> 302</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">StopApp</span>(scope, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L303"></a><span class="ln"> 303</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> appRuns.<span class="hljs-title">Stop</span> scope
+<a id="L304"></a><span class="ln"> 304</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">AppRunResult</span>(replyId, result)
+<a id="L305"></a><span class="ln"> 305</span>  
+<a id="L306"></a><span class="ln"> 306</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">AwaitAppChange</span>(runId, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L307"></a><span class="ln"> 307</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> state <span class="hljs-symbol">=</span> appRuns.<span class="hljs-title">AwaitChange</span> runId
+<a id="L308"></a><span class="ln"> 308</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">AppRunResult</span>(replyId, <span class="hljs-title">Ok</span> state)
+<a id="L309"></a><span class="ln"> 309</span>  
+<a id="L310"></a><span class="ln"> 310</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">DebugTestBegin</span>(test, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L311"></a><span class="ln"> 311</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> reply <span class="hljs-symbol">=</span> debugTests.<span class="hljs-title">Begin</span> test
+<a id="L312"></a><span class="ln"> 312</span>        <span class="hljs-keyword">let</span> answer <span class="hljs-symbol">=</span>
+<a id="L313"></a><span class="ln"> 313</span>          <span class="hljs-keyword">match</span> reply <span class="hljs-keyword">with</span>
+<a id="L314"></a><span class="ln"> 314</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> answer <span class="hljs-symbol">-&gt;</span> answer
+<a id="L315"></a><span class="ln"> 315</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L316"></a><span class="ln"> 316</span>            <span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugBegin</span>.<span class="hljs-title">Unsupported</span>(<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">UnsupportedReason</span>.<span class="hljs-title">HostUnavailable</span> reason)
+<a id="L317"></a><span class="ln"> 317</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">DebugTestAnswer</span>(replyId, <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">Serialization</span>.serialize answer)
+<a id="L318"></a><span class="ln"> 318</span>  
+<a id="L319"></a><span class="ln"> 319</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">DebugTestContinue</span>(ticket, park, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L320"></a><span class="ln"> 320</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> reply <span class="hljs-symbol">=</span> debugTests.<span class="hljs-title">Continue</span> (<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugTicket</span> ticket) park
+<a id="L321"></a><span class="ln"> 321</span>        <span class="hljs-keyword">let</span> progress <span class="hljs-symbol">=</span>
+<a id="L322"></a><span class="ln"> 322</span>          <span class="hljs-keyword">match</span> reply <span class="hljs-keyword">with</span>
+<a id="L323"></a><span class="ln"> 323</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> progress <span class="hljs-symbol">-&gt;</span> progress
+<a id="L324"></a><span class="ln"> 324</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L325"></a><span class="ln"> 325</span>            <span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugProgress</span>.<span class="hljs-title">Ended</span>(<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugEnd</span>.<span class="hljs-title">HostLost</span> reason)
+<a id="L326"></a><span class="ln"> 326</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">DebugTestAnswer</span>(replyId, <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">Serialization</span>.serialize progress)
+<a id="L327"></a><span class="ln"> 327</span>  
+<a id="L328"></a><span class="ln"> 328</span>      <span class="hljs-comment">// The save pipeline lives with the file watcher in `run`, not with the actor, so `run`&#39;s ready handler answers these</span>
+<a id="L329"></a><span class="ln"> 329</span>      <span class="hljs-comment">// before a message gets here. A host that has no pipeline says so rather than pretending it applied a save.</span>
+<a id="L330"></a><span class="ln"> 330</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">SetSaveSource</span>(source, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L331"></a><span class="ln"> 331</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">SaveSourceSet</span>(replyId, source)
+<a id="L332"></a><span class="ln"> 332</span>  
+<a id="L333"></a><span class="ln"> 333</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">ApplySaves</span>(_, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L334"></a><span class="ln"> 334</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">SavesApplied</span>(replyId, <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SessionOutcome</span>.<span class="hljs-title">NoPipeline</span> <span class="hljs-string">&quot;this host has no hot reload save pipeline&quot;</span>)
+<a id="L335"></a><span class="ln"> 335</span>  
+<a id="L336"></a><span class="ln"> 336</span>      <span class="hljs-comment">// The session&#39;s project options live in `run`, so its ready handler answers this before a message gets here. A host</span>
+<a id="L337"></a><span class="ln"> 337</span>      <span class="hljs-comment">// with no project options has no project to check, and says so.</span>
+<a id="L338"></a><span class="ln"> 338</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetReferences</span>(_, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L339"></a><span class="ln"> 339</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">ReferencesResult</span>(replyId, <span class="hljs-title">Features</span>.<span class="hljs-title">ReferencesAnswer</span>.<span class="hljs-title">NoProjectLoaded</span>)
+<a id="L340"></a><span class="ln"> 340</span>  
+<a id="L341"></a><span class="ln"> 341</span>      <span class="hljs-comment">// The session&#39;s agent knows which process the user&#39;s code runs in, and `run`&#39;s ready handler answers this before a</span>
+<a id="L342"></a><span class="ln"> 342</span>      <span class="hljs-comment">// message gets here. A host with no agent has no process to record.</span>
+<a id="L343"></a><span class="ln"> 343</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetHostProcess</span> replyId <span class="hljs-symbol">-&gt;</span>
+<a id="L344"></a><span class="ln"> 344</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">HostProcessResult</span>(replyId, <span class="hljs-title">HostProcess</span>.<span class="hljs-title">NotRunning</span>)
+<a id="L345"></a><span class="ln"> 345</span>  
+<a id="L346"></a><span class="ln"> 346</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">Shutdown</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L347"></a><span class="ln"> 347</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">WorkerShuttingDown</span>
+<a id="L348"></a><span class="ln"> 348</span>    }
+<a id="L349"></a><span class="ln"> 349</span>  
+<a id="L350"></a><span class="ln"> 350</span>  <span class="hljs-comment">/// Constructs the live-merged test-discovery view and the identity-preserving</span>
+<a id="L351"></a><span class="ln"> 351</span>  <span class="hljs-comment">/// buffer-eval handler for as-you-type live testing</span>
+<a id="L352"></a><span class="ln"> 352</span>  <span class="hljs-comment">/// (live-testing-asyoutype-plan.md Brief 3 — the keystone). Factored out of</span>
+<a id="L353"></a><span class="ln"> 353</span>  <span class="hljs-comment">/// `run` so it is directly testable against a real FSI actor</span>
+<a id="L354"></a><span class="ln"> 354</span>  <span class="hljs-comment">/// (e.g. TestInfrastructure&#39;s `globalActorResult`) without spinning up the</span>
+<a id="L355"></a><span class="ln"> 355</span>  <span class="hljs-comment">/// whole worker process (project loading, HTTP server, file watcher).</span>
+<a id="L356"></a><span class="ln"> 356</span>  <span class="hljs-comment">///</span>
+<a id="L357"></a><span class="ln"> 357</span>  <span class="hljs-comment">/// Returns:</span>
+<a id="L358"></a><span class="ln"> 358</span>  <span class="hljs-comment">///  - `getInitialDiscovery`: `GetTestDiscovery`&#39;s live view — the compiled</span>
+<a id="L359"></a><span class="ln"> 359</span>  <span class="hljs-comment">///    baseline merged with whatever the latest FSI buffer eval discovered,</span>
+<a id="L360"></a><span class="ln"> 360</span>  <span class="hljs-comment">///    dynamic winning by `TestId` (Invariant 2, Brief 1&#39;s</span>
+<a id="L361"></a><span class="ln"> 361</span>  <span class="hljs-comment">///    `TestDiscoveryMerge.merge`). Before any buffer has been eval&#39;d, the</span>
+<a id="L362"></a><span class="ln"> 362</span>  <span class="hljs-comment">///    dynamic side is empty and this is exactly the old frozen compiled set</span>
+<a id="L363"></a><span class="ln"> 363</span>  <span class="hljs-comment">///    (`merge x [||] = x`).</span>
+<a id="L364"></a><span class="ln"> 364</span>  <span class="hljs-comment">///  - `evalLiveTestFile`: eval a (possibly unsaved) editor buffer&#39;s content</span>
+<a id="L365"></a><span class="ln"> 365</span>  <span class="hljs-comment">///    through the SAME `parseFileStructureCached` + `preprocessForFsi</span>
+<a id="L366"></a><span class="ln"> 366</span>  <span class="hljs-comment">///    ... EvalMode.File` transform the on-disk file-watcher reload uses</span>
+<a id="L367"></a><span class="ln"> 367</span>  <span class="hljs-comment">///    (`onFileChanged`&#39;s `ReloadRoute.ReevaluateFile` branch below) so the</span>
+<a id="L368"></a><span class="ln"> 368</span>  <span class="hljs-comment">///    re-eval&#39;d test&#39;s `DeclaringType.FullName` — and therefore its</span>
+<a id="L369"></a><span class="ln"> 369</span>  <span class="hljs-comment">///    `TestId` — matches the compiled test&#39;s exactly (Invariant 5 of the</span>
+<a id="L370"></a><span class="ln"> 370</span>  <span class="hljs-comment">///    plan&#39;s &#167;2): a raw `#load` or bare-body eval would break that identity</span>
+<a id="L371"></a><span class="ln"> 371</span>  <span class="hljs-comment">///    and turn an edit into a duplicate instead of an override. Forces</span>
+<a id="L372"></a><span class="ln"> 372</span>  <span class="hljs-comment">///    eval-time rediscovery via Brief 2&#39;s `liveTestRediscover` flag so a</span>
+<a id="L373"></a><span class="ln"> 373</span>  <span class="hljs-comment">///    brand-new `[&lt;Tests&gt;]` value — which detours no existing method — is</span>
+<a id="L374"></a><span class="ln"> 374</span>  <span class="hljs-comment">///    scanned too.</span>
+<a id="L375"></a><span class="ln"> 375</span>  <span class="hljs-comment">///</span>
+<a id="L376"></a><span class="ln"> 376</span>  <span class="hljs-comment">///    FAIL-CLOSED (Invariant 4): on a parse failure OR an eval failure,</span>
+<a id="L377"></a><span class="ln"> 377</span>  <span class="hljs-comment">///    NEITHER the compilation-state cache NOR either dynamic slot</span>
+<a id="L378"></a><span class="ln"> 378</span>  <span class="hljs-comment">///    (discovery, run-test) is written — the last-good live view is left</span>
+<a id="L379"></a><span class="ln"> 379</span>  <span class="hljs-comment">///    exactly as it was, and the caller sees `Error`. A broken intermediate</span>
+<a id="L380"></a><span class="ln"> 380</span>  <span class="hljs-comment">///    keystroke can never wipe or falsely flip prior results.</span>
+<a id="L381"></a><span class="ln"> 381</span>  <span class="hljs-keyword">let</span> mkLiveTestEvalSupportOn
+<a id="L382"></a><span class="ln"> 382</span>    (bound<span class="hljs-symbol">:</span> <span class="hljs-title">HostBound</span>)
+<a id="L383"></a><span class="ln"> 383</span>    (actor<span class="hljs-symbol">:</span> <span class="hljs-title">AppActor</span>)
+<a id="L384"></a><span class="ln"> 384</span>    (initialDiscoveredTests<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> array)
+<a id="L385"></a><span class="ln"> 385</span>    (initialProviders<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ProviderDescription</span> list)
+<a id="L386"></a><span class="ln"> 386</span>    (setDynamicRunTest<span class="hljs-symbol">:</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L387"></a><span class="ln"> 387</span>    <span class="hljs-symbol">:</span> (unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> array <span class="hljs-symbol">*</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ProviderDescription</span> list) <span class="hljs-symbol">*</span> (string <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> array <span class="hljs-symbol">*</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ProviderDescription</span> list, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L388"></a><span class="ln"> 388</span>  
+<a id="L389"></a><span class="ln"> 389</span>    <span class="hljs-comment">// Dynamic test DISCOVERY from FSI evals — the live-merged sibling of the</span>
+<a id="L390"></a><span class="ln"> 390</span>    <span class="hljs-comment">// worker&#39;s `latestDynamicRunTest` slot. Same ref + Volatile/Interlocked</span>
+<a id="L391"></a><span class="ln"> 391</span>    <span class="hljs-comment">// discipline: writer is the eval path (HTTP handler thread via</span>
+<a id="L392"></a><span class="ln"> 392</span>    <span class="hljs-comment">// `EvalLiveTestFile`), reader is any thread calling `GetTestDiscovery`. It lives in `bound`, which a reset empties.</span>
+<a id="L393"></a><span class="ln"> 393</span>    <span class="hljs-keyword">let</span> getInitialDiscovery () <span class="hljs-symbol">=</span>
+<a id="L394"></a><span class="ln"> 394</span>      <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestDiscoveryMerge</span>.merge initialDiscoveredTests bound.<span class="hljs-title">Discovery</span>, initialProviders
+<a id="L395"></a><span class="ln"> 395</span>  
+<a id="L396"></a><span class="ln"> 396</span>    <span class="hljs-comment">// Per-eval-file CompilationContext state for `EvalLiveTestFile`, tracking</span>
+<a id="L397"></a><span class="ln"> 397</span>    <span class="hljs-comment">// this handler&#39;s own EvaluatedModules/FileCache — deliberately separate</span>
+<a id="L398"></a><span class="ln"> 398</span>    <span class="hljs-comment">// from the file watcher&#39;s own `compilationState` (that one only exists</span>
+<a id="L399"></a><span class="ln"> 399</span>    <span class="hljs-comment">// when a watcher is running; buffer-changed evals must work with the</span>
+<a id="L400"></a><span class="ln"> 400</span>    <span class="hljs-comment">// watcher off, e.g. Interactive workflow sessions with live testing on). Also in `bound`.</span>
+<a id="L401"></a><span class="ln"> 401</span>  
+<a id="L402"></a><span class="ln"> 402</span>    <span class="hljs-keyword">let</span> evalLiveTestFile (filePath<span class="hljs-symbol">:</span> string) (content<span class="hljs-symbol">:</span> string)
+<a id="L403"></a><span class="ln"> 403</span>      <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> array <span class="hljs-symbol">*</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ProviderDescription</span> list, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L404"></a><span class="ln"> 404</span>      async {
+<a id="L405"></a><span class="ln"> 405</span>        <span class="hljs-keyword">let</span> cacheState <span class="hljs-symbol">=</span> bound.<span class="hljs-title">BufferEvals</span>
+<a id="L406"></a><span class="ln"> 406</span>        <span class="hljs-keyword">try</span>
+<a id="L407"></a><span class="ln"> 407</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> fileStructure, updatedCache <span class="hljs-symbol">=</span>
+<a id="L408"></a><span class="ln"> 408</span>            <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.parseFileStructureCached filePath content cacheState.<span class="hljs-title">FileCache</span>
+<a id="L409"></a><span class="ln"> 409</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L410"></a><span class="ln"> 410</span>          <span class="hljs-keyword">let</span> preprocessed, updatedModules <span class="hljs-symbol">=</span>
+<a id="L411"></a><span class="ln"> 411</span>            <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.preprocessForFsi
+<a id="L412"></a><span class="ln"> 412</span>              (<span class="hljs-title">Some</span> fileStructure)
+<a id="L413"></a><span class="ln"> 413</span>              <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">EvalMode</span>.<span class="hljs-title">File</span>
+<a id="L414"></a><span class="ln"> 414</span>              <span class="hljs-title">None</span>
+<a id="L415"></a><span class="ln"> 415</span>              cacheState.<span class="hljs-title">EvaluatedModules</span>
+<a id="L416"></a><span class="ln"> 416</span>              content
+<a id="L417"></a><span class="ln"> 417</span>          <span class="hljs-keyword">let</span> request <span class="hljs-symbol">=</span>
+<a id="L418"></a><span class="ln"> 418</span>            { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> preprocessed.<span class="hljs-title">Code</span>
+<a id="L419"></a><span class="ln"> 419</span>              <span class="hljs-title">Args</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-string">&quot;hotReload&quot;</span>, box <span class="hljs-literal">true</span>; <span class="hljs-string">&quot;liveTestRediscover&quot;</span>, box <span class="hljs-literal">true</span> ] }
+<a id="L420"></a><span class="ln"> 420</span>          <span class="hljs-keyword">use</span> cts <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">CancellationTokenSource</span>(<span class="hljs-title">Timeouts</span>.workerHttpRequest)
+<a id="L421"></a><span class="ln"> 421</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> response <span class="hljs-symbol">=</span>
+<a id="L422"></a><span class="ln"> 422</span>            actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Eval</span>(request, cts.<span class="hljs-title">Token</span>, rc))
+<a id="L423"></a><span class="ln"> 423</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Instrumentation</span>.tracedActorPost <span class="hljs-title">Instrumentation</span>.<span class="hljs-title">EvalCategory</span>.<span class="hljs-title">HotReload</span>
+<a id="L424"></a><span class="ln"> 424</span>          <span class="hljs-keyword">match</span> response.<span class="hljs-title">EvaluationResult</span> <span class="hljs-keyword">with</span>
+<a id="L425"></a><span class="ln"> 425</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L426"></a><span class="ln"> 426</span>            <span class="hljs-comment">// Eval failed (compile error in the buffer) — leave the</span>
+<a id="L427"></a><span class="ln"> 427</span>            <span class="hljs-comment">// compilation-state cache AND both dynamic slots untouched.</span>
+<a id="L428"></a><span class="ln"> 428</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> (toWorkerError <span class="hljs-title">SageFsError</span>.<span class="hljs-title">EvalFailed</span> ex)
+<a id="L429"></a><span class="ln"> 429</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L430"></a><span class="ln"> 430</span>            <span class="hljs-comment">// Only commit identity-tracking state on a CONFIRMED-good eval —</span>
+<a id="L431"></a><span class="ln"> 431</span>            <span class="hljs-comment">// a failed submission must never be &quot;remembered&quot; as evaluated.</span>
+<a id="L432"></a><span class="ln"> 432</span>            bound.<span class="hljs-title">SetBufferEvals</span> { cacheState <span class="hljs-keyword">with</span> <span class="hljs-title">EvaluatedModules</span> <span class="hljs-symbol">=</span> updatedModules; <span class="hljs-title">FileCache</span> <span class="hljs-symbol">=</span> updatedCache }
+<a id="L433"></a><span class="ln"> 433</span>            <span class="hljs-keyword">match</span> response.<span class="hljs-title">Metadata</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;liveTestRunTest&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L434"></a><span class="ln"> 434</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (<span class="hljs-symbol">:?</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-keyword">as</span> runTest) <span class="hljs-symbol">-&gt;</span>
+<a id="L435"></a><span class="ln"> 435</span>              setDynamicRunTest runTest
+<a id="L436"></a><span class="ln"> 436</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L437"></a><span class="ln"> 437</span>            <span class="hljs-keyword">let</span> freshDynamic <span class="hljs-symbol">=</span>
+<a id="L438"></a><span class="ln"> 438</span>              <span class="hljs-keyword">match</span> response.<span class="hljs-title">Metadata</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;liveTestHookResult&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L439"></a><span class="ln"> 439</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (<span class="hljs-symbol">:?</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LiveTestHookResultDto</span> <span class="hljs-keyword">as</span> dto) <span class="hljs-symbol">-&gt;</span> dto.<span class="hljs-title">DiscoveredTests</span>
+<a id="L440"></a><span class="ln"> 440</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> bound.<span class="hljs-title">Discovery</span>
+<a id="L441"></a><span class="ln"> 441</span>            bound.<span class="hljs-title">SetDiscovery</span> freshDynamic
+<a id="L442"></a><span class="ln"> 442</span>            <span class="hljs-keyword">let</span> merged <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestDiscoveryMerge</span>.merge initialDiscoveredTests freshDynamic
+<a id="L443"></a><span class="ln"> 443</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">Ok</span> (merged, initialProviders)
+<a id="L444"></a><span class="ln"> 444</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L445"></a><span class="ln"> 445</span>          <span class="hljs-comment">// Parse-level failure (FCS chokes on malformed syntax before an eval</span>
+<a id="L446"></a><span class="ln"> 446</span>          <span class="hljs-comment">// is even attempted) — same fail-closed contract as an eval error.</span>
+<a id="L447"></a><span class="ln"> 447</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> (toWorkerError <span class="hljs-title">SageFsError</span>.<span class="hljs-title">EvalFailed</span> ex)
+<a id="L448"></a><span class="ln"> 448</span>      }
+<a id="L449"></a><span class="ln"> 449</span>  
+<a id="L450"></a><span class="ln"> 450</span>    getInitialDiscovery, evalLiveTestFile
+<a id="L451"></a><span class="ln"> 451</span>  
+<a id="L452"></a><span class="ln"> 452</span>  <span class="hljs-comment">/// The same, with a `HostBound` of its own: for a host that has nothing else to forget with it (a test harness).</span>
+<a id="L453"></a><span class="ln"> 453</span>  <span class="hljs-keyword">let</span> mkLiveTestEvalSupport
+<a id="L454"></a><span class="ln"> 454</span>    (actor<span class="hljs-symbol">:</span> <span class="hljs-title">AppActor</span>)
+<a id="L455"></a><span class="ln"> 455</span>    (initialDiscoveredTests<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> array)
+<a id="L456"></a><span class="ln"> 456</span>    (initialProviders<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">ProviderDescription</span> list)
+<a id="L457"></a><span class="ln"> 457</span>    (setDynamicRunTest<span class="hljs-symbol">:</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L458"></a><span class="ln"> 458</span>    <span class="hljs-symbol">=</span>
+<a id="L459"></a><span class="ln"> 459</span>    mkLiveTestEvalSupportOn (<span class="hljs-title">HostBound</span>()) actor initialDiscoveredTests initialProviders setDynamicRunTest
+<a id="L460"></a><span class="ln"> 460</span>  
+<a id="L461"></a><span class="ln"> 461</span>  <span class="hljs-comment">/// Wrap a worker&#39;s handler so a reset it answers Ok (or a level it answers Leveled) empties what the worker holds about the old</span>
+<a id="L462"></a><span class="ln"> 462</span>  <span class="hljs-comment">/// host. The new host holds none of it: a run-test function from a disposed host, the tests a buffer discovered, and the records</span>
+<a id="L463"></a><span class="ln"> 463</span>  <span class="hljs-comment">/// of which modules were evaluated into it.</span>
+<a id="L464"></a><span class="ln"> 464</span>  <span class="hljs-keyword">let</span> forgettingHost (bound<span class="hljs-symbol">:</span> <span class="hljs-title">HostBound</span>) (handler<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerMessage</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerResponse</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerMessage</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerResponse</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L465"></a><span class="ln"> 465</span>    <span class="hljs-keyword">fun</span> message <span class="hljs-symbol">-&gt;</span>
+<a id="L466"></a><span class="ln"> 466</span>      async {
+<a id="L467"></a><span class="ln"> 467</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> response <span class="hljs-symbol">=</span> handler message
+<a id="L468"></a><span class="ln"> 468</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">WorkerResponse</span>.hostChange response <span class="hljs-keyword">with</span>
+<a id="L469"></a><span class="ln"> 469</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">HostChange</span>.<span class="hljs-title">HostRebuilt</span>
+<a id="L470"></a><span class="ln"> 470</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">HostChange</span>.<span class="hljs-title">HostLeveled</span>
+<a id="L471"></a><span class="ln"> 471</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">HostChange</span>.<span class="hljs-title">HostRewarmed</span> <span class="hljs-symbol">-&gt;</span> bound.<span class="hljs-title">Forget</span>()
+<a id="L472"></a><span class="ln"> 472</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">HostChange</span>.<span class="hljs-title">HostUntouched</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L473"></a><span class="ln"> 473</span>        <span class="hljs-keyword">return</span> response
+<a id="L474"></a><span class="ln"> 474</span>      }
+<a id="L475"></a><span class="ln"> 475</span>  
+<a id="L476"></a><span class="ln"> 476</span>  <span class="hljs-comment">/// Make this process&#39;s stdout line-unbuffered for the rest of its life.</span>
+<a id="L477"></a><span class="ln"> 477</span>  <span class="hljs-comment">///</span>
+<a id="L478"></a><span class="ln"> 478</span>  <span class="hljs-comment">/// Chesterton&#39;s fence: .NET block-buffers stdout as soon as it is REDIRECTED</span>
+<a id="L479"></a><span class="ln"> 479</span>  <span class="hljs-comment">/// (which it always is — the daemon spawns the worker with a redirected pipe,</span>
+<a id="L480"></a><span class="ln"> 480</span>  <span class="hljs-comment">/// and anyone diagnosing a worker by hand redirects it to a file). The single</span>
+<a id="L481"></a><span class="ln"> 481</span>  <span class="hljs-comment">/// explicit `Console.Out.Flush()` after the `WORKER_PORT=` handshake therefore</span>
+<a id="L482"></a><span class="ln"> 482</span>  <span class="hljs-comment">/// gets the port out, and then the log goes silent mid-stream for kilobytes at</span>
+<a id="L483"></a><span class="ln"> 483</span>  <span class="hljs-comment">/// a time. That silence has twice been read as &quot;the file watcher is dead&quot; and</span>
+<a id="L484"></a><span class="ln"> 484</span>  <span class="hljs-comment">/// cost real debugging time on a worker that was working fine. Autoflush pays</span>
+<a id="L485"></a><span class="ln"> 485</span>  <span class="hljs-comment">/// for itself the next time anyone looks at a worker log.</span>
+<a id="L486"></a><span class="ln"> 486</span>  <span class="hljs-comment">///</span>
+<a id="L487"></a><span class="ln"> 487</span>  <span class="hljs-comment">/// Called before anything writes, so no writer captures the buffered stream.</span>
+<a id="L488"></a><span class="ln"> 488</span>  <span class="hljs-keyword">let</span> enableStdoutAutoFlush () <span class="hljs-symbol">=</span>
+<a id="L489"></a><span class="ln"> 489</span>    <span class="hljs-keyword">try</span>
+<a id="L490"></a><span class="ln"> 490</span>      <span class="hljs-keyword">let</span> stdout <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">IO</span>.<span class="hljs-title">StreamWriter</span>(<span class="hljs-title">Console</span>.<span class="hljs-title">OpenStandardOutput</span>())
+<a id="L491"></a><span class="ln"> 491</span>      stdout.<span class="hljs-title">AutoFlush</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L492"></a><span class="ln"> 492</span>      <span class="hljs-title">Console</span>.<span class="hljs-title">SetOut</span> stdout
+<a id="L493"></a><span class="ln"> 493</span>    <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L494"></a><span class="ln"> 494</span>      <span class="hljs-comment">// A worker that cannot reconfigure its own stdout still has to run; the</span>
+<a id="L495"></a><span class="ln"> 495</span>      <span class="hljs-comment">// consequence is only a lazier log.</span>
+<a id="L496"></a><span class="ln"> 496</span>      <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[WorkerMain] Could not enable stdout autoflush: %s&quot;</span> ex.<span class="hljs-title">Message</span>
+<a id="L497"></a><span class="ln"> 497</span>  
+<a id="L498"></a><span class="ln"> 498</span>  <span class="hljs-comment">/// What a save still needs after the in-place patch route has had its turn.</span>
+<a id="L499"></a><span class="ln"> 499</span>  <span class="hljs-comment">/// A DU rather than a bare flag because the fallback has to carry WHY it is</span>
+<a id="L500"></a><span class="ln"> 500</span>  <span class="hljs-comment">/// falling back: the reasons are what the whole-file route reports when its</span>
+<a id="L501"></a><span class="ln"> 501</span>  <span class="hljs-comment">/// re-evaluation cannot reach the running app either.</span>
+<a id="L502"></a><span class="ln"> 502</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L503"></a><span class="ln"> 503</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">SaveHandling</span> <span class="hljs-symbol">=</span>
+<a id="L504"></a><span class="ln"> 504</span>    <span class="hljs-comment">/// The outcome was decided and broadcast. Nothing further to do.</span>
+<a id="L505"></a><span class="ln"> 505</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Reported</span>
+<a id="L506"></a><span class="ln"> 506</span>    <span class="hljs-comment">/// Patching in place was not possible and SageFs does not own the app&#39;s</span>
+<a id="L507"></a><span class="ln"> 507</span>    <span class="hljs-comment">/// lifetime, so the whole file is re-evaluated — carrying the reasons the</span>
+<a id="L508"></a><span class="ln"> 508</span>    <span class="hljs-comment">/// patch route refused, because they are still true afterwards.</span>
+<a id="L509"></a><span class="ln"> 509</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">FallBackWholeFile</span> <span class="hljs-keyword">of</span> reasons<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span> list
+<a id="L510"></a><span class="ln"> 510</span>  
+<a id="L511"></a><span class="ln"> 511</span>  <span class="hljs-comment">/// The delta route of this worker&#39;s app: not started until `run_app` has loaded a module to take a baseline of.</span>
+<a id="L512"></a><span class="ln"> 512</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L513"></a><span class="ln"> 513</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DeltaRoute</span> <span class="hljs-symbol">=</span>
+<a id="L514"></a><span class="ln"> 514</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotStarted</span>
+<a id="L515"></a><span class="ln"> 515</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Started</span> <span class="hljs-keyword">of</span> <span class="hljs-title">RunAppDelta</span>.<span class="hljs-title">Session</span>
+<a id="L516"></a><span class="ln"> 516</span>  
+<a id="L517"></a><span class="ln"> 517</span>  <span class="hljs-comment">/// What one eval&#39;s mutable-binding detours mean for the save as a whole — not</span>
+<a id="L518"></a><span class="ln"> 518</span>  <span class="hljs-comment">/// just for `confirmPatchAsOutcome`&#39;s function-only accounting, which never</span>
+<a id="L519"></a><span class="ln"> 519</span>  <span class="hljs-comment">/// sees a binding at all. A named DU (not a bare bool or a `Choice`) because</span>
+<a id="L520"></a><span class="ln"> 520</span>  <span class="hljs-comment">/// the two outcomes are handled by entirely different routes below.</span>
+<a id="L521"></a><span class="ln"> 521</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L522"></a><span class="ln"> 522</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">BindingEscalation</span> <span class="hljs-symbol">=</span>
+<a id="L523"></a><span class="ln"> 523</span>    <span class="hljs-comment">/// At least one binding TORE (one accessor re-pointed, the other not): the</span>
+<a id="L524"></a><span class="ln"> 524</span>    <span class="hljs-comment">/// running process is now silently wrong, and nothing else in this eval&#39;s</span>
+<a id="L525"></a><span class="ln"> 525</span>    <span class="hljs-comment">/// missed set is dangerous enough to be reported as a mere &quot;did not land&quot;</span>
+<a id="L526"></a><span class="ln"> 526</span>    <span class="hljs-comment">/// — the save must restart the app, the same route a source-level</span>
+<a id="L527"></a><span class="ln"> 527</span>    <span class="hljs-comment">/// `MutableStateChanged` already takes.</span>
+<a id="L528"></a><span class="ln"> 528</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ForcesRestart</span> <span class="hljs-keyword">of</span> first<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span> <span class="hljs-symbol">*</span> rest<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span> list
+<a id="L529"></a><span class="ln"> 529</span>    <span class="hljs-comment">/// Nothing tore. A declined orphan leg, or an accessor pair whose</span>
+<a id="L530"></a><span class="ln"> 530</span>    <span class="hljs-comment">/// preflight/Harmony application failed on BOTH legs, moved nothing — safe</span>
+<a id="L531"></a><span class="ln"> 531</span>    <span class="hljs-comment">/// — and is reported as an extra `RestartReason` alongside whatever the</span>
+<a id="L532"></a><span class="ln"> 532</span>    <span class="hljs-comment">/// function-only patch accounting already found.</span>
+<a id="L533"></a><span class="ln"> 533</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ExtraReasons</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span> list
+<a id="L534"></a><span class="ln"> 534</span>  
+<a id="L535"></a><span class="ln"> 535</span>  <span class="hljs-comment">/// What this eval&#39;s mutable-binding detours mean for the save, from the</span>
+<a id="L536"></a><span class="ln"> 536</span>  <span class="hljs-comment">/// `BindingOutcome`/`DeclinedBinding` values `HotReloading.fs`&#39;s middleware</span>
+<a id="L537"></a><span class="ln"> 537</span>  <span class="hljs-comment">/// forwarded on the eval response. Pure — no I/O, no logging — so the danger</span>
+<a id="L538"></a><span class="ln"> 538</span>  <span class="hljs-comment">/// judgement (does this force a restart?) is testable on its own, apart from</span>
+<a id="L539"></a><span class="ln"> 539</span>  <span class="hljs-comment">/// the async plumbing that acts on it.</span>
+<a id="L540"></a><span class="ln"> 540</span>  <span class="hljs-comment">///</span>
+<a id="L541"></a><span class="ln"> 541</span>  <span class="hljs-comment">/// A TORN binding is not a missed patch: reads see the new field, writes</span>
+<a id="L542"></a><span class="ln"> 542</span>  <span class="hljs-comment">/// still land in the old one (or the reverse), and nothing throws or logs</span>
+<a id="L543"></a><span class="ln"> 543</span>  <span class="hljs-comment">/// past this point to say so. That is categorically different from &quot;this</span>
+<a id="L544"></a><span class="ln"> 544</span>  <span class="hljs-comment">/// edit needs a restart to take effect&quot;, which is safe to sit in until the</span>
+<a id="L545"></a><span class="ln"> 545</span>  <span class="hljs-comment">/// user gets to it — so Torn always wins the whole verdict when it appears</span>
+<a id="L546"></a><span class="ln"> 546</span>  <span class="hljs-comment">/// at all, regardless of what else this eval also managed to patch cleanly.</span>
+<a id="L547"></a><span class="ln"> 547</span>  <span class="hljs-keyword">let</span> escalationOf
+<a id="L548"></a><span class="ln"> 548</span>    (bindings<span class="hljs-symbol">:</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">BindingOutcome</span> list)
+<a id="L549"></a><span class="ln"> 549</span>    (declined<span class="hljs-symbol">:</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">DeclinedBinding</span> list)
+<a id="L550"></a><span class="ln"> 550</span>    <span class="hljs-symbol">:</span> <span class="hljs-title">BindingEscalation</span> <span class="hljs-symbol">=</span>
+<a id="L551"></a><span class="ln"> 551</span>    <span class="hljs-keyword">let</span> torn <span class="hljs-symbol">=</span>
+<a id="L552"></a><span class="ln"> 552</span>      bindings
+<a id="L553"></a><span class="ln"> 553</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">function</span>
+<a id="L554"></a><span class="ln"> 554</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">BindingOutcome</span>.<span class="hljs-title">Torn</span>(binding, _) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> binding
+<a id="L555"></a><span class="ln"> 555</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">BindingOutcome</span>.<span class="hljs-title">BothLegsRedirected</span> _
+<a id="L556"></a><span class="ln"> 556</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">BindingOutcome</span>.<span class="hljs-title">NeitherLegRedirected</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L557"></a><span class="ln"> 557</span>    <span class="hljs-keyword">match</span> torn <span class="hljs-keyword">with</span>
+<a id="L558"></a><span class="ln"> 558</span>    <span class="hljs-symbol">|</span> first <span class="hljs-symbol">::</span> rest <span class="hljs-symbol">-&gt;</span>
+<a id="L559"></a><span class="ln"> 559</span>      <span class="hljs-title">BindingEscalation</span>.<span class="hljs-title">ForcesRestart</span>(
+<a id="L560"></a><span class="ln"> 560</span>        <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">MutableBindingTorn</span> first,
+<a id="L561"></a><span class="ln"> 561</span>        rest <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">MutableBindingTorn</span>)
+<a id="L562"></a><span class="ln"> 562</span>    <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span>
+<a id="L563"></a><span class="ln"> 563</span>      <span class="hljs-keyword">let</span> fromNeither <span class="hljs-symbol">=</span>
+<a id="L564"></a><span class="ln"> 564</span>        bindings
+<a id="L565"></a><span class="ln"> 565</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">function</span>
+<a id="L566"></a><span class="ln"> 566</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">BindingOutcome</span>.<span class="hljs-title">NeitherLegRedirected</span>(binding, reason) <span class="hljs-symbol">-&gt;</span>
+<a id="L567"></a><span class="ln"> 567</span>            <span class="hljs-title">Some</span>(
+<a id="L568"></a><span class="ln"> 568</span>              <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span>.<span class="hljs-title">NotYetSupported</span>(
+<a id="L569"></a><span class="ln"> 569</span>                sprintf <span class="hljs-string">&quot;re-pointing the mutable binding &#39;%s&#39; (%s)&quot;</span> binding reason))
+<a id="L570"></a><span class="ln"> 570</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">BindingOutcome</span>.<span class="hljs-title">BothLegsRedirected</span> _
+<a id="L571"></a><span class="ln"> 571</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">BindingOutcome</span>.<span class="hljs-title">Torn</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L572"></a><span class="ln"> 572</span>      <span class="hljs-keyword">let</span> fromDeclined <span class="hljs-symbol">=</span>
+<a id="L573"></a><span class="ln"> 573</span>        declined <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span>.<span class="hljs-title">MutableModuleState</span> d.<span class="hljs-title">Binding</span>)
+<a id="L574"></a><span class="ln"> 574</span>      <span class="hljs-title">BindingEscalation</span>.<span class="hljs-title">ExtraReasons</span>(fromNeither <span class="hljs-symbol">@</span> fromDeclined)
+<a id="L575"></a><span class="ln"> 575</span>  
+<a id="L576"></a><span class="ln"> 576</span>  <span class="hljs-comment">/// The worker&#39;s HTTP port, known before anything that needs it starts, and held until the HTTP server binds it.</span>
+<a id="L577"></a><span class="ln"> 577</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">PortReservation</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Port</span><span class="hljs-symbol">:</span> int; <span class="hljs-title">Release</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> unit }
+<a id="L578"></a><span class="ln"> 578</span>  
+<a id="L579"></a><span class="ln"> 579</span>  <span class="hljs-comment">/// The daemon asks for port 0 (OS-assigned), and the HTTP server only binds after the session is created. By then the</span>
+<a id="L580"></a><span class="ln"> 580</span>  <span class="hljs-comment">/// FSI host has already run `.SageFs/init.fsx`, which may have started the user&#39;s web app, and that app&#39;s pages need</span>
+<a id="L581"></a><span class="ln"> 581</span>  <span class="hljs-comment">/// the port for their reload script. So the worker takes a port from the OS first and holds it with a listening socket</span>
+<a id="L582"></a><span class="ln"> 582</span>  <span class="hljs-comment">/// until the server, built and ready, is about to bind it (`startServerWithShutdown`&#39;s `beforeListen`). A page served in</span>
+<a id="L583"></a><span class="ln"> 583</span>  <span class="hljs-comment">/// between gets a script whose connection waits and retries.</span>
+<a id="L584"></a><span class="ln"> 584</span>  <span class="hljs-comment">/// A port the caller chose is used as it is.</span>
+<a id="L585"></a><span class="ln"> 585</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> reservePort (requested<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> <span class="hljs-title">PortReservation</span> <span class="hljs-symbol">=</span>
+<a id="L586"></a><span class="ln"> 586</span>    <span class="hljs-keyword">match</span> requested <span class="hljs-keyword">with</span>
+<a id="L587"></a><span class="ln"> 587</span>    <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L588"></a><span class="ln"> 588</span>      <span class="hljs-keyword">let</span> listener <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">Net</span>.<span class="hljs-title">Sockets</span>.<span class="hljs-title">TcpListener</span>(<span class="hljs-title">Net</span>.<span class="hljs-title">IPAddress</span>.<span class="hljs-title">Loopback</span>, <span class="hljs-number">0</span>)
+<a id="L589"></a><span class="ln"> 589</span>      listener.<span class="hljs-title">Start</span>()
+<a id="L590"></a><span class="ln"> 590</span>      { <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> (listener.<span class="hljs-title">LocalEndpoint</span> <span class="hljs-symbol">:?&gt;</span> <span class="hljs-title">Net</span>.<span class="hljs-title">IPEndPoint</span>).<span class="hljs-title">Port</span>
+<a id="L591"></a><span class="ln"> 591</span>        <span class="hljs-title">Release</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> listener.<span class="hljs-title">Stop</span>() }
+<a id="L592"></a><span class="ln"> 592</span>    <span class="hljs-symbol">|</span> chosen <span class="hljs-symbol">-&gt;</span> { <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> chosen; <span class="hljs-title">Release</span> <span class="hljs-symbol">=</span> ignore }
+<a id="L593"></a><span class="ln"> 593</span>  
+<a id="L594"></a><span class="ln"> 594</span>  <span class="hljs-comment">/// Run the worker process: create actor, start HTTP server, handle messages.</span>
+<a id="L595"></a><span class="ln"> 595</span>  <span class="hljs-keyword">let</span> run (sessionId<span class="hljs-symbol">:</span> string) (requestedPort<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">=</span> async {
+<a id="L596"></a><span class="ln"> 596</span>    enableStdoutAutoFlush ()
+<a id="L597"></a><span class="ln"> 597</span>    <span class="hljs-comment">// A SIGKILLed daemon cannot send a shutdown, so the kernel closes the gap:</span>
+<a id="L598"></a><span class="ln"> 598</span>    <span class="hljs-comment">// PR_SET_PDEATHSIG ends us with our parent. No liveness decision is made here.</span>
+<a id="L599"></a><span class="ln"> 599</span>    <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">ParentDeath</span>.arm ()) <span class="hljs-keyword">then</span>
+<a id="L600"></a><span class="ln"> 600</span>      <span class="hljs-title">Log</span>.error <span class="hljs-string">&quot;Worker %s: could not arm the parent-death signal; refusing to run an unowned worker&quot;</span> sessionId
+<a id="L601"></a><span class="ln"> 601</span>      <span class="hljs-title">System</span>.<span class="hljs-title">Environment</span>.<span class="hljs-title">Exit</span> <span class="hljs-number">4</span>
+<a id="L602"></a><span class="ln"> 602</span>    <span class="hljs-keyword">let</span> reservation <span class="hljs-symbol">=</span> reservePort requestedPort
+<a id="L603"></a><span class="ln"> 603</span>    <span class="hljs-keyword">let</span> port <span class="hljs-symbol">=</span> reservation.<span class="hljs-title">Port</span>
+<a id="L604"></a><span class="ln"> 604</span>    <span class="hljs-keyword">let</span> workerConfig <span class="hljs-symbol">=</span> <span class="hljs-title">Args</span>.<span class="hljs-title">WorkerConfig</span>.fromEnvironment sessionId port
+<a id="L605"></a><span class="ln"> 605</span>    <span class="hljs-keyword">let</span> loadConfig <span class="hljs-symbol">=</span> <span class="hljs-title">Args</span>.<span class="hljs-title">ProjectLoadConfig</span>.fromWorkerConfig workerConfig
+<a id="L606"></a><span class="ln"> 606</span>  
+<a id="L607"></a><span class="ln"> 607</span>    <span class="hljs-comment">// The worker process bundles SageFs&#39;s OWN dependency versions (e.g. Falco</span>
+<a id="L608"></a><span class="ln"> 608</span>    <span class="hljs-comment">// 5.2.0 for the dashboard). When the user&#39;s project uses a DIFFERENT version</span>
+<a id="L609"></a><span class="ln"> 609</span>    <span class="hljs-comment">// of the same library, FSI&#39;s runtime probe would load SageFs&#39;s copy and #load</span>
+<a id="L610"></a><span class="ln"> 610</span>    <span class="hljs-comment">// of project sources fails with 0x80131040 (assembly manifest mismatch).</span>
+<a id="L611"></a><span class="ln"> 611</span>    <span class="hljs-comment">// Pre-load the project&#39;s bin assemblies BEFORE FSI starts so the project&#39;s</span>
+<a id="L612"></a><span class="ln"> 612</span>    <span class="hljs-comment">// versions bind first. The worker itself doesn&#39;t use Falco/Npgsql/etc. — the</span>
+<a id="L613"></a><span class="ln"> 613</span>    <span class="hljs-comment">// bundled copies exist only because the daemon does — so pre-loading the</span>
+<a id="L614"></a><span class="ln"> 614</span>    <span class="hljs-comment">// project&#39;s versions is safe.</span>
+<a id="L615"></a><span class="ln"> 615</span>    <span class="hljs-keyword">let</span> projectBinDirs <span class="hljs-symbol">=</span>
+<a id="L616"></a><span class="ln"> 616</span>      loadConfig.<span class="hljs-title">Projects</span>
+<a id="L617"></a><span class="ln"> 617</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> projPath <span class="hljs-symbol">-&gt;</span>
+<a id="L618"></a><span class="ln"> 618</span>        <span class="hljs-keyword">let</span> binDir <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span>(<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> projPath), <span class="hljs-string">&quot;bin&quot;</span>)
+<a id="L619"></a><span class="ln"> 619</span>        <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> binDir <span class="hljs-keyword">then</span>
+<a id="L620"></a><span class="ln"> 620</span>          <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">EnumerateDirectories</span> binDir
+<a id="L621"></a><span class="ln"> 621</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.sortByDescending (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">GetLastWriteTimeUtc</span> d)
+<a id="L622"></a><span class="ln"> 622</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.tryHead
+<a id="L623"></a><span class="ln"> 623</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> d)
+<a id="L624"></a><span class="ln"> 624</span>        <span class="hljs-keyword">else</span> <span class="hljs-title">None</span>)
+<a id="L625"></a><span class="ln"> 625</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose id
+<a id="L626"></a><span class="ln"> 626</span>  
+<a id="L627"></a><span class="ln"> 627</span>    <span class="hljs-comment">// Make the hosted project&#39;s NATIVE dependencies resolvable. The build copies</span>
+<a id="L628"></a><span class="ln"> 628</span>    <span class="hljs-comment">// native libs (e.g. Raylib-cs&#39;s libraylib.so) into the project output&#39;s</span>
+<a id="L629"></a><span class="ln"> 629</span>    <span class="hljs-comment">// `runtimes/&lt;rid&gt;/native/`, which CoreCLR&#39;s default P/Invoke probe never</span>
+<a id="L630"></a><span class="ln"> 630</span>    <span class="hljs-comment">// searches when the managed assembly is loaded from elsewhere. Without this,</span>
+<a id="L631"></a><span class="ln"> 631</span>    <span class="hljs-comment">// a P/Invoke (Raylib.InitWindow) throws DllNotFoundException; if that throw is</span>
+<a id="L632"></a><span class="ln"> 632</span>    <span class="hljs-comment">// on a user-spawned background thread the runtime FailFasts the whole worker.</span>
+<a id="L633"></a><span class="ln"> 633</span>    <span class="hljs-comment">// Registering the resolver removes the throw at its source. Fail-closed: a miss</span>
+<a id="L634"></a><span class="ln"> 634</span>    <span class="hljs-comment">// defers to the default behavior, so nothing regresses for projects without</span>
+<a id="L635"></a><span class="ln"> 635</span>    <span class="hljs-comment">// native deps. See NativeResolution.fs for the full rationale.</span>
+<a id="L636"></a><span class="ln"> 636</span>    <span class="hljs-comment">//</span>
+<a id="L637"></a><span class="ln"> 637</span>    <span class="hljs-comment">// Probe EVERY &lt;bin&gt;/&lt;config&gt;/&lt;tfm&gt; output dir, not just the newest: a stale or</span>
+<a id="L638"></a><span class="ln"> 638</span>    <span class="hljs-comment">// empty sibling config dir must never hide the config that actually deposited</span>
+<a id="L639"></a><span class="ln"> 639</span>    <span class="hljs-comment">// the native lib (an empty Debug/ newer than a built Release/ was exactly this</span>
+<a id="L640"></a><span class="ln"> 640</span>    <span class="hljs-comment">// trap). candidatePaths appends `runtimes/&lt;rid&gt;/native/` to each root.</span>
+<a id="L641"></a><span class="ln"> 641</span>    <span class="hljs-keyword">let</span> nativeSearchRoots <span class="hljs-symbol">=</span>
+<a id="L642"></a><span class="ln"> 642</span>      loadConfig.<span class="hljs-title">Projects</span>
+<a id="L643"></a><span class="ln"> 643</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.collect (<span class="hljs-keyword">fun</span> projPath <span class="hljs-symbol">-&gt;</span>
+<a id="L644"></a><span class="ln"> 644</span>        <span class="hljs-keyword">let</span> binDir <span class="hljs-symbol">=</span>
+<a id="L645"></a><span class="ln"> 645</span>          <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span>(<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> projPath), <span class="hljs-string">&quot;bin&quot;</span>)
+<a id="L646"></a><span class="ln"> 646</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> binDir <span class="hljs-keyword">with</span>
+<a id="L647"></a><span class="ln"> 647</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L648"></a><span class="ln"> 648</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L649"></a><span class="ln"> 649</span>          <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">EnumerateDirectories</span> binDir
+<a id="L650"></a><span class="ln"> 650</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.collect (<span class="hljs-keyword">fun</span> cfg <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">EnumerateDirectories</span> cfg)
+<a id="L651"></a><span class="ln"> 651</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span>
+<a id="L652"></a><span class="ln"> 652</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList)
+<a id="L653"></a><span class="ln"> 653</span>    <span class="hljs-title">SageFs</span>.<span class="hljs-title">NativeResolution</span>.install
+<a id="L654"></a><span class="ln"> 654</span>      (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;%s&quot;</span> m)
+<a id="L655"></a><span class="ln"> 655</span>      (nativeSearchRoots <span class="hljs-symbol">@</span> projectBinDirs <span class="hljs-symbol">@</span> [ <span class="hljs-title">System</span>.<span class="hljs-title">AppContext</span>.<span class="hljs-title">BaseDirectory</span> ])
+<a id="L656"></a><span class="ln"> 656</span>  
+<a id="L657"></a><span class="ln"> 657</span>    <span class="hljs-keyword">match</span> projectBinDirs <span class="hljs-keyword">with</span>
+<a id="L658"></a><span class="ln"> 658</span>    <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> ()
+<a id="L659"></a><span class="ln"> 659</span>    <span class="hljs-symbol">|</span> dirs <span class="hljs-symbol">-&gt;</span>
+<a id="L660"></a><span class="ln"> 660</span>      <span class="hljs-comment">// ALC-equivalent isolation: the worker process&#39;s own directory bundles</span>
+<a id="L661"></a><span class="ln"> 661</span>      <span class="hljs-comment">// SageFs&#39;s dashboard-only dependencies (Falco 5.2.0, Falco.Datastar, ...).</span>
+<a id="L662"></a><span class="ln"> 662</span>      <span class="hljs-comment">// Those assemblies are NEVER used by the worker code path (only the daemon</span>
+<a id="L663"></a><span class="ln"> 663</span>      <span class="hljs-comment">// renders the dashboard), but their presence in the base dir makes FSI&#39;s</span>
+<a id="L664"></a><span class="ln"> 664</span>      <span class="hljs-comment">// runtime probe bind them FIRST — so a user project using a DIFFERENT</span>
+<a id="L665"></a><span class="ln"> 665</span>      <span class="hljs-comment">// version (e.g. Falco 6.0.0-beta1) fails with 0x80131040 on #load.</span>
+<a id="L666"></a><span class="ln"> 666</span>      <span class="hljs-comment">// Quarantine: before FSI init, move any worker-bundled DLL that the</span>
+<a id="L667"></a><span class="ln"> 667</span>      <span class="hljs-comment">// project&#39;s bin also provides into a subdir. The project&#39;s versions then</span>
+<a id="L668"></a><span class="ln"> 668</span>      <span class="hljs-comment">// resolve cleanly — exactly the isolation a separate ALC would give.</span>
+<a id="L669"></a><span class="ln"> 669</span>      <span class="hljs-keyword">let</span> projectBinNames <span class="hljs-symbol">=</span>
+<a id="L670"></a><span class="ln"> 670</span>        dirs
+<a id="L671"></a><span class="ln"> 671</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.collect (<span class="hljs-keyword">fun</span> dir <span class="hljs-symbol">-&gt;</span>
+<a id="L672"></a><span class="ln"> 672</span>          <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">EnumerateFiles</span>(dir, <span class="hljs-string">&quot;*.dll&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">SearchOption</span>.<span class="hljs-title">TopDirectoryOnly</span>)
+<a id="L673"></a><span class="ln"> 673</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span>
+<a id="L674"></a><span class="ln"> 674</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList)
+<a id="L675"></a><span class="ln"> 675</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.ofList
+<a id="L676"></a><span class="ln"> 676</span>      <span class="hljs-keyword">let</span> baseDir <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">AppContext</span>.<span class="hljs-title">BaseDirectory</span>
+<a id="L677"></a><span class="ln"> 677</span>      <span class="hljs-keyword">let</span> quarantineDir <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(baseDir, <span class="hljs-string">&quot;_sagefs_quarantine&quot;</span>)
+<a id="L678"></a><span class="ln"> 678</span>      <span class="hljs-comment">// NEVER quarantine runtime-critical assemblies the worker itself needs to</span>
+<a id="L679"></a><span class="ln"> 679</span>      <span class="hljs-comment">// function (FSharp.Core is the prime example — the FSI session loads it</span>
+<a id="L680"></a><span class="ln"> 680</span>      <span class="hljs-comment">// from the worker&#39;s base dir and must get the worker&#39;s own version).</span>
+<a id="L681"></a><span class="ln"> 681</span>      <span class="hljs-keyword">let</span> quarantined <span class="hljs-symbol">=</span>
+<a id="L682"></a><span class="ln"> 682</span>        projectBinNames
+<a id="L683"></a><span class="ln"> 683</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.filter shouldQuarantineAssembly
+<a id="L684"></a><span class="ln"> 684</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.choose (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span>
+<a id="L685"></a><span class="ln"> 685</span>          <span class="hljs-keyword">let</span> own <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(baseDir, name)
+<a id="L686"></a><span class="ln"> 686</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> own <span class="hljs-keyword">with</span>
+<a id="L687"></a><span class="ln"> 687</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L688"></a><span class="ln"> 688</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L689"></a><span class="ln"> 689</span>            <span class="hljs-keyword">try</span>
+<a id="L690"></a><span class="ln"> 690</span>              <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span> quarantineDir <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L691"></a><span class="ln"> 691</span>              <span class="hljs-keyword">let</span> dest <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(quarantineDir, name)
+<a id="L692"></a><span class="ln"> 692</span>              <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> dest <span class="hljs-keyword">then</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">Delete</span> dest
+<a id="L693"></a><span class="ln"> 693</span>              <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">Move</span>(own, dest)
+<a id="L694"></a><span class="ln"> 694</span>              <span class="hljs-title">Some</span> name
+<a id="L695"></a><span class="ln"> 695</span>            <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L696"></a><span class="ln"> 696</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L697"></a><span class="ln"> 697</span>      <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">List</span>.isEmpty quarantined) <span class="hljs-keyword">then</span>
+<a id="L698"></a><span class="ln"> 698</span>        <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Worker %s: quarantined %d worker-bundled assembly(ies) that collide with project deps: %s&quot;</span>
+<a id="L699"></a><span class="ln"> 699</span>          sessionId quarantined.<span class="hljs-title">Length</span> (<span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span> quarantined)
+<a id="L700"></a><span class="ln"> 700</span>  
+<a id="L701"></a><span class="ln"> 701</span>    <span class="hljs-keyword">let</span> logger <span class="hljs-symbol">=</span>
+<a id="L702"></a><span class="ln"> 702</span>      { <span class="hljs-keyword">new</span> <span class="hljs-title">Utils</span>.<span class="hljs-title">ILogger</span> <span class="hljs-keyword">with</span>
+<a id="L703"></a><span class="ln"> 703</span>          <span class="hljs-keyword">member</span> _.<span class="hljs-title">LogInfo</span> msg <span class="hljs-symbol">=</span> <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;%s&quot;</span> msg
+<a id="L704"></a><span class="ln"> 704</span>          <span class="hljs-keyword">member</span> _.<span class="hljs-title">LogDebug</span> msg <span class="hljs-symbol">=</span> <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;%s&quot;</span> msg
+<a id="L705"></a><span class="ln"> 705</span>          <span class="hljs-keyword">member</span> _.<span class="hljs-title">LogWarning</span> msg <span class="hljs-symbol">=</span> <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;%s&quot;</span> msg
+<a id="L706"></a><span class="ln"> 706</span>          <span class="hljs-keyword">member</span> _.<span class="hljs-title">LogError</span> msg <span class="hljs-symbol">=</span> <span class="hljs-title">Log</span>.error <span class="hljs-string">&quot;%s&quot;</span> msg }
+<a id="L707"></a><span class="ln"> 707</span>    <span class="hljs-keyword">let</span> onEvent (evt<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Events</span>.<span class="hljs-title">SageFsEvent</span>) <span class="hljs-symbol">=</span>
+<a id="L708"></a><span class="ln"> 708</span>      <span class="hljs-keyword">match</span> evt <span class="hljs-keyword">with</span>
+<a id="L709"></a><span class="ln"> 709</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Events</span>.<span class="hljs-title">SageFsEvent</span>.<span class="hljs-title">SessionWarmUpProgress</span> p <span class="hljs-symbol">-&gt;</span>
+<a id="L710"></a><span class="ln"> 710</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">WarmupProgressLine</span>.tryFormatLine { <span class="hljs-title">Step</span> <span class="hljs-symbol">=</span> p.<span class="hljs-title">Step</span>; <span class="hljs-title">Total</span> <span class="hljs-symbol">=</span> p.<span class="hljs-title">Total</span> } p.<span class="hljs-title">Message</span> <span class="hljs-keyword">with</span>
+<a id="L711"></a><span class="ln"> 711</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> line <span class="hljs-symbol">-&gt;</span>
+<a id="L712"></a><span class="ln"> 712</span>          <span class="hljs-title">Console</span>.<span class="hljs-title">Out</span>.<span class="hljs-title">WriteLine</span> line
+<a id="L713"></a><span class="ln"> 713</span>          <span class="hljs-title">Console</span>.<span class="hljs-title">Out</span>.<span class="hljs-title">Flush</span>()
+<a id="L714"></a><span class="ln"> 714</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L715"></a><span class="ln"> 715</span>          <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[WorkerMain] Skipping invalid warmup progress %d/%d %s&quot;</span> p.<span class="hljs-title">Step</span> p.<span class="hljs-title">Total</span> p.<span class="hljs-title">Message</span>
+<a id="L716"></a><span class="ln"> 716</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L717"></a><span class="ln"> 717</span>  
+<a id="L718"></a><span class="ln"> 718</span>    <span class="hljs-keyword">let</span> actorArgs <span class="hljs-symbol">:</span> <span class="hljs-title">ActorCreation</span>.<span class="hljs-title">ActorArgs</span> <span class="hljs-symbol">=</span> {
+<a id="L719"></a><span class="ln"> 719</span>      <span class="hljs-title">Middleware</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ActorCreation</span>.commonMiddleware
+<a id="L720"></a><span class="ln"> 720</span>      <span class="hljs-title">InitFunctions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ActorCreation</span>.commonInitFunctions
+<a id="L721"></a><span class="ln"> 721</span>      <span class="hljs-title">FsiKind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionKinds</span>.<span class="hljs-title">Isolated</span>
+<a id="L722"></a><span class="ln"> 722</span>      <span class="hljs-title">Logger</span> <span class="hljs-symbol">=</span> logger
+<a id="L723"></a><span class="ln"> 723</span>      <span class="hljs-title">OutStream</span> <span class="hljs-symbol">=</span> <span class="hljs-title">IO</span>.<span class="hljs-title">TextWriter</span>.<span class="hljs-title">Null</span>
+<a id="L724"></a><span class="ln"> 724</span>      <span class="hljs-title">UseAsp</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L725"></a><span class="ln"> 725</span>      <span class="hljs-title">LoadConfig</span> <span class="hljs-symbol">=</span> loadConfig
+<a id="L726"></a><span class="ln"> 726</span>      <span class="hljs-title">AutoOpenNamespaces</span> <span class="hljs-symbol">=</span> workerConfig.<span class="hljs-title">AutoOpenNamespaces</span>
+<a id="L727"></a><span class="ln"> 727</span>      <span class="hljs-title">OnEvent</span> <span class="hljs-symbol">=</span> onEvent
+<a id="L728"></a><span class="ln"> 728</span>      <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> workerConfig.<span class="hljs-title">Workflow</span>
+<a id="L729"></a><span class="ln"> 729</span>      <span class="hljs-comment">// The web DevReload middleware (the WebApplication.Run/RunAsync Harmony patch) is installed by the agent, in the</span>
+<a id="L730"></a><span class="ln"> 730</span>      <span class="hljs-comment">// process that runs the user&#39;s app: the isolated FSI host. Chesterton&#39;s fence: it used to be installed HERE, after</span>
+<a id="L731"></a><span class="ln"> 731</span>      <span class="hljs-comment">// createActor, which patched this process (where no user app runs) and only after `.SageFs/init.fsx` had already</span>
+<a id="L732"></a><span class="ln"> 732</span>      <span class="hljs-comment">// started the app. The page&#39;s script connects back to this port for the reload stream.</span>
+<a id="L733"></a><span class="ln"> 733</span>      <span class="hljs-title">ReloadPort</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> port
+<a id="L734"></a><span class="ln"> 734</span>    }
+<a id="L735"></a><span class="ln"> 735</span>  
+<a id="L736"></a><span class="ln"> 736</span>    <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span>
+<a id="L737"></a><span class="ln"> 737</span>      <span class="hljs-title">ActorCreation</span>.createActor actorArgs <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L738"></a><span class="ln"> 738</span>    <span class="hljs-keyword">let</span> actor <span class="hljs-symbol">=</span> result.<span class="hljs-title">Actor</span>
+<a id="L739"></a><span class="ln"> 739</span>  
+<a id="L740"></a><span class="ln"> 740</span>    <span class="hljs-comment">// The agent lives where the user&#39;s code lives (this process, or the isolated FSI host). It scans what that process has</span>
+<a id="L741"></a><span class="ln"> 741</span>    <span class="hljs-comment">// loaded for tests, and it runs them: interactively defined tests first, then the project&#39;s.</span>
+<a id="L742"></a><span class="ln"> 742</span>    <span class="hljs-keyword">let</span> initialDiscoveredTests, initialProviders <span class="hljs-symbol">=</span>
+<a id="L743"></a><span class="ln"> 743</span>      <span class="hljs-keyword">match</span> result.<span class="hljs-title">Agent</span>.<span class="hljs-title">DiscoverLoaded</span>() <span class="hljs-keyword">with</span>
+<a id="L744"></a><span class="ln"> 744</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> discovery <span class="hljs-symbol">-&gt;</span> discovery.<span class="hljs-title">Tests</span>, discovery.<span class="hljs-title">Providers</span>
+<a id="L745"></a><span class="ln"> 745</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L746"></a><span class="ln"> 746</span>        <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[WorkerMain] no initial test discovery: %s&quot;</span> reason
+<a id="L747"></a><span class="ln"> 747</span>        [<span class="hljs-symbol">||</span>], []
+<a id="L748"></a><span class="ln"> 748</span>  
+<a id="L749"></a><span class="ln"> 749</span>    <span class="hljs-keyword">let</span> projectRunTest <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L750"></a><span class="ln"> 750</span>      <span class="hljs-keyword">fun</span> test <span class="hljs-symbol">-&gt;</span>
+<a id="L751"></a><span class="ln"> 751</span>        async {
+<a id="L752"></a><span class="ln"> 752</span>          <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> result.<span class="hljs-title">Agent</span>.<span class="hljs-title">RunTest</span> test <span class="hljs-keyword">with</span>
+<a id="L753"></a><span class="ln"> 753</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> outcome <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> outcome
+<a id="L754"></a><span class="ln"> 754</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span>.<span class="hljs-title">NotRun</span>
+<a id="L755"></a><span class="ln"> 755</span>        }
+<a id="L756"></a><span class="ln"> 756</span>  
+<a id="L757"></a><span class="ln"> 757</span>  
+<a id="L758"></a><span class="ln"> 758</span>    <span class="hljs-comment">// Dynamic RunTest from FSI evals (updated on each eval via handleMessage.EvalCode).</span>
+<a id="L759"></a><span class="ln"> 759</span>    <span class="hljs-comment">// Chesterton&#39;s fence: ref + Volatile.Read/Interlocked.Exchange instead of mutable.</span>
+<a id="L760"></a><span class="ln"> 760</span>    <span class="hljs-comment">// Writer (file watcher async on ThreadPool) and reader (HTTP handler thread) are</span>
+<a id="L761"></a><span class="ln"> 761</span>    <span class="hljs-comment">// on different threads. Plain mutable has no memory barrier — on ARM64 .NET the</span>
+<a id="L762"></a><span class="ln"> 762</span>    <span class="hljs-comment">// store may not be visible to the reader without volatile semantics.</span>
+<a id="L763"></a><span class="ln"> 763</span>    <span class="hljs-comment">// It lives in `bound` with the other things the worker holds about the host&#39;s code, which a reset empties (`forgettingHost`).</span>
+<a id="L764"></a><span class="ln"> 764</span>    <span class="hljs-keyword">let</span> bound <span class="hljs-symbol">=</span> <span class="hljs-title">HostBound</span>()
+<a id="L765"></a><span class="ln"> 765</span>  
+<a id="L766"></a><span class="ln"> 766</span>    <span class="hljs-comment">// Composed RunTest: try dynamic first (for interactively defined tests), fall back to project</span>
+<a id="L767"></a><span class="ln"> 767</span>    <span class="hljs-keyword">let</span> getRunTest () <span class="hljs-symbol">=</span>
+<a id="L768"></a><span class="ln"> 768</span>      <span class="hljs-keyword">match</span> bound.<span class="hljs-title">RunTest</span> <span class="hljs-keyword">with</span>
+<a id="L769"></a><span class="ln"> 769</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> dynamicRt <span class="hljs-symbol">-&gt;</span>
+<a id="L770"></a><span class="ln"> 770</span>        <span class="hljs-keyword">fun</span> (tc<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span>) <span class="hljs-symbol">-&gt;</span> async {
+<a id="L771"></a><span class="ln"> 771</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> dynamicRt tc
+<a id="L772"></a><span class="ln"> 772</span>          <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L773"></a><span class="ln"> 773</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span>.<span class="hljs-title">NotRun</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> projectRunTest tc
+<a id="L774"></a><span class="ln"> 774</span>          <span class="hljs-symbol">|</span> found <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> found }
+<a id="L775"></a><span class="ln"> 775</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> projectRunTest
+<a id="L776"></a><span class="ln"> 776</span>    <span class="hljs-keyword">let</span> setDynamicRunTest v <span class="hljs-symbol">=</span> bound.<span class="hljs-title">SetRunTest</span> v
+<a id="L777"></a><span class="ln"> 777</span>  
+<a id="L778"></a><span class="ln"> 778</span>    <span class="hljs-comment">// The test-run gate, and the level that waits for it. Tests an editor buffer defined in the host are in the slot above, so</span>
+<a id="L779"></a><span class="ln"> 779</span>    <span class="hljs-comment">// a set slot means the host holds something a reset would lose.</span>
+<a id="L780"></a><span class="ln"> 780</span>    <span class="hljs-keyword">let</span> levelKeeper <span class="hljs-symbol">=</span>
+<a id="L781"></a><span class="ln"> 781</span>      <span class="hljs-title">LevelKeeper</span>(
+<a id="L782"></a><span class="ln"> 782</span>        actor,
+<a id="L783"></a><span class="ln"> 783</span>        <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L784"></a><span class="ln"> 784</span>          <span class="hljs-keyword">match</span> bound.<span class="hljs-title">RunTest</span> <span class="hljs-keyword">with</span>
+<a id="L785"></a><span class="ln"> 785</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DynamicTests</span>.<span class="hljs-title">Defined</span>
+<a id="L786"></a><span class="ln"> 786</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DynamicTests</span>.<span class="hljs-title">Absent</span>)
+<a id="L787"></a><span class="ln"> 787</span>  
+<a id="L788"></a><span class="ln"> 788</span>    <span class="hljs-comment">// Live-testing-asyoutype-plan.md Brief 3 (the keystone): the live-merged</span>
+<a id="L789"></a><span class="ln"> 789</span>    <span class="hljs-comment">// discovery view + identity-preserving buffer-eval handler. Factored out</span>
+<a id="L790"></a><span class="ln"> 790</span>    <span class="hljs-comment">// as `mkLiveTestEvalSupport` (below `handleMessage`) so it is directly</span>
+<a id="L791"></a><span class="ln"> 791</span>    <span class="hljs-comment">// testable against a real FSI actor without spinning up the whole worker</span>
+<a id="L792"></a><span class="ln"> 792</span>    <span class="hljs-comment">// process (project loading, HTTP server, file watcher).</span>
+<a id="L793"></a><span class="ln"> 793</span>    <span class="hljs-keyword">let</span> getInitialDiscovery, evalLiveTestFile <span class="hljs-symbol">=</span>
+<a id="L794"></a><span class="ln"> 794</span>      mkLiveTestEvalSupportOn bound actor initialDiscoveredTests initialProviders setDynamicRunTest
+<a id="L795"></a><span class="ln"> 795</span>  
+<a id="L796"></a><span class="ln"> 796</span>    <span class="hljs-keyword">let</span> appRunner <span class="hljs-symbol">=</span> <span class="hljs-title">AppRunner</span>.create <span class="hljs-title">AppRunner</span>.defaultTimeouts <span class="hljs-title">AppRunner</span>.processEnv
+<a id="L797"></a><span class="ln"> 797</span>  
+<a id="L798"></a><span class="ln"> 798</span>    <span class="hljs-comment">// Holder cells the RUNNING APP has created, in THIS process. It is the only</span>
+<a id="L799"></a><span class="ln"> 799</span>    <span class="hljs-comment">// place a liveness answer can come from: .NET exposes no per-type instance</span>
+<a id="L800"></a><span class="ln"> 800</span>    <span class="hljs-comment">// count, so a probe at restart time cannot answer, whereas a cell registered</span>
+<a id="L801"></a><span class="ln"> 801</span>    <span class="hljs-comment">// at construction is a record SageFs holds.</span>
+<a id="L802"></a><span class="ln"> 802</span>    <span class="hljs-comment">//</span>
+<a id="L803"></a><span class="ln"> 803</span>    <span class="hljs-comment">// Per-worker, not per-app, because the worker is the app&#39;s process: two apps</span>
+<a id="L804"></a><span class="ln"> 804</span>    <span class="hljs-comment">// never share one, so one app&#39;s cell can never make another&#39;s restart pay.</span>
+<a id="L805"></a><span class="ln"> 805</span>    <span class="hljs-keyword">let</span> holderRegistry <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">HolderRegistry</span>.<span class="hljs-title">New</span> ()
+<a id="L806"></a><span class="ln"> 806</span>    <span class="hljs-comment">// PUBLISH it, so app code can register into the registry this worker will</span>
+<a id="L807"></a><span class="ln"> 807</span>    <span class="hljs-comment">// read. Without this the app builds its own registry, the two are unrelated</span>
+<a id="L808"></a><span class="ln"> 808</span>    <span class="hljs-comment">// objects in the SAME process, and `LiveCountOf` answers 0 for every type —</span>
+<a id="L809"></a><span class="ln"> 809</span>    <span class="hljs-comment">// which produces a cheap `RespawnOnly` on the strength of nothing. Measured,</span>
+<a id="L810"></a><span class="ln"> 810</span>    <span class="hljs-comment">// and it is the most expensive defect this work found: every test passed,</span>
+<a id="L811"></a><span class="ln"> 811</span>    <span class="hljs-comment">// because every test registered into and read back from the same instance.</span>
+<a id="L812"></a><span class="ln"> 812</span>    <span class="hljs-title">SageFs</span>.<span class="hljs-title">HolderRegistry</span>.<span class="hljs-title">Current</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Some</span> holderRegistry
+<a id="L813"></a><span class="ln"> 813</span>  
+<a id="L814"></a><span class="ln"> 814</span>    <span class="hljs-comment">// Declared restart boundaries for THIS session, when the id parses.</span>
+<a id="L815"></a><span class="ln"> 815</span>    <span class="hljs-comment">//</span>
+<a id="L816"></a><span class="ln"> 816</span>    <span class="hljs-comment">// The holder registry above answers &quot;what did the app actually do&quot;; a</span>
+<a id="L817"></a><span class="ln"> 817</span>    <span class="hljs-comment">// boundary is the app&#39;s statement of &quot;this is what should be restartable&quot;.</span>
+<a id="L818"></a><span class="ln"> 818</span>    <span class="hljs-comment">// They are parallel on purpose: one is measured, the other is declared, and</span>
+<a id="L819"></a><span class="ln"> 819</span>    <span class="hljs-comment">// conflating them would let a declaration stand in for evidence.</span>
+<a id="L820"></a><span class="ln"> 820</span>    <span class="hljs-comment">//</span>
+<a id="L821"></a><span class="ln"> 821</span>    <span class="hljs-comment">// `sessionId` arrives as a raw string from the environment, and `SessionId`</span>
+<a id="L822"></a><span class="ln"> 822</span>    <span class="hljs-comment">// is a private DU — so a malformed id yields `None` rather than a guessed</span>
+<a id="L823"></a><span class="ln"> 823</span>    <span class="hljs-comment">// registry. An unparseable id means we cannot key a per-session registry, and</span>
+<a id="L824"></a><span class="ln"> 824</span>    <span class="hljs-comment">// inventing one would put one session&#39;s boundaries in another&#39;s namespace,</span>
+<a id="L825"></a><span class="ln"> 825</span>    <span class="hljs-comment">// which is the exact isolation property the registry exists to provide.</span>
+<a id="L826"></a><span class="ln"> 826</span>    <span class="hljs-comment">//</span>
+<a id="L827"></a><span class="ln"> 827</span>    <span class="hljs-comment">// `validate` is the same check the HTTP and MCP layers use, so an id that</span>
+<a id="L828"></a><span class="ln"> 828</span>    <span class="hljs-comment">// reaches here has already been through it once and this is a cheap</span>
+<a id="L829"></a><span class="ln"> 829</span>    <span class="hljs-comment">// confirmation rather than a second policy.</span>
+<a id="L830"></a><span class="ln"> 830</span>    <span class="hljs-keyword">let</span> boundaryRegistry<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Registry</span> option <span class="hljs-symbol">=</span>
+<a id="L831"></a><span class="ln"> 831</span>      <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.validate sessionId
+<a id="L832"></a><span class="ln"> 832</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.toOption
+<a id="L833"></a><span class="ln"> 833</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map <span class="hljs-title">SageFs</span>.<span class="hljs-title">Registry</span>.<span class="hljs-title">For</span>
+<a id="L834"></a><span class="ln"> 834</span>  
+<a id="L835"></a><span class="ln"> 835</span>    <span class="hljs-comment">// PUBLISH it, so an app can declare a boundary the restart will actually see.</span>
+<a id="L836"></a><span class="ln"> 836</span>    <span class="hljs-comment">// Without this, `boundaryRegistry` is a local nobody can reach, every</span>
+<a id="L837"></a><span class="ln"> 837</span>    <span class="hljs-comment">// declaration an app makes is invisible, and every type change falls back to</span>
+<a id="L838"></a><span class="ln"> 838</span>    <span class="hljs-comment">// the module-inferred scope — which is exactly what happened before.</span>
+<a id="L839"></a><span class="ln"> 839</span>    <span class="hljs-title">SageFs</span>.<span class="hljs-title">Registry</span>.<span class="hljs-title">Current</span> <span class="hljs-symbol">&lt;-</span> boundaryRegistry
+<a id="L840"></a><span class="ln"> 840</span>  
+<a id="L841"></a><span class="ln"> 841</span>    <span class="hljs-keyword">let</span> declaredBoundaryFor (typeName<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L842"></a><span class="ln"> 842</span>      boundaryRegistry <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> r <span class="hljs-symbol">-&gt;</span> r.<span class="hljs-title">TryRestartScopeFor</span> typeName)
+<a id="L843"></a><span class="ln"> 843</span>  
+<a id="L844"></a><span class="ln"> 844</span>    <span class="hljs-comment">/// The migration verdict for a change, computed HERE because this is the</span>
+<a id="L845"></a><span class="ln"> 845</span>    <span class="hljs-comment">/// process the app runs in — the only place that holds the live cell.</span>
+<a id="L846"></a><span class="ln"> 846</span>    <span class="hljs-comment">///</span>
+<a id="L847"></a><span class="ln"> 847</span>    <span class="hljs-comment">/// It is a real decision, not a constant: a boundary&#39;s own hook outranks</span>
+<a id="L848"></a><span class="ln"> 848</span>    <span class="hljs-comment">/// everything, because the app is the only thing that can move its own value.</span>
+<a id="L849"></a><span class="ln"> 849</span>    <span class="hljs-comment">/// Everything else is SILENCE, and silence is not consent — an app that has</span>
+<a id="L850"></a><span class="ln"> 850</span>    <span class="hljs-comment">/// declared no migration has not authorised skipping a build, so the answer is</span>
+<a id="L851"></a><span class="ln"> 851</span>    <span class="hljs-comment">/// `NoValueToMigrate` and `RestartCost` prices it against the liveness.</span>
+<a id="L852"></a><span class="ln"> 852</span>    <span class="hljs-comment">/// Decide whether the change is worth carrying, and carry out the type-change</span>
+<a id="L853"></a><span class="ln"> 853</span>    <span class="hljs-comment">/// half of that.</span>
+<a id="L854"></a><span class="ln"> 854</span>    <span class="hljs-comment">///</span>
+<a id="L855"></a><span class="ln"> 855</span>    <span class="hljs-comment">/// `migrationSubject` is the live value and the NEW type a boundary hook needs.</span>
+<a id="L856"></a><span class="ln"> 856</span>    <span class="hljs-comment">/// It is a PARAMETER, not something this function goes looking for, because</span>
+<a id="L857"></a><span class="ln"> 857</span>    <span class="hljs-comment">/// only the caller that holds the app&#39;s cell has the value and only code that</span>
+<a id="L858"></a><span class="ln"> 858</span>    <span class="hljs-comment">/// has just evaluated the patch has the new type — and a decision that needs a</span>
+<a id="L859"></a><span class="ln"> 859</span>    <span class="hljs-comment">/// collaborator is a lookup, not a decision.</span>
+<a id="L860"></a><span class="ln"> 860</span>    <span class="hljs-comment">///</span>
+<a id="L861"></a><span class="ln"> 861</span>    <span class="hljs-comment">/// `None` is a refusal, not an absence: it means the app never handed over the</span>
+<a id="L862"></a><span class="ln"> 862</span>    <span class="hljs-comment">/// value, or the patch has not been evaluated. Calling a hook with a fabricated</span>
+<a id="L863"></a><span class="ln"> 863</span>    <span class="hljs-comment">/// argument is the &quot;invent it and hope&quot; move this design refuses.</span>
+<a id="L864"></a><span class="ln"> 864</span>    <span class="hljs-comment">/// The live value and the NEW type for a changed type, as the boundary that</span>
+<a id="L865"></a><span class="ln"> 865</span>    <span class="hljs-comment">/// CLAIMS it supplies them.</span>
+<a id="L866"></a><span class="ln"> 866</span>    <span class="hljs-comment">///</span>
+<a id="L867"></a><span class="ln"> 867</span>    <span class="hljs-comment">/// This is the seam that makes a type change migrateable, and it is honest</span>
+<a id="L868"></a><span class="ln"> 868</span>    <span class="hljs-comment">/// about its two inputs. The live value exists only in the app&#39;s own cell; the</span>
+<a id="L869"></a><span class="ln"> 869</span>    <span class="hljs-comment">/// new type exists only after the patch is evaluated. Only the boundary has</span>
+<a id="L870"></a><span class="ln"> 870</span>    <span class="hljs-comment">/// both, so it is asked — rather than the worker resolving a type NAME by</span>
+<a id="L871"></a><span class="ln"> 871</span>    <span class="hljs-comment">/// reflection, which cannot tell a live value from a merely-loaded type. That</span>
+<a id="L872"></a><span class="ln"> 872</span>    <span class="hljs-comment">/// is the same reason the reflection probe was rejected earlier, and it is why</span>
+<a id="L873"></a><span class="ln"> 873</span>    <span class="hljs-comment">/// this is a lookup on the boundary and not a name sweep.</span>
+<a id="L874"></a><span class="ln"> 874</span>    <span class="hljs-comment">///</span>
+<a id="L875"></a><span class="ln"> 875</span>    <span class="hljs-comment">/// `None` is a REFUSAL, not an absence: nothing was claimed, so nothing is</span>
+<a id="L876"></a><span class="ln"> 876</span>    <span class="hljs-comment">/// migrated, and `RestartCost` prices that against liveness.</span>
+<a id="L877"></a><span class="ln"> 877</span>    <span class="hljs-keyword">let</span> migrationSubjectFor (typeName<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> (obj <span class="hljs-symbol">*</span> <span class="hljs-title">System</span>.<span class="hljs-title">Type</span>) option <span class="hljs-symbol">=</span>
+<a id="L878"></a><span class="ln"> 878</span>      boundaryRegistry
+<a id="L879"></a><span class="ln"> 879</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> registry <span class="hljs-symbol">-&gt;</span>
+<a id="L880"></a><span class="ln"> 880</span>        registry.<span class="hljs-title">Declared</span>
+<a id="L881"></a><span class="ln"> 881</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> b <span class="hljs-symbol">-&gt;</span> b.<span class="hljs-title">Holds</span> <span class="hljs-symbol">=</span> typeName)
+<a id="L882"></a><span class="ln"> 882</span>        <span class="hljs-comment">// A thunk, not a value: the live value must be READ at the moment the</span>
+<a id="L883"></a><span class="ln"> 883</span>        <span class="hljs-comment">// decision is made, not captured when the boundary was declared.</span>
+<a id="L884"></a><span class="ln"> 884</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> b <span class="hljs-symbol">-&gt;</span> b.<span class="hljs-title">Subject</span>)
+<a id="L885"></a><span class="ln"> 885</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> get <span class="hljs-symbol">-&gt;</span> get ()))
+<a id="L886"></a><span class="ln"> 886</span>  
+<a id="L887"></a><span class="ln"> 887</span>    <span class="hljs-keyword">let</span> migrationWorthFor
+<a id="L888"></a><span class="ln"> 888</span>      (migrationSubject<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> (obj <span class="hljs-symbol">*</span> <span class="hljs-title">System</span>.<span class="hljs-title">Type</span>) option)
+<a id="L889"></a><span class="ln"> 889</span>      (change<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>)
+<a id="L890"></a><span class="ln"> 890</span>      <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">MigrationWorth</span> <span class="hljs-symbol">=</span>
+<a id="L891"></a><span class="ln"> 891</span>      <span class="hljs-keyword">match</span> change <span class="hljs-keyword">with</span>
+<a id="L892"></a><span class="ln"> 892</span>      <span class="hljs-comment">// An IMPLEMENTATION change is the case that can actually pay off, and it</span>
+<a id="L893"></a><span class="ln"> 893</span>      <span class="hljs-comment">// needs no new type: a `let` whose body moved leaves the object&#39;s LAYOUT</span>
+<a id="L894"></a><span class="ln"> 894</span>      <span class="hljs-comment">// untouched, so the live value is already the new value. `decideRecord` over</span>
+<a id="L895"></a><span class="ln"> 895</span>      <span class="hljs-comment">// two identical shapes answers `Carried` (proven on the real function), and</span>
+<a id="L896"></a><span class="ln"> 896</span>      <span class="hljs-comment">// the write is one assignment through `Cell.Value`.</span>
+<a id="L897"></a><span class="ln"> 897</span>      <span class="hljs-comment">//</span>
+<a id="L898"></a><span class="ln"> 898</span>      <span class="hljs-comment">// A TYPE change is the case this used to give up on, on a premise that was</span>
+<a id="L899"></a><span class="ln"> 899</span>      <span class="hljs-comment">// wrong. A `Migrate` plan skips the build, so it was asserted that the new</span>
+<a id="L900"></a><span class="ln"> 900</span>      <span class="hljs-comment">// type had no compiled form and there was nothing to construct. But a</span>
+<a id="L901"></a><span class="ln"> 901</span>      <span class="hljs-comment">// patched type is compiled by the FSI session at RUNTIME, so it is a real</span>
+<a id="L902"></a><span class="ln"> 902</span>      <span class="hljs-comment">// `System.Type` the moment the patch lands, and a record&#39;s constructor takes</span>
+<a id="L903"></a><span class="ln"> 903</span>      <span class="hljs-comment">// one argument per field — so it CAN be built, with no build. Proven in a</span>
+<a id="L904"></a><span class="ln"> 904</span>      <span class="hljs-comment">// live session and pinned by ShapeMigrationTests:</span>
+<a id="L905"></a><span class="ln"> 905</span>      <span class="hljs-comment">//</span>
+<a id="L906"></a><span class="ln"> 906</span>      <span class="hljs-comment">//   MIGRATE the migrated value = { Id = 42; Name = &quot;widget&quot;; Note = &quot;added&quot; }</span>
+<a id="L907"></a><span class="ln"> 907</span>      <span class="hljs-comment">//</span>
+<a id="L908"></a><span class="ln"> 908</span>      <span class="hljs-comment">// The boundary&#39;s `Migrate` hook is already typed `obj -&gt; System.Type -&gt;</span>
+<a id="L909"></a><span class="ln"> 909</span>      <span class="hljs-comment">// MigrationWorth`, which is exactly what the executor needs. What was missing</span>
+<a id="L910"></a><span class="ln"> 910</span>      <span class="hljs-comment">// was a CALLER, so this branch now makes one.</span>
+<a id="L911"></a><span class="ln"> 911</span>      <span class="hljs-comment">//</span>
+<a id="L912"></a><span class="ln"> 912</span>      <span class="hljs-comment">// An unanswered question is still a refusal, not a cheap answer: a boundary</span>
+<a id="L913"></a><span class="ln"> 913</span>      <span class="hljs-comment">// that declared no hook prices a rebuild. What changed is that a boundary</span>
+<a id="L914"></a><span class="ln"> 914</span>      <span class="hljs-comment">// which DID declare a hook and DID hand over a value is consulted rather</span>
+<a id="L915"></a><span class="ln"> 915</span>      <span class="hljs-comment">// than discarded.</span>
+<a id="L916"></a><span class="ln"> 916</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">ValueChanged</span> name <span class="hljs-symbol">-&gt;</span>
+<a id="L917"></a><span class="ln"> 917</span>        <span class="hljs-title">SageFs</span>.<span class="hljs-title">MigrationWorth</span>.<span class="hljs-title">WorthCarrying</span> <span class="hljs-number">1</span>
+<a id="L918"></a><span class="ln"> 918</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">TypeChanged</span> typeName <span class="hljs-symbol">-&gt;</span>
+<a id="L919"></a><span class="ln"> 919</span>        <span class="hljs-keyword">match</span> boundaryRegistry <span class="hljs-keyword">with</span>
+<a id="L920"></a><span class="ln"> 920</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L921"></a><span class="ln"> 921</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">MigrationWorth</span>.<span class="hljs-title">NoValueToMigrate</span>
+<a id="L922"></a><span class="ln"> 922</span>            <span class="hljs-string">&quot;no boundary registry is published here, so no migration could be consulted&quot;</span>
+<a id="L923"></a><span class="ln"> 923</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> registry <span class="hljs-symbol">-&gt;</span>
+<a id="L924"></a><span class="ln"> 924</span>          <span class="hljs-keyword">match</span> registry.<span class="hljs-title">Declared</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> b <span class="hljs-symbol">-&gt;</span> b.<span class="hljs-title">Holds</span> <span class="hljs-symbol">=</span> typeName) <span class="hljs-keyword">with</span>
+<a id="L925"></a><span class="ln"> 925</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L926"></a><span class="ln"> 926</span>            <span class="hljs-title">SageFs</span>.<span class="hljs-title">MigrationWorth</span>.<span class="hljs-title">NoValueToMigrate</span>
+<a id="L927"></a><span class="ln"> 927</span>              (sprintf <span class="hljs-string">&quot;no boundary declares &#39;%s&#39;, so there is no migration to consult&quot;</span> typeName)
+<a id="L928"></a><span class="ln"> 928</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> boundary <span class="hljs-symbol">-&gt;</span>
+<a id="L929"></a><span class="ln"> 929</span>            <span class="hljs-keyword">match</span> boundary.<span class="hljs-title">Migrate</span> <span class="hljs-keyword">with</span>
+<a id="L930"></a><span class="ln"> 930</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L931"></a><span class="ln"> 931</span>              <span class="hljs-title">SageFs</span>.<span class="hljs-title">MigrationWorth</span>.<span class="hljs-title">NoValueToMigrate</span>
+<a id="L932"></a><span class="ln"> 932</span>                (sprintf <span class="hljs-string">&quot;boundary &#39;%s&#39; declared no migration hook&quot;</span> boundary.<span class="hljs-title">Id</span>)
+<a id="L933"></a><span class="ln"> 933</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> hook <span class="hljs-symbol">-&gt;</span>
+<a id="L934"></a><span class="ln"> 934</span>              <span class="hljs-comment">// The hook needs the live value AND the new type. Either missing is a</span>
+<a id="L935"></a><span class="ln"> 935</span>              <span class="hljs-comment">// refusal that says WHICH, because the two have different fixes: a</span>
+<a id="L936"></a><span class="ln"> 936</span>              <span class="hljs-comment">// missing value means the app has not handed over its cell, and a</span>
+<a id="L937"></a><span class="ln"> 937</span>              <span class="hljs-comment">// missing type means the patch has not been evaluated yet.</span>
+<a id="L938"></a><span class="ln"> 938</span>              <span class="hljs-keyword">match</span> migrationSubject typeName <span class="hljs-keyword">with</span>
+<a id="L939"></a><span class="ln"> 939</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L940"></a><span class="ln"> 940</span>                <span class="hljs-title">SageFs</span>.<span class="hljs-title">MigrationWorth</span>.<span class="hljs-title">NoValueToMigrate</span>
+<a id="L941"></a><span class="ln"> 941</span>                  (sprintf
+<a id="L942"></a><span class="ln"> 942</span>                    <span class="hljs-string">&quot;boundary &#39;%s&#39; supplied a migration for &#39;%s&#39;, but the live value and the new type are not both available here, so there is nothing honest to migrate&quot;</span>
+<a id="L943"></a><span class="ln"> 943</span>                    boundary.<span class="hljs-title">Id</span> typeName)
+<a id="L944"></a><span class="ln"> 944</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (oldValue, newType) <span class="hljs-symbol">-&gt;</span> hook oldValue newType
+<a id="L945"></a><span class="ln"> 945</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L946"></a><span class="ln"> 946</span>        <span class="hljs-title">SageFs</span>.<span class="hljs-title">MigrationWorth</span>.<span class="hljs-title">NoValueToMigrate</span>
+<a id="L947"></a><span class="ln"> 947</span>          <span class="hljs-string">&quot;this change alters a type or a signature, so the value cannot simply be kept&quot;</span>
+<a id="L948"></a><span class="ln"> 948</span>    <span class="hljs-comment">// The source each running app&#39;s DLL was built from, advanced after every</span>
+<a id="L949"></a><span class="ln"> 949</span>    <span class="hljs-comment">// applied patch: what a save is compared with to decide patch vs restart.</span>
+<a id="L950"></a><span class="ln"> 950</span>    <span class="hljs-keyword">let</span> reloadBaselines <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span><span class="hljs-symbol">&gt;</span>()
+<a id="L951"></a><span class="ln"> 951</span>    <span class="hljs-comment">// The `[&lt;RequireQualifiedAccess&gt;]` modules of each file as the loaded DLL was built, NOT advanced by a save: a</span>
+<a id="L952"></a><span class="ln"> 952</span>    <span class="hljs-comment">// baseline takes on the edit&#39;s attributes after a patch, and the compiled module keeps the attribute it was built with.</span>
+<a id="L953"></a><span class="ln"> 953</span>    <span class="hljs-keyword">let</span> compiledQualifiedAccess <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string list list<span class="hljs-symbol">&gt;</span>()
+<a id="L954"></a><span class="ln"> 954</span>    <span class="hljs-comment">// Who is still on the OLD method after a save re-signed or removed a function (`CallerState`). One ledger for this</span>
+<a id="L955"></a><span class="ln"> 955</span>    <span class="hljs-comment">// worker, because one worker is one process with one set of old methods. Every report the worker broadcasts carries its</span>
+<a id="L956"></a><span class="ln"> 956</span>    <span class="hljs-comment">// state (`ReloadBroadcast.standingCallers`), so a save&#39;s pending event and the confirmation after it say the same thing.</span>
+<a id="L957"></a><span class="ln"> 957</span>    <span class="hljs-keyword">let</span> callerLedger <span class="hljs-symbol">=</span> ref <span class="hljs-title">Features</span>.<span class="hljs-title">CallerState</span>.<span class="hljs-title">CallerLedger</span>.empty
+<a id="L958"></a><span class="ln"> 958</span>    <span class="hljs-keyword">let</span> recordCallers (event<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CallerState</span>.<span class="hljs-title">LedgerEvent</span>) <span class="hljs-symbol">=</span>
+<a id="L959"></a><span class="ln"> 959</span>      lock callerLedger (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> callerLedger.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CallerState</span>.<span class="hljs-title">CallerLedger</span>.apply event callerLedger.<span class="hljs-title">Value</span>)
+<a id="L960"></a><span class="ln"> 960</span>    <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.standingCallers.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span>
+<a id="L961"></a><span class="ln"> 961</span>      <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> lock callerLedger (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CallerState</span>.<span class="hljs-title">CallerLedger</span>.stateOf callerLedger.<span class="hljs-title">Value</span>)
+<a id="L962"></a><span class="ln"> 962</span>    <span class="hljs-comment">// The source files of a project directory, as a project would compile them (not what a build left behind).</span>
+<a id="L963"></a><span class="ln"> 963</span>    <span class="hljs-keyword">let</span> projectSources (projectDir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L964"></a><span class="ln"> 964</span>      <span class="hljs-title">SafeDirectoryWalk</span>.sourceFileList [ <span class="hljs-string">&quot;.fs&quot;</span> ] <span class="hljs-title">SafeDirectoryWalk</span>.isBuildOrVcsDir projectDir
+<a id="L965"></a><span class="ln"> 965</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.ofList
+<a id="L966"></a><span class="ln"> 966</span>    <span class="hljs-comment">// The callers of whatever a save re-signed or removed, in the project&#39;s OTHER files. The compiler is given the options</span>
+<a id="L967"></a><span class="ln"> 967</span>    <span class="hljs-comment">// of the project the file belongs to (without its referenced projects: their built assemblies are in its references,</span>
+<a id="L968"></a><span class="ln"> 968</span>    <span class="hljs-comment">// and re-checking their sources on every such save would cost a project each); without options the answer is by name.</span>
+<a id="L969"></a><span class="ln"> 969</span>    <span class="hljs-comment">// Every way this cannot be answered is a named `CallersCheck.NotChecked` or a name match that says why, never silence.</span>
+<a id="L970"></a><span class="ln"> 970</span>    <span class="hljs-keyword">let</span> callersOfSave (filePath<span class="hljs-symbol">:</span> string) (baseline<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span>) (current<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span>) <span class="hljs-symbol">=</span>
+<a id="L971"></a><span class="ln"> 971</span>      async {
+<a id="L972"></a><span class="ln"> 972</span>        <span class="hljs-keyword">let</span> full <span class="hljs-symbol">=</span> <span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> filePath
+<a id="L973"></a><span class="ln"> 973</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CallerCheck</span>.subjectsOf full baseline current <span class="hljs-keyword">with</span>
+<a id="L974"></a><span class="ln"> 974</span>        <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> []
+<a id="L975"></a><span class="ln"> 975</span>        <span class="hljs-symbol">|</span> subjects <span class="hljs-symbol">-&gt;</span>
+<a id="L976"></a><span class="ln"> 976</span>          <span class="hljs-keyword">let</span> options <span class="hljs-symbol">=</span>
+<a id="L977"></a><span class="ln"> 977</span>            result.<span class="hljs-title">CheckOptions</span>
+<a id="L978"></a><span class="ln"> 978</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> o <span class="hljs-symbol">-&gt;</span> o.<span class="hljs-title">SourceFiles</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.exists (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">String</span>.<span class="hljs-title">Equals</span>(<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> f, full, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>)))
+<a id="L979"></a><span class="ln"> 979</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> o <span class="hljs-symbol">-&gt;</span> { o <span class="hljs-keyword">with</span> <span class="hljs-title">ReferencedProjects</span> <span class="hljs-symbol">=</span> [<span class="hljs-symbol">||</span>] })
+<a id="L980"></a><span class="ln"> 980</span>          <span class="hljs-keyword">let</span> files <span class="hljs-symbol">=</span>
+<a id="L981"></a><span class="ln"> 981</span>            <span class="hljs-keyword">match</span> options <span class="hljs-keyword">with</span>
+<a id="L982"></a><span class="ln"> 982</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> o <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Array</span>.toList o.<span class="hljs-title">SourceFiles</span>
+<a id="L983"></a><span class="ln"> 983</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> result.<span class="hljs-title">ProjectDirectories</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.collect (projectSources <span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-title">Array</span>.toList)
+<a id="L984"></a><span class="ln"> 984</span>          <span class="hljs-keyword">let</span> others <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CallerCheck</span>.readOthers full files
+<a id="L985"></a><span class="ln"> 985</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> checks <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CallerCheck</span>.callersAsync options others subjects
+<a id="L986"></a><span class="ln"> 986</span>          <span class="hljs-keyword">for</span> edit, check <span class="hljs-keyword">in</span> checks <span class="hljs-keyword">do</span>
+<a id="L987"></a><span class="ln"> 987</span>            <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: callers of %s (%s): %A&quot;</span> edit.<span class="hljs-title">Declaration</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">CallerState</span>.<span class="hljs-title">SignatureCause</span>.token edit.<span class="hljs-title">Cause</span>) check
+<a id="L988"></a><span class="ln"> 988</span>          <span class="hljs-keyword">return</span> checks
+<a id="L989"></a><span class="ln"> 989</span>      }
+<a id="L990"></a><span class="ln"> 990</span>    <span class="hljs-comment">// What a save that landed tells the ledger: it moved these declarations onto new code, and it may have left callers behind.</span>
+<a id="L991"></a><span class="ln"> 991</span>    <span class="hljs-keyword">let</span> recordLanding (filePath<span class="hljs-symbol">:</span> string) (current<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span>) (patched<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">SourceDecl</span> list) (checks<span class="hljs-symbol">:</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">CallerState</span>.<span class="hljs-title">SignatureEdit</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CallerState</span>.<span class="hljs-title">CallersCheck</span>) list) <span class="hljs-symbol">=</span>
+<a id="L992"></a><span class="ln"> 992</span>      recordCallers (<span class="hljs-title">Features</span>.<span class="hljs-title">CallerState</span>.<span class="hljs-title">LedgerEvent</span>.<span class="hljs-title">FileLanded</span>(<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> filePath, patched <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-title">Features</span>.<span class="hljs-title">CallerCheck</span>.qualifiedName current)))
+<a id="L993"></a><span class="ln"> 993</span>      recordCallers (<span class="hljs-title">Features</span>.<span class="hljs-title">CallerState</span>.<span class="hljs-title">LedgerEvent</span>.<span class="hljs-title">Checked</span> checks)
+<a id="L994"></a><span class="ln"> 994</span>    <span class="hljs-comment">// Whether this worker was started to take run_app saves as metadata deltas, as its daemon decided (the daemon</span>
+<a id="L995"></a><span class="ln"> 995</span>    <span class="hljs-comment">// gave it the runtime variable that makes its assemblies editable, and said so in SAGEFS_METADATA_DELTA).</span>
+<a id="L996"></a><span class="ln"> 996</span>    <span class="hljs-keyword">let</span> deltaMode <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>.<span class="hljs-title">MetadataDeltaMode</span>.fromEnvironment ()
+<a id="L997"></a><span class="ln"> 997</span>    <span class="hljs-comment">// The route&#39;s baseline, taken when the app starts: the module this process loaded, before any delta.</span>
+<a id="L998"></a><span class="ln"> 998</span>    <span class="hljs-keyword">let</span> deltaRoute <span class="hljs-symbol">=</span> ref <span class="hljs-title">DeltaRoute</span>.<span class="hljs-title">NotStarted</span>
+<a id="L999"></a><span class="ln"> 999</span>  
+<a id="L1000"></a><span class="ln">1000</span>    <span class="hljs-comment">// The unit→type registry, derived from the baselines on demand rather than</span>
+<a id="L1001"></a><span class="ln">1001</span>    <span class="hljs-comment">// cached: `reloadBaselines` is a live concurrent map that every save advances,</span>
+<a id="L1002"></a><span class="ln">1002</span>    <span class="hljs-comment">// so a cached registry would go stale and could attribute a type to a module</span>
+<a id="L1003"></a><span class="ln">1003</span>    <span class="hljs-comment">// that no longer declares it. Deriving is cheap (a list walk over what is</span>
+<a id="L1004"></a><span class="ln">1004</span>    <span class="hljs-comment">// already in memory) and cannot be wrong out of date.</span>
+<a id="L1005"></a><span class="ln">1005</span>    <span class="hljs-comment">//</span>
+<a id="L1006"></a><span class="ln">1006</span>    <span class="hljs-comment">// A module is the unit because it is an observable F# boundary that owns</span>
+<a id="L1007"></a><span class="ln">1007</span>    <span class="hljs-comment">// types, and it is what a DI singleton / IOptionsMonitor registration / agent</span>
+<a id="L1008"></a><span class="ln">1008</span>    <span class="hljs-comment">// boundary wraps. Empty means &quot;nothing attributed&quot;, which resolves to</span>
+<a id="L1009"></a><span class="ln">1009</span>    <span class="hljs-comment">// `Everything` — the safe direction.</span>
+<a id="L1010"></a><span class="ln">1010</span>    <span class="hljs-keyword">let</span> knownUnits () <span class="hljs-symbol">=</span>
+<a id="L1011"></a><span class="ln">1011</span>      <span class="hljs-comment">// ConcurrentDictionary enumerates as KeyValuePair, so project the values.</span>
+<a id="L1012"></a><span class="ln">1012</span>      <span class="hljs-title">Features</span>.<span class="hljs-title">RestartAttribution</span>.knownUnitsOf
+<a id="L1013"></a><span class="ln">1013</span>        (reloadBaselines
+<a id="L1014"></a><span class="ln">1014</span>         <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> (kv<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">KeyValuePair</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">-&gt;</span> kv.<span class="hljs-title">Value</span>)
+<a id="L1015"></a><span class="ln">1015</span>         <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList)
+<a id="L1016"></a><span class="ln">1016</span>    <span class="hljs-comment">// Initializers a save KEPT the live value for (rule 3 of the state spec),</span>
+<a id="L1017"></a><span class="ln">1017</span>    <span class="hljs-comment">// keyed by qualified binding, waiting for someone to reset them.</span>
+<a id="L1018"></a><span class="ln">1018</span>    <span class="hljs-keyword">let</span> keptPending <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">Pending</span><span class="hljs-symbol">&gt;</span>()
+<a id="L1019"></a><span class="ln">1019</span>    <span class="hljs-comment">// Re-run ONE kept binding&#39;s new initializer and write it into the app&#39;s</span>
+<a id="L1020"></a><span class="ln">1020</span>    <span class="hljs-comment">// own field. Nothing else in the file runs.</span>
+<a id="L1021"></a><span class="ln">1021</span>    <span class="hljs-keyword">let</span> resetKept (binding<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ResetOutcome</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> async {
+<a id="L1022"></a><span class="ln">1022</span>      <span class="hljs-keyword">match</span> keptPending.<span class="hljs-title">TryGetValue</span> binding <span class="hljs-keyword">with</span>
+<a id="L1023"></a><span class="ln">1023</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ResetOutcome</span>.<span class="hljs-title">NothingPending</span> binding
+<a id="L1024"></a><span class="ln">1024</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, pending <span class="hljs-symbol">-&gt;</span>
+<a id="L1025"></a><span class="ln">1025</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.resetCode pending.<span class="hljs-title">Decls</span> pending.<span class="hljs-title">Decl</span> <span class="hljs-keyword">with</span>
+<a id="L1026"></a><span class="ln">1026</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ResetOutcome</span>.<span class="hljs-title">ResetFailed</span>(binding, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.<span class="hljs-title">LiveStateError</span>.describe reason)
+<a id="L1027"></a><span class="ln">1027</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> code <span class="hljs-symbol">-&gt;</span>
+<a id="L1028"></a><span class="ln">1028</span>          <span class="hljs-keyword">let</span> budget <span class="hljs-symbol">=</span> <span class="hljs-title">DevReload</span>.<span class="hljs-title">DevReloadConfig</span>.defaults.<span class="hljs-title">CompileBudgetMs</span>
+<a id="L1029"></a><span class="ln">1029</span>          <span class="hljs-keyword">let</span> request <span class="hljs-symbol">=</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> code; <span class="hljs-title">Args</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-string">&quot;hotReload&quot;</span>, box <span class="hljs-literal">true</span> ] }
+<a id="L1030"></a><span class="ln">1030</span>          <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> actor.<span class="hljs-title">PostAndTryAsyncReply</span>((<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Eval</span>(request, <span class="hljs-title">CancellationToken</span>.<span class="hljs-title">None</span>, rc)), budget) <span class="hljs-keyword">with</span>
+<a id="L1031"></a><span class="ln">1031</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ResetOutcome</span>.<span class="hljs-title">ResetFailed</span>(binding, sprintf <span class="hljs-string">&quot;the reset didn&#39;t finish within %dms&quot;</span> budget)
+<a id="L1032"></a><span class="ln">1032</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> response <span class="hljs-symbol">-&gt;</span>
+<a id="L1033"></a><span class="ln">1033</span>            <span class="hljs-keyword">match</span> response.<span class="hljs-title">EvaluationResult</span> <span class="hljs-keyword">with</span>
+<a id="L1034"></a><span class="ln">1034</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ResetOutcome</span>.<span class="hljs-title">ResetFailed</span>(binding, ex.<span class="hljs-title">Message</span>)
+<a id="L1035"></a><span class="ln">1035</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> output <span class="hljs-symbol">-&gt;</span>
+<a id="L1036"></a><span class="ln">1036</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.parseReset output <span class="hljs-keyword">with</span>
+<a id="L1037"></a><span class="ln">1037</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ResetOutcome</span>.<span class="hljs-title">ResetFailed</span>(binding, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.<span class="hljs-title">LiveStateError</span>.describe reason)
+<a id="L1038"></a><span class="ln">1038</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> value <span class="hljs-symbol">-&gt;</span>
+<a id="L1039"></a><span class="ln">1039</span>                keptPending.<span class="hljs-title">TryRemove</span> binding <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1040"></a><span class="ln">1040</span>                <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: reset &#39;%s&#39; to its new initializer, it&#39;s %s now&quot;</span> binding value
+<a id="L1041"></a><span class="ln">1041</span>                <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ResetOutcome</span>.<span class="hljs-title">Reset</span>(binding, value) }
+<a id="L1042"></a><span class="ln">1042</span>    <span class="hljs-keyword">let</span> keptStateAccess <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">Access</span> <span class="hljs-symbol">=</span>
+<a id="L1043"></a><span class="ln">1043</span>      { <span class="hljs-title">Pending</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> keptPending.<span class="hljs-title">Values</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map _.<span class="hljs-title">Value</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.sortBy _.<span class="hljs-title">Binding</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L1044"></a><span class="ln">1044</span>        <span class="hljs-title">Reset</span> <span class="hljs-symbol">=</span> resetKept
+<a id="L1045"></a><span class="ln">1045</span>        <span class="hljs-title">ReflectionReads</span> <span class="hljs-symbol">=</span>
+<a id="L1046"></a><span class="ln">1046</span>          <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L1047"></a><span class="ln">1047</span>            <span class="hljs-keyword">match</span> result.<span class="hljs-title">Agent</span>.<span class="hljs-title">ReflectionReads</span> () <span class="hljs-keyword">with</span>
+<a id="L1048"></a><span class="ln">1048</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> report <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> report
+<a id="L1049"></a><span class="ln">1049</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ReflectionReadsError</span>.<span class="hljs-title">NoAgent</span> reason)
+<a id="L1050"></a><span class="ln">1050</span>        <span class="hljs-title">SetReflectionMode</span> <span class="hljs-symbol">=</span>
+<a id="L1051"></a><span class="ln">1051</span>          <span class="hljs-keyword">fun</span> mode <span class="hljs-symbol">-&gt;</span>
+<a id="L1052"></a><span class="ln">1052</span>            <span class="hljs-keyword">match</span> result.<span class="hljs-title">Agent</span>.<span class="hljs-title">SetReflectionMode</span> mode <span class="hljs-keyword">with</span>
+<a id="L1053"></a><span class="ln">1053</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> report <span class="hljs-symbol">-&gt;</span>
+<a id="L1054"></a><span class="ln">1054</span>              <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: reflection reads are %s now&quot;</span> (<span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ReflectionReadMode</span>.name mode)
+<a id="L1055"></a><span class="ln">1055</span>              <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> report
+<a id="L1056"></a><span class="ln">1056</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ReflectionReadsError</span>.<span class="hljs-title">NoAgent</span> reason) }
+<a id="L1057"></a><span class="ln">1057</span>  
+<a id="L1058"></a><span class="ln">1058</span>    <span class="hljs-comment">// Where this worker&#39;s saves come from, and the save pipeline&#39;s entry once the watcher below has built it. A landing hands the</span>
+<a id="L1059"></a><span class="ln">1059</span>    <span class="hljs-comment">// pipeline its saves through this entry (`WorkerMessage.ApplySaves`), so the pipeline a trunk session runs a landing through</span>
+<a id="L1060"></a><span class="ln">1060</span>    <span class="hljs-comment">// is the one a person&#39;s save takes.</span>
+<a id="L1061"></a><span class="ln">1061</span>    <span class="hljs-keyword">let</span> saveSource <span class="hljs-symbol">=</span> ref <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SaveSource</span>.<span class="hljs-title">WatchedFiles</span>
+<a id="L1062"></a><span class="ln">1062</span>    <span class="hljs-keyword">let</span> savePipeline <span class="hljs-symbol">:</span> (<span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChange</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>) option ref <span class="hljs-symbol">=</span> ref <span class="hljs-title">None</span>
+<a id="L1063"></a><span class="ln">1063</span>  
+<a id="L1064"></a><span class="ln">1064</span>    <span class="hljs-comment">// Start file watcher unless no-watch was set</span>
+<a id="L1065"></a><span class="ln">1065</span>    <span class="hljs-keyword">let</span> fileWatcher <span class="hljs-symbol">=</span>
+<a id="L1066"></a><span class="ln">1066</span>      <span class="hljs-keyword">match</span> workerConfig.<span class="hljs-title">NoWatch</span> <span class="hljs-symbol">||</span> <span class="hljs-title">List</span>.isEmpty result.<span class="hljs-title">ProjectDirectories</span> <span class="hljs-keyword">with</span>
+<a id="L1067"></a><span class="ln">1067</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1068"></a><span class="ln">1068</span>        <span class="hljs-keyword">match</span> workerConfig.<span class="hljs-title">NoWatch</span> <span class="hljs-keyword">with</span>
+<a id="L1069"></a><span class="ln">1069</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;File watcher disabled (SAGEFS_NO_WATCH=1)&quot;</span>
+<a id="L1070"></a><span class="ln">1070</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;File watcher skipped: no project directories found&quot;</span>
+<a id="L1071"></a><span class="ln">1071</span>        <span class="hljs-title">None</span>
+<a id="L1072"></a><span class="ln">1072</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1073"></a><span class="ln">1073</span>        <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;File watcher starting for %d directories: %s&quot;</span>
+<a id="L1074"></a><span class="ln">1074</span>          result.<span class="hljs-title">ProjectDirectories</span>.<span class="hljs-title">Length</span>
+<a id="L1075"></a><span class="ln">1075</span>          (<span class="hljs-title">String</span>.<span class="hljs-title">Join</span>(<span class="hljs-string">&quot;, &quot;</span>, result.<span class="hljs-title">ProjectDirectories</span>))
+<a id="L1076"></a><span class="ln">1076</span>        <span class="hljs-keyword">let</span> config <span class="hljs-symbol">=</span> <span class="hljs-title">FileWatcher</span>.defaultWatchConfig result.<span class="hljs-title">ProjectDirectories</span>
+<a id="L1077"></a><span class="ln">1077</span>        <span class="hljs-comment">// Chesterton&#39;s fence: per-watcher CompilationState tracks module context</span>
+<a id="L1078"></a><span class="ln">1078</span>        <span class="hljs-comment">// across hot-reload cycles. Without this, each reload is context-free —</span>
+<a id="L1079"></a><span class="ln">1079</span>        <span class="hljs-comment">// preprocessForFsi can&#39;t determine which modules are already `open`&#39;d,</span>
+<a id="L1080"></a><span class="ln">1080</span>        <span class="hljs-comment">// leading to duplicate module errors or missing opens.</span>
+<a id="L1081"></a><span class="ln">1081</span>        <span class="hljs-comment">// It is held in `bound`, so a reset of the FSI host empties it with the rest of what described the old host.</span>
+<a id="L1082"></a><span class="ln">1082</span>        <span class="hljs-comment">// Chesterton&#39;s fence: SemaphoreSlim(1,1) serializes file change processing.</span>
+<a id="L1083"></a><span class="ln">1083</span>        <span class="hljs-comment">// Without this, two different files changing within the debounce window spawn</span>
+<a id="L1084"></a><span class="ln">1084</span>        <span class="hljs-comment">// two async workflows that race on `compilationState` — the mutable</span>
+<a id="L1085"></a><span class="ln">1085</span>        <span class="hljs-comment">// EvaluatedModules set could lose an entry from a concurrent read-modify-write.</span>
+<a id="L1086"></a><span class="ln">1086</span>        <span class="hljs-keyword">let</span> compilationLock <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">SemaphoreSlim</span>(<span class="hljs-number">1</span>, <span class="hljs-number">1</span>)
+<a id="L1087"></a><span class="ln">1087</span>        <span class="hljs-comment">// Chesterton&#39;s fence: per-file CancellationTokenSource enables cancel-and-restart.</span>
+<a id="L1088"></a><span class="ln">1088</span>        <span class="hljs-comment">// When a user rapid-saves, the new change cancels the previous eval for the same</span>
+<a id="L1089"></a><span class="ln">1089</span>        <span class="hljs-comment">// file (which may be compiling an intermediate broken state), so only the latest</span>
+<a id="L1090"></a><span class="ln">1090</span>        <span class="hljs-comment">// content is evaluated. Without this, rapid saves queue up multiple evals that</span>
+<a id="L1091"></a><span class="ln">1091</span>        <span class="hljs-comment">// flash red errors before the final green.</span>
+<a id="L1092"></a><span class="ln">1092</span>        <span class="hljs-keyword">let</span> perFileCts <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">CancellationTokenSource</span><span class="hljs-symbol">&gt;</span>()
+<a id="L1093"></a><span class="ln">1093</span>        <span class="hljs-keyword">let</span> reloadedMethodsOf (response<span class="hljs-symbol">:</span> <span class="hljs-title">EvalResponse</span>) <span class="hljs-symbol">=</span>
+<a id="L1094"></a><span class="ln">1094</span>          response.<span class="hljs-title">Metadata</span>
+<a id="L1095"></a><span class="ln">1095</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;reloadedMethods&quot;</span>
+<a id="L1096"></a><span class="ln">1096</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L1097"></a><span class="ln">1097</span>            <span class="hljs-keyword">match</span> v <span class="hljs-keyword">with</span>
+<a id="L1098"></a><span class="ln">1098</span>            <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> (string list) <span class="hljs-keyword">as</span> methods <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> methods
+<a id="L1099"></a><span class="ln">1099</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1100"></a><span class="ln">1100</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue []
+<a id="L1101"></a><span class="ln">1101</span>        <span class="hljs-comment">/// The TRUE evidence, straight off `DetourReport.ReachedRunningProcess`:</span>
+<a id="L1102"></a><span class="ln">1102</span>        <span class="hljs-comment">/// the subset of `reloadedMethodsOf` whose re-pointed OLD entry point is</span>
+<a id="L1103"></a><span class="ln">1103</span>        <span class="hljs-comment">/// the exact copy `HotReloadCore.State.AppHolds` recorded the app as</span>
+<a id="L1104"></a><span class="ln">1104</span>        <span class="hljs-comment">/// holding. This is what `confirmPatchAsOutcome` must be given as its</span>
+<a id="L1105"></a><span class="ln">1105</span>        <span class="hljs-comment">/// reached-set — passing `reloadedMethodsOf response` again here (as if</span>
+<a id="L1106"></a><span class="ln">1106</span>        <span class="hljs-comment">/// every redirect reaches the app) is the exact bug that let a save</span>
+<a id="L1107"></a><span class="ln">1107</span>        <span class="hljs-comment">/// report &quot;Hot reloaded 1 of 1&quot; while the app kept serving the old body</span>
+<a id="L1108"></a><span class="ln">1108</span>        <span class="hljs-comment">/// (see FsiEmitSimTests.fs).</span>
+<a id="L1109"></a><span class="ln">1109</span>        <span class="hljs-keyword">let</span> reachedRunningProcessOf (response<span class="hljs-symbol">:</span> <span class="hljs-title">EvalResponse</span>) <span class="hljs-symbol">=</span>
+<a id="L1110"></a><span class="ln">1110</span>          response.<span class="hljs-title">Metadata</span>
+<a id="L1111"></a><span class="ln">1111</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;hotReloadReachedRunningProcess&quot;</span>
+<a id="L1112"></a><span class="ln">1112</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L1113"></a><span class="ln">1113</span>            <span class="hljs-keyword">match</span> v <span class="hljs-keyword">with</span>
+<a id="L1114"></a><span class="ln">1114</span>            <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> (string list) <span class="hljs-keyword">as</span> methods <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> methods
+<a id="L1115"></a><span class="ln">1115</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1116"></a><span class="ln">1116</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue []
+<a id="L1117"></a><span class="ln">1117</span>        <span class="hljs-comment">// What HotReloading.fs&#39;s middleware forwarded from this eval&#39;s</span>
+<a id="L1118"></a><span class="ln">1118</span>        <span class="hljs-comment">// DetourReport, straight off the metadata bag it wrote — see</span>
+<a id="L1119"></a><span class="ln">1119</span>        <span class="hljs-comment">// `reloadedMethodsOf` above for the same pattern.</span>
+<a id="L1120"></a><span class="ln">1120</span>        <span class="hljs-comment">/// Methods Harmony accepted a patch for and whose JIT-compiled bytes the</span>
+<a id="L1121"></a><span class="ln">1121</span>        <span class="hljs-comment">/// canary then found unchanged. These are NOT in `reloadedMethods`: the</span>
+<a id="L1122"></a><span class="ln">1122</span>        <span class="hljs-comment">/// running process provably still executes the old body, so they are</span>
+<a id="L1123"></a><span class="ln">1123</span>        <span class="hljs-comment">/// misses that must reach the user with a remedy, not silent successes.</span>
+<a id="L1124"></a><span class="ln">1124</span>        <span class="hljs-keyword">let</span> ineffectiveMethodsOf (response<span class="hljs-symbol">:</span> <span class="hljs-title">EvalResponse</span>) <span class="hljs-symbol">=</span>
+<a id="L1125"></a><span class="ln">1125</span>          response.<span class="hljs-title">Metadata</span>
+<a id="L1126"></a><span class="ln">1126</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;hotReloadIneffectiveMethods&quot;</span>
+<a id="L1127"></a><span class="ln">1127</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L1128"></a><span class="ln">1128</span>            <span class="hljs-keyword">match</span> v <span class="hljs-keyword">with</span>
+<a id="L1129"></a><span class="ln">1129</span>            <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> (string list) <span class="hljs-keyword">as</span> methods <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> methods
+<a id="L1130"></a><span class="ln">1130</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1131"></a><span class="ln">1131</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue []
+<a id="L1132"></a><span class="ln">1132</span>        <span class="hljs-comment">/// Of the redirects that landed, those whose OLD entry point lived in a</span>
+<a id="L1133"></a><span class="ln">1133</span>        <span class="hljs-comment">/// COMPILED assembly. An app running from the project&#39;s build output</span>
+<a id="L1134"></a><span class="ln">1134</span>        <span class="hljs-comment">/// calls those; a redirect that only re-pointed a previous FSI copy</span>
+<a id="L1135"></a><span class="ln">1135</span>        <span class="hljs-comment">/// leaves it running the old body, and the two are indistinguishable by</span>
+<a id="L1136"></a><span class="ln">1136</span>        <span class="hljs-comment">/// name because FSI&#39;s `FSI_NNNN` wrapper is stripped on both sides.</span>
+<a id="L1137"></a><span class="ln">1137</span>        <span class="hljs-keyword">let</span> redirectedFromCompiledOf (response<span class="hljs-symbol">:</span> <span class="hljs-title">EvalResponse</span>) <span class="hljs-symbol">=</span>
+<a id="L1138"></a><span class="ln">1138</span>          response.<span class="hljs-title">Metadata</span>
+<a id="L1139"></a><span class="ln">1139</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;hotReloadRedirectedFromCompiled&quot;</span>
+<a id="L1140"></a><span class="ln">1140</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L1141"></a><span class="ln">1141</span>            <span class="hljs-keyword">match</span> v <span class="hljs-keyword">with</span>
+<a id="L1142"></a><span class="ln">1142</span>            <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> (string list) <span class="hljs-keyword">as</span> methods <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> methods
+<a id="L1143"></a><span class="ln">1143</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1144"></a><span class="ln">1144</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue []
+<a id="L1145"></a><span class="ln">1145</span>        <span class="hljs-comment">/// The probes the host put on the new bodies this eval detoured onto: how</span>
+<a id="L1146"></a><span class="ln">1146</span>        <span class="hljs-comment">/// the host sees a patched function&#39;s new code run.</span>
+<a id="L1147"></a><span class="ln">1147</span>        <span class="hljs-keyword">let</span> entryProbesOf (response<span class="hljs-symbol">:</span> <span class="hljs-title">EvalResponse</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">EntryProbes</span>.<span class="hljs-title">EntryProbe</span> list <span class="hljs-symbol">=</span>
+<a id="L1148"></a><span class="ln">1148</span>          response.<span class="hljs-title">Metadata</span>
+<a id="L1149"></a><span class="ln">1149</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;hotReloadEntryProbes&quot;</span>
+<a id="L1150"></a><span class="ln">1150</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L1151"></a><span class="ln">1151</span>            <span class="hljs-keyword">match</span> v <span class="hljs-keyword">with</span>
+<a id="L1152"></a><span class="ln">1152</span>            <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> (<span class="hljs-title">Middleware</span>.<span class="hljs-title">EntryProbes</span>.<span class="hljs-title">EntryProbe</span> list) <span class="hljs-keyword">as</span> probes <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> probes
+<a id="L1153"></a><span class="ln">1153</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1154"></a><span class="ln">1154</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue []
+<a id="L1155"></a><span class="ln">1155</span>        <span class="hljs-comment">/// Say what a save did. A patch is announced as PENDING and resolved once</span>
+<a id="L1156"></a><span class="ln">1156</span>        <span class="hljs-comment">/// the host has seen the new code run (or the bound passes): re-pointing a</span>
+<a id="L1157"></a><span class="ln">1157</span>        <span class="hljs-comment">/// function says nothing about whether the app runs its new body. The</span>
+<a id="L1158"></a><span class="ln">1158</span>        <span class="hljs-comment">/// wait runs in the background, so a save is never held up by it.</span>
+<a id="L1159"></a><span class="ln">1159</span>        <span class="hljs-keyword">let</span> announce (watched<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">PatchConfirmation</span>.<span class="hljs-title">WatchedDecl</span> list) (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>) <span class="hljs-symbol">=</span>
+<a id="L1160"></a><span class="ln">1160</span>          <span class="hljs-keyword">let</span> waiter <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">PatchAnnouncer</span>.<span class="hljs-title">EntryWaiter</span> <span class="hljs-symbol">=</span>
+<a id="L1161"></a><span class="ln">1161</span>            <span class="hljs-keyword">fun</span> probes bound <span class="hljs-symbol">-&gt;</span>
+<a id="L1162"></a><span class="ln">1162</span>              async {
+<a id="L1163"></a><span class="ln">1163</span>                <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> result.<span class="hljs-title">Agent</span>.<span class="hljs-title">AwaitEntries</span> probes bound <span class="hljs-keyword">with</span>
+<a id="L1164"></a><span class="ln">1164</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> reading <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">PatchAnnouncer</span>.<span class="hljs-title">EntryAnswer</span>.<span class="hljs-title">HostSaw</span> reading
+<a id="L1165"></a><span class="ln">1165</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">PatchAnnouncer</span>.<span class="hljs-title">EntryAnswer</span>.<span class="hljs-title">HostUnreachable</span> reason
+<a id="L1166"></a><span class="ln">1166</span>              }
+<a id="L1167"></a><span class="ln">1167</span>          <span class="hljs-title">Features</span>.<span class="hljs-title">PatchAnnouncer</span>.announce waiter <span class="hljs-title">Timeouts</span>.patchConfirmation (<span class="hljs-title">Features</span>.<span class="hljs-title">PatchConfirmation</span>.start watched outcome)
+<a id="L1168"></a><span class="ln">1168</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span>
+<a id="L1169"></a><span class="ln">1169</span>        <span class="hljs-comment">/// Names that HAD a compiled copy among the detour candidates. When a name</span>
+<a id="L1170"></a><span class="ln">1170</span>        <span class="hljs-comment">/// is absent there is no compiled copy to reach — every copy is an FSI one</span>
+<a id="L1171"></a><span class="ln">1171</span>        <span class="hljs-comment">/// (a `#load`ed file), so the running app holds an FSI copy and an</span>
+<a id="L1172"></a><span class="ln">1172</span>        <span class="hljs-comment">/// FSI-to-FSI redirect IS what reaches it.</span>
+<a id="L1173"></a><span class="ln">1173</span>        <span class="hljs-keyword">let</span> compiledCandidatesOf (response<span class="hljs-symbol">:</span> <span class="hljs-title">EvalResponse</span>) <span class="hljs-symbol">=</span>
+<a id="L1174"></a><span class="ln">1174</span>          response.<span class="hljs-title">Metadata</span>
+<a id="L1175"></a><span class="ln">1175</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;hotReloadCompiledCandidates&quot;</span>
+<a id="L1176"></a><span class="ln">1176</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L1177"></a><span class="ln">1177</span>            <span class="hljs-keyword">match</span> v <span class="hljs-keyword">with</span>
+<a id="L1178"></a><span class="ln">1178</span>            <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> (string list) <span class="hljs-keyword">as</span> methods <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> methods
+<a id="L1179"></a><span class="ln">1179</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1180"></a><span class="ln">1180</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue []
+<a id="L1181"></a><span class="ln">1181</span>        <span class="hljs-keyword">let</span> bindingOutcomesOf (response<span class="hljs-symbol">:</span> <span class="hljs-title">EvalResponse</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">BindingOutcome</span> list <span class="hljs-symbol">=</span>
+<a id="L1182"></a><span class="ln">1182</span>          response.<span class="hljs-title">Metadata</span>
+<a id="L1183"></a><span class="ln">1183</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;hotReloadBindingOutcomes&quot;</span>
+<a id="L1184"></a><span class="ln">1184</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L1185"></a><span class="ln">1185</span>            <span class="hljs-keyword">match</span> v <span class="hljs-keyword">with</span>
+<a id="L1186"></a><span class="ln">1186</span>            <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> (<span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">BindingOutcome</span> list) <span class="hljs-keyword">as</span> outcomes <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> outcomes
+<a id="L1187"></a><span class="ln">1187</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1188"></a><span class="ln">1188</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue []
+<a id="L1189"></a><span class="ln">1189</span>        <span class="hljs-comment">/// Changes the host found it cannot patch once it had the compiled shapes in front of it, as the</span>
+<a id="L1190"></a><span class="ln">1190</span>        <span class="hljs-comment">/// planner&#39;s own vocabulary so they restart with a named reason.</span>
+<a id="L1191"></a><span class="ln">1191</span>        <span class="hljs-keyword">let</span> refusalsOf (response<span class="hljs-symbol">:</span> <span class="hljs-title">EvalResponse</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span> list <span class="hljs-symbol">=</span>
+<a id="L1192"></a><span class="ln">1192</span>          response.<span class="hljs-title">Metadata</span>
+<a id="L1193"></a><span class="ln">1193</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;hotReloadRefusals&quot;</span>
+<a id="L1194"></a><span class="ln">1194</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L1195"></a><span class="ln">1195</span>            <span class="hljs-keyword">match</span> v <span class="hljs-keyword">with</span>
+<a id="L1196"></a><span class="ln">1196</span>            <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> (<span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">DetourRefusal</span> list) <span class="hljs-keyword">as</span> refusals <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> refusals
+<a id="L1197"></a><span class="ln">1197</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1198"></a><span class="ln">1198</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue []
+<a id="L1199"></a><span class="ln">1199</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">function</span>
+<a id="L1200"></a><span class="ln">1200</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">DetourRefusal</span>.<span class="hljs-title">ClosureShapeChanged</span> (declaration, detail) <span class="hljs-symbol">-&gt;</span>
+<a id="L1201"></a><span class="ln">1201</span>              <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">ClosureShapeChanged</span> (declaration, detail)
+<a id="L1202"></a><span class="ln">1202</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">DetourRefusal</span>.<span class="hljs-title">InstanceLayoutChanged</span> (typeName, detail) <span class="hljs-symbol">-&gt;</span>
+<a id="L1203"></a><span class="ln">1203</span>              <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">InstanceLayoutChanged</span> (typeName, detail)
+<a id="L1204"></a><span class="ln">1204</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">DetourRefusal</span>.<span class="hljs-title">GenericInstantiationsUnknown</span> (declaration, detail) <span class="hljs-symbol">-&gt;</span>
+<a id="L1205"></a><span class="ln">1205</span>              <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">GenericInstantiationsUnknown</span> (declaration, detail))
+<a id="L1206"></a><span class="ln">1206</span>        <span class="hljs-comment">/// The lambdas a save edited, as the host needs them to find the closures the app already holds.</span>
+<a id="L1207"></a><span class="ln">1207</span>        <span class="hljs-keyword">let</span> closuresOf
+<a id="L1208"></a><span class="ln">1208</span>          (filePath<span class="hljs-symbol">:</span> string)
+<a id="L1209"></a><span class="ln">1209</span>          (baseline<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span>)
+<a id="L1210"></a><span class="ln">1210</span>          (current<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span>)
+<a id="L1211"></a><span class="ln">1211</span>          (functions<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">SourceDecl</span> list)
+<a id="L1212"></a><span class="ln">1212</span>          <span class="hljs-symbol">:</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">ClosureRepoint</span> list <span class="hljs-symbol">=</span>
+<a id="L1213"></a><span class="ln">1213</span>          functions
+<a id="L1214"></a><span class="ln">1214</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span>
+<a id="L1215"></a><span class="ln">1215</span>            <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.lambdaEditsOf baseline current d
+<a id="L1216"></a><span class="ln">1216</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> patch <span class="hljs-symbol">-&gt;</span>
+<a id="L1217"></a><span class="ln">1217</span>              { <span class="hljs-title">Container</span> <span class="hljs-symbol">=</span> current.<span class="hljs-title">ModulePath</span> <span class="hljs-symbol">@</span> d.<span class="hljs-title">Container</span>
+<a id="L1218"></a><span class="ln">1218</span>                <span class="hljs-title">Binding</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Name</span>
+<a id="L1219"></a><span class="ln">1219</span>                <span class="hljs-title">Directive</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.lineDirective filePath d.<span class="hljs-title">StartLine</span>
+<a id="L1220"></a><span class="ln">1220</span>                <span class="hljs-title">WasStartLine</span> <span class="hljs-symbol">=</span> patch.<span class="hljs-title">Was</span>.<span class="hljs-title">StartLine</span>
+<a id="L1221"></a><span class="ln">1221</span>                <span class="hljs-title">Lambdas</span> <span class="hljs-symbol">=</span>
+<a id="L1222"></a><span class="ln">1222</span>                  patch.<span class="hljs-title">First</span> <span class="hljs-symbol">::</span> patch.<span class="hljs-title">Rest</span>
+<a id="L1223"></a><span class="ln">1223</span>                  <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span>
+<a id="L1224"></a><span class="ln">1224</span>                    ({ <span class="hljs-title">WasFirst</span> <span class="hljs-symbol">=</span> l.<span class="hljs-title">Was</span>.<span class="hljs-title">FirstLine</span>
+<a id="L1225"></a><span class="ln">1225</span>                       <span class="hljs-title">WasLast</span> <span class="hljs-symbol">=</span> l.<span class="hljs-title">Was</span>.<span class="hljs-title">LastLine</span>
+<a id="L1226"></a><span class="ln">1226</span>                       <span class="hljs-title">NowFirst</span> <span class="hljs-symbol">=</span> l.<span class="hljs-title">Now</span>.<span class="hljs-title">FirstLine</span>
+<a id="L1227"></a><span class="ln">1227</span>                       <span class="hljs-title">NowLast</span> <span class="hljs-symbol">=</span> l.<span class="hljs-title">Now</span>.<span class="hljs-title">LastLine</span> } <span class="hljs-symbol">:</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">ClosureLambda</span>))
+<a id="L1228"></a><span class="ln">1228</span>                <span class="hljs-title">Strictness</span> <span class="hljs-symbol">=</span>
+<a id="L1229"></a><span class="ln">1229</span>                  <span class="hljs-keyword">match</span> d.<span class="hljs-title">Kind</span> <span class="hljs-keyword">with</span>
+<a id="L1230"></a><span class="ln">1230</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">DeclKind</span>.<span class="hljs-title">ValueClosures</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">ClosureStrictness</span>.<span class="hljs-title">Required</span>
+<a id="L1231"></a><span class="ln">1231</span>                  <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">ClosureStrictness</span>.<span class="hljs-title">BestEffort</span> }
+<a id="L1232"></a><span class="ln">1232</span>              <span class="hljs-symbol">:</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">ClosureRepoint</span>))
+<a id="L1233"></a><span class="ln">1233</span>        <span class="hljs-keyword">let</span> declinedBindingsOf (response<span class="hljs-symbol">:</span> <span class="hljs-title">EvalResponse</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">DeclinedBinding</span> list <span class="hljs-symbol">=</span>
+<a id="L1234"></a><span class="ln">1234</span>          response.<span class="hljs-title">Metadata</span>
+<a id="L1235"></a><span class="ln">1235</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;hotReloadDeclinedBindings&quot;</span>
+<a id="L1236"></a><span class="ln">1236</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L1237"></a><span class="ln">1237</span>            <span class="hljs-keyword">match</span> v <span class="hljs-keyword">with</span>
+<a id="L1238"></a><span class="ln">1238</span>            <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> (<span class="hljs-title">Middleware</span>.<span class="hljs-title">HotReloadCore</span>.<span class="hljs-title">DeclinedBinding</span> list) <span class="hljs-keyword">as</span> declined <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> declined
+<a id="L1239"></a><span class="ln">1239</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1240"></a><span class="ln">1240</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue []
+<a id="L1241"></a><span class="ln">1241</span>        <span class="hljs-comment">// Chesterton&#39;s fence: broadcastCompilationFailed ensures the browser</span>
+<a id="L1242"></a><span class="ln">1242</span>        <span class="hljs-comment">// overlay transitions from &quot;Recompiling...&quot; to the error message.</span>
+<a id="L1243"></a><span class="ln">1243</span>        <span class="hljs-comment">// Without this, compilation errors leave the overlay stuck on blue</span>
+<a id="L1244"></a><span class="ln">1244</span>        <span class="hljs-comment">// &quot;Recompiling...&quot; forever — the #1 reported DX issue.</span>
+<a id="L1245"></a><span class="ln">1245</span>        <span class="hljs-keyword">let</span> broadcastEvalFailure (filePath<span class="hljs-symbol">:</span> string) (lineOffset<span class="hljs-symbol">:</span> int) (response<span class="hljs-symbol">:</span> <span class="hljs-title">EvalResponse</span>) (ex<span class="hljs-symbol">:</span> exn) <span class="hljs-symbol">=</span>
+<a id="L1246"></a><span class="ln">1246</span>          <span class="hljs-keyword">let</span> fileName <span class="hljs-symbol">=</span> <span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> filePath
+<a id="L1247"></a><span class="ln">1247</span>          <span class="hljs-keyword">let</span> summary <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;%s: %s&quot;</span> fileName ex.<span class="hljs-title">Message</span>
+<a id="L1248"></a><span class="ln">1248</span>          <span class="hljs-comment">// Extract structured diagnostics with source-mapped line numbers.</span>
+<a id="L1249"></a><span class="ln">1249</span>          <span class="hljs-comment">// Chesterton&#39;s fence: lineOffset compensates for lines added/removed by</span>
+<a id="L1250"></a><span class="ln">1250</span>          <span class="hljs-comment">// CompilationContext preprocessing (module wrapper, #load directives).</span>
+<a id="L1251"></a><span class="ln">1251</span>          <span class="hljs-comment">// Without applying this offset, browser error overlay shows FSI-internal</span>
+<a id="L1252"></a><span class="ln">1252</span>          <span class="hljs-comment">// line numbers that don&#39;t match the user&#39;s source file — the #1 DX</span>
+<a id="L1253"></a><span class="ln">1253</span>          <span class="hljs-comment">// complaint from the expert panel.</span>
+<a id="L1254"></a><span class="ln">1254</span>          <span class="hljs-keyword">let</span> diagnostics <span class="hljs-symbol">=</span>
+<a id="L1255"></a><span class="ln">1255</span>            response.<span class="hljs-title">Diagnostics</span>
+<a id="L1256"></a><span class="ln">1256</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> d.<span class="hljs-title">Severity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">DiagnosticSeverity</span>.<span class="hljs-title">Blocking</span> <span class="hljs-symbol">||</span> d.<span class="hljs-title">Severity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">DiagnosticSeverity</span>.<span class="hljs-title">Warning</span>)
+<a id="L1257"></a><span class="ln">1257</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span>
+<a id="L1258"></a><span class="ln">1258</span>              ({ <span class="hljs-title">File</span> <span class="hljs-symbol">=</span> fileName
+<a id="L1259"></a><span class="ln">1259</span>                 <span class="hljs-title">Line</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.mapDiagnosticLine lineOffset d.<span class="hljs-title">Range</span>.<span class="hljs-title">StartLine</span>
+<a id="L1260"></a><span class="ln">1260</span>                 <span class="hljs-title">EndLine</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.mapDiagnosticLine lineOffset d.<span class="hljs-title">Range</span>.<span class="hljs-title">EndLine</span>
+<a id="L1261"></a><span class="ln">1261</span>                 <span class="hljs-title">Column</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Range</span>.<span class="hljs-title">StartColumn</span>
+<a id="L1262"></a><span class="ln">1262</span>                 <span class="hljs-title">EndColumn</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Range</span>.<span class="hljs-title">EndColumn</span>
+<a id="L1263"></a><span class="ln">1263</span>                 <span class="hljs-title">Severity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.severityOf d.<span class="hljs-title">Severity</span>
+<a id="L1264"></a><span class="ln">1264</span>                 <span class="hljs-title">DiagCode</span> <span class="hljs-symbol">=</span>
+<a id="L1265"></a><span class="ln">1265</span>                   <span class="hljs-keyword">match</span> d.<span class="hljs-title">Subcategory</span> <span class="hljs-keyword">with</span>
+<a id="L1266"></a><span class="ln">1266</span>                   <span class="hljs-symbol">|</span> s <span class="hljs-keyword">when</span> <span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1267"></a><span class="ln">1267</span>                   <span class="hljs-symbol">|</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> s
+<a id="L1268"></a><span class="ln">1268</span>                 <span class="hljs-title">Message</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Message</span>
+<a id="L1269"></a><span class="ln">1269</span>                 <span class="hljs-title">SourceContext</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1270"></a><span class="ln">1270</span>                 <span class="hljs-title">SourceContextStartLine</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> } <span class="hljs-symbol">:</span> <span class="hljs-title">DevReload</span>.<span class="hljs-title">DevReloadDiagnostic</span>)
+<a id="L1271"></a><span class="ln">1271</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">DevReload</span>.<span class="hljs-title">DevReloadDiagnostic</span>.addSourceContext)
+<a id="L1272"></a><span class="ln">1272</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L1273"></a><span class="ln">1273</span>          <span class="hljs-comment">// Only a blocking compiler diagnostic is a compile failure. Everything else that ends an eval in Error (a fault in</span>
+<a id="L1274"></a><span class="ln">1274</span>          <span class="hljs-comment">// SageFs&#39;s own eval path, an interrupt, a reset, a dead host, code that threw) is reported as what it is, with its</span>
+<a id="L1275"></a><span class="ln">1275</span>          <span class="hljs-comment">// own words and remedy, instead of telling the user to fix a compile error that does not exist.</span>
+<a id="L1276"></a><span class="ln">1276</span>          <span class="hljs-keyword">let</span> cause <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">EvalFailure</span>.classify response.<span class="hljs-title">Diagnostics</span> ex
+<a id="L1277"></a><span class="ln">1277</span>          <span class="hljs-keyword">match</span> cause <span class="hljs-keyword">with</span>
+<a id="L1278"></a><span class="ln">1278</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">EvalFailureCause</span>.<span class="hljs-title">CompileDiagnostics</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1279"></a><span class="ln">1279</span>            <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastCompileFailure summary diagnostics
+<a id="L1280"></a><span class="ln">1280</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">EvalFailureCause</span>.<span class="hljs-title">NotACompileError</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1281"></a><span class="ln">1281</span>            <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastOutcome (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.ofEvalFailure cause)
+<a id="L1282"></a><span class="ln">1282</span>          <span class="hljs-comment">// The exception FSI raises for a compile error says only &quot;Operation could not be completed due to earlier</span>
+<a id="L1283"></a><span class="ln">1283</span>          <span class="hljs-comment">// error&quot;. The error itself is in the diagnostics, so the log carries them too, or the browser overlay would be</span>
+<a id="L1284"></a><span class="ln">1284</span>          <span class="hljs-comment">// the only place a failed save says why.</span>
+<a id="L1285"></a><span class="ln">1285</span>          <span class="hljs-keyword">let</span> diagnosticLines <span class="hljs-symbol">=</span>
+<a id="L1286"></a><span class="ln">1286</span>            diagnostics
+<a id="L1287"></a><span class="ln">1287</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;  %s(%d,%d): %s: %s&quot;</span> d.<span class="hljs-title">File</span> d.<span class="hljs-title">Line</span> d.<span class="hljs-title">Column</span> (<span class="hljs-title">DevReload</span>.<span class="hljs-title">DevReloadSeverity</span>.label d.<span class="hljs-title">Severity</span>) d.<span class="hljs-title">Message</span>)
+<a id="L1288"></a><span class="ln">1288</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;\n&quot;</span>
+<a id="L1289"></a><span class="ln">1289</span>          <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Reload failed for %s: %s\n%s\n%s&quot;</span> fileName ex.<span class="hljs-title">Message</span> diagnosticLines (ex.<span class="hljs-title">StackTrace</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>)
+<a id="L1290"></a><span class="ln">1290</span>        <span class="hljs-keyword">let</span> compiledQualifiedAccessOf (filePath<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L1291"></a><span class="ln">1291</span>          <span class="hljs-keyword">match</span> compiledQualifiedAccess.<span class="hljs-title">TryGetValue</span>(<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> filePath) <span class="hljs-keyword">with</span>
+<a id="L1292"></a><span class="ln">1292</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, modules <span class="hljs-symbol">-&gt;</span> modules
+<a id="L1293"></a><span class="ln">1293</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L1294"></a><span class="ln">1294</span>        <span class="hljs-keyword">let</span> routeFor (filePath<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L1295"></a><span class="ln">1295</span>          <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.routeFor
+<a id="L1296"></a><span class="ln">1296</span>            (<span class="hljs-keyword">fun</span> path <span class="hljs-symbol">-&gt;</span>
+<a id="L1297"></a><span class="ln">1297</span>              <span class="hljs-keyword">match</span> reloadBaselines.<span class="hljs-title">TryGetValue</span>(<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> path) <span class="hljs-keyword">with</span>
+<a id="L1298"></a><span class="ln">1298</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, baseline <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> baseline
+<a id="L1299"></a><span class="ln">1299</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1300"></a><span class="ln">1300</span>            filePath
+<a id="L1301"></a><span class="ln">1301</span>        <span class="hljs-comment">/// One save&#39;s re-evaluation, bounded.</span>
+<a id="L1302"></a><span class="ln">1302</span>        <span class="hljs-comment">///</span>
+<a id="L1303"></a><span class="ln">1303</span>        <span class="hljs-comment">/// Chesterton&#39;s fence: this budget is what guarantees `compilationLock`</span>
+<a id="L1304"></a><span class="ln">1304</span>        <span class="hljs-comment">/// is handed back. The eval is posted with a token nothing else cancels,</span>
+<a id="L1305"></a><span class="ln">1305</span>        <span class="hljs-comment">/// so without a deadline a single wedged submission owned the compiler</span>
+<a id="L1306"></a><span class="ln">1306</span>        <span class="hljs-comment">/// for the rest of the session and every later save queued behind it</span>
+<a id="L1307"></a><span class="ln">1307</span>        <span class="hljs-comment">/// forever. `PostAndTryAsyncReply` bounds the WAIT (so this workflow</span>
+<a id="L1308"></a><span class="ln">1308</span>        <span class="hljs-comment">/// always reaches its `finally` and releases) and the linked CTS asks the</span>
+<a id="L1309"></a><span class="ln">1309</span>        <span class="hljs-comment">/// eval itself to stop. Reports the budget it blew rather than an</span>
+<a id="L1310"></a><span class="ln">1310</span>        <span class="hljs-comment">/// `Option`, so the caller has something to tell the user.</span>
+<a id="L1311"></a><span class="ln">1311</span>        <span class="hljs-keyword">let</span> evalWithinBudget (request<span class="hljs-symbol">:</span> <span class="hljs-title">EvalRequest</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">EvalResponse</span>, <span class="hljs-title">TimeSpan</span><span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span> async {
+<a id="L1312"></a><span class="ln">1312</span>          <span class="hljs-keyword">let</span> budget <span class="hljs-symbol">=</span> <span class="hljs-title">TimeSpan</span>.<span class="hljs-title">FromMilliseconds</span>(float <span class="hljs-title">DevReload</span>.<span class="hljs-title">DevReloadConfig</span>.defaults.<span class="hljs-title">CompileBudgetMs</span>)
+<a id="L1313"></a><span class="ln">1313</span>          <span class="hljs-keyword">let</span> localCts <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">CancellationTokenSource</span>(budget)
+<a id="L1314"></a><span class="ln">1314</span>          <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> actor.<span class="hljs-title">PostAndTryAsyncReply</span>((<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Eval</span>(request, localCts.<span class="hljs-title">Token</span>, rc)), int budget.<span class="hljs-title">TotalMilliseconds</span>) <span class="hljs-keyword">with</span>
+<a id="L1315"></a><span class="ln">1315</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> response <span class="hljs-symbol">-&gt;</span>
+<a id="L1316"></a><span class="ln">1316</span>            localCts.<span class="hljs-title">Dispose</span>()
+<a id="L1317"></a><span class="ln">1317</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">Ok</span> response
+<a id="L1318"></a><span class="ln">1318</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1319"></a><span class="ln">1319</span>            <span class="hljs-comment">// Deliberately NOT disposed: the abandoned eval still holds this</span>
+<a id="L1320"></a><span class="ln">1320</span>            <span class="hljs-comment">// token, and disposing a source another thread is observing throws.</span>
+<a id="L1321"></a><span class="ln">1321</span>            <span class="hljs-comment">// It releases itself when the budget fires.</span>
+<a id="L1322"></a><span class="ln">1322</span>            <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Hot reload: an eval did not finish within %.0fs — abandoning it so the next save can compile&quot;</span>
+<a id="L1323"></a><span class="ln">1323</span>              budget.<span class="hljs-title">TotalSeconds</span>
+<a id="L1324"></a><span class="ln">1324</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> budget }
+<a id="L1325"></a><span class="ln">1325</span>        <span class="hljs-comment">// A change that only takes effect at startup restarts the app when SageFs</span>
+<a id="L1326"></a><span class="ln">1326</span>        <span class="hljs-comment">// is the one running it. When the app was started some other way (an init</span>
+<a id="L1327"></a><span class="ln">1327</span>        <span class="hljs-comment">// script, or by hand in the REPL) there is nothing SageFs can restart, so</span>
+<a id="L1328"></a><span class="ln">1328</span>        <span class="hljs-comment">// the save falls back to the whole-file re-evaluation.</span>
+<a id="L1329"></a><span class="ln">1329</span>        <span class="hljs-comment">//</span>
+<a id="L1330"></a><span class="ln">1330</span>        <span class="hljs-comment">// The distinction is the honesty requirement, not an implementation</span>
+<a id="L1331"></a><span class="ln">1331</span>        <span class="hljs-comment">// detail: taking credit for a restart that did not happen, and asking a</span>
+<a id="L1332"></a><span class="ln">1332</span>        <span class="hljs-comment">// user to restart something SageFs already restarted, are both lies.</span>
+<a id="L1333"></a><span class="ln">1333</span>        <span class="hljs-keyword">let</span> restartOrFallBack (fileName<span class="hljs-symbol">:</span> string) first rest <span class="hljs-symbol">=</span> async {
+<a id="L1334"></a><span class="ln">1334</span>          <span class="hljs-comment">// The planner owns the change → reason translation</span>
+<a id="L1335"></a><span class="ln">1335</span>          <span class="hljs-comment">// (`ReloadChange.restartReasons`); this pipeline only decides who acts</span>
+<a id="L1336"></a><span class="ln">1336</span>          <span class="hljs-comment">// on it.</span>
+<a id="L1337"></a><span class="ln">1337</span>          <span class="hljs-comment">//</span>
+<a id="L1338"></a><span class="ln">1338</span>          <span class="hljs-comment">// Attribution comes from `reloadBaselines`, which already holds the</span>
+<a id="L1339"></a><span class="ln">1339</span>          <span class="hljs-comment">// parse of every watched file — so the module that owns each type is in</span>
+<a id="L1340"></a><span class="ln">1340</span>          <span class="hljs-comment">// hand and was simply never read. Without this, every type change</span>
+<a id="L1341"></a><span class="ln">1341</span>          <span class="hljs-comment">// resolved to `RestartScope.Everything` and a type edit restarted the</span>
+<a id="L1342"></a><span class="ln">1342</span>          <span class="hljs-comment">// whole app, which is what made granular restart (holder, derived</span>
+<a id="L1343"></a><span class="ln">1343</span>          <span class="hljs-comment">// migration, rewrite side conditions, translation validation)</span>
+<a id="L1344"></a><span class="ln">1344</span>          <span class="hljs-comment">// unreachable no matter how well it was built.</span>
+<a id="L1345"></a><span class="ln">1345</span>          <span class="hljs-comment">//</span>
+<a id="L1346"></a><span class="ln">1346</span>          <span class="hljs-comment">// Fails safe: a type no watched file declares, and an empty baseline</span>
+<a id="L1347"></a><span class="ln">1347</span>          <span class="hljs-comment">// set, both yield `Everything` — a full restart. A wrongly-narrowed</span>
+<a id="L1348"></a><span class="ln">1348</span>          <span class="hljs-comment">// restart would leave a half-restarted app holding a value laid out by</span>
+<a id="L1349"></a><span class="ln">1349</span>          <span class="hljs-comment">// the old type, which is strictly worse.</span>
+<a id="L1350"></a><span class="ln">1350</span>          <span class="hljs-keyword">let</span> reasons <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">RestartAttribution</span>.restartReasonsFor (knownUnits ()) first rest
+<a id="L1351"></a><span class="ln">1351</span>  
+<a id="L1352"></a><span class="ln">1352</span>          <span class="hljs-comment">// A DECLARED boundary overrides module attribution for a type change,</span>
+<a id="L1353"></a><span class="ln">1353</span>          <span class="hljs-comment">// because a boundary is a statement of intent and module attribution is</span>
+<a id="L1354"></a><span class="ln">1354</span>          <span class="hljs-comment">// an inference from source. Intent beats inference.</span>
+<a id="L1355"></a><span class="ln">1355</span>          <span class="hljs-comment">//</span>
+<a id="L1356"></a><span class="ln">1356</span>          <span class="hljs-comment">// Delegated to `restartReasonWithBoundary` rather than rebuilt here, so</span>
+<a id="L1357"></a><span class="ln">1357</span>          <span class="hljs-comment">// the precedence rule lives in exactly one place and the live path</span>
+<a id="L1358"></a><span class="ln">1358</span>          <span class="hljs-comment">// cannot drift from what the attribution tests pin.</span>
+<a id="L1359"></a><span class="ln">1359</span>          <span class="hljs-comment">//</span>
+<a id="L1360"></a><span class="ln">1360</span>          <span class="hljs-comment">// `changedTypeName` is defined further down, so the name is read from</span>
+<a id="L1361"></a><span class="ln">1361</span>          <span class="hljs-comment">// `first` directly rather than threaded backwards. The match is on the</span>
+<a id="L1362"></a><span class="ln">1362</span>          <span class="hljs-comment">// DU case itself — no predicate — so it cannot silently stop applying.</span>
+<a id="L1363"></a><span class="ln">1363</span>          <span class="hljs-comment">//</span>
+<a id="L1364"></a><span class="ln">1364</span>          <span class="hljs-comment">// Applies ONLY to a type change, and only where a boundary actually</span>
+<a id="L1365"></a><span class="ln">1365</span>          <span class="hljs-comment">// claims that type. An undeclared or ambiguous type keeps the inferred</span>
+<a id="L1366"></a><span class="ln">1366</span>          <span class="hljs-comment">// reason, which fails safe at `Everything`.</span>
+<a id="L1367"></a><span class="ln">1367</span>          <span class="hljs-keyword">let</span> reasons <span class="hljs-symbol">=</span>
+<a id="L1368"></a><span class="ln">1368</span>            <span class="hljs-keyword">match</span> first <span class="hljs-keyword">with</span>
+<a id="L1369"></a><span class="ln">1369</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">TypeChanged</span> typeName <span class="hljs-symbol">-&gt;</span>
+<a id="L1370"></a><span class="ln">1370</span>              [ <span class="hljs-title">Features</span>.<span class="hljs-title">RestartAttribution</span>.restartReasonWithBoundary
+<a id="L1371"></a><span class="ln">1371</span>                  (declaredBoundaryFor typeName)
+<a id="L1372"></a><span class="ln">1372</span>                  (knownUnits ())
+<a id="L1373"></a><span class="ln">1373</span>                  first ]
+<a id="L1374"></a><span class="ln">1374</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> reasons
+<a id="L1375"></a><span class="ln">1375</span>          <span class="hljs-comment">// Which subject the restart must act on. `restartsWholeWorker` is the</span>
+<a id="L1376"></a><span class="ln">1376</span>          <span class="hljs-comment">// question that matters, and it is asked ONCE here so the log, the</span>
+<a id="L1377"></a><span class="ln">1377</span>          <span class="hljs-comment">// broadcast and the action cannot disagree about how wide the restart</span>
+<a id="L1378"></a><span class="ln">1378</span>          <span class="hljs-comment">// was — the disagreement that made the scope cosmetic.</span>
+<a id="L1379"></a><span class="ln">1379</span>          <span class="hljs-keyword">let</span> subject <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Core</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">RestartSubjectDecision</span>.ofReasons reasons
+<a id="L1380"></a><span class="ln">1380</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">AppRunner</span>.state appRunner <span class="hljs-keyword">with</span>
+<a id="L1381"></a><span class="ln">1381</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">Running</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1382"></a><span class="ln">1382</span>            <span class="hljs-keyword">if</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Core</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">RestartSubjectDecision</span>.restartsWholeWorker subject <span class="hljs-keyword">then</span>
+<a id="L1383"></a><span class="ln">1383</span>              <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Run App: %s — %s; restarting the app&quot;</span> fileName (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.describeAll first rest)
+<a id="L1384"></a><span class="ln">1384</span>            <span class="hljs-keyword">else</span>
+<a id="L1385"></a><span class="ln">1385</span>              <span class="hljs-title">Log</span>.info
+<a id="L1386"></a><span class="ln">1386</span>                <span class="hljs-string">&quot;Run App: %s — %s; %s&quot;</span>
+<a id="L1387"></a><span class="ln">1387</span>                fileName
+<a id="L1388"></a><span class="ln">1388</span>                (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.describeAll first rest)
+<a id="L1389"></a><span class="ln">1389</span>                (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Core</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">RestartSubjectDecision</span>.describe subject)
+<a id="L1390"></a><span class="ln">1390</span>            <span class="hljs-comment">// `requireRestart` ends the run with AppRunState.RestartRequired,</span>
+<a id="L1391"></a><span class="ln">1391</span>            <span class="hljs-comment">// which the daemon&#39;s run-ended handler turns straight into a rebuild</span>
+<a id="L1392"></a><span class="ln">1392</span>            <span class="hljs-comment">// and relaunch (AppRun.endRun → RunEnd.RebuildForChanges). SageFs</span>
+<a id="L1393"></a><span class="ln">1393</span>            <span class="hljs-comment">// started this app, so SageFs brings it back: the user is told what</span>
+<a id="L1394"></a><span class="ln">1394</span>            <span class="hljs-comment">// happened, not asked to do anything.</span>
+<a id="L1395"></a><span class="ln">1395</span>            <span class="hljs-comment">// Is a BUILD needed? Only the code that owns the app knows whether</span>
+<a id="L1396"></a><span class="ln">1396</span>            <span class="hljs-comment">// anything alive still holds the old shape, and today that is not</span>
+<a id="L1397"></a><span class="ln">1397</span>            <span class="hljs-comment">// established — so it says so, and the decision pays the build. That</span>
+<a id="L1398"></a><span class="ln">1398</span>            <span class="hljs-comment">// is the deliberate safe direction, and it is a NAMED value rather</span>
+<a id="L1399"></a><span class="ln">1399</span>            <span class="hljs-comment">// than a missing argument: `Unknown` is a claim, and a future</span>
+<a id="L1400"></a><span class="ln">1400</span>            <span class="hljs-comment">// boundary that can answer it plugs in here without changing any</span>
+<a id="L1401"></a><span class="ln">1401</span>            <span class="hljs-comment">// other signature.</span>
+<a id="L1402"></a><span class="ln">1402</span>            <span class="hljs-comment">// The running app&#39;s holder registry, when there is one. A holder cell</span>
+<a id="L1403"></a><span class="ln">1403</span>            <span class="hljs-comment">// is registered when it is CREATED, so this is a lookup rather than a</span>
+<a id="L1404"></a><span class="ln">1404</span>            <span class="hljs-comment">// question the runtime refuses to answer — which is what reflection</span>
+<a id="L1405"></a><span class="ln">1405</span>            <span class="hljs-comment">// would be, and why the reflection probe was not taken.</span>
+<a id="L1406"></a><span class="ln">1406</span>            <span class="hljs-comment">//</span>
+<a id="L1407"></a><span class="ln">1407</span>            <span class="hljs-comment">// A process with no registry is `Unknown`, not &quot;none&quot;: &quot;no holder was</span>
+<a id="L1408"></a><span class="ln">1408</span>            <span class="hljs-comment">// used here&quot; is evidence of nothing, and reading it as &quot;nothing holds</span>
+<a id="L1409"></a><span class="ln">1409</span>            <span class="hljs-comment">// the old shape&quot; would skip a build for no reason.</span>
+<a id="L1410"></a><span class="ln">1410</span>            <span class="hljs-keyword">let</span> changedTypeName <span class="hljs-symbol">=</span>
+<a id="L1411"></a><span class="ln">1411</span>              <span class="hljs-keyword">match</span> first <span class="hljs-keyword">with</span>
+<a id="L1412"></a><span class="ln">1412</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">TypeChanged</span> name <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> name
+<a id="L1413"></a><span class="ln">1413</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1414"></a><span class="ln">1414</span>  
+<a id="L1415"></a><span class="ln">1415</span>            <span class="hljs-comment">// A liveness ANSWER, carrying its provenance. `HeldByNothing` is a</span>
+<a id="L1416"></a><span class="ln">1416</span>            <span class="hljs-comment">// CLAIM — a registry was consulted and found nothing — which is not</span>
+<a id="L1417"></a><span class="ln">1417</span>            <span class="hljs-comment">// the same claim as `Unconsulted`, where nothing here could tell us.</span>
+<a id="L1418"></a><span class="ln">1418</span>            <span class="hljs-comment">// Collapsing the two is exactly what would let a missing registry</span>
+<a id="L1419"></a><span class="ln">1419</span>            <span class="hljs-comment">// skip a build for no reason.</span>
+<a id="L1420"></a><span class="ln">1420</span>            <span class="hljs-keyword">let</span> liveCount<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">LiveCount</span> <span class="hljs-symbol">=</span>
+<a id="L1421"></a><span class="ln">1421</span>              <span class="hljs-keyword">match</span> changedTypeName <span class="hljs-keyword">with</span>
+<a id="L1422"></a><span class="ln">1422</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> typeName <span class="hljs-symbol">-&gt;</span> holderRegistry.<span class="hljs-title">LiveCountOf</span> typeName
+<a id="L1423"></a><span class="ln">1423</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">LiveCount</span>.<span class="hljs-title">Unconsulted</span> <span class="hljs-string">&quot;this change is not a type change&quot;</span>
+<a id="L1424"></a><span class="ln">1424</span>  
+<a id="L1425"></a><span class="ln">1425</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span>
+<a id="L1426"></a><span class="ln">1426</span>              <span class="hljs-title">AppRunner</span>.requireRestart
+<a id="L1427"></a><span class="ln">1427</span>                appRunner
+<a id="L1428"></a><span class="ln">1428</span>                first
+<a id="L1429"></a><span class="ln">1429</span>                rest
+<a id="L1430"></a><span class="ln">1430</span>                (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Core</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">RestartSubjectDecision</span>.toSubject subject)
+<a id="L1431"></a><span class="ln">1431</span>                liveCount
+<a id="L1432"></a><span class="ln">1432</span>                <span class="hljs-comment">// The boundary that claims the changed type is asked for the</span>
+<a id="L1433"></a><span class="ln">1433</span>                <span class="hljs-comment">// migration subject it was DECLARED with. The hook travels on the</span>
+<a id="L1434"></a><span class="ln">1434</span>                <span class="hljs-comment">// boundary rather than being looked up by name, because the app is</span>
+<a id="L1435"></a><span class="ln">1435</span>                <span class="hljs-comment">// the only side that holds its own cell and the only side that</span>
+<a id="L1436"></a><span class="ln">1436</span>                <span class="hljs-comment">// knows what the new type became — and a worker-side reflection</span>
+<a id="L1437"></a><span class="ln">1437</span>                <span class="hljs-comment">// sweep by type name cannot tell a live value from a type that is</span>
+<a id="L1438"></a><span class="ln">1438</span>                <span class="hljs-comment">// merely loaded.</span>
+<a id="L1439"></a><span class="ln">1439</span>                <span class="hljs-comment">//</span>
+<a id="L1440"></a><span class="ln">1440</span>                <span class="hljs-comment">// A boundary that declared no hook, or one that cannot produce the</span>
+<a id="L1441"></a><span class="ln">1441</span>                <span class="hljs-comment">// pair, answers `None`, and `migrationWorthFor` prices that as a</span>
+<a id="L1442"></a><span class="ln">1442</span>                <span class="hljs-comment">// rebuild. That is the safe direction and it is the SAME answer as</span>
+<a id="L1443"></a><span class="ln">1443</span>                <span class="hljs-comment">// before — what changed is that a boundary which DID hand over a</span>
+<a id="L1444"></a><span class="ln">1444</span>                <span class="hljs-comment">// value is now consulted instead of discarded.</span>
+<a id="L1445"></a><span class="ln">1445</span>                (migrationWorthFor migrationSubjectFor first)
+<a id="L1446"></a><span class="ln">1446</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L1447"></a><span class="ln">1447</span>            <span class="hljs-comment">// The process the app runs in is new: nothing is on an old method any more.</span>
+<a id="L1448"></a><span class="ln">1448</span>            recordCallers <span class="hljs-title">Features</span>.<span class="hljs-title">CallerState</span>.<span class="hljs-title">LedgerEvent</span>.<span class="hljs-title">AppRestarted</span>
+<a id="L1449"></a><span class="ln">1449</span>            <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastOutcome (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">Restarted</span> reasons)
+<a id="L1450"></a><span class="ln">1450</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span>
+<a id="L1451"></a><span class="ln">1451</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1452"></a><span class="ln">1452</span>            <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: %s — %s; no app is running under SageFs, so the whole file is re-evaluated instead&quot;</span>
+<a id="L1453"></a><span class="ln">1453</span>              fileName (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.describeAll first rest)
+<a id="L1454"></a><span class="ln">1454</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">FallBackWholeFile</span> reasons }
+<a id="L1455"></a><span class="ln">1455</span>        <span class="hljs-comment">// What the running app holds for a kept binding, and whether its edited</span>
+<a id="L1456"></a><span class="ln">1456</span>        <span class="hljs-comment">// initializer is still the same type. Reads only: never runs the</span>
+<a id="L1457"></a><span class="ln">1457</span>        <span class="hljs-comment">// initializer, never writes the field.</span>
+<a id="L1458"></a><span class="ln">1458</span>        <span class="hljs-keyword">let</span> probeKept (current<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span>) (decl<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">SourceDecl</span>) <span class="hljs-symbol">=</span> async {
+<a id="L1459"></a><span class="ln">1459</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.probeCode current decl <span class="hljs-keyword">with</span>
+<a id="L1460"></a><span class="ln">1460</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> reason
+<a id="L1461"></a><span class="ln">1461</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> code <span class="hljs-symbol">-&gt;</span>
+<a id="L1462"></a><span class="ln">1462</span>            <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> evalWithinBudget { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> code; <span class="hljs-title">Args</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-string">&quot;hotReload&quot;</span>, box <span class="hljs-literal">true</span> ] } <span class="hljs-keyword">with</span>
+<a id="L1463"></a><span class="ln">1463</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> budget <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.<span class="hljs-title">LiveStateError</span>.<span class="hljs-title">TimedOut</span> budget.<span class="hljs-title">TotalSeconds</span>)
+<a id="L1464"></a><span class="ln">1464</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> response <span class="hljs-symbol">-&gt;</span>
+<a id="L1465"></a><span class="ln">1465</span>              <span class="hljs-keyword">match</span> response.<span class="hljs-title">EvaluationResult</span> <span class="hljs-keyword">with</span>
+<a id="L1466"></a><span class="ln">1466</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.<span class="hljs-title">LiveStateError</span>.<span class="hljs-title">EvalFailed</span> ex.<span class="hljs-title">Message</span>)
+<a id="L1467"></a><span class="ln">1467</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> output <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.parseProbe output }
+<a id="L1468"></a><span class="ln">1468</span>        <span class="hljs-comment">// Rule 2: where did each redefined value&#39;s copies go? Asked of the</span>
+<a id="L1469"></a><span class="ln">1469</span>        <span class="hljs-comment">// agent in the process the app runs in. Every value that isn&#39;t provably</span>
+<a id="L1470"></a><span class="ln">1470</span>        <span class="hljs-comment">// safe to patch comes back as the reason to restart, naming who kept it.</span>
+<a id="L1471"></a><span class="ln">1471</span>        <span class="hljs-keyword">let</span> redefinitionRefusals
+<a id="L1472"></a><span class="ln">1472</span>          (current<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span>)
+<a id="L1473"></a><span class="ln">1473</span>          (redefined<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">SourceDecl</span> list)
+<a id="L1474"></a><span class="ln">1474</span>          <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span> list <span class="hljs-symbol">=</span>
+<a id="L1475"></a><span class="ln">1475</span>          <span class="hljs-keyword">match</span> redefined <span class="hljs-keyword">with</span>
+<a id="L1476"></a><span class="ln">1476</span>          <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> []
+<a id="L1477"></a><span class="ln">1477</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1478"></a><span class="ln">1478</span>            <span class="hljs-keyword">let</span> named <span class="hljs-symbol">=</span> redefined <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">Pending</span>.bindingName current d, d)
+<a id="L1479"></a><span class="ln">1479</span>            <span class="hljs-keyword">let</span> shortName (binding<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L1480"></a><span class="ln">1480</span>              named <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> (b, _) <span class="hljs-symbol">-&gt;</span> b <span class="hljs-symbol">=</span> binding) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> (_, d) <span class="hljs-symbol">-&gt;</span> d.<span class="hljs-title">Name</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue binding
+<a id="L1481"></a><span class="ln">1481</span>            <span class="hljs-keyword">match</span> result.<span class="hljs-title">Agent</span>.<span class="hljs-title">ValueReads</span> (named <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map fst) <span class="hljs-keyword">with</span>
+<a id="L1482"></a><span class="ln">1482</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L1483"></a><span class="ln">1483</span>              named
+<a id="L1484"></a><span class="ln">1484</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (_, d) <span class="hljs-symbol">-&gt;</span>
+<a id="L1485"></a><span class="ln">1485</span>                <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">ValueUntraceable</span>(d.<span class="hljs-title">Name</span>, sprintf <span class="hljs-string">&quot;the app&#39;s agent didn&#39;t answer (%s)&quot;</span> reason))
+<a id="L1486"></a><span class="ln">1486</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> evidence <span class="hljs-symbol">-&gt;</span>
+<a id="L1487"></a><span class="ln">1487</span>              <span class="hljs-keyword">let</span> verdicts <span class="hljs-symbol">=</span>
+<a id="L1488"></a><span class="ln">1488</span>                evidence <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> e <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.valueOf e, <span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.verdictOf e)
+<a id="L1489"></a><span class="ln">1489</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.checkSave verdicts <span class="hljs-keyword">with</span>
+<a id="L1490"></a><span class="ln">1490</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">SaveCheck</span>.<span class="hljs-title">AllSafe</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L1491"></a><span class="ln">1491</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">SaveCheck</span>.<span class="hljs-title">Refused</span>(first, rest) <span class="hljs-symbol">-&gt;</span>
+<a id="L1492"></a><span class="ln">1492</span>                first <span class="hljs-symbol">::</span> rest
+<a id="L1493"></a><span class="ln">1493</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> (binding, verdict) <span class="hljs-symbol">-&gt;</span>
+<a id="L1494"></a><span class="ln">1494</span>                  <span class="hljs-keyword">match</span> verdict <span class="hljs-keyword">with</span>
+<a id="L1495"></a><span class="ln">1495</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ValueVerdict</span>.<span class="hljs-title">SafeToPatch</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1496"></a><span class="ln">1496</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ValueVerdict</span>.<span class="hljs-title">HeldBy</span>(site, seen) <span class="hljs-symbol">-&gt;</span>
+<a id="L1497"></a><span class="ln">1497</span>                    <span class="hljs-title">Some</span>(<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">ValueCopied</span>(shortName binding, <span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.describeHolder site seen))
+<a id="L1498"></a><span class="ln">1498</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ValueVerdict</span>.<span class="hljs-title">CannotTell</span> why <span class="hljs-symbol">-&gt;</span>
+<a id="L1499"></a><span class="ln">1499</span>                    <span class="hljs-title">Some</span>(<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">ValueUntraceable</span>(shortName binding, why)))
+<a id="L1500"></a><span class="ln">1500</span>        <span class="hljs-comment">// Re-emit the changed functions against the compiled module and report</span>
+<a id="L1501"></a><span class="ln">1501</span>        <span class="hljs-comment">// what reached the running process. `carried` are the unedited private</span>
+<a id="L1502"></a><span class="ln">1502</span>        <span class="hljs-comment">// `let mutable`s those functions use; they get stand-ins bound to the</span>
+<a id="L1503"></a><span class="ln">1503</span>        <span class="hljs-comment">// app&#39;s own storage instead of being re-declared (LiveStateEmit).</span>
+<a id="L1504"></a><span class="ln">1504</span>        <span class="hljs-keyword">let</span> patchInPlace
+<a id="L1505"></a><span class="ln">1505</span>          (fileName<span class="hljs-symbol">:</span> string)
+<a id="L1506"></a><span class="ln">1506</span>          (filePath<span class="hljs-symbol">:</span> string)
+<a id="L1507"></a><span class="ln">1507</span>          (baseline<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span>)
+<a id="L1508"></a><span class="ln">1508</span>          (current<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span>)
+<a id="L1509"></a><span class="ln">1509</span>          (functions<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">SourceDecl</span> list)
+<a id="L1510"></a><span class="ln">1510</span>          (carried<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">SourceDecl</span> list)
+<a id="L1511"></a><span class="ln">1511</span>          (kept<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">Pending</span> list)
+<a id="L1512"></a><span class="ln">1512</span>          (recheck<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span> list)
+<a id="L1513"></a><span class="ln">1513</span>          <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SaveHandling</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> async {
+<a id="L1514"></a><span class="ln">1514</span>              <span class="hljs-keyword">let</span> keptValues <span class="hljs-symbol">=</span> kept <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Value</span>
+<a id="L1515"></a><span class="ln">1515</span>              <span class="hljs-keyword">let</span> recordKept () <span class="hljs-symbol">=</span>
+<a id="L1516"></a><span class="ln">1516</span>                <span class="hljs-keyword">for</span> k <span class="hljs-keyword">in</span> kept <span class="hljs-keyword">do</span>
+<a id="L1517"></a><span class="ln">1517</span>                  keptPending.[k.<span class="hljs-title">Value</span>.<span class="hljs-title">Binding</span>] <span class="hljs-symbol">&lt;-</span> k
+<a id="L1518"></a><span class="ln">1518</span>              <span class="hljs-keyword">match</span> functions <span class="hljs-keyword">with</span>
+<a id="L1519"></a><span class="ln">1519</span>              <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span>
+<a id="L1520"></a><span class="ln">1520</span>                <span class="hljs-comment">// Only initializers of live state changed. Nothing to compile:</span>
+<a id="L1521"></a><span class="ln">1521</span>                <span class="hljs-comment">// the app keeps its values and the save says so.</span>
+<a id="L1522"></a><span class="ln">1522</span>                reloadBaselines.[<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> filePath] <span class="hljs-symbol">&lt;-</span> current
+<a id="L1523"></a><span class="ln">1523</span>                recordKept ()
+<a id="L1524"></a><span class="ln">1524</span>                <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span>
+<a id="L1525"></a><span class="ln">1525</span>                  <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.ofPatchCounts <span class="hljs-number">0</span> <span class="hljs-number">0</span> []
+<a id="L1526"></a><span class="ln">1526</span>                  <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.withKept keptValues
+<a id="L1527"></a><span class="ln">1527</span>                <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastOutcome outcome
+<a id="L1528"></a><span class="ln">1528</span>                <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: %s — %s&quot;</span> fileName (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.describe outcome)
+<a id="L1529"></a><span class="ln">1529</span>                <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span>
+<a id="L1530"></a><span class="ln">1530</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1531"></a><span class="ln">1531</span>              <span class="hljs-comment">// A caller whose file is saved AFTER another file re-signed what it calls: its patch is compiled against the</span>
+<a id="L1532"></a><span class="ln">1532</span>              <span class="hljs-comment">// compiled module, where that function still has its old signature, so the new definition rides in the same</span>
+<a id="L1533"></a><span class="ln">1533</span>              <span class="hljs-comment">// submission (see `emitPatchWithDefinitions`).</span>
+<a id="L1534"></a><span class="ln">1534</span>              <span class="hljs-keyword">let</span> definitions <span class="hljs-symbol">:</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">PatchUnit</span> list <span class="hljs-symbol">=</span>
+<a id="L1535"></a><span class="ln">1535</span>                <span class="hljs-keyword">let</span> standing <span class="hljs-symbol">=</span> lock callerLedger (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CallerState</span>.<span class="hljs-title">CallerLedger</span>.stateOf callerLedger.<span class="hljs-title">Value</span>)
+<a id="L1536"></a><span class="ln">1536</span>                <span class="hljs-title">Features</span>.<span class="hljs-title">CallerCheck</span>.dependenciesOf
+<a id="L1537"></a><span class="ln">1537</span>                  standing
+<a id="L1538"></a><span class="ln">1538</span>                  (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> filePath)
+<a id="L1539"></a><span class="ln">1539</span>                  (functions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-title">Features</span>.<span class="hljs-title">CallerCheck</span>.qualifiedName current))
+<a id="L1540"></a><span class="ln">1540</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> edit <span class="hljs-symbol">-&gt;</span>
+<a id="L1541"></a><span class="ln">1541</span>                  <span class="hljs-keyword">match</span> reloadBaselines.<span class="hljs-title">TryGetValue</span> edit.<span class="hljs-title">File</span> <span class="hljs-keyword">with</span>
+<a id="L1542"></a><span class="ln">1542</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, declaring <span class="hljs-symbol">-&gt;</span>
+<a id="L1543"></a><span class="ln">1543</span>                    <span class="hljs-title">Features</span>.<span class="hljs-title">CallerCheck</span>.definitionOf declaring edit
+<a id="L1544"></a><span class="ln">1544</span>                    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span>
+<a id="L1545"></a><span class="ln">1545</span>                      { <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">PatchUnit</span>.<span class="hljs-title">FilePath</span> <span class="hljs-symbol">=</span> edit.<span class="hljs-title">File</span>
+<a id="L1546"></a><span class="ln">1546</span>                        <span class="hljs-title">Decls</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.againstRunningModules (compiledQualifiedAccessOf edit.<span class="hljs-title">File</span>) declaring declaring
+<a id="L1547"></a><span class="ln">1547</span>                        <span class="hljs-title">Functions</span> <span class="hljs-symbol">=</span> [ d ] })
+<a id="L1548"></a><span class="ln">1548</span>                  <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1549"></a><span class="ln">1549</span>              <span class="hljs-keyword">let</span> againstRunning <span class="hljs-symbol">=</span>
+<a id="L1550"></a><span class="ln">1550</span>                <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.againstRunningModules (compiledQualifiedAccessOf filePath) baseline current
+<a id="L1551"></a><span class="ln">1551</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.emitPatchWithDefinitions filePath againstRunning functions carried definitions <span class="hljs-keyword">with</span>
+<a id="L1552"></a><span class="ln">1552</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> (<span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">PatchRefusal</span>.<span class="hljs-title">QualifiedAccess</span> modulePath) <span class="hljs-symbol">-&gt;</span>
+<a id="L1553"></a><span class="ln">1553</span>                <span class="hljs-keyword">let</span> change <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">RequiresQualifiedAccess</span> (<span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;.&quot;</span> modulePath)
+<a id="L1554"></a><span class="ln">1554</span>                <span class="hljs-keyword">let</span> placement <span class="hljs-symbol">=</span>
+<a id="L1555"></a><span class="ln">1555</span>                  <span class="hljs-keyword">match</span> <span class="hljs-title">AppRunner</span>.state appRunner <span class="hljs-keyword">with</span>
+<a id="L1556"></a><span class="ln">1556</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">Running</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">AppPlacement</span>.<span class="hljs-title">InWorkerProcess</span>
+<a id="L1557"></a><span class="ln">1557</span>                  <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">AppPlacement</span>.<span class="hljs-title">InAgentProcess</span>
+<a id="L1558"></a><span class="ln">1558</span>                <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.qualifiedAccessRoute placement current <span class="hljs-keyword">with</span>
+<a id="L1559"></a><span class="ln">1559</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">QualifiedAccessRoute</span>.<span class="hljs-title">RestartApp</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1560"></a><span class="ln">1560</span>                  <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> restartOrFallBack fileName change []
+<a id="L1561"></a><span class="ln">1561</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">QualifiedAccessRoute</span>.<span class="hljs-title">LeaveStateUntouched</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1562"></a><span class="ln">1562</span>                  <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartRequired</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.restartReasons change [])
+<a id="L1563"></a><span class="ln">1563</span>                  <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastOutcome outcome
+<a id="L1564"></a><span class="ln">1564</span>                  <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: %s — %s (live state left untouched)&quot;</span> fileName (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.describe outcome)
+<a id="L1565"></a><span class="ln">1565</span>                  <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span>
+<a id="L1566"></a><span class="ln">1566</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">QualifiedAccessRoute</span>.<span class="hljs-title">ReevaluateWholeFile</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1567"></a><span class="ln">1567</span>                  <span class="hljs-comment">// No carried reasons: they would make the outcome a restart however the re-evaluation went, and this</span>
+<a id="L1568"></a><span class="ln">1568</span>                  <span class="hljs-comment">// one can land. `confirmWholeFileLanding` decides from what reached the running app.</span>
+<a id="L1569"></a><span class="ln">1569</span>                  <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: %s — %s; the whole file is re-evaluated instead&quot;</span> fileName (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.describe change)
+<a id="L1570"></a><span class="ln">1570</span>                  <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">FallBackWholeFile</span> []
+<a id="L1571"></a><span class="ln">1571</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> (<span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">PatchRefusal</span>.<span class="hljs-title">CannotCarry</span> (unreachable, reason)) <span class="hljs-symbol">-&gt;</span>
+<a id="L1572"></a><span class="ln">1572</span>                <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: %s can&#39;t carry &#39;%s&#39; into the patch: %s&quot;</span> fileName unreachable.<span class="hljs-title">Name</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.<span class="hljs-title">LiveStateError</span>.describe reason)
+<a id="L1573"></a><span class="ln">1573</span>                <span class="hljs-keyword">let</span> user <span class="hljs-symbol">=</span> functions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryHead <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map _.<span class="hljs-title">Name</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue fileName
+<a id="L1574"></a><span class="ln">1574</span>                <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> restartOrFallBack fileName (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">UsesNonPublicMember</span> (user, unreachable.<span class="hljs-title">Name</span>)) []
+<a id="L1575"></a><span class="ln">1575</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> patch <span class="hljs-symbol">-&gt;</span>
+<a id="L1576"></a><span class="ln">1576</span>              <span class="hljs-title">DevReload</span>.broadcastCompiling (<span class="hljs-title">Some</span> fileName)
+<a id="L1577"></a><span class="ln">1577</span>              <span class="hljs-keyword">let</span> request <span class="hljs-symbol">=</span>
+<a id="L1578"></a><span class="ln">1578</span>                { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> patch.<span class="hljs-title">Code</span>
+<a id="L1579"></a><span class="ln">1579</span>                  <span class="hljs-title">Args</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-string">&quot;hotReload&quot;</span>, box <span class="hljs-literal">true</span>; <span class="hljs-string">&quot;hotReloadClosures&quot;</span>, box (closuresOf filePath baseline current functions) ] }
+<a id="L1580"></a><span class="ln">1580</span>              <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> evalWithinBudget request <span class="hljs-keyword">with</span>
+<a id="L1581"></a><span class="ln">1581</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> budget <span class="hljs-symbol">-&gt;</span>
+<a id="L1582"></a><span class="ln">1582</span>                <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastEvent (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.evalTimedOut fileName budget)
+<a id="L1583"></a><span class="ln">1583</span>                <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span>
+<a id="L1584"></a><span class="ln">1584</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> response <span class="hljs-symbol">-&gt;</span>
+<a id="L1585"></a><span class="ln">1585</span>                <span class="hljs-keyword">match</span> response.<span class="hljs-title">EvaluationResult</span> <span class="hljs-keyword">with</span>
+<a id="L1586"></a><span class="ln">1586</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L1587"></a><span class="ln">1587</span>                  broadcastEvalFailure filePath patch.<span class="hljs-title">LineOffset</span> response ex
+<a id="L1588"></a><span class="ln">1588</span>                  <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span>
+<a id="L1589"></a><span class="ln">1589</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1590"></a><span class="ln">1590</span>                  <span class="hljs-keyword">let</span> reloaded <span class="hljs-symbol">=</span> reloadedMethodsOf response
+<a id="L1591"></a><span class="ln">1591</span>                  <span class="hljs-keyword">match</span> escalationOf (bindingOutcomesOf response) (declinedBindingsOf response) <span class="hljs-keyword">with</span>
+<a id="L1592"></a><span class="ln">1592</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">BindingEscalation</span>.<span class="hljs-title">ForcesRestart</span> (first, rest) <span class="hljs-symbol">-&gt;</span>
+<a id="L1593"></a><span class="ln">1593</span>                    <span class="hljs-comment">// A mutable binding TORE: the running process is already</span>
+<a id="L1594"></a><span class="ln">1594</span>                    <span class="hljs-comment">// silently wrong (reads and writes now disagree about</span>
+<a id="L1595"></a><span class="ln">1595</span>                    <span class="hljs-comment">// which field is live), no matter what else this eval</span>
+<a id="L1596"></a><span class="ln">1596</span>                    <span class="hljs-comment">// patched cleanly. Restarting is the only outcome that</span>
+<a id="L1597"></a><span class="ln">1597</span>                    <span class="hljs-comment">// clears that danger, so this takes the SAME forced-</span>
+<a id="L1598"></a><span class="ln">1598</span>                    <span class="hljs-comment">// restart route a source-level MutableStateChanged does —</span>
+<a id="L1599"></a><span class="ln">1599</span>                    <span class="hljs-comment">// it is never folded into the patch/no-effect reporting</span>
+<a id="L1600"></a><span class="ln">1600</span>                    <span class="hljs-comment">// below, where a `Patched(n, m)` success could bury it.</span>
+<a id="L1601"></a><span class="ln">1601</span>                    <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> restartOrFallBack fileName first rest
+<a id="L1602"></a><span class="ln">1602</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">BindingEscalation</span>.<span class="hljs-title">ExtraReasons</span> extraReasons <span class="hljs-symbol">-&gt;</span>
+<a id="L1603"></a><span class="ln">1603</span>                  <span class="hljs-comment">// The host looked at the compiled shapes and found a change it cannot patch (a lambda</span>
+<a id="L1604"></a><span class="ln">1604</span>                  <span class="hljs-comment">// that now captures something, an object laid out another way, a generic function).</span>
+<a id="L1605"></a><span class="ln">1605</span>                  <span class="hljs-comment">// That is a restart with the reason named, never a patch that landed on nothing.</span>
+<a id="L1606"></a><span class="ln">1606</span>                  <span class="hljs-keyword">match</span> refusalsOf response <span class="hljs-keyword">with</span>
+<a id="L1607"></a><span class="ln">1607</span>                  <span class="hljs-symbol">|</span> first <span class="hljs-symbol">::</span> rest <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> restartOrFallBack fileName first rest
+<a id="L1608"></a><span class="ln">1608</span>                  <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span>
+<a id="L1609"></a><span class="ln">1609</span>                  <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.confirmPatch baseline functions reloaded <span class="hljs-keyword">with</span>
+<a id="L1610"></a><span class="ln">1610</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">PatchOutcome</span>.<span class="hljs-title">Applied</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1611"></a><span class="ln">1611</span>                    reloadBaselines.[<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> filePath] <span class="hljs-symbol">&lt;-</span> current
+<a id="L1612"></a><span class="ln">1612</span>                    <span class="hljs-comment">// The counts come from the planner, not from a tally invented</span>
+<a id="L1613"></a><span class="ln">1613</span>                    <span class="hljs-comment">// here: `confirmPatchAsOutcome` pairs the functions the user</span>
+<a id="L1614"></a><span class="ln">1614</span>                    <span class="hljs-comment">// actually changed against the methods that were genuinely</span>
+<a id="L1615"></a><span class="ln">1615</span>                    <span class="hljs-comment">// re-pointed, and names anything that was planned and did not</span>
+<a id="L1616"></a><span class="ln">1616</span>                    <span class="hljs-comment">// land. `withExtraMisses` folds in whatever a mutable</span>
+<a id="L1617"></a><span class="ln">1617</span>                    <span class="hljs-comment">// binding&#39;s OWN accounting found that confirmPatchAsOutcome</span>
+<a id="L1618"></a><span class="ln">1618</span>                    <span class="hljs-comment">// cannot see on its own — a declined orphan leg, or an</span>
+<a id="L1619"></a><span class="ln">1619</span>                    <span class="hljs-comment">// accessor pair whose preflight/Harmony application failed</span>
+<a id="L1620"></a><span class="ln">1620</span>                    <span class="hljs-comment">// outright — so those no longer die in the log unreported.</span>
+<a id="L1621"></a><span class="ln">1621</span>                    <span class="hljs-comment">// A canary-proven ineffective patch is folded in as a MISS</span>
+<a id="L1622"></a><span class="ln">1622</span>                    <span class="hljs-comment">// with its own reason. Its declaration is named, because</span>
+<a id="L1623"></a><span class="ln">1623</span>                    <span class="hljs-comment">// &quot;nothing changed&quot; is not actionable and &quot;&#39;x&#39; was</span>
+<a id="L1624"></a><span class="ln">1624</span>                    <span class="hljs-comment">// re-pointed but the running code did not change — its</span>
+<a id="L1625"></a><span class="ln">1625</span>                    <span class="hljs-comment">// caller most likely inlined the old body&quot; is.</span>
+<a id="L1626"></a><span class="ln">1626</span>                    <span class="hljs-comment">// NOT folded in as misses: the canary produces false</span>
+<a id="L1627"></a><span class="ln">1627</span>                    <span class="hljs-comment">// negatives (see HotReloadCore), so a BytesUnchanged reading</span>
+<a id="L1628"></a><span class="ln">1628</span>                    <span class="hljs-comment">// must not turn a working reload into a reported no-op.</span>
+<a id="L1629"></a><span class="ln">1629</span>                    <span class="hljs-keyword">let</span> ineffectiveReasons <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span> list <span class="hljs-symbol">=</span> []
+<a id="L1630"></a><span class="ln">1630</span>                    <span class="hljs-comment">// The evidence a NAME cannot carry: which redirects re-pointed</span>
+<a id="L1631"></a><span class="ln">1631</span>                    <span class="hljs-comment">// an entry point the RUNNING PROCESS actually calls. Under</span>
+<a id="L1632"></a><span class="ln">1632</span>                    <span class="hljs-comment">// `--multiemit-` the single FSI assembly accumulates every</span>
+<a id="L1633"></a><span class="ln">1633</span>                    <span class="hljs-comment">// eval, so a same-named older copy is always available to</span>
+<a id="L1634"></a><span class="ln">1634</span>                    <span class="hljs-comment">// pair with, and re-pointing the wrong one changes nothing an</span>
+<a id="L1635"></a><span class="ln">1635</span>                    <span class="hljs-comment">// app running from a `#load`ed or compiled copy will ever</span>
+<a id="L1636"></a><span class="ln">1636</span>                    <span class="hljs-comment">// call. `reachedRunningProcessOf` is the fix: `HotReloadCore`</span>
+<a id="L1637"></a><span class="ln">1637</span>                    <span class="hljs-comment">// now tracks, in `State.AppHolds`, the exact `MethodInfo` the</span>
+<a id="L1638"></a><span class="ln">1638</span>                    <span class="hljs-comment">// app captured the last time a non-file-save eval (the</span>
+<a id="L1639"></a><span class="ln">1639</span>                    <span class="hljs-comment">// startup/init script, or an interactive eval) defined it,</span>
+<a id="L1640"></a><span class="ln">1640</span>                    <span class="hljs-comment">// and reports a name as reached only when the SPECIFIC copy</span>
+<a id="L1641"></a><span class="ln">1641</span>                    <span class="hljs-comment">// that eval redirected is that recorded value, never by</span>
+<a id="L1642"></a><span class="ln">1642</span>                    <span class="hljs-comment">// assembly kind. A name with no `AppHolds` entry (the app has</span>
+<a id="L1643"></a><span class="ln">1643</span>                    <span class="hljs-comment">// not been observed to capture anything under it) is simply</span>
+<a id="L1644"></a><span class="ln">1644</span>                    <span class="hljs-comment">// absent here, so `confirmPatchAsOutcome` cannot count it as</span>
+<a id="L1645"></a><span class="ln">1645</span>                    <span class="hljs-comment">// landed: no evidence means never `Patched`, by construction.</span>
+<a id="L1646"></a><span class="ln">1646</span>                    <span class="hljs-keyword">let</span> reachedRunningProcess <span class="hljs-symbol">=</span> reachedRunningProcessOf response
+<a id="L1647"></a><span class="ln">1647</span>                    <span class="hljs-keyword">let</span> landed, planned <span class="hljs-symbol">=</span>
+<a id="L1648"></a><span class="ln">1648</span>                      <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.confirmPatchLanding
+<a id="L1649"></a><span class="ln">1649</span>                        baseline
+<a id="L1650"></a><span class="ln">1650</span>                        functions
+<a id="L1651"></a><span class="ln">1651</span>                        reloaded
+<a id="L1652"></a><span class="ln">1652</span>                        reachedRunningProcess
+<a id="L1653"></a><span class="ln">1653</span>                    <span class="hljs-keyword">let</span> patched <span class="hljs-symbol">=</span>
+<a id="L1654"></a><span class="ln">1654</span>                      planned
+<a id="L1655"></a><span class="ln">1655</span>                      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.withExtraMisses
+<a id="L1656"></a><span class="ln">1656</span>                           (extraReasons <span class="hljs-symbol">@</span> ineffectiveReasons)
+<a id="L1657"></a><span class="ln">1657</span>                      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.withKept keptValues
+<a id="L1658"></a><span class="ln">1658</span>                    <span class="hljs-comment">// Rule 2&#39;s second look: a redefined value was checked before</span>
+<a id="L1659"></a><span class="ln">1659</span>                    <span class="hljs-comment">// the patch, and a read that raced the patch (a lazy forced</span>
+<a id="L1660"></a><span class="ln">1660</span>                    <span class="hljs-comment">// in between, say) would have kept the OLD value. Ask again</span>
+<a id="L1661"></a><span class="ln">1661</span>                    <span class="hljs-comment">// now that every read goes to the new getter; if anything</span>
+<a id="L1662"></a><span class="ln">1662</span>                    <span class="hljs-comment">// kept a copy in the meantime, the honest outcome is a</span>
+<a id="L1663"></a><span class="ln">1663</span>                    <span class="hljs-comment">// restart, whatever the count says.</span>
+<a id="L1664"></a><span class="ln">1664</span>                    <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span>
+<a id="L1665"></a><span class="ln">1665</span>                      <span class="hljs-keyword">match</span> recheck () <span class="hljs-keyword">with</span>
+<a id="L1666"></a><span class="ln">1666</span>                      <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> patched
+<a id="L1667"></a><span class="ln">1667</span>                      <span class="hljs-symbol">|</span> raced <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartRequired</span> raced
+<a id="L1668"></a><span class="ln">1668</span>                    recordKept ()
+<a id="L1669"></a><span class="ln">1669</span>                    <span class="hljs-comment">// The callers of whatever this save re-signed or removed, in the project&#39;s other files, are still on the</span>
+<a id="L1670"></a><span class="ln">1670</span>                    <span class="hljs-comment">// old method until those files are saved. Recorded BEFORE the first word on the save, so the pending</span>
+<a id="L1671"></a><span class="ln">1671</span>                    <span class="hljs-comment">// event and everything after it carry them.</span>
+<a id="L1672"></a><span class="ln">1672</span>                    <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.processChanged outcome <span class="hljs-keyword">with</span>
+<a id="L1673"></a><span class="ln">1673</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1674"></a><span class="ln">1674</span>                      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> checks <span class="hljs-symbol">=</span> callersOfSave filePath baseline current
+<a id="L1675"></a><span class="ln">1675</span>                      recordLanding filePath current functions checks
+<a id="L1676"></a><span class="ln">1676</span>                    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1677"></a><span class="ln">1677</span>                    announce (<span class="hljs-title">Features</span>.<span class="hljs-title">PatchConfirmation</span>.watchedOfLanded landed (entryProbesOf response)) outcome
+<a id="L1678"></a><span class="ln">1678</span>                    <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: %s — %s (%s)&quot;</span>
+<a id="L1679"></a><span class="ln">1679</span>                      fileName
+<a id="L1680"></a><span class="ln">1680</span>                      (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.describe outcome)
+<a id="L1681"></a><span class="ln">1681</span>                      (functions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Name</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span>)
+<a id="L1682"></a><span class="ln">1682</span>                    <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span>
+<a id="L1683"></a><span class="ln">1683</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">PatchOutcome</span>.<span class="hljs-title">RestartNeeded</span> (first, rest) <span class="hljs-symbol">-&gt;</span>
+<a id="L1684"></a><span class="ln">1684</span>                    <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> restartOrFallBack fileName first rest
+<a id="L1685"></a><span class="ln">1685</span>              }
+<a id="L1686"></a><span class="ln">1686</span>        <span class="hljs-comment">// A save the runtime took as a metadata delta, announced as pending and confirmed when the new bodies are</span>
+<a id="L1687"></a><span class="ln">1687</span>        <span class="hljs-comment">// seen running. The probes are in THIS process (the app runs here), so the wait is local, not the host agent&#39;s.</span>
+<a id="L1688"></a><span class="ln">1688</span>        <span class="hljs-keyword">let</span> announceDelta (watched<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">PatchConfirmation</span>.<span class="hljs-title">WatchedDecl</span> list) (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>) <span class="hljs-symbol">=</span>
+<a id="L1689"></a><span class="ln">1689</span>          <span class="hljs-keyword">let</span> waiter <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">PatchAnnouncer</span>.<span class="hljs-title">EntryWaiter</span> <span class="hljs-symbol">=</span>
+<a id="L1690"></a><span class="ln">1690</span>            <span class="hljs-keyword">fun</span> probes bound <span class="hljs-symbol">-&gt;</span>
+<a id="L1691"></a><span class="ln">1691</span>              async {
+<a id="L1692"></a><span class="ln">1692</span>                <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> reading <span class="hljs-symbol">=</span> <span class="hljs-title">Middleware</span>.<span class="hljs-title">EntryProbes</span>.<span class="hljs-title">ProbeRegistry</span>.<span class="hljs-title">Shared</span>.<span class="hljs-title">Await</span>(probes, bound)
+<a id="L1693"></a><span class="ln">1693</span>                <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">PatchAnnouncer</span>.<span class="hljs-title">EntryAnswer</span>.<span class="hljs-title">HostSaw</span> reading
+<a id="L1694"></a><span class="ln">1694</span>              }
+<a id="L1695"></a><span class="ln">1695</span>          <span class="hljs-title">Features</span>.<span class="hljs-title">PatchAnnouncer</span>.announce waiter <span class="hljs-title">Timeouts</span>.patchConfirmation (<span class="hljs-title">Features</span>.<span class="hljs-title">PatchConfirmation</span>.start watched outcome)
+<a id="L1696"></a><span class="ln">1696</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span>
+<a id="L1697"></a><span class="ln">1697</span>        <span class="hljs-comment">// Build the project and hand the runtime the difference between that build and the module this process</span>
+<a id="L1698"></a><span class="ln">1698</span>        <span class="hljs-comment">// loaded. Every way this cannot happen is a restart that names why (`RestartReason.RudeEdit` when the edit</span>
+<a id="L1699"></a><span class="ln">1699</span>        <span class="hljs-comment">// is one a delta cannot carry, `MetadataDeltaUnavailable` when the route cannot be used right now).</span>
+<a id="L1700"></a><span class="ln">1700</span>        <span class="hljs-keyword">let</span> patchByDelta
+<a id="L1701"></a><span class="ln">1701</span>          (fileName<span class="hljs-symbol">:</span> string)
+<a id="L1702"></a><span class="ln">1702</span>          (filePath<span class="hljs-symbol">:</span> string)
+<a id="L1703"></a><span class="ln">1703</span>          (current<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span>)
+<a id="L1704"></a><span class="ln">1704</span>          (functions<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">SourceDecl</span> list)
+<a id="L1705"></a><span class="ln">1705</span>          <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SaveHandling</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> async {
+<a id="L1706"></a><span class="ln">1706</span>          <span class="hljs-keyword">match</span> deltaRoute.<span class="hljs-title">Value</span> <span class="hljs-keyword">with</span>
+<a id="L1707"></a><span class="ln">1707</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">DeltaRoute</span>.<span class="hljs-title">NotStarted</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1708"></a><span class="ln">1708</span>            <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span>
+<a id="L1709"></a><span class="ln">1709</span>              restartOrFallBack
+<a id="L1710"></a><span class="ln">1710</span>                fileName
+<a id="L1711"></a><span class="ln">1711</span>                (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">DeltaUnavailable</span> <span class="hljs-string">&quot;no baseline was captured when the app started&quot;</span>)
+<a id="L1712"></a><span class="ln">1712</span>                []
+<a id="L1713"></a><span class="ln">1713</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">DeltaRoute</span>.<span class="hljs-title">Started</span> session <span class="hljs-symbol">-&gt;</span>
+<a id="L1714"></a><span class="ln">1714</span>            <span class="hljs-title">DevReload</span>.broadcastCompiling (<span class="hljs-title">Some</span> fileName)
+<a id="L1715"></a><span class="ln">1715</span>            <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> session.<span class="hljs-title">Save</span>() <span class="hljs-keyword">with</span>
+<a id="L1716"></a><span class="ln">1716</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">RunAppDelta</span>.<span class="hljs-title">SaveResult</span>.<span class="hljs-title">Unchanged</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1717"></a><span class="ln">1717</span>              reloadBaselines.[<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> filePath] <span class="hljs-symbol">&lt;-</span> current
+<a id="L1718"></a><span class="ln">1718</span>              <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: %s saved with no change to the compiled code — the running app is already current&quot;</span> fileName
+<a id="L1719"></a><span class="ln">1719</span>              <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastEvent (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.unchanged fileName)
+<a id="L1720"></a><span class="ln">1720</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span>
+<a id="L1721"></a><span class="ln">1721</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">RunAppDelta</span>.<span class="hljs-title">SaveResult</span>.<span class="hljs-title">BuildFailed</span> message <span class="hljs-symbol">-&gt;</span>
+<a id="L1722"></a><span class="ln">1722</span>              <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Hot reload: the build for %s failed: %s&quot;</span> fileName message
+<a id="L1723"></a><span class="ln">1723</span>              <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastOutcome
+<a id="L1724"></a><span class="ln">1724</span>                (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">CompileFailed</span> (sprintf <span class="hljs-string">&quot;%s: %s&quot;</span> fileName message))
+<a id="L1725"></a><span class="ln">1725</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span>
+<a id="L1726"></a><span class="ln">1726</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">RunAppDelta</span>.<span class="hljs-title">SaveResult</span>.<span class="hljs-title">Restart</span> (first, rest) <span class="hljs-symbol">-&gt;</span>
+<a id="L1727"></a><span class="ln">1727</span>              <span class="hljs-keyword">let</span> changeOf (refusal<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>.<span class="hljs-title">Refusal</span>) <span class="hljs-symbol">=</span>
+<a id="L1728"></a><span class="ln">1728</span>                <span class="hljs-keyword">match</span> refusal <span class="hljs-keyword">with</span>
+<a id="L1729"></a><span class="ln">1729</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>.<span class="hljs-title">Refusal</span>.<span class="hljs-title">Rude</span> cause <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">RefusedByDelta</span> cause
+<a id="L1730"></a><span class="ln">1730</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>.<span class="hljs-title">Refusal</span>.<span class="hljs-title">Unavailable</span> why <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">DeltaUnavailable</span> why
+<a id="L1731"></a><span class="ln">1731</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>.<span class="hljs-title">Refusal</span>.<span class="hljs-title">Faulted</span> (exnType, message) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">DeltaFaulted</span> (exnType, message)
+<a id="L1732"></a><span class="ln">1732</span>              <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> restartOrFallBack fileName (changeOf first) (rest <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map changeOf)
+<a id="L1733"></a><span class="ln">1733</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">RunAppDelta</span>.<span class="hljs-title">SaveResult</span>.<span class="hljs-title">Landed</span> landed <span class="hljs-symbol">-&gt;</span>
+<a id="L1734"></a><span class="ln">1734</span>              reloadBaselines.[<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> filePath] <span class="hljs-symbol">&lt;-</span> current
+<a id="L1735"></a><span class="ln">1735</span>              <span class="hljs-keyword">let</span> considered <span class="hljs-symbol">=</span> landed.<span class="hljs-title">Watched</span>.<span class="hljs-title">Length</span>
+<a id="L1736"></a><span class="ln">1736</span>              <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span>
+<a id="L1737"></a><span class="ln">1737</span>                <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ByMetadataDelta</span>
+<a id="L1738"></a><span class="ln">1738</span>                  (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">MetadataDeltaOutcome</span>.<span class="hljs-title">Pending</span> (considered, considered, landed.<span class="hljs-title">Watched</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Declaration</span>))
+<a id="L1739"></a><span class="ln">1739</span>              <span class="hljs-keyword">for</span> failure <span class="hljs-keyword">in</span> landed.<span class="hljs-title">HandlerFailures</span> <span class="hljs-keyword">do</span>
+<a id="L1740"></a><span class="ln">1740</span>                <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Hot reload: a metadata-update handler threw after the delta landed: %s&quot;</span> failure
+<a id="L1741"></a><span class="ln">1741</span>              <span class="hljs-comment">// A delta refuses a signature change, so this save re-signed nothing; it moved these declarations onto new code.</span>
+<a id="L1742"></a><span class="ln">1742</span>              recordLanding filePath current functions []
+<a id="L1743"></a><span class="ln">1743</span>              announceDelta landed.<span class="hljs-title">Watched</span> outcome
+<a id="L1744"></a><span class="ln">1744</span>              <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: %s — %s (%s; by metadata delta: build %.0f ms, diff and write %.0f ms, apply %.0f ms)&quot;</span>
+<a id="L1745"></a><span class="ln">1745</span>                fileName
+<a id="L1746"></a><span class="ln">1746</span>                (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.describe outcome)
+<a id="L1747"></a><span class="ln">1747</span>                (functions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Name</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span>)
+<a id="L1748"></a><span class="ln">1748</span>                landed.<span class="hljs-title">Timings</span>.<span class="hljs-title">BuildMs</span>
+<a id="L1749"></a><span class="ln">1749</span>                landed.<span class="hljs-title">Timings</span>.<span class="hljs-title">PrepareMs</span>
+<a id="L1750"></a><span class="ln">1750</span>                landed.<span class="hljs-title">Timings</span>.<span class="hljs-title">ApplyMs</span>
+<a id="L1751"></a><span class="ln">1751</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span> }
+<a id="L1752"></a><span class="ln">1752</span>        <span class="hljs-comment">// Patch the process in place when only function bodies changed; anything</span>
+<a id="L1753"></a><span class="ln">1753</span>        <span class="hljs-comment">// that takes effect at startup restarts the app (see ReloadPlanning).</span>
+<a id="L1754"></a><span class="ln">1754</span>        <span class="hljs-comment">// Every exit reports exactly one terminal outcome, so a Compiling overlay</span>
+<a id="L1755"></a><span class="ln">1755</span>        <span class="hljs-comment">// can never be left open and a refresh can never be sent for a save the</span>
+<a id="L1756"></a><span class="ln">1756</span>        <span class="hljs-comment">// running process did not take.</span>
+<a id="L1757"></a><span class="ln">1757</span>        <span class="hljs-keyword">let</span> reloadRunningApp (filePath<span class="hljs-symbol">:</span> string) (baseline<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">FileDecls</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SaveHandling</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> async {
+<a id="L1758"></a><span class="ln">1758</span>          <span class="hljs-keyword">let</span> fileName <span class="hljs-symbol">=</span> <span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> filePath
+<a id="L1759"></a><span class="ln">1759</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.extractDecls (<span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span> filePath) <span class="hljs-keyword">with</span>
+<a id="L1760"></a><span class="ln">1760</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L1761"></a><span class="ln">1761</span>            <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastOutcome
+<a id="L1762"></a><span class="ln">1762</span>              (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">CompileFailed</span> (sprintf <span class="hljs-string">&quot;%s does not parse: %s&quot;</span> fileName reason))
+<a id="L1763"></a><span class="ln">1763</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span>
+<a id="L1764"></a><span class="ln">1764</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> current <span class="hljs-symbol">-&gt;</span>
+<a id="L1765"></a><span class="ln">1765</span>            <span class="hljs-comment">// An app SageFs started with run_app runs in THIS process, and the</span>
+<a id="L1766"></a><span class="ln">1766</span>            <span class="hljs-comment">// agent that applies a patch lives in the FSI host. A patch would</span>
+<a id="L1767"></a><span class="ln">1767</span>            <span class="hljs-comment">// re-point the host&#39;s copy and report success while the app went on</span>
+<a id="L1768"></a><span class="ln">1768</span>            <span class="hljs-comment">// running the old body, so for that app a function change is a restart.</span>
+<a id="L1769"></a><span class="ln">1769</span>            <span class="hljs-keyword">let</span> placement <span class="hljs-symbol">=</span>
+<a id="L1770"></a><span class="ln">1770</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">AppRunner</span>.state appRunner <span class="hljs-keyword">with</span>
+<a id="L1771"></a><span class="ln">1771</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">Running</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">AppPlacement</span>.<span class="hljs-title">InWorkerProcess</span>
+<a id="L1772"></a><span class="ln">1772</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">AppPlacement</span>.<span class="hljs-title">InAgentProcess</span>
+<a id="L1773"></a><span class="ln">1773</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> plan <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.planReloadAsync baseline current
+<a id="L1774"></a><span class="ln">1774</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">PatchRoute</span>.choose placement deltaMode plan <span class="hljs-keyword">with</span>
+<a id="L1775"></a><span class="ln">1775</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">SaveRoute</span>.<span class="hljs-title">ByMetadataDelta</span> functions <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> patchByDelta fileName filePath current functions
+<a id="L1776"></a><span class="ln">1776</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">SaveRoute</span>.<span class="hljs-title">PerPlan</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadPlan</span>.<span class="hljs-title">PatchFunctions</span> []) <span class="hljs-symbol">-&gt;</span>
+<a id="L1777"></a><span class="ln">1777</span>              <span class="hljs-comment">// The file&#39;s declarations are byte-identical to the running build.</span>
+<a id="L1778"></a><span class="ln">1778</span>              <span class="hljs-comment">// Nothing to fetch and nothing to do, so this is reported as the</span>
+<a id="L1779"></a><span class="ln">1779</span>              <span class="hljs-comment">// non-event it is — the old code broadcast a browser reload here,</span>
+<a id="L1780"></a><span class="ln">1780</span>              <span class="hljs-comment">// which is the byte-identical refresh users read as breakage.</span>
+<a id="L1781"></a><span class="ln">1781</span>              <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: %s saved with no declaration change — the running app is already current&quot;</span> fileName
+<a id="L1782"></a><span class="ln">1782</span>              <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastEvent (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.unchanged fileName)
+<a id="L1783"></a><span class="ln">1783</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span>
+<a id="L1784"></a><span class="ln">1784</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">SaveRoute</span>.<span class="hljs-title">PerPlan</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadPlan</span>.<span class="hljs-title">PatchFunctions</span> functions) <span class="hljs-symbol">-&gt;</span>
+<a id="L1785"></a><span class="ln">1785</span>              <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> patchInPlace fileName filePath baseline current functions [] [] (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> [])
+<a id="L1786"></a><span class="ln">1786</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">SaveRoute</span>.<span class="hljs-title">PerPlan</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadPlan</span>.<span class="hljs-title">PatchKeepingState</span> (functions, first, rest)) <span class="hljs-symbol">-&gt;</span>
+<a id="L1787"></a><span class="ln">1787</span>              <span class="hljs-keyword">let</span> state <span class="hljs-symbol">=</span> first <span class="hljs-symbol">::</span> rest
+<a id="L1788"></a><span class="ln">1788</span>              <span class="hljs-keyword">let</span> carried <span class="hljs-symbol">=</span>
+<a id="L1789"></a><span class="ln">1789</span>                state
+<a id="L1790"></a><span class="ln">1790</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">function</span>
+<a id="L1791"></a><span class="ln">1791</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">LiveState</span>.<span class="hljs-title">Carried</span> d <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> d
+<a id="L1792"></a><span class="ln">1792</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">LiveState</span>.<span class="hljs-title">Kept</span> _
+<a id="L1793"></a><span class="ln">1793</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">LiveState</span>.<span class="hljs-title">Redefined</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1794"></a><span class="ln">1794</span>              <span class="hljs-keyword">let</span> keptDecls <span class="hljs-symbol">=</span>
+<a id="L1795"></a><span class="ln">1795</span>                state
+<a id="L1796"></a><span class="ln">1796</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">function</span>
+<a id="L1797"></a><span class="ln">1797</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">LiveState</span>.<span class="hljs-title">Kept</span> d <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> d
+<a id="L1798"></a><span class="ln">1798</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">LiveState</span>.<span class="hljs-title">Carried</span> _
+<a id="L1799"></a><span class="ln">1799</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">LiveState</span>.<span class="hljs-title">Redefined</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1800"></a><span class="ln">1800</span>              <span class="hljs-keyword">let</span> redefined <span class="hljs-symbol">=</span>
+<a id="L1801"></a><span class="ln">1801</span>                state
+<a id="L1802"></a><span class="ln">1802</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">function</span>
+<a id="L1803"></a><span class="ln">1803</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">LiveState</span>.<span class="hljs-title">Redefined</span> d <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> d
+<a id="L1804"></a><span class="ln">1804</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">LiveState</span>.<span class="hljs-title">Carried</span> _
+<a id="L1805"></a><span class="ln">1805</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">LiveState</span>.<span class="hljs-title">Kept</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1806"></a><span class="ln">1806</span>              <span class="hljs-comment">// Ask the running app about each kept binding BEFORE patching</span>
+<a id="L1807"></a><span class="ln">1807</span>              <span class="hljs-comment">// anything: its live value for the notice, and whether the edited</span>
+<a id="L1808"></a><span class="ln">1808</span>              <span class="hljs-comment">// initializer is still the same type. A retype, or a probe that</span>
+<a id="L1809"></a><span class="ln">1809</span>              <span class="hljs-comment">// can&#39;t answer, means there&#39;s nothing safe to keep.</span>
+<a id="L1810"></a><span class="ln">1810</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> probed <span class="hljs-symbol">=</span>
+<a id="L1811"></a><span class="ln">1811</span>                keptDecls
+<a id="L1812"></a><span class="ln">1812</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> async {
+<a id="L1813"></a><span class="ln">1813</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> reading <span class="hljs-symbol">=</span> probeKept current d
+<a id="L1814"></a><span class="ln">1814</span>                  <span class="hljs-keyword">return</span> d, reading })
+<a id="L1815"></a><span class="ln">1815</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Sequential</span>
+<a id="L1816"></a><span class="ln">1816</span>              <span class="hljs-keyword">let</span> refusals <span class="hljs-symbol">=</span>
+<a id="L1817"></a><span class="ln">1817</span>                probed
+<a id="L1818"></a><span class="ln">1818</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L1819"></a><span class="ln">1819</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> (d, reading) <span class="hljs-symbol">-&gt;</span>
+<a id="L1820"></a><span class="ln">1820</span>                  <span class="hljs-keyword">match</span> reading <span class="hljs-keyword">with</span>
+<a id="L1821"></a><span class="ln">1821</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.<span class="hljs-title">ProbeReading</span>.<span class="hljs-title">Keeps</span> _) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1822"></a><span class="ln">1822</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.<span class="hljs-title">ProbeReading</span>.<span class="hljs-title">Retyped</span> (was, now)) <span class="hljs-symbol">-&gt;</span>
+<a id="L1823"></a><span class="ln">1823</span>                    <span class="hljs-title">Some</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">MutableStateRetyped</span> (d.<span class="hljs-title">Name</span>, was, now))
+<a id="L1824"></a><span class="ln">1824</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L1825"></a><span class="ln">1825</span>                    <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Hot reload: couldn&#39;t check the live value of &#39;%s&#39;, so it isn&#39;t kept: %s&quot;</span> d.<span class="hljs-title">Name</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.<span class="hljs-title">LiveStateError</span>.describe reason)
+<a id="L1826"></a><span class="ln">1826</span>                    <span class="hljs-title">Some</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">MutableStateChanged</span> d.<span class="hljs-title">Name</span>))
+<a id="L1827"></a><span class="ln">1827</span>              <span class="hljs-comment">// Rule 2: redefined values are patched only on the running app&#39;s</span>
+<a id="L1828"></a><span class="ln">1828</span>              <span class="hljs-comment">// word that nothing kept a copy. SageFs running the app itself</span>
+<a id="L1829"></a><span class="ln">1829</span>              <span class="hljs-comment">// (run_app) is a different process from the one the evidence</span>
+<a id="L1830"></a><span class="ln">1830</span>              <span class="hljs-comment">// comes from, and a restart picks the value up anyway.</span>
+<a id="L1831"></a><span class="ln">1831</span>              <span class="hljs-keyword">let</span> valueRefusals <span class="hljs-symbol">=</span>
+<a id="L1832"></a><span class="ln">1832</span>                <span class="hljs-keyword">match</span> redefined, <span class="hljs-title">AppRunner</span>.state appRunner <span class="hljs-keyword">with</span>
+<a id="L1833"></a><span class="ln">1833</span>                <span class="hljs-symbol">|</span> [], _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L1834"></a><span class="ln">1834</span>                <span class="hljs-symbol">|</span> _, <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">Running</span> _ <span class="hljs-symbol">-&gt;</span> redefined <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">ValueChanged</span> d.<span class="hljs-title">Name</span>)
+<a id="L1835"></a><span class="ln">1835</span>                <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> redefinitionRefusals current redefined
+<a id="L1836"></a><span class="ln">1836</span>              <span class="hljs-keyword">match</span> valueRefusals <span class="hljs-symbol">@</span> refusals <span class="hljs-keyword">with</span>
+<a id="L1837"></a><span class="ln">1837</span>              <span class="hljs-symbol">|</span> r <span class="hljs-symbol">::</span> rs <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> restartOrFallBack fileName r rs
+<a id="L1838"></a><span class="ln">1838</span>              <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span>
+<a id="L1839"></a><span class="ln">1839</span>                <span class="hljs-keyword">let</span> kept <span class="hljs-symbol">=</span>
+<a id="L1840"></a><span class="ln">1840</span>                  probed
+<a id="L1841"></a><span class="ln">1841</span>                  <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L1842"></a><span class="ln">1842</span>                  <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> (d, reading) <span class="hljs-symbol">-&gt;</span>
+<a id="L1843"></a><span class="ln">1843</span>                    <span class="hljs-keyword">match</span> reading, <span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.initializerOf d <span class="hljs-keyword">with</span>
+<a id="L1844"></a><span class="ln">1844</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveStateEmit</span>.<span class="hljs-title">ProbeReading</span>.<span class="hljs-title">Keeps</span> preview), <span class="hljs-title">Ok</span> init <span class="hljs-symbol">-&gt;</span>
+<a id="L1845"></a><span class="ln">1845</span>                      <span class="hljs-title">Some</span>
+<a id="L1846"></a><span class="ln">1846</span>                        ({ <span class="hljs-title">Value</span> <span class="hljs-symbol">=</span>
+<a id="L1847"></a><span class="ln">1847</span>                             { <span class="hljs-title">Binding</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">Pending</span>.bindingName current d
+<a id="L1848"></a><span class="ln">1848</span>                               <span class="hljs-title">KeptValue</span> <span class="hljs-symbol">=</span> preview
+<a id="L1849"></a><span class="ln">1849</span>                               <span class="hljs-title">NewInitializer</span> <span class="hljs-symbol">=</span> init }
+<a id="L1850"></a><span class="ln">1850</span>                           <span class="hljs-title">Decls</span> <span class="hljs-symbol">=</span> current
+<a id="L1851"></a><span class="ln">1851</span>                           <span class="hljs-title">Decl</span> <span class="hljs-symbol">=</span> d } <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">Pending</span>)
+<a id="L1852"></a><span class="ln">1852</span>                    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1853"></a><span class="ln">1853</span>                <span class="hljs-comment">// The redefined values go into the patch with the functions, in</span>
+<a id="L1854"></a><span class="ln">1854</span>                <span class="hljs-comment">// file order, so a function that uses one compiles against it.</span>
+<a id="L1855"></a><span class="ln">1855</span>                <span class="hljs-keyword">let</span> emitted <span class="hljs-symbol">=</span> functions <span class="hljs-symbol">@</span> redefined <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sortBy _.<span class="hljs-title">StartLine</span>
+<a id="L1856"></a><span class="ln">1856</span>                <span class="hljs-keyword">let</span> recheck () <span class="hljs-symbol">=</span>
+<a id="L1857"></a><span class="ln">1857</span>                  redefinitionRefusals current redefined
+<a id="L1858"></a><span class="ln">1858</span>                  <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-title">Features</span>.<span class="hljs-title">RestartAttribution</span>.restartReasonFor (knownUnits ()))
+<a id="L1859"></a><span class="ln">1859</span>                <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> patchInPlace fileName filePath baseline current emitted carried kept recheck
+<a id="L1860"></a><span class="ln">1860</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">SaveRoute</span>.<span class="hljs-title">PerPlan</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadPlan</span>.<span class="hljs-title">RestartRequired</span> (first, rest)) <span class="hljs-symbol">-&gt;</span>
+<a id="L1861"></a><span class="ln">1861</span>              <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> restartOrFallBack fileName first rest }
+<a id="L1862"></a><span class="ln">1862</span>        <span class="hljs-comment">/// The save pipeline for one change. The part that has to happen the moment the change arrives (counting it, and</span>
+<a id="L1863"></a><span class="ln">1863</span>        <span class="hljs-comment">/// cancelling an older eval of the same file) happens when this is called; the returned async is the rest.</span>
+<a id="L1864"></a><span class="ln">1864</span>        <span class="hljs-keyword">let</span> beginChange (change<span class="hljs-symbol">:</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChange</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1865"></a><span class="ln">1865</span>          <span class="hljs-keyword">let</span> ext <span class="hljs-symbol">=</span> <span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetExtension</span>(change.<span class="hljs-title">FilePath</span>)
+<a id="L1866"></a><span class="ln">1866</span>          <span class="hljs-keyword">let</span> kind <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> change.<span class="hljs-title">Kind</span> <span class="hljs-keyword">with</span>
+<a id="L1867"></a><span class="ln">1867</span>                     <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeKind</span>.<span class="hljs-title">Changed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Modified&quot;</span>
+<a id="L1868"></a><span class="ln">1868</span>                     <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeKind</span>.<span class="hljs-title">Created</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Created&quot;</span>
+<a id="L1869"></a><span class="ln">1869</span>                     <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeKind</span>.<span class="hljs-title">Deleted</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Deleted&quot;</span>
+<a id="L1870"></a><span class="ln">1870</span>                     <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeKind</span>.<span class="hljs-title">Renamed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Renamed&quot;</span>
+<a id="L1871"></a><span class="ln">1871</span>                     <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeKind</span>.<span class="hljs-title">Overflow</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Overflow&quot;</span>
+<a id="L1872"></a><span class="ln">1872</span>          <span class="hljs-title">Instrumentation</span>.fileWatcherChanges.<span class="hljs-title">Add</span>(
+<a id="L1873"></a><span class="ln">1873</span>            <span class="hljs-number">1L</span>,
+<a id="L1874"></a><span class="ln">1874</span>            <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">KeyValuePair</span>(<span class="hljs-string">&quot;file.extension&quot;</span>, ext <span class="hljs-symbol">:&gt;</span> obj),
+<a id="L1875"></a><span class="ln">1875</span>            <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">KeyValuePair</span>(<span class="hljs-string">&quot;change.kind&quot;</span>, kind <span class="hljs-symbol">:&gt;</span> obj))
+<a id="L1876"></a><span class="ln">1876</span>          <span class="hljs-comment">// Cancel any in-flight eval for this exact file — only latest save matters.</span>
+<a id="L1877"></a><span class="ln">1877</span>          <span class="hljs-comment">// Chesterton&#39;s fence: AddOrUpdate is atomic — eliminates the TOCTOU race where</span>
+<a id="L1878"></a><span class="ln">1878</span>          <span class="hljs-comment">// TryGetValue + manual cancel + indexer assignment could interleave with another</span>
+<a id="L1879"></a><span class="ln">1879</span>          <span class="hljs-comment">// thread&#39;s update for the same file path.</span>
+<a id="L1880"></a><span class="ln">1880</span>          <span class="hljs-keyword">let</span> filePath <span class="hljs-symbol">=</span> change.<span class="hljs-title">FilePath</span>
+<a id="L1881"></a><span class="ln">1881</span>          <span class="hljs-keyword">let</span> newCts <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">CancellationTokenSource</span>()
+<a id="L1882"></a><span class="ln">1882</span>          perFileCts.<span class="hljs-title">AddOrUpdate</span>(
+<a id="L1883"></a><span class="ln">1883</span>            filePath,
+<a id="L1884"></a><span class="ln">1884</span>            newCts,
+<a id="L1885"></a><span class="ln">1885</span>            <span class="hljs-keyword">fun</span> _key oldCts <span class="hljs-symbol">-&gt;</span>
+<a id="L1886"></a><span class="ln">1886</span>              <span class="hljs-keyword">try</span> oldCts.<span class="hljs-title">Cancel</span>()
+<a id="L1887"></a><span class="ln">1887</span>              <span class="hljs-keyword">with</span>
+<a id="L1888"></a><span class="ln">1888</span>              <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">ObjectDisposedException</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1889"></a><span class="ln">1889</span>              <span class="hljs-symbol">|</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[WorkerMain] CTS cancel failed for %s: %s\n%s&quot;</span> filePath ex.<span class="hljs-title">Message</span> (ex.<span class="hljs-title">StackTrace</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>)
+<a id="L1890"></a><span class="ln">1890</span>              oldCts.<span class="hljs-title">Dispose</span>()
+<a id="L1891"></a><span class="ln">1891</span>              newCts)
+<a id="L1892"></a><span class="ln">1892</span>          <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1893"></a><span class="ln">1893</span>          <span class="hljs-keyword">let</span> ct <span class="hljs-symbol">=</span> newCts.<span class="hljs-title">Token</span>
+<a id="L1894"></a><span class="ln">1894</span>          async {
+<a id="L1895"></a><span class="ln">1895</span>            <span class="hljs-comment">// Chesterton&#39;s fence: the wait for the compiler is BOUNDED, and the</span>
+<a id="L1896"></a><span class="ln">1896</span>            <span class="hljs-comment">// timeout is REPORTED. An unbounded wait here was the subsystem&#39;s</span>
+<a id="L1897"></a><span class="ln">1897</span>            <span class="hljs-comment">// worst failure mode: `ct` is cancelled only by a newer change to</span>
+<a id="L1898"></a><span class="ln">1898</span>            <span class="hljs-comment">// THIS file, so one wedged eval held the semaphore and silently</span>
+<a id="L1899"></a><span class="ln">1899</span>            <span class="hljs-comment">// disabled hot reload for every other file for the rest of the</span>
+<a id="L1900"></a><span class="ln">1900</span>            <span class="hljs-comment">// session — no log, no SSE, no signal at all. An agent debugging it</span>
+<a id="L1901"></a><span class="ln">1901</span>            <span class="hljs-comment">// concluded the file watcher was dead. The eval itself is now bounded</span>
+<a id="L1902"></a><span class="ln">1902</span>            <span class="hljs-comment">// too (evalWithinBudget), which is what makes the holder always hand</span>
+<a id="L1903"></a><span class="ln">1903</span>            <span class="hljs-comment">// the compiler back; this bound is what makes the wait visible in the</span>
+<a id="L1904"></a><span class="ln">1904</span>            <span class="hljs-comment">// meantime instead of silent.</span>
+<a id="L1905"></a><span class="ln">1905</span>            <span class="hljs-keyword">let</span> queueWait <span class="hljs-symbol">=</span> <span class="hljs-title">TimeSpan</span>.<span class="hljs-title">FromMilliseconds</span>(float <span class="hljs-title">DevReload</span>.<span class="hljs-title">DevReloadConfig</span>.defaults.<span class="hljs-title">CompileQueueWaitMs</span>)
+<a id="L1906"></a><span class="ln">1906</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> acquired <span class="hljs-symbol">=</span> async {
+<a id="L1907"></a><span class="ln">1907</span>              <span class="hljs-keyword">try</span> <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> compilationLock.<span class="hljs-title">WaitAsync</span>(queueWait, ct) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L1908"></a><span class="ln">1908</span>              <span class="hljs-keyword">with</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">OperationCanceledException</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-literal">false</span> }
+<a id="L1909"></a><span class="ln">1909</span>            <span class="hljs-keyword">match</span> acquired <span class="hljs-keyword">with</span>
+<a id="L1910"></a><span class="ln">1910</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1911"></a><span class="ln">1911</span>              <span class="hljs-keyword">match</span> ct.<span class="hljs-title">IsCancellationRequested</span> <span class="hljs-keyword">with</span>
+<a id="L1912"></a><span class="ln">1912</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1913"></a><span class="ln">1913</span>                <span class="hljs-comment">// Superseded by a newer save of the same file — the normal,</span>
+<a id="L1914"></a><span class="ln">1914</span>                <span class="hljs-comment">// healthy case, and the newer save reports for both.</span>
+<a id="L1915"></a><span class="ln">1915</span>                <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;File change cancelled while queued (superseded by newer save): %s&quot;</span>
+<a id="L1916"></a><span class="ln">1916</span>                  (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> change.<span class="hljs-title">FilePath</span>)
+<a id="L1917"></a><span class="ln">1917</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1918"></a><span class="ln">1918</span>                <span class="hljs-keyword">let</span> fileName <span class="hljs-symbol">=</span> <span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> change.<span class="hljs-title">FilePath</span>
+<a id="L1919"></a><span class="ln">1919</span>                <span class="hljs-title">Log</span>.warn
+<a id="L1920"></a><span class="ln">1920</span>                  <span class="hljs-string">&quot;Hot reload: %s waited %.0fs for the compiler and gave up — a previous compile is still holding it&quot;</span>
+<a id="L1921"></a><span class="ln">1921</span>                  fileName queueWait.<span class="hljs-title">TotalSeconds</span>
+<a id="L1922"></a><span class="ln">1922</span>                <span class="hljs-title">DevReload</span>.<span class="hljs-title">DevReloadHealthTracker</span>.transition
+<a id="L1923"></a><span class="ln">1923</span>                  (<span class="hljs-title">DevReload</span>.<span class="hljs-title">Degraded</span> (sprintf <span class="hljs-string">&quot;a hot-reload compile has held the compiler for over %.0fs&quot;</span> queueWait.<span class="hljs-title">TotalSeconds</span>))
+<a id="L1924"></a><span class="ln">1924</span>                <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastEvent (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.compilerBusy fileName queueWait)
+<a id="L1925"></a><span class="ln">1925</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1926"></a><span class="ln">1926</span>            <span class="hljs-keyword">try</span>
+<a id="L1927"></a><span class="ln">1927</span>              <span class="hljs-keyword">try</span>
+<a id="L1928"></a><span class="ln">1928</span>                ct.<span class="hljs-title">ThrowIfCancellationRequested</span>()
+<a id="L1929"></a><span class="ln">1929</span>                <span class="hljs-keyword">match</span> <span class="hljs-title">FileWatcher</span>.fileChangeAction change <span class="hljs-keyword">with</span>
+<a id="L1930"></a><span class="ln">1930</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeAction</span>.<span class="hljs-title">Reload</span> filePath <span class="hljs-symbol">-&gt;</span>
+<a id="L1931"></a><span class="ln">1931</span>                  <span class="hljs-keyword">match</span> <span class="hljs-title">HotReloadState</span>.isWatched filePath <span class="hljs-symbol">!</span>result.<span class="hljs-title">HotReloadStateRef</span> <span class="hljs-keyword">with</span>
+<a id="L1932"></a><span class="ln">1932</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1933"></a><span class="ln">1933</span>                    <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;File changed but not in hot-reload watch set: %s (watched: %d files)&quot;</span>
+<a id="L1934"></a><span class="ln">1934</span>                      (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> filePath) (<span class="hljs-title">HotReloadState</span>.watchedCount <span class="hljs-symbol">!</span>result.<span class="hljs-title">HotReloadStateRef</span>)
+<a id="L1935"></a><span class="ln">1935</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1936"></a><span class="ln">1936</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> handling <span class="hljs-symbol">=</span>
+<a id="L1937"></a><span class="ln">1937</span>                    <span class="hljs-keyword">match</span> routeFor filePath <span class="hljs-keyword">with</span>
+<a id="L1938"></a><span class="ln">1938</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadRoute</span>.<span class="hljs-title">PatchInPlace</span> baseline <span class="hljs-symbol">-&gt;</span> reloadRunningApp filePath baseline
+<a id="L1939"></a><span class="ln">1939</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadRoute</span>.<span class="hljs-title">ReevaluateWholeFile</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1940"></a><span class="ln">1940</span>                      <span class="hljs-comment">// No baseline to diff against. Re-evaluating the whole file</span>
+<a id="L1941"></a><span class="ln">1941</span>                      <span class="hljs-comment">// happens in the FSI host, which an app started with run_app</span>
+<a id="L1942"></a><span class="ln">1942</span>                      <span class="hljs-comment">// (running in this process) never sees, so that app restarts.</span>
+<a id="L1943"></a><span class="ln">1943</span>                      <span class="hljs-keyword">match</span> <span class="hljs-title">AppRunner</span>.state appRunner <span class="hljs-keyword">with</span>
+<a id="L1944"></a><span class="ln">1944</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">Running</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1945"></a><span class="ln">1945</span>                        <span class="hljs-keyword">let</span> fileName <span class="hljs-symbol">=</span> <span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> filePath
+<a id="L1946"></a><span class="ln">1946</span>                        restartOrFallBack fileName (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.<span class="hljs-title">ReloadChange</span>.<span class="hljs-title">RunsOutsideAgent</span> fileName) []
+<a id="L1947"></a><span class="ln">1947</span>                      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> async { <span class="hljs-keyword">return</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">FallBackWholeFile</span> [] }
+<a id="L1948"></a><span class="ln">1948</span>                  <span class="hljs-keyword">match</span> handling <span class="hljs-keyword">with</span>
+<a id="L1949"></a><span class="ln">1949</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">Reported</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1950"></a><span class="ln">1950</span>                  <span class="hljs-comment">// A mutable&#39;s own value changed. Do NOT re-evaluate the whole</span>
+<a id="L1951"></a><span class="ln">1951</span>                  <span class="hljs-comment">// file: that re-declares every `let mutable` in it, and the</span>
+<a id="L1952"></a><span class="ln">1952</span>                  <span class="hljs-comment">// accessor-pair machinery then moves each getter AND setter onto</span>
+<a id="L1953"></a><span class="ln">1953</span>                  <span class="hljs-comment">// the fresh backing field — coherent (it cannot tear), but the</span>
+<a id="L1954"></a><span class="ln">1954</span>                  <span class="hljs-comment">// running app&#39;s LIVE value is replaced by the edited initializer.</span>
+<a id="L1955"></a><span class="ln">1955</span>                  <span class="hljs-comment">// Measured against a real host: the shape matrix&#39;s `mutable`</span>
+<a id="L1956"></a><span class="ln">1956</span>                  <span class="hljs-comment">// cell served the new initializer while this path reported</span>
+<a id="L1957"></a><span class="ln">1957</span>                  <span class="hljs-comment">// &quot;Restart needed&quot; — state silently reset behind a message that</span>
+<a id="L1958"></a><span class="ln">1958</span>                  <span class="hljs-comment">// said nothing had happened. `RestartReason.MutableModuleState`</span>
+<a id="L1959"></a><span class="ln">1959</span>                  <span class="hljs-comment">// already promises the opposite (&quot;SageFs will not carry the old</span>
+<a id="L1960"></a><span class="ln">1960</span>                  <span class="hljs-comment">// value forward or reset it, because both silently lose</span>
+<a id="L1961"></a><span class="ln">1961</span>                  <span class="hljs-comment">// something&quot;), so the running process is left exactly as it was</span>
+<a id="L1962"></a><span class="ln">1962</span>                  <span class="hljs-comment">// and the restart it needs is reported. The baseline is NOT</span>
+<a id="L1963"></a><span class="ln">1963</span>                  <span class="hljs-comment">// advanced, so the change stays pending until that restart.</span>
+<a id="L1964"></a><span class="ln">1964</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">FallBackWholeFile</span> restartReasons
+<a id="L1965"></a><span class="ln">1965</span>                      <span class="hljs-keyword">when</span> restartReasons
+<a id="L1966"></a><span class="ln">1966</span>                           <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">function</span>
+<a id="L1967"></a><span class="ln">1967</span>                             <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span>.<span class="hljs-title">MutableModuleState</span> _
+<a id="L1968"></a><span class="ln">1968</span>                             <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span>.<span class="hljs-title">MutableStateTypeChanged</span> _
+<a id="L1969"></a><span class="ln">1969</span>                             <span class="hljs-comment">// Rule 2: re-evaluating the whole file can&#39;t reach</span>
+<a id="L1970"></a><span class="ln">1970</span>                             <span class="hljs-comment">// a copy the app kept either, and it would reset</span>
+<a id="L1971"></a><span class="ln">1971</span>                             <span class="hljs-comment">// every `let mutable` in the file on the way.</span>
+<a id="L1972"></a><span class="ln">1972</span>                             <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span>.<span class="hljs-title">ValueCopiedByApp</span> _
+<a id="L1973"></a><span class="ln">1973</span>                             <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span>.<span class="hljs-title">ValueUntraceable</span> _
+<a id="L1974"></a><span class="ln">1974</span>                             <span class="hljs-comment">// The host already looked at the compiled shapes and found these cannot</span>
+<a id="L1975"></a><span class="ln">1975</span>                             <span class="hljs-comment">// be patched. Re-evaluating the whole file would not change that, and it</span>
+<a id="L1976"></a><span class="ln">1976</span>                             <span class="hljs-comment">// would re-declare every `let mutable` in the file on the way.</span>
+<a id="L1977"></a><span class="ln">1977</span>                             <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span>.<span class="hljs-title">ClosureShapeChanged</span> _
+<a id="L1978"></a><span class="ln">1978</span>                             <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span>.<span class="hljs-title">InstanceLayoutChanged</span> _
+<a id="L1979"></a><span class="ln">1979</span>                             <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartReason</span>.<span class="hljs-title">GenericInstantiationsUnknown</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L1980"></a><span class="ln">1980</span>                             <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L1981"></a><span class="ln">1981</span>                    <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartRequired</span> restartReasons
+<a id="L1982"></a><span class="ln">1982</span>                    <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastOutcome outcome
+<a id="L1983"></a><span class="ln">1983</span>                    <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: %s — %s (live state left untouched)&quot;</span>
+<a id="L1984"></a><span class="ln">1984</span>                      (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> filePath)
+<a id="L1985"></a><span class="ln">1985</span>                      (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.describe outcome)
+<a id="L1986"></a><span class="ln">1986</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">SaveHandling</span>.<span class="hljs-title">FallBackWholeFile</span> restartReasons <span class="hljs-symbol">-&gt;</span>
+<a id="L1987"></a><span class="ln">1987</span>                  <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;[DevReload] Reloading watched file: %s&quot;</span> (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> filePath)
+<a id="L1988"></a><span class="ln">1988</span>                  <span class="hljs-title">DevReload</span>.broadcastCompiling (<span class="hljs-title">Some</span> (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> filePath))
+<a id="L1989"></a><span class="ln">1989</span>                  <span class="hljs-comment">// Chesterton&#39;s fence: read file and preprocess through CompilationContext</span>
+<a id="L1990"></a><span class="ln">1990</span>                  <span class="hljs-comment">// instead of using `#load`. `#load` re-executes the entire file including</span>
+<a id="L1991"></a><span class="ln">1991</span>                  <span class="hljs-comment">// module-level side effects (server startup, DB connections), causing type</span>
+<a id="L1992"></a><span class="ln">1992</span>                  <span class="hljs-comment">// errors (&quot;unit doesn&#39;t match Task&quot;) in files with effectful top-level code.</span>
+<a id="L1993"></a><span class="ln">1993</span>                  <span class="hljs-comment">// CompilationContext strips the module declaration and wraps definitions</span>
+<a id="L1994"></a><span class="ln">1994</span>                  <span class="hljs-comment">// properly for FSI, preserving only type/function definitions. The existing</span>
+<a id="L1995"></a><span class="ln">1995</span>                  <span class="hljs-comment">// HotReloading middleware then applies NoInlining + Harmony detours.</span>
+<a id="L1996"></a><span class="ln">1996</span>                  <span class="hljs-keyword">let</span> fileContent <span class="hljs-symbol">=</span> <span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span>(filePath)
+<a id="L1997"></a><span class="ln">1997</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> fileStructure, updatedCache <span class="hljs-symbol">=</span> async {
+<a id="L1998"></a><span class="ln">1998</span>                    <span class="hljs-keyword">try</span>
+<a id="L1999"></a><span class="ln">1999</span>                      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> fs, cache <span class="hljs-symbol">=</span>
+<a id="L2000"></a><span class="ln">2000</span>                        <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.parseFileStructureCached
+<a id="L2001"></a><span class="ln">2001</span>                          filePath fileContent bound.<span class="hljs-title">WatcherEvals</span>.<span class="hljs-title">FileCache</span>
+<a id="L2002"></a><span class="ln">2002</span>                        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L2003"></a><span class="ln">2003</span>                      <span class="hljs-keyword">return</span> <span class="hljs-title">Some</span> fs, cache
+<a id="L2004"></a><span class="ln">2004</span>                    <span class="hljs-keyword">with</span> exn <span class="hljs-symbol">-&gt;</span>
+<a id="L2005"></a><span class="ln">2005</span>                      <span class="hljs-comment">// Chesterton&#39;s fence: do NOT fall back to #load here. #load re-executes</span>
+<a id="L2006"></a><span class="ln">2006</span>                      <span class="hljs-comment">// the entire file including module-level side effects (app.RunAsync(),</span>
+<a id="L2007"></a><span class="ln">2007</span>                      <span class="hljs-comment">// DB connections), which is the exact bug CompilationContext was built</span>
+<a id="L2008"></a><span class="ln">2008</span>                      <span class="hljs-comment">// to fix. Instead, broadcast the parse failure to the browser and skip</span>
+<a id="L2009"></a><span class="ln">2009</span>                      <span class="hljs-comment">// the reload. The user sees the error, fixes the file, saves again.</span>
+<a id="L2010"></a><span class="ln">2010</span>                      <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;CompilationContext parse failed for %s — file not reloaded: %s&quot;</span>
+<a id="L2011"></a><span class="ln">2011</span>                        filePath exn.<span class="hljs-title">Message</span>
+<a id="L2012"></a><span class="ln">2012</span>                      <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastOutcome
+<a id="L2013"></a><span class="ln">2013</span>                        (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">CompileFailed</span>
+<a id="L2014"></a><span class="ln">2014</span>                          (sprintf <span class="hljs-string">&quot;%s does not parse: %s&quot;</span> (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> filePath) exn.<span class="hljs-title">Message</span>))
+<a id="L2015"></a><span class="ln">2015</span>                      <span class="hljs-keyword">return</span> <span class="hljs-title">None</span>, bound.<span class="hljs-title">WatcherEvals</span>.<span class="hljs-title">FileCache</span>
+<a id="L2016"></a><span class="ln">2016</span>                  }
+<a id="L2017"></a><span class="ln">2017</span>                  <span class="hljs-keyword">match</span> fileStructure <span class="hljs-keyword">with</span>
+<a id="L2018"></a><span class="ln">2018</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> () <span class="hljs-comment">// parse failed — error already broadcast, skip reload</span>
+<a id="L2019"></a><span class="ln">2019</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2020"></a><span class="ln">2020</span>                  <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;[DevReload] Parse succeeded for %s — preprocessing&quot;</span> (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> filePath)
+<a id="L2021"></a><span class="ln">2021</span>                  <span class="hljs-keyword">let</span> preprocessed, updatedModules <span class="hljs-symbol">=</span>
+<a id="L2022"></a><span class="ln">2022</span>                    <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.preprocessForFsi
+<a id="L2023"></a><span class="ln">2023</span>                      fileStructure
+<a id="L2024"></a><span class="ln">2024</span>                      <span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">EvalMode</span>.<span class="hljs-title">File</span>
+<a id="L2025"></a><span class="ln">2025</span>                      <span class="hljs-title">None</span>
+<a id="L2026"></a><span class="ln">2026</span>                      bound.<span class="hljs-title">WatcherEvals</span>.<span class="hljs-title">EvaluatedModules</span>
+<a id="L2027"></a><span class="ln">2027</span>                      fileContent
+<a id="L2028"></a><span class="ln">2028</span>                  bound.<span class="hljs-title">SetWatcherEvals</span>
+<a id="L2029"></a><span class="ln">2029</span>                    { bound.<span class="hljs-title">WatcherEvals</span> <span class="hljs-keyword">with</span>
+<a id="L2030"></a><span class="ln">2030</span>                        <span class="hljs-title">EvaluatedModules</span> <span class="hljs-symbol">=</span> updatedModules
+<a id="L2031"></a><span class="ln">2031</span>                        <span class="hljs-title">FileCache</span> <span class="hljs-symbol">=</span> updatedCache }
+<a id="L2032"></a><span class="ln">2032</span>                  <span class="hljs-keyword">let</span> code <span class="hljs-symbol">=</span> preprocessed.<span class="hljs-title">Code</span>
+<a id="L2033"></a><span class="ln">2033</span>                  <span class="hljs-keyword">let</span> request <span class="hljs-symbol">=</span> { <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> code; <span class="hljs-title">Args</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;hotReload&quot;</span>, box <span class="hljs-literal">true</span>] }
+<a id="L2034"></a><span class="ln">2034</span>                  <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> evalWithinBudget request <span class="hljs-keyword">with</span>
+<a id="L2035"></a><span class="ln">2035</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> budget <span class="hljs-symbol">-&gt;</span>
+<a id="L2036"></a><span class="ln">2036</span>                    <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastEvent
+<a id="L2037"></a><span class="ln">2037</span>                      (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.evalTimedOut (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> filePath) budget)
+<a id="L2038"></a><span class="ln">2038</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> response <span class="hljs-symbol">-&gt;</span>
+<a id="L2039"></a><span class="ln">2039</span>                  <span class="hljs-keyword">match</span> response.<span class="hljs-title">EvaluationResult</span> <span class="hljs-keyword">with</span>
+<a id="L2040"></a><span class="ln">2040</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2041"></a><span class="ln">2041</span>                    <span class="hljs-comment">// The file the session now holds IS the file on disk, so it is</span>
+<a id="L2042"></a><span class="ln">2042</span>                    <span class="hljs-comment">// the baseline the NEXT save is diffed against. Without this the</span>
+<a id="L2043"></a><span class="ln">2043</span>                    <span class="hljs-comment">// same startup-only change is re-reported on every later save.</span>
+<a id="L2044"></a><span class="ln">2044</span>                    <span class="hljs-keyword">let</span> declsOnDisk <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.extractDecls fileContent
+<a id="L2045"></a><span class="ln">2045</span>                    <span class="hljs-keyword">match</span> declsOnDisk <span class="hljs-keyword">with</span>
+<a id="L2046"></a><span class="ln">2046</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> decls <span class="hljs-symbol">-&gt;</span> reloadBaselines.[<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> filePath] <span class="hljs-symbol">&lt;-</span> decls
+<a id="L2047"></a><span class="ln">2047</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> reloadBaselines.<span class="hljs-title">TryRemove</span>(<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> filePath) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L2048"></a><span class="ln">2048</span>                    <span class="hljs-comment">// Capture RunTest from hot-reload discovery</span>
+<a id="L2049"></a><span class="ln">2049</span>                    <span class="hljs-keyword">match</span> response.<span class="hljs-title">Metadata</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind <span class="hljs-string">&quot;liveTestRunTest&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L2050"></a><span class="ln">2050</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (<span class="hljs-symbol">:?</span> (<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-keyword">as</span> runTest) <span class="hljs-symbol">-&gt;</span>
+<a id="L2051"></a><span class="ln">2051</span>                      setDynamicRunTest runTest
+<a id="L2052"></a><span class="ln">2052</span>                    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2053"></a><span class="ln">2053</span>                    <span class="hljs-keyword">let</span> reloaded <span class="hljs-symbol">=</span> reloadedMethodsOf response
+<a id="L2054"></a><span class="ln">2054</span>                    <span class="hljs-keyword">let</span> reachedRunningProcess <span class="hljs-symbol">=</span> reachedRunningProcessOf response
+<a id="L2055"></a><span class="ln">2055</span>                    <span class="hljs-keyword">let</span> fileName <span class="hljs-symbol">=</span> <span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> filePath
+<a id="L2056"></a><span class="ln">2056</span>                    <span class="hljs-comment">// THE original fix this comment used to describe: the code</span>
+<a id="L2057"></a><span class="ln">2057</span>                    <span class="hljs-comment">// here logged &quot;Hot reloaded &lt;file&gt;&quot; whenever ANY method had</span>
+<a id="L2058"></a><span class="ln">2058</span>                    <span class="hljs-comment">// been detoured, counting every declaration on disk as</span>
+<a id="L2059"></a><span class="ln">2059</span>                    <span class="hljs-comment">// &quot;considered&quot; with no check that the redirect reached the</span>
+<a id="L2060"></a><span class="ln">2060</span>                    <span class="hljs-comment">// running process. A whole-file re-evaluation re-declares</span>
+<a id="L2061"></a><span class="ln">2061</span>                    <span class="hljs-comment">// the file&#39;s own types, so the handlers the user edited</span>
+<a id="L2062"></a><span class="ln">2062</span>                    <span class="hljs-comment">// fail the detour matcher&#39;s parameter-type check while a</span>
+<a id="L2063"></a><span class="ln">2063</span>                    <span class="hljs-comment">// few incidental BCL-signature helpers match — &quot;reloaded&quot;</span>
+<a id="L2064"></a><span class="ln">2064</span>                    <span class="hljs-comment">// was reported, the page refreshed, and it served the old</span>
+<a id="L2065"></a><span class="ln">2065</span>                    <span class="hljs-comment">// code. `confirmWholeFileReeval` is the fail-closed</span>
+<a id="L2066"></a><span class="ln">2066</span>                    <span class="hljs-comment">// replacement: nothing counts as landed without</span>
+<a id="L2067"></a><span class="ln">2067</span>                    <span class="hljs-comment">// `reachedRunningProcess` (AppHolds) evidence, the same</span>
+<a id="L2068"></a><span class="ln">2068</span>                    <span class="hljs-comment">// proof an ordinary baselined save requires. Without it, a</span>
+<a id="L2069"></a><span class="ln">2069</span>                    <span class="hljs-comment">// `.SageFs/init.fsx`-started app (which takes exactly this</span>
+<a id="L2070"></a><span class="ln">2070</span>                    <span class="hljs-comment">// no-baseline route during warmup) could get &quot;Hot reloaded</span>
+<a id="L2071"></a><span class="ln">2071</span>                    <span class="hljs-comment">// 1 of 1&quot; for a body edit that redirected some OTHER copy</span>
+<a id="L2072"></a><span class="ln">2072</span>                    <span class="hljs-comment">// of the function than the one the running app calls.</span>
+<a id="L2073"></a><span class="ln">2073</span>                    <span class="hljs-keyword">let</span> probes <span class="hljs-symbol">=</span> entryProbesOf response
+<a id="L2074"></a><span class="ln">2074</span>                    <span class="hljs-keyword">let</span> watched, baseOutcome <span class="hljs-symbol">=</span>
+<a id="L2075"></a><span class="ln">2075</span>                      <span class="hljs-keyword">match</span> declsOnDisk <span class="hljs-keyword">with</span>
+<a id="L2076"></a><span class="ln">2076</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> decls <span class="hljs-symbol">-&gt;</span>
+<a id="L2077"></a><span class="ln">2077</span>                        <span class="hljs-keyword">let</span> landed, planned <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.confirmWholeFileLanding decls.<span class="hljs-title">Decls</span> reloaded reachedRunningProcess
+<a id="L2078"></a><span class="ln">2078</span>                        <span class="hljs-comment">// A file with no baseline cannot say what it re-signed, but what it moved onto new code still lands.</span>
+<a id="L2079"></a><span class="ln">2079</span>                        recordLanding filePath decls landed []
+<a id="L2080"></a><span class="ln">2080</span>                        <span class="hljs-title">Features</span>.<span class="hljs-title">PatchConfirmation</span>.watchedOfLanded landed probes, planned
+<a id="L2081"></a><span class="ln">2081</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2082"></a><span class="ln">2082</span>                        <span class="hljs-comment">// Nothing was diffed, so the functions watched are the ones the</span>
+<a id="L2083"></a><span class="ln">2083</span>                        <span class="hljs-comment">// detours reached. A function with no probe cannot be watched</span>
+<a id="L2084"></a><span class="ln">2084</span>                        <span class="hljs-comment">// and is counted as considered, never as applied.</span>
+<a id="L2085"></a><span class="ln">2085</span>                        <span class="hljs-keyword">let</span> observable <span class="hljs-symbol">=</span>
+<a id="L2086"></a><span class="ln">2086</span>                          <span class="hljs-title">Features</span>.<span class="hljs-title">PatchConfirmation</span>.watchedOfRedirected reloaded probes
+<a id="L2087"></a><span class="ln">2087</span>                          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> w <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">List</span>.isEmpty w.<span class="hljs-title">Probes</span>))
+<a id="L2088"></a><span class="ln">2088</span>                        observable, <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.ofPatchCounts (<span class="hljs-title">List</span>.length observable) (<span class="hljs-title">List</span>.length reloaded) []
+<a id="L2089"></a><span class="ln">2089</span>                    <span class="hljs-comment">//</span>
+<a id="L2090"></a><span class="ln">2090</span>                    <span class="hljs-comment">// `restartReasons` is non-empty exactly when the planner</span>
+<a id="L2091"></a><span class="ln">2091</span>                    <span class="hljs-comment">// already established that the user&#39;s change takes effect at</span>
+<a id="L2092"></a><span class="ln">2092</span>                    <span class="hljs-comment">// startup. No number of incidental detours makes that change</span>
+<a id="L2093"></a><span class="ln">2093</span>                    <span class="hljs-comment">// live, so the outcome is RestartRequired regardless: SageFs</span>
+<a id="L2094"></a><span class="ln">2094</span>                    <span class="hljs-comment">// did not start this app (that is why this path was taken at</span>
+<a id="L2095"></a><span class="ln">2095</span>                    <span class="hljs-comment">// all), so the message carries the remedy instead of claiming</span>
+<a id="L2096"></a><span class="ln">2096</span>                    <span class="hljs-comment">// a restart that never happened.</span>
+<a id="L2097"></a><span class="ln">2097</span>                    <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span>
+<a id="L2098"></a><span class="ln">2098</span>                      <span class="hljs-keyword">match</span> escalationOf (bindingOutcomesOf response) (declinedBindingsOf response) <span class="hljs-keyword">with</span>
+<a id="L2099"></a><span class="ln">2099</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">BindingEscalation</span>.<span class="hljs-title">ForcesRestart</span> (first, rest) <span class="hljs-symbol">-&gt;</span>
+<a id="L2100"></a><span class="ln">2100</span>                        <span class="hljs-comment">// A mutable binding TORE while re-evaluating the whole</span>
+<a id="L2101"></a><span class="ln">2101</span>                        <span class="hljs-comment">// file. This route is already the one SageFs takes</span>
+<a id="L2102"></a><span class="ln">2102</span>                        <span class="hljs-comment">// when it cannot patch the running process in place —</span>
+<a id="L2103"></a><span class="ln">2103</span>                        <span class="hljs-comment">// the loudest honest outcome is RestartRequired, same</span>
+<a id="L2104"></a><span class="ln">2104</span>                        <span class="hljs-comment">// as any other startup-only change on this path, never</span>
+<a id="L2105"></a><span class="ln">2105</span>                        <span class="hljs-comment">// a Patched success that buries the danger.</span>
+<a id="L2106"></a><span class="ln">2106</span>                        <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartRequired</span>(
+<a id="L2107"></a><span class="ln">2107</span>                          <span class="hljs-title">Features</span>.<span class="hljs-title">RestartAttribution</span>.restartReasonsFor (knownUnits ()) first rest <span class="hljs-symbol">@</span> restartReasons)
+<a id="L2108"></a><span class="ln">2108</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">BindingEscalation</span>.<span class="hljs-title">ExtraReasons</span> extraReasons <span class="hljs-symbol">-&gt;</span>
+<a id="L2109"></a><span class="ln">2109</span>                        <span class="hljs-keyword">match</span> restartReasons, extraReasons <span class="hljs-keyword">with</span>
+<a id="L2110"></a><span class="ln">2110</span>                        <span class="hljs-symbol">|</span> [], [] <span class="hljs-symbol">-&gt;</span> baseOutcome
+<a id="L2111"></a><span class="ln">2111</span>                        <span class="hljs-symbol">|</span> [], _ <span class="hljs-symbol">::</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2112"></a><span class="ln">2112</span>                          <span class="hljs-keyword">match</span> baseOutcome <span class="hljs-keyword">with</span>
+<a id="L2113"></a><span class="ln">2113</span>                          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">NoEffect</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2114"></a><span class="ln">2114</span>                            baseOutcome <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.withExtraMisses extraReasons
+<a id="L2115"></a><span class="ln">2115</span>                          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">Patched</span> _
+<a id="L2116"></a><span class="ln">2116</span>                          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">PatchPending</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2117"></a><span class="ln">2117</span>                            <span class="hljs-comment">// `Patched` has no reasons field to carry a decline</span>
+<a id="L2118"></a><span class="ln">2118</span>                            <span class="hljs-comment">// in (see `ReloadOutcome.withExtraMisses`) — a save</span>
+<a id="L2119"></a><span class="ln">2119</span>                            <span class="hljs-comment">// that patched some functions cleanly while a</span>
+<a id="L2120"></a><span class="ln">2120</span>                            <span class="hljs-comment">// mutable binding declined must still report the</span>
+<a id="L2121"></a><span class="ln">2121</span>                            <span class="hljs-comment">// decline, so the honest overall verdict here is a</span>
+<a id="L2122"></a><span class="ln">2122</span>                            <span class="hljs-comment">// restart rather than a success that buries it.</span>
+<a id="L2123"></a><span class="ln">2123</span>                            <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartRequired</span> extraReasons
+<a id="L2124"></a><span class="ln">2124</span>                          <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> other
+<a id="L2125"></a><span class="ln">2125</span>                        <span class="hljs-symbol">|</span> reasons, extra <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">RestartRequired</span> (reasons <span class="hljs-symbol">@</span> extra)
+<a id="L2126"></a><span class="ln">2126</span>                    announce watched outcome
+<a id="L2127"></a><span class="ln">2127</span>                    <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: %s — %s&quot;</span> fileName (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.describe outcome)
+<a id="L2128"></a><span class="ln">2128</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> ex <span class="hljs-symbol">-&gt;</span> broadcastEvalFailure filePath preprocessed.<span class="hljs-title">LineOffset</span> response ex
+<a id="L2129"></a><span class="ln">2129</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeAction</span>.<span class="hljs-title">SoftReset</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2130"></a><span class="ln">2130</span>                  <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Project file changed — soft reset needed&quot;</span>
+<a id="L2131"></a><span class="ln">2131</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ResetSession</span> rc)
+<a id="L2132"></a><span class="ln">2132</span>                  ()
+<a id="L2133"></a><span class="ln">2133</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeAction</span>.<span class="hljs-title">RecoverFromOverflow</span> directory <span class="hljs-symbol">-&gt;</span>
+<a id="L2134"></a><span class="ln">2134</span>                  <span class="hljs-comment">// The watch buffer overflowed: we cannot know which files</span>
+<a id="L2135"></a><span class="ln">2135</span>                  <span class="hljs-comment">// changed, so we cannot reload just one. Reset the whole</span>
+<a id="L2136"></a><span class="ln">2136</span>                  <span class="hljs-comment">// session to bring FSI back in sync with disk — but a reset</span>
+<a id="L2137"></a><span class="ln">2137</span>                  <span class="hljs-comment">// that happens in silence is exactly the bug this case</span>
+<a id="L2138"></a><span class="ln">2138</span>                  <span class="hljs-comment">// exists to fix. A save that got lost to the overflow must</span>
+<a id="L2139"></a><span class="ln">2139</span>                  <span class="hljs-comment">// still produce an outcome the user can see.</span>
+<a id="L2140"></a><span class="ln">2140</span>                  <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;File watcher buffer overflowed under %s — resetting session to recover&quot;</span> directory
+<a id="L2141"></a><span class="ln">2141</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> actor.<span class="hljs-title">PostAndAsyncReply</span>(<span class="hljs-keyword">fun</span> rc <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ResetSession</span> rc)
+<a id="L2142"></a><span class="ln">2142</span>                  <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastEvent (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.watcherOverflow directory)
+<a id="L2143"></a><span class="ln">2143</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeAction</span>.<span class="hljs-title">Ignore</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2144"></a><span class="ln">2144</span>              <span class="hljs-keyword">with</span>
+<a id="L2145"></a><span class="ln">2145</span>              <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">OperationCanceledException</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2146"></a><span class="ln">2146</span>                <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;File change cancelled (superseded by newer save): %s&quot;</span>
+<a id="L2147"></a><span class="ln">2147</span>                  (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> change.<span class="hljs-title">FilePath</span>)
+<a id="L2148"></a><span class="ln">2148</span>              <span class="hljs-symbol">|</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L2149"></a><span class="ln">2149</span>                <span class="hljs-comment">// Chesterton&#39;s fence: if the actor mailbox crashes or the reply</span>
+<a id="L2150"></a><span class="ln">2150</span>                <span class="hljs-comment">// throws, we must still close the Compiling→terminal lifecycle.</span>
+<a id="L2151"></a><span class="ln">2151</span>                <span class="hljs-comment">// Without this catch-all, an unhandled exception leaves the</span>
+<a id="L2152"></a><span class="ln">2152</span>                <span class="hljs-comment">// browser stuck on &quot;⟳ Recompiling...&quot; with no recovery path.</span>
+<a id="L2153"></a><span class="ln">2153</span>                <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadBroadcast</span>.broadcastOutcome
+<a id="L2154"></a><span class="ln">2154</span>                  (<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">EvalFailed</span>(<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">EvalFault</span>.<span class="hljs-title">InternalFault</span>(ex.<span class="hljs-title">GetType</span>().<span class="hljs-title">Name</span>, ex.<span class="hljs-title">Message</span>)))
+<a id="L2155"></a><span class="ln">2155</span>                <span class="hljs-title">Log</span>.error <span class="hljs-string">&quot;File watcher async failed: %s&quot;</span> (ex.<span class="hljs-title">ToString</span>())
+<a id="L2156"></a><span class="ln">2156</span>            <span class="hljs-keyword">finally</span>
+<a id="L2157"></a><span class="ln">2157</span>              compilationLock.<span class="hljs-title">Release</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L2158"></a><span class="ln">2158</span>          }
+<a id="L2159"></a><span class="ln">2159</span>        <span class="hljs-comment">// A save is one pipeline whoever hands it in. The watcher hands it saves it saw, and a landing hands it the files it moved.</span>
+<a id="L2160"></a><span class="ln">2160</span>        <span class="hljs-comment">// A worker told to take its saves from landings only drops what the watcher saw: the daemon wrote those files itself and</span>
+<a id="L2161"></a><span class="ln">2161</span>        <span class="hljs-comment">// is about to hand them over, and the pipeline would otherwise run the same save twice.</span>
+<a id="L2162"></a><span class="ln">2162</span>        <span class="hljs-keyword">let</span> onFileChanged (change<span class="hljs-symbol">:</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChange</span>) <span class="hljs-symbol">=</span>
+<a id="L2163"></a><span class="ln">2163</span>          <span class="hljs-keyword">match</span> saveSource.<span class="hljs-title">Value</span> <span class="hljs-keyword">with</span>
+<a id="L2164"></a><span class="ln">2164</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SaveSource</span>.<span class="hljs-title">WatchedFiles</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Start</span> (beginChange change)
+<a id="L2165"></a><span class="ln">2165</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SaveSource</span>.<span class="hljs-title">LandedOnly</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2166"></a><span class="ln">2166</span>            <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;File change left to the landing that made it: %s&quot;</span> (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> change.<span class="hljs-title">FilePath</span>)
+<a id="L2167"></a><span class="ln">2167</span>        savePipeline.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Some</span> beginChange
+<a id="L2168"></a><span class="ln">2168</span>        <span class="hljs-title">Some</span> (<span class="hljs-title">FileWatcher</span>.start config <span class="hljs-title">DevReload</span>.<span class="hljs-title">DevReloadConfig</span>.defaults onFileChanged)
+<a id="L2169"></a><span class="ln">2169</span>  
+<a id="L2170"></a><span class="ln">2170</span>    <span class="hljs-comment">/// Record the source each loaded project&#39;s assembly was built from. That baseline</span>
+<a id="L2171"></a><span class="ln">2171</span>    <span class="hljs-comment">/// is what makes a save patchable in place (see ReloadPlanning.routeFor): without</span>
+<a id="L2172"></a><span class="ln">2172</span>    <span class="hljs-comment">/// it the save falls back to re-evaluating the whole file, which re-declares the</span>
+<a id="L2173"></a><span class="ln">2173</span>    <span class="hljs-comment">/// file&#39;s own types and so can never re-point a handler the app captured at</span>
+<a id="L2174"></a><span class="ln">2174</span>    <span class="hljs-comment">/// startup. Seeded for EVERY loaded project when the session starts, not just for</span>
+<a id="L2175"></a><span class="ln">2175</span>    <span class="hljs-comment">/// a project `run_app` launched — a user who starts their app from an init script</span>
+<a id="L2176"></a><span class="ln">2176</span>    <span class="hljs-comment">/// or by hand in the REPL gets the same hot reload.</span>
+<a id="L2177"></a><span class="ln">2177</span>    <span class="hljs-keyword">let</span> seedReloadBaselines (projectDir<span class="hljs-symbol">:</span> string) (assemblyPath<span class="hljs-symbol">:</span> string) (sources<span class="hljs-symbol">:</span> string array) <span class="hljs-symbol">=</span>
+<a id="L2178"></a><span class="ln">2178</span>      <span class="hljs-comment">// Fail closed: if the assembly&#39;s write time can&#39;t be read, treat every source</span>
+<a id="L2179"></a><span class="ln">2179</span>      <span class="hljs-comment">// file as untrustworthy rather than risk silently baking an unbuilt edit into</span>
+<a id="L2180"></a><span class="ln">2180</span>      <span class="hljs-comment">// the baseline (see ReloadPlanning.baselineIsTrustworthy).</span>
+<a id="L2181"></a><span class="ln">2181</span>      <span class="hljs-keyword">let</span> assemblyWriteTimeUtc <span class="hljs-symbol">=</span>
+<a id="L2182"></a><span class="ln">2182</span>        <span class="hljs-keyword">try</span> <span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">GetLastWriteTimeUtc</span> assemblyPath
+<a id="L2183"></a><span class="ln">2183</span>        <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">MinValue</span>
+<a id="L2184"></a><span class="ln">2184</span>      <span class="hljs-keyword">for</span> source <span class="hljs-keyword">in</span> sources <span class="hljs-keyword">do</span>
+<a id="L2185"></a><span class="ln">2185</span>        <span class="hljs-keyword">let</span> sourceWriteTimeUtc <span class="hljs-symbol">=</span>
+<a id="L2186"></a><span class="ln">2186</span>          <span class="hljs-keyword">try</span> <span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">GetLastWriteTimeUtc</span> source
+<a id="L2187"></a><span class="ln">2187</span>          <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">MaxValue</span>
+<a id="L2188"></a><span class="ln">2188</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.baselineIsTrustworthy assemblyWriteTimeUtc sourceWriteTimeUtc <span class="hljs-keyword">with</span>
+<a id="L2189"></a><span class="ln">2189</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2190"></a><span class="ln">2190</span>          <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Hot reload: %s was modified after the build — it will be fully re-evaluated (not diff-patched) on its next save. → Rebuild the project so saves can be patched into the running process.&quot;</span> source
+<a id="L2191"></a><span class="ln">2191</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2192"></a><span class="ln">2192</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ReloadPlanning</span>.extractDecls (<span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span> source) <span class="hljs-keyword">with</span>
+<a id="L2193"></a><span class="ln">2193</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> decls <span class="hljs-symbol">-&gt;</span>
+<a id="L2194"></a><span class="ln">2194</span>            reloadBaselines.<span class="hljs-title">TryAdd</span>(<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> source, decls) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L2195"></a><span class="ln">2195</span>            compiledQualifiedAccess.<span class="hljs-title">TryAdd</span>(<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> source, decls.<span class="hljs-title">QualifiedAccessModules</span>) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L2196"></a><span class="ln">2196</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Hot reload: %s cannot be patched in place (%s)&quot;</span> source reason
+<a id="L2197"></a><span class="ln">2197</span>      <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;Hot reload: baselined %d source file(s) in %s&quot;</span> sources.<span class="hljs-title">Length</span> projectDir
+<a id="L2198"></a><span class="ln">2198</span>  
+<a id="L2199"></a><span class="ln">2199</span>    <span class="hljs-keyword">let</span> watchForHotReload (projectPath<span class="hljs-symbol">:</span> string) (assemblyPath<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L2200"></a><span class="ln">2200</span>      <span class="hljs-keyword">match</span> workerConfig.<span class="hljs-title">Workflow</span>, <span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span>(<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> projectPath) <span class="hljs-keyword">with</span>
+<a id="L2201"></a><span class="ln">2201</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">HotReload</span> _, (<span class="hljs-title">NonNull</span> projectDir) <span class="hljs-symbol">-&gt;</span>
+<a id="L2202"></a><span class="ln">2202</span>        <span class="hljs-keyword">let</span> sources <span class="hljs-symbol">=</span> projectSources projectDir
+<a id="L2203"></a><span class="ln">2203</span>        result.<span class="hljs-title">HotReloadStateRef</span>.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">HotReloadState</span>.watchByDirectory projectDir sources result.<span class="hljs-title">HotReloadStateRef</span>.<span class="hljs-title">Value</span>
+<a id="L2204"></a><span class="ln">2204</span>        seedReloadBaselines projectDir assemblyPath sources
+<a id="L2205"></a><span class="ln">2205</span>        <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Run App: watching %d source file(s) in %s for hot reload&quot;</span>
+<a id="L2206"></a><span class="ln">2206</span>          (<span class="hljs-title">HotReloadState</span>.watchedInDirectory projectDir result.<span class="hljs-title">HotReloadStateRef</span>.<span class="hljs-title">Value</span>).<span class="hljs-title">Length</span> projectDir
+<a id="L2207"></a><span class="ln">2207</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2208"></a><span class="ln">2208</span>  
+<a id="L2209"></a><span class="ln">2209</span>    <span class="hljs-comment">// Every loaded project gets its baseline at session start, so a save can be</span>
+<a id="L2210"></a><span class="ln">2210</span>    <span class="hljs-comment">// patched in place however the user started their app. `run_app` re-seeds for</span>
+<a id="L2211"></a><span class="ln">2211</span>    <span class="hljs-comment">// the project it launched (TryAdd, so this wins) and additionally opts that</span>
+<a id="L2212"></a><span class="ln">2212</span>    <span class="hljs-comment">// project&#39;s files into the hot-reload watch set.</span>
+<a id="L2213"></a><span class="ln">2213</span>    <span class="hljs-keyword">match</span> workerConfig.<span class="hljs-title">Workflow</span> <span class="hljs-keyword">with</span>
+<a id="L2214"></a><span class="ln">2214</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">HotReload</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2215"></a><span class="ln">2215</span>      <span class="hljs-keyword">for</span> projectPath, assemblyPath <span class="hljs-keyword">in</span> result.<span class="hljs-title">ProjectTargets</span> <span class="hljs-keyword">do</span>
+<a id="L2216"></a><span class="ln">2216</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span>(<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> projectPath) <span class="hljs-keyword">with</span>
+<a id="L2217"></a><span class="ln">2217</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">NonNull</span> projectDir <span class="hljs-symbol">-&gt;</span> seedReloadBaselines projectDir assemblyPath (projectSources projectDir)
+<a id="L2218"></a><span class="ln">2218</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2219"></a><span class="ln">2219</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2220"></a><span class="ln">2220</span>  
+<a id="L2221"></a><span class="ln">2221</span>    <span class="hljs-comment">// The baseline of the delta route is the module this process loaded for the app, taken once. A second run of the</span>
+<a id="L2222"></a><span class="ln">2222</span>    <span class="hljs-comment">// app in this process loads the same module (patched by whatever deltas landed), so its chain carries on.</span>
+<a id="L2223"></a><span class="ln">2223</span>    <span class="hljs-keyword">let</span> startDeltaRoute (asm<span class="hljs-symbol">:</span> <span class="hljs-title">Reflection</span>.<span class="hljs-title">Assembly</span>) (project<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L2224"></a><span class="ln">2224</span>      <span class="hljs-keyword">match</span> deltaMode, workerConfig.<span class="hljs-title">Workflow</span> <span class="hljs-keyword">with</span>
+<a id="L2225"></a><span class="ln">2225</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>.<span class="hljs-title">MetadataDeltaMode</span>.<span class="hljs-title">On</span>, <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">HotReload</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2226"></a><span class="ln">2226</span>        <span class="hljs-keyword">match</span> deltaRoute.<span class="hljs-title">Value</span> <span class="hljs-keyword">with</span>
+<a id="L2227"></a><span class="ln">2227</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">DeltaRoute</span>.<span class="hljs-title">Started</span> session <span class="hljs-keyword">when</span> obj.<span class="hljs-title">ReferenceEquals</span>(session.<span class="hljs-title">Assembly</span>, asm) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2228"></a><span class="ln">2228</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">DeltaRoute</span>.<span class="hljs-title">Started</span> _
+<a id="L2229"></a><span class="ln">2229</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">DeltaRoute</span>.<span class="hljs-title">NotStarted</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2230"></a><span class="ln">2230</span>          <span class="hljs-keyword">let</span> session <span class="hljs-symbol">=</span> <span class="hljs-title">RunAppDelta</span>.<span class="hljs-title">Session</span>.<span class="hljs-title">Start</span>(asm, project, <span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span>)
+<a id="L2231"></a><span class="ln">2231</span>          deltaRoute.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">DeltaRoute</span>.<span class="hljs-title">Started</span> session
+<a id="L2232"></a><span class="ln">2232</span>          <span class="hljs-keyword">match</span> session.<span class="hljs-title">Standing</span> <span class="hljs-keyword">with</span>
+<a id="L2233"></a><span class="ln">2233</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>.<span class="hljs-title">Standing</span>.<span class="hljs-title">Unusable</span> why <span class="hljs-symbol">-&gt;</span>
+<a id="L2234"></a><span class="ln">2234</span>            <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Run App: saves cannot be patched by metadata delta in this process (%s), so an edit restarts the app&quot;</span> why
+<a id="L2235"></a><span class="ln">2235</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>.<span class="hljs-title">Standing</span>.<span class="hljs-title">Tracking</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2236"></a><span class="ln">2236</span>            <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Run App: saves are patched by metadata delta against %s&quot;</span> asm.<span class="hljs-title">Location</span>
+<a id="L2237"></a><span class="ln">2237</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>.<span class="hljs-title">MetadataDeltaMode</span>.<span class="hljs-title">Off</span>, _
+<a id="L2238"></a><span class="ln">2238</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>.<span class="hljs-title">MetadataDeltaMode</span>.<span class="hljs-title">On</span>, _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2239"></a><span class="ln">2239</span>  
+<a id="L2240"></a><span class="ln">2240</span>    <span class="hljs-keyword">let</span> appRuns <span class="hljs-symbol">:</span> <span class="hljs-title">AppRunHandlers</span> <span class="hljs-symbol">=</span> {
+<a id="L2241"></a><span class="ln">2241</span>      <span class="hljs-title">Run</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> project previous <span class="hljs-symbol">-&gt;</span> async {
+<a id="L2242"></a><span class="ln">2242</span>        <span class="hljs-keyword">let</span> prepared <span class="hljs-symbol">=</span>
+<a id="L2243"></a><span class="ln">2243</span>          <span class="hljs-title">AppRunner</span>.resolveProjectAssembly result.<span class="hljs-title">ProjectTargets</span> result.<span class="hljs-title">ProjectRoles</span> project
+<a id="L2244"></a><span class="ln">2244</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.bind (<span class="hljs-keyword">fun</span> asm <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AppRunner</span>.entryPointOf asm <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.map (<span class="hljs-keyword">fun</span> entry <span class="hljs-symbol">-&gt;</span> asm, entry))
+<a id="L2245"></a><span class="ln">2245</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.bind (<span class="hljs-keyword">fun</span> (asm, entry) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AppRunner</span>.readLaunchConfig project <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.map (<span class="hljs-keyword">fun</span> config <span class="hljs-symbol">-&gt;</span> asm, entry, config))
+<a id="L2246"></a><span class="ln">2246</span>        <span class="hljs-keyword">match</span> prepared <span class="hljs-keyword">with</span>
+<a id="L2247"></a><span class="ln">2247</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">AppRunFailed</span> (project, reason))
+<a id="L2248"></a><span class="ln">2248</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> (asm, entry, config) <span class="hljs-symbol">-&gt;</span>
+<a id="L2249"></a><span class="ln">2249</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> state <span class="hljs-symbol">=</span> <span class="hljs-title">AppRunner</span>.start appRunner project entry (<span class="hljs-title">AppRun</span>.planLaunch project config previous) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L2250"></a><span class="ln">2250</span>          <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L2251"></a><span class="ln">2251</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">Running</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2252"></a><span class="ln">2252</span>            watchForHotReload project asm.<span class="hljs-title">Location</span>
+<a id="L2253"></a><span class="ln">2253</span>            startDeltaRoute asm project
+<a id="L2254"></a><span class="ln">2254</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2255"></a><span class="ln">2255</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">Ok</span> state }
+<a id="L2256"></a><span class="ln">2256</span>      <span class="hljs-title">Stop</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> scope <span class="hljs-symbol">-&gt;</span> async {
+<a id="L2257"></a><span class="ln">2257</span>        <span class="hljs-keyword">let</span> project <span class="hljs-symbol">=</span>
+<a id="L2258"></a><span class="ln">2258</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">AppRunner</span>.state appRunner <span class="hljs-keyword">with</span>
+<a id="L2259"></a><span class="ln">2259</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">Running</span> app <span class="hljs-symbol">-&gt;</span> app.<span class="hljs-title">Project</span>
+<a id="L2260"></a><span class="ln">2260</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L2261"></a><span class="ln">2261</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> stopped <span class="hljs-symbol">=</span> <span class="hljs-title">AppRunner</span>.stop appRunner scope <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L2262"></a><span class="ln">2262</span>        <span class="hljs-keyword">return</span> stopped <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.mapError (<span class="hljs-keyword">fun</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFsError</span>.<span class="hljs-title">AppStopFailed</span> (project, reason)) }
+<a id="L2263"></a><span class="ln">2263</span>      <span class="hljs-title">AwaitChange</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> runId <span class="hljs-symbol">-&gt;</span> async {
+<a id="L2264"></a><span class="ln">2264</span>        <span class="hljs-keyword">use</span> cts <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">CancellationTokenSource</span>(<span class="hljs-title">Timeouts</span>.appChangeAwait)
+<a id="L2265"></a><span class="ln">2265</span>        <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> <span class="hljs-title">AppRunner</span>.awaitChange appRunner runId cts.<span class="hljs-title">Token</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span> } }
+<a id="L2266"></a><span class="ln">2266</span>  
+<a id="L2267"></a><span class="ln">2267</span>    <span class="hljs-comment">// A test held for a debugger runs in the host until the hold ends, so a level must not replace the host under it. The hold is not</span>
+<a id="L2268"></a><span class="ln">2268</span>    <span class="hljs-comment">// a gate entry (the editor may take as long as it likes, and a level waiting for it would hold every other run back): beginning</span>
+<a id="L2269"></a><span class="ln">2269</span>    <span class="hljs-comment">// it enters the gate for the length of the call, sets the keeper&#39;s debug hold before leaving, and the level refuses on it.</span>
+<a id="L2270"></a><span class="ln">2270</span>    <span class="hljs-keyword">let</span> debugTests <span class="hljs-symbol">:</span> <span class="hljs-title">DebugTestHandlers</span> <span class="hljs-symbol">=</span> {
+<a id="L2271"></a><span class="ln">2271</span>      <span class="hljs-title">Begin</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> test <span class="hljs-symbol">-&gt;</span>
+<a id="L2272"></a><span class="ln">2272</span>        async {
+<a id="L2273"></a><span class="ln">2273</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> hold <span class="hljs-symbol">=</span> levelKeeper.<span class="hljs-title">Hold</span>.<span class="hljs-title">Hold</span>()
+<a id="L2274"></a><span class="ln">2274</span>          <span class="hljs-keyword">use</span> _hold <span class="hljs-symbol">=</span> hold
+<a id="L2275"></a><span class="ln">2275</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> reply <span class="hljs-symbol">=</span> result.<span class="hljs-title">Agent</span>.<span class="hljs-title">DebugBegin</span> test
+<a id="L2276"></a><span class="ln">2276</span>          <span class="hljs-keyword">match</span> reply <span class="hljs-keyword">with</span>
+<a id="L2277"></a><span class="ln">2277</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> (<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugBegin</span>.<span class="hljs-title">Held</span> _) <span class="hljs-symbol">-&gt;</span> levelKeeper.<span class="hljs-title">SetDebugHold</span> <span class="hljs-title">DebugHold</span>.<span class="hljs-title">HoldsATest</span>
+<a id="L2278"></a><span class="ln">2278</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> (<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugBegin</span>.<span class="hljs-title">Unsupported</span> _)
+<a id="L2279"></a><span class="ln">2279</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2280"></a><span class="ln">2280</span>          <span class="hljs-keyword">return</span> reply
+<a id="L2281"></a><span class="ln">2281</span>        }
+<a id="L2282"></a><span class="ln">2282</span>      <span class="hljs-title">Continue</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> ticket park <span class="hljs-symbol">-&gt;</span>
+<a id="L2283"></a><span class="ln">2283</span>        async {
+<a id="L2284"></a><span class="ln">2284</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> reply <span class="hljs-symbol">=</span> result.<span class="hljs-title">Agent</span>.<span class="hljs-title">DebugContinue</span> ticket park
+<a id="L2285"></a><span class="ln">2285</span>          <span class="hljs-keyword">match</span> reply <span class="hljs-keyword">with</span>
+<a id="L2286"></a><span class="ln">2286</span>          <span class="hljs-comment">// A silent host still holds the test, so the level keeps refusing on it: the hold is not over until the host says so.</span>
+<a id="L2287"></a><span class="ln">2287</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugProgress</span>.<span class="hljs-title">StillRunning</span>
+<a id="L2288"></a><span class="ln">2288</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> (<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugProgress</span>.<span class="hljs-title">HostSilent</span> _) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2289"></a><span class="ln">2289</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentAnswered</span> (<span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugProgress</span>.<span class="hljs-title">Ended</span> _)
+<a id="L2290"></a><span class="ln">2290</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentUnavailable</span> _ <span class="hljs-symbol">-&gt;</span> levelKeeper.<span class="hljs-title">SetDebugHold</span> <span class="hljs-title">DebugHold</span>.<span class="hljs-title">HoldsNothing</span>
+<a id="L2291"></a><span class="ln">2291</span>          <span class="hljs-keyword">return</span> reply
+<a id="L2292"></a><span class="ln">2292</span>        }
+<a id="L2293"></a><span class="ln">2293</span>    }
+<a id="L2294"></a><span class="ln">2294</span>  
+<a id="L2295"></a><span class="ln">2295</span>    <span class="hljs-comment">/// Run the save pipeline over the files a landing moved, one at a time and in the order given, and say what it said about each.</span>
+<a id="L2296"></a><span class="ln">2296</span>    <span class="hljs-comment">///</span>
+<a id="L2297"></a><span class="ln">2297</span>    <span class="hljs-comment">/// The verdict is read from the same record a polling client reads (`DevReload.LastReload`), and only when the pipeline</span>
+<a id="L2298"></a><span class="ln">2298</span>    <span class="hljs-comment">/// recorded something for THIS file: the record&#39;s count is compared before and after, so a file the pipeline had nothing to say</span>
+<a id="L2299"></a><span class="ln">2299</span>    <span class="hljs-comment">/// about (it was superseded, or the compiler stayed busy) is `NoVerdict` and never an older save&#39;s verdict.</span>
+<a id="L2300"></a><span class="ln">2300</span>    <span class="hljs-keyword">let</span> applyLandedSaves (files<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SavedFile</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SessionOutcome</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2301"></a><span class="ln">2301</span>      async {
+<a id="L2302"></a><span class="ln">2302</span>        <span class="hljs-keyword">match</span> savePipeline.<span class="hljs-title">Value</span> <span class="hljs-keyword">with</span>
+<a id="L2303"></a><span class="ln">2303</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2304"></a><span class="ln">2304</span>          <span class="hljs-keyword">return</span>
+<a id="L2305"></a><span class="ln">2305</span>            <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SessionOutcome</span>.<span class="hljs-title">NoPipeline</span>
+<a id="L2306"></a><span class="ln">2306</span>              <span class="hljs-string">&quot;the worker watches no project directory (watching is off, or no project was loaded), so it has no save pipeline&quot;</span>
+<a id="L2307"></a><span class="ln">2307</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> pipeline <span class="hljs-symbol">-&gt;</span>
+<a id="L2308"></a><span class="ln">2308</span>          <span class="hljs-keyword">let</span> applyOne (file<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SavedFile</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">FileVerdict</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2309"></a><span class="ln">2309</span>            async {
+<a id="L2310"></a><span class="ln">2310</span>              <span class="hljs-keyword">let</span> kind <span class="hljs-symbol">=</span>
+<a id="L2311"></a><span class="ln">2311</span>                <span class="hljs-keyword">match</span> file.<span class="hljs-title">Kind</span> <span class="hljs-keyword">with</span>
+<a id="L2312"></a><span class="ln">2312</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SaveKind</span>.<span class="hljs-title">Changed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeKind</span>.<span class="hljs-title">Changed</span>
+<a id="L2313"></a><span class="ln">2313</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SaveKind</span>.<span class="hljs-title">Created</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeKind</span>.<span class="hljs-title">Created</span>
+<a id="L2314"></a><span class="ln">2314</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SaveKind</span>.<span class="hljs-title">Deleted</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeKind</span>.<span class="hljs-title">Deleted</span>
+<a id="L2315"></a><span class="ln">2315</span>              <span class="hljs-keyword">let</span> change <span class="hljs-symbol">:</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChange</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">FilePath</span> <span class="hljs-symbol">=</span> file.<span class="hljs-title">Path</span>; <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> kind; <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span> }
+<a id="L2316"></a><span class="ln">2316</span>              <span class="hljs-keyword">let</span> verdict (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">FileOutcome</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">FileVerdict</span> <span class="hljs-symbol">=</span>
+<a id="L2317"></a><span class="ln">2317</span>                { <span class="hljs-title">File</span> <span class="hljs-symbol">=</span> file.<span class="hljs-title">Path</span>; <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> outcome }
+<a id="L2318"></a><span class="ln">2318</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">FileWatcher</span>.fileChangeAction change <span class="hljs-keyword">with</span>
+<a id="L2319"></a><span class="ln">2319</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeAction</span>.<span class="hljs-title">Reload</span> path <span class="hljs-keyword">when</span> <span class="hljs-title">HotReloadState</span>.isWatched path <span class="hljs-symbol">!</span>result.<span class="hljs-title">HotReloadStateRef</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2320"></a><span class="ln">2320</span>                <span class="hljs-keyword">let</span> before <span class="hljs-symbol">=</span> <span class="hljs-title">DevReload</span>.<span class="hljs-title">LastReload</span>.sequence ()
+<a id="L2321"></a><span class="ln">2321</span>                <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> pipeline change
+<a id="L2322"></a><span class="ln">2322</span>                <span class="hljs-comment">// The first terminal event the save recorded is what the save said. Later ones (a restarted app coming back, a patch</span>
+<a id="L2323"></a><span class="ln">2323</span>                <span class="hljs-comment">// confirmed) are about the process, and reach the daemon on the reload stream.</span>
+<a id="L2324"></a><span class="ln">2324</span>                <span class="hljs-keyword">match</span> <span class="hljs-title">DevReload</span>.<span class="hljs-title">LastReload</span>.since before <span class="hljs-keyword">with</span>
+<a id="L2325"></a><span class="ln">2325</span>                <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span>
+<a id="L2326"></a><span class="ln">2326</span>                  <span class="hljs-keyword">return</span> verdict (<span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">FileOutcome</span>.<span class="hljs-title">NoVerdict</span> <span class="hljs-string">&quot;the save pipeline recorded no outcome for it (it was superseded, or the compiler stayed busy)&quot;</span>)
+<a id="L2327"></a><span class="ln">2327</span>                <span class="hljs-symbol">|</span> said <span class="hljs-symbol">::</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> verdict (<span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.outcomeOfPayload said)
+<a id="L2328"></a><span class="ln">2328</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeAction</span>.<span class="hljs-title">Reload</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> verdict <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">FileOutcome</span>.<span class="hljs-title">NotWatched</span>
+<a id="L2329"></a><span class="ln">2329</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeAction</span>.<span class="hljs-title">SoftReset</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2330"></a><span class="ln">2330</span>                <span class="hljs-keyword">return</span>
+<a id="L2331"></a><span class="ln">2331</span>                  verdict (
+<a id="L2332"></a><span class="ln">2332</span>                    <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">FileOutcome</span>.<span class="hljs-title">NeedsRebuild</span>
+<a id="L2333"></a><span class="ln">2333</span>                      <span class="hljs-string">&quot;a project file changed, so the project&#39;s references or its compile list changed, which a running process cannot take in place&quot;</span>
+<a id="L2334"></a><span class="ln">2334</span>                  )
+<a id="L2335"></a><span class="ln">2335</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeAction</span>.<span class="hljs-title">RecoverFromOverflow</span> _
+<a id="L2336"></a><span class="ln">2336</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">FileWatcher</span>.<span class="hljs-title">FileChangeAction</span>.<span class="hljs-title">Ignore</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> verdict <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">FileOutcome</span>.<span class="hljs-title">NotWatched</span>
+<a id="L2337"></a><span class="ln">2337</span>            }
+<a id="L2338"></a><span class="ln">2338</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> verdicts <span class="hljs-symbol">=</span> files <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map applyOne <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Sequential</span>
+<a id="L2339"></a><span class="ln">2339</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">SessionOutcome</span>.<span class="hljs-title">Delivered</span> (<span class="hljs-title">Array</span>.toList verdicts)
+<a id="L2340"></a><span class="ln">2340</span>      }
+<a id="L2341"></a><span class="ln">2341</span>  
+<a id="L2342"></a><span class="ln">2342</span>    <span class="hljs-comment">// Signal readiness over the pipe</span>
+<a id="L2343"></a><span class="ln">2343</span>    <span class="hljs-keyword">let</span> ungatedHandler <span class="hljs-symbol">=</span>
+<a id="L2344"></a><span class="ln">2344</span>      forgettingHost bound (
+<a id="L2345"></a><span class="ln">2345</span>        handleMessage actor result.<span class="hljs-title">GetSessionStatus</span> result.<span class="hljs-title">GetEvalStats</span> result.<span class="hljs-title">GetStatusMessage</span> result.<span class="hljs-title">ProjectRoles</span>
+<a id="L2346"></a><span class="ln">2346</span>          getRunTest setDynamicRunTest getInitialDiscovery evalLiveTestFile appRuns debugTests)
+<a id="L2347"></a><span class="ln">2347</span>  
+<a id="L2348"></a><span class="ln">2348</span>    <span class="hljs-comment">// The messages that run code in the FSI host for a test hold the gate while they do, so a level never replaces the host under one.</span>
+<a id="L2349"></a><span class="ln">2349</span>    <span class="hljs-keyword">let</span> handler (msg<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerMessage</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerResponse</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2350"></a><span class="ln">2350</span>      <span class="hljs-keyword">match</span> msg <span class="hljs-keyword">with</span>
+<a id="L2351"></a><span class="ln">2351</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">RunTests</span> _
+<a id="L2352"></a><span class="ln">2352</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">EvalLiveTestFile</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2353"></a><span class="ln">2353</span>        async {
+<a id="L2354"></a><span class="ln">2354</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> hold <span class="hljs-symbol">=</span> levelKeeper.<span class="hljs-title">Hold</span>.<span class="hljs-title">Hold</span>()
+<a id="L2355"></a><span class="ln">2355</span>          <span class="hljs-keyword">use</span> _hold <span class="hljs-symbol">=</span> hold
+<a id="L2356"></a><span class="ln">2356</span>          <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> ungatedHandler msg
+<a id="L2357"></a><span class="ln">2357</span>        }
+<a id="L2358"></a><span class="ln">2358</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ungatedHandler msg
+<a id="L2359"></a><span class="ln">2359</span>  
+<a id="L2360"></a><span class="ln">2360</span>    <span class="hljs-keyword">let</span> readyHandler (msg<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerMessage</span>) <span class="hljs-symbol">=</span> async {
+<a id="L2361"></a><span class="ln">2361</span>      <span class="hljs-keyword">match</span> msg <span class="hljs-keyword">with</span>
+<a id="L2362"></a><span class="ln">2362</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">LevelRepl</span>(replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L2363"></a><span class="ln">2363</span>        <span class="hljs-keyword">let</span> level (_<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerMessage</span>) <span class="hljs-symbol">=</span> async { <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> answer <span class="hljs-symbol">=</span> levelKeeper.<span class="hljs-title">Level</span>() <span class="hljs-keyword">in</span> <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">LevelResult</span>(replyId, answer) }
+<a id="L2364"></a><span class="ln">2364</span>        <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> forgettingHost bound level msg
+<a id="L2365"></a><span class="ln">2365</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetInstrumentationMaps</span>(replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L2366"></a><span class="ln">2366</span>        <span class="hljs-comment">// The LIVE holder, not the array frozen at actor creation: an in-worker hard reset</span>
+<a id="L2367"></a><span class="ln">2367</span>        <span class="hljs-comment">// re-instruments a fresh copy and writes the holder (AppState&#39;s EvalHardReset), so the</span>
+<a id="L2368"></a><span class="ln">2368</span>        <span class="hljs-comment">// daemon&#39;s refetch after a swap gets the probe numbering of the copy that actually runs.</span>
+<a id="L2369"></a><span class="ln">2369</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">InstrumentationMapsResult</span>(replyId, result.<span class="hljs-title">InstrumentationMapsRef</span>.<span class="hljs-title">Value</span>)
+<a id="L2370"></a><span class="ln">2370</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">SetSaveSource</span>(source, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L2371"></a><span class="ln">2371</span>        saveSource.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> source
+<a id="L2372"></a><span class="ln">2372</span>        <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Save pipeline: saves now come from %A&quot;</span> source
+<a id="L2373"></a><span class="ln">2373</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">SaveSourceSet</span>(replyId, source)
+<a id="L2374"></a><span class="ln">2374</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">ApplySaves</span>(files, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L2375"></a><span class="ln">2375</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> outcome <span class="hljs-symbol">=</span> applyLandedSaves files
+<a id="L2376"></a><span class="ln">2376</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">SavesApplied</span>(replyId, outcome)
+<a id="L2377"></a><span class="ln">2377</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetReferences</span>(qualifiedName, replyId) <span class="hljs-symbol">-&gt;</span>
+<a id="L2378"></a><span class="ln">2378</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> answer <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">SymbolReferenceCheck</span>.answerAsync <span class="hljs-title">Timeouts</span>.referencesCheck result.<span class="hljs-title">CheckOptions</span> qualifiedName
+<a id="L2379"></a><span class="ln">2379</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">ReferencesResult</span>(replyId, answer)
+<a id="L2380"></a><span class="ln">2380</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetHostProcess</span> replyId <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">HostProcessResult</span>(replyId, result.<span class="hljs-title">Agent</span>.<span class="hljs-title">HostProcess</span>())
+<a id="L2381"></a><span class="ln">2381</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> handler msg
+<a id="L2382"></a><span class="ln">2382</span>    }
+<a id="L2383"></a><span class="ln">2383</span>  
+<a id="L2384"></a><span class="ln">2384</span>    <span class="hljs-keyword">use</span> cts <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">CancellationTokenSource</span>()
+<a id="L2385"></a><span class="ln">2385</span>  
+<a id="L2386"></a><span class="ln">2386</span>    <span class="hljs-comment">// Handle process signals — guard against ObjectDisposedException</span>
+<a id="L2387"></a><span class="ln">2387</span>    <span class="hljs-comment">// if the CTS is disposed before the event fires (e.g. daemon kills worker)</span>
+<a id="L2388"></a><span class="ln">2388</span>    <span class="hljs-title">Console</span>.<span class="hljs-title">CancelKeyPress</span>.<span class="hljs-title">Add</span>(<span class="hljs-keyword">fun</span> e <span class="hljs-symbol">-&gt;</span>
+<a id="L2389"></a><span class="ln">2389</span>      e.<span class="hljs-title">Cancel</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L2390"></a><span class="ln">2390</span>      <span class="hljs-keyword">try</span> cts.<span class="hljs-title">Cancel</span>() <span class="hljs-keyword">with</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">ObjectDisposedException</span> <span class="hljs-symbol">-&gt;</span> ())
+<a id="L2391"></a><span class="ln">2391</span>  
+<a id="L2392"></a><span class="ln">2392</span>    <span class="hljs-title">AppDomain</span>.<span class="hljs-title">CurrentDomain</span>.<span class="hljs-title">ProcessExit</span>.<span class="hljs-title">Add</span>(<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2393"></a><span class="ln">2393</span>      <span class="hljs-keyword">try</span> cts.<span class="hljs-title">Cancel</span>() <span class="hljs-keyword">with</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">ObjectDisposedException</span> <span class="hljs-symbol">-&gt;</span> ())
+<a id="L2394"></a><span class="ln">2394</span>  
+<a id="L2395"></a><span class="ln">2395</span>    <span class="hljs-comment">// Worker lifetime is owned by the daemon, never decided by the worker.</span>
+<a id="L2396"></a><span class="ln">2396</span>    <span class="hljs-comment">// A worker that used to watch its daemon&#39;s pid and start time killed itself</span>
+<a id="L2397"></a><span class="ln">2397</span>    <span class="hljs-comment">// whenever the two disagreed — a stale fence reaped healthy sessions minutes</span>
+<a id="L2398"></a><span class="ln">2398</span>    <span class="hljs-comment">// after they finished loading. Orphan cleanup belongs to the daemon: it stops</span>
+<a id="L2399"></a><span class="ln">2399</span>    <span class="hljs-comment">// sessions through StopSession (graceful worker shutdown) when they are idle</span>
+<a id="L2400"></a><span class="ln">2400</span>    <span class="hljs-comment">// beyond Timeouts.abandonedSessionBound, and its startup sweep reclaims stale</span>
+<a id="L2401"></a><span class="ln">2401</span>    <span class="hljs-comment">// private roots. One owner, one decision, no identity to compare.</span>
+<a id="L2402"></a><span class="ln">2402</span>    <span class="hljs-title">Log</span>.debug <span class="hljs-string">&quot;Worker %s leaves lifetime to its daemon (pid %A)&quot;</span> sessionId workerConfig.<span class="hljs-title">DaemonPid</span>
+<a id="L2403"></a><span class="ln">2403</span>  
+<a id="L2404"></a><span class="ln">2404</span>    <span class="hljs-keyword">try</span>
+<a id="L2405"></a><span class="ln">2405</span>      <span class="hljs-comment">// Start the HTTP server on the port reserved at startup (see reservePort)</span>
+<a id="L2406"></a><span class="ln">2406</span>      <span class="hljs-comment">// Collect all .fs/.fsx files from project directories for hot-reload UI</span>
+<a id="L2407"></a><span class="ln">2407</span>      <span class="hljs-keyword">let</span> projectFiles <span class="hljs-symbol">=</span>
+<a id="L2408"></a><span class="ln">2408</span>        result.<span class="hljs-title">ProjectDirectories</span>
+<a id="L2409"></a><span class="ln">2409</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.collect (<span class="hljs-keyword">fun</span> dir <span class="hljs-symbol">-&gt;</span>
+<a id="L2410"></a><span class="ln">2410</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span>(dir) <span class="hljs-keyword">with</span>
+<a id="L2411"></a><span class="ln">2411</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2412"></a><span class="ln">2412</span>            <span class="hljs-comment">// Pruned BEFORE descending: a bin/obj/node_modules subtree is never listed, and a directory</span>
+<a id="L2413"></a><span class="ln">2413</span>            <span class="hljs-comment">// symlink is never followed, so a cycle under a project directory ends the walk instead of the worker.</span>
+<a id="L2414"></a><span class="ln">2414</span>            <span class="hljs-title">SafeDirectoryWalk</span>.sourceFileList [ <span class="hljs-string">&quot;.fs&quot;</span>; <span class="hljs-string">&quot;.fsx&quot;</span> ] <span class="hljs-title">SafeDirectoryWalk</span>.isBuildOrVcsDir dir
+<a id="L2415"></a><span class="ln">2415</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> [])
+<a id="L2416"></a><span class="ln">2416</span>  
+<a id="L2417"></a><span class="ln">2417</span>      <span class="hljs-comment">// Hot-reload is OFF by default — nothing watched until the user explicitly</span>
+<a id="L2418"></a><span class="ln">2418</span>      <span class="hljs-comment">// opts in via the dashboard or the watch-all environment variable. The file</span>
+<a id="L2419"></a><span class="ln">2419</span>      <span class="hljs-comment">// watcher still runs (it&#39;s cheap OS infrastructure shared with live testing),</span>
+<a id="L2420"></a><span class="ln">2420</span>      <span class="hljs-comment">// but no files are marked for hot-reload detouring.</span>
+<a id="L2421"></a><span class="ln">2421</span>      <span class="hljs-keyword">let</span> _, watchAllFiles <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Args</span>.<span class="hljs-title">WorkerConfig</span>.hotReloadChoice <span class="hljs-title">Environment</span>.<span class="hljs-title">GetEnvironmentVariable</span>
+<a id="L2422"></a><span class="ln">2422</span>      <span class="hljs-keyword">if</span> watchAllFiles <span class="hljs-keyword">then</span>
+<a id="L2423"></a><span class="ln">2423</span>        result.<span class="hljs-title">HotReloadStateRef</span>.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span>
+<a id="L2424"></a><span class="ln">2424</span>          <span class="hljs-title">HotReloadState</span>.watchAll projectFiles <span class="hljs-title">HotReloadState</span>.empty
+<a id="L2425"></a><span class="ln">2425</span>        <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: watching %d project files (SAGEFS_HOT_RELOAD_ALL_FILES)&quot;</span> projectFiles.<span class="hljs-title">Length</span>
+<a id="L2426"></a><span class="ln">2426</span>      <span class="hljs-keyword">else</span>
+<a id="L2427"></a><span class="ln">2427</span>        <span class="hljs-title">Log</span>.info <span class="hljs-string">&quot;Hot reload: off by default (0 files watched)&quot;</span>
+<a id="L2428"></a><span class="ln">2428</span>      <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> server <span class="hljs-symbol">=</span>
+<a id="L2429"></a><span class="ln">2429</span>        <span class="hljs-title">WorkerHttpTransport</span>.startServerGated
+<a id="L2430"></a><span class="ln">2430</span>          levelKeeper.<span class="hljs-title">Hold</span>
+<a id="L2431"></a><span class="ln">2431</span>          (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">try</span> cts.<span class="hljs-title">Cancel</span>() <span class="hljs-keyword">with</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">ObjectDisposedException</span> <span class="hljs-symbol">-&gt;</span> ())
+<a id="L2432"></a><span class="ln">2432</span>          reservation.<span class="hljs-title">Release</span>
+<a id="L2433"></a><span class="ln">2433</span>          readyHandler result.<span class="hljs-title">HotReloadStateRef</span> keptStateAccess projectFiles result.<span class="hljs-title">GetWarmupContext</span> getRunTest result.<span class="hljs-title">Agent</span>.<span class="hljs-title">TakeCoverage</span> port
+<a id="L2434"></a><span class="ln">2434</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L2435"></a><span class="ln">2435</span>      <span class="hljs-comment">// Print actual port to stdout so daemon can discover it</span>
+<a id="L2436"></a><span class="ln">2436</span>      printfn <span class="hljs-string">&quot;WORKER_PORT=%s&quot;</span> server.<span class="hljs-title">BaseUrl</span>
+<a id="L2437"></a><span class="ln">2437</span>      <span class="hljs-title">Console</span>.<span class="hljs-title">Out</span>.<span class="hljs-title">Flush</span>()
+<a id="L2438"></a><span class="ln">2438</span>  
+<a id="L2439"></a><span class="ln">2439</span>      <span class="hljs-comment">// Block until cancellation</span>
+<a id="L2440"></a><span class="ln">2440</span>      <span class="hljs-keyword">let</span> tcs <span class="hljs-symbol">=</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>()
+<a id="L2441"></a><span class="ln">2441</span>      <span class="hljs-keyword">use</span> _reg <span class="hljs-symbol">=</span> cts.<span class="hljs-title">Token</span>.<span class="hljs-title">Register</span>(<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> tcs.<span class="hljs-title">TrySetResult</span>() <span class="hljs-symbol">|&gt;</span> ignore)
+<a id="L2442"></a><span class="ln">2442</span>      <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> tcs.<span class="hljs-title">Task</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L2443"></a><span class="ln">2443</span>  
+<a id="L2444"></a><span class="ln">2444</span>      <span class="hljs-comment">// Graceful shutdown</span>
+<a id="L2445"></a><span class="ln">2445</span>      (server <span class="hljs-symbol">:&gt;</span> <span class="hljs-title">IDisposable</span>).<span class="hljs-title">Dispose</span>()
+<a id="L2446"></a><span class="ln">2446</span>    <span class="hljs-keyword">with</span>
+<a id="L2447"></a><span class="ln">2447</span>    <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">OperationCanceledException</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2448"></a><span class="ln">2448</span>    <span class="hljs-symbol">|</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L2449"></a><span class="ln">2449</span>      <span class="hljs-title">Log</span>.error <span class="hljs-string">&quot;Worker %s error: %s&quot;</span> sessionId (ex.<span class="hljs-title">ToString</span>())
+<a id="L2450"></a><span class="ln">2450</span>  
+<a id="L2451"></a><span class="ln">2451</span>    <span class="hljs-comment">// Clean up file watcher</span>
+<a id="L2452"></a><span class="ln">2452</span>    fileWatcher <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.iter (<span class="hljs-keyword">fun</span> w <span class="hljs-symbol">-&gt;</span> w.<span class="hljs-title">Dispose</span>())
+<a id="L2453"></a><span class="ln">2453</span>  }
+<a id="L2454"></a><span class="ln">2454</span>  
+</pre></body></html>

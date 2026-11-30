@@ -12,12 +12,248 @@
   </head>
   <body data-page="evidence">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="evidence.html" data-page="evidence" aria-current="page">evidence: what this school checked</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <h1>evidence: what this school checked</h1>
         <p class="lede">This page separates a source anchor from a recorded run. A citation shows where a claim comes from. A recorded output shows what a command printed.</p>
         <p>No recorded machine output ships with this school. The gate still checks citations and proof commands against the shipped source.</p>
+        <h2>the evidence report</h2>
+        <p>This school's report ships as <a href="evidence-report.tsv">evidence-report.tsv</a>, written by the build and held by the gate.</p>
+        <h2>what the proofs did</h2>
+        <p>One row per proof block the last recorded check actually ran. A block held when the command printed the lines the page expects; refused means the run never finished. Nothing here is invented: a proof that has never run has no row.</p>
+        <table id="evidence-proofs"><thead><tr><th>block</th><th>page</th><th>command</th><th>outcome</th></tr></thead><tbody>
+          <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;24,34p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;36,46p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;141,145p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;155,165p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;385,397p&#39; SageFs.Core/Features/TestCachePersistence.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;301,316p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;48,62p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;341,348p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/buffer-vs-disk-freshness.md</td><td><code>grep -n &quot;let evalLiveTestFile&quot; SageFs.Host/WorkerMain.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/cohort-gate-proves-a-negative.md</td><td><code>grep -n &#39;let! baseline = getLiveSnapshot&#39; scripts/demos/cohort-orchestrator/Program.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/cohort-gate-proves-a-negative.md</td><td><code>grep -n &#39;let! failedSnapshot =&#39; scripts/demos/cohort-orchestrator/Program.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/cohort-state-and-veto-proofs.md</td><td><code>grep -n &quot;let vetoNeedsStanding&quot; SageFs.Simulation/CohortVetoSpec.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/core-adoption-version-gate.md</td><td><code>grep -n &quot;let isStaleCopy&quot; SageFs.Core/HostCoreAdoption.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/coverage-drill-state.md</td><td><code>sed -n &#39;1636,1650p&#39; SageFs/DashboardFragments.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/coverage-drill-state.md</td><td><code>sed -n &#39;1713,1732p&#39; SageFs/DashboardFragments.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/daemon-port-ownership-ttl.md</td><td><code>grep -n &quot;let hasOwnPortWith&quot; SageFs.Core/DaemonPort.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/daemon-worker-process-model.md</td><td><code>grep -n &quot;let main args&quot; SageFs.Host/Program.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/daemon-worker-process-model.md</td><td><code>grep -n &quot;let psi = ProcessStartInfo&quot; SageFs.Core/FsiHostClient.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/daemon-worker-process-model.md</td><td><code>grep -n &quot;Isolated FSI host started&quot; SageFs.Core/IsolatedFsiSession.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/debug-hold-lifetime.md</td><td><code>grep -n &quot;let continueDebug&quot; SageFs.Core/DebugTestRequest.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/dock-view-state.md</td><td><code>sed -n &#39;1114,1129p&#39; SageFs/LiveBindingsDock.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/dock-view-state.md</td><td><code>sed -n &#39;76,79p&#39; SageFs/LiveBindingsDock.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/dock-view-state.md</td><td><code>sed -n &#39;1185,1201p&#39; SageFs/LiveBindingsDock.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/dock-view-state.md</td><td><code>sed -n &#39;97,106p&#39; SageFs/LiveBindingsDock.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/fsharp-core-rewrite.md</td><td><code>sed -n &#39;190,197p&#39; SageFs.Core/IsolatedFsiSession.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/fsharp-core-rewrite.md</td><td><code>sed -n &#39;390,409p&#39; SageFs.Core/IsolatedFsiSession.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/fsharp-core-rewrite.md</td><td><code>sed -n &#39;412,425p&#39; SageFs.Core/IsolatedFsiSession.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/fsharp-core-rewrite.md</td><td><code>sed -n &#39;445,455p&#39; SageFs.Core/IsolatedFsiSession.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/fsharp-core-rewrite.md</td><td><code>sed -n &#39;145,152p&#39; SageFs.Core/ActorCreation.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/fsharp-core-rewrite.md</td><td><code>sed -n &#39;538,547p&#39; SageFs.Core/IsolatedFsiSession.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/fsharp-core-variant.md</td><td><code>sed -n &#39;416,431p&#39; SageFs.Core/FsiHostBuild.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/fsharp-core-variant.md</td><td><code>sed -n &#39;448,463p&#39; SageFs.Core/FsiHostBuild.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/fsharp-values-make-state-explicit.md</td><td><code>sed -n &#39;35,51p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/fsharp-values-make-state-explicit.md</td><td><code>sed -n &#39;623,635p&#39; SageFs.Core/WorkspaceHygiene.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/fsharp-values-make-state-explicit.md</td><td><code>sed -n &#39;280,295p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/host-bound-reset.md</td><td><code>grep -n &quot;member _.SetRunTest&quot; SageFs.Host/HostBoundState.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/host-build-cache.md</td><td><code>sed -n &#39;140,155p&#39; SageFs.Core/FsiHostBuild.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/host-build-cache.md</td><td><code>sed -n &#39;325,340p&#39; SageFs.Core/FsiHostBuild.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/host-lifecycle.md</td><td><code>sed -n &#39;257,273p&#39; SageFs.Core/FsiHostClient.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/host-lifecycle.md</td><td><code>sed -n &#39;160,164p&#39; SageFs.Core/FsiHostClient.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/host-lifecycle.md</td><td><code>sed -n &#39;305,322p&#39; SageFs.Core/FsiHostClient.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/host-lifecycle.md</td><td><code>sed -n &#39;806,821p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/http-api-version-gate.md</td><td><code>grep -n &quot;let apiVersion = 5&quot; SageFs.Core/EndpointContracts.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/http-api-version-gate.md</td><td><code>grep -n &quot;Update the plugin first&quot; scripts/sync-nvim-version.fsx</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/hygiene-decisions.md</td><td><code>sed -n &#39;672,681p&#39; SageFs.Core/WorkspaceHygiene.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/hygiene-decisions.md</td><td><code>sed -n &#39;1023,1028p&#39; SageFs.Core/WorkspaceHygiene.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/hygiene-decisions.md</td><td><code>sed -n &#39;788,801p&#39; SageFs.Core/WorkspaceHygiene.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/hygiene-decisions.md</td><td><code>sed -n &#39;1115,1129p&#39; SageFs.Core/WorkspaceHygiene.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/mcp-bridge-and-test-contracts.md</td><td><code>sed -n &#39;86,88p&#39; SageFs/McpStdioBridge.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/oracle-owns-the-verdict.md</td><td><code>grep -n &#39;let private changedOrUntracked&#39; scripts/lemmings/LemRun/Oracles.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/pure-outcome-scoring.md</td><td><code>sed -n &#39;322,339p&#39; scripts/lemmings/LemScore/Classify.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/pure-outcome-scoring.md</td><td><code>sed -n &#39;92,101p&#39; scripts/lemmings/LemScore/Classify.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/recorder-keeps-the-edge-explicit.md</td><td><code>grep -n &#39;let private runRecord&#39; SageFs.Demos/Program.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/recorder-keeps-the-edge-explicit.md</td><td><code>grep -n &#39;type Freshness&#39; SageFs.Demos/Domain.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/recorder-keeps-the-edge-explicit.md</td><td><code>sed -n &#39;35,39p&#39; SageFs.Demos/Actors/Dashboard.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/recorder-keeps-the-edge-explicit.md</td><td><code>sed -n &#39;75,85p&#39; SageFs.Demos/Actors/Dashboard.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/recorder-keeps-the-edge-explicit.md</td><td><code>sed -n &#39;697,711p&#39; SageFs.Demos/Domain.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/repo-root-resolution.md</td><td><code>sed -n &#39;136,152p&#39; SageFs.Core/RepoPaths.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/repo-root-resolution.md</td><td><code>sed -n &#39;214,228p&#39; SageFs.Core/RepoPaths.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/repo-root-resolution.md</td><td><code>sed -n &#39;240,244p&#39; SageFs.Core/RepoPaths.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/run-app-delta-serialization.md</td><td><code>grep -n &quot;let answerFaults&quot; SageFs.Host/RunAppDelta.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-boot.md</td><td><code>sed -n &#39;20,38p&#39; SageFs/Program.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-boot.md</td><td><code>sed -n &#39;61,67p&#39; SageFs.Core/OrphanTempDirSweep.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-owner.md</td><td><code>sed -n &#39;3736,3751p&#39; SageFs/DaemonMode.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-owner.md</td><td><code>sed -n &#39;3712,3724p&#39; SageFs/DaemonMode.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-rows.md</td><td><code>sed -n &#39;18,26p&#39; SageFs.Core/Features/CohortBoundedView.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-rows.md</td><td><code>sed -n &#39;129,145p&#39; SageFs.Tests/CohortPanelTests.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-seats.md</td><td><code>sed -n &#39;3302,3317p&#39; SageFs/DashboardFragments.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-seats.md</td><td><code>sed -n &#39;107,125p&#39; SageFs.Tests/CohortPanelTests.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-dashboard-shell.md</td><td><code>sed -n &#39;385,401p&#39; SageFs/Dashboard.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-dashboard-shell.md</td><td><code>sed -n &#39;297,315p&#39; SageFs/DashboardFragments.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-dashboard-stream.md</td><td><code>sed -n &#39;102,110p&#39; SageFs/DashboardConnection.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-dashboard-stream.md</td><td><code>sed -n &#39;28,41p&#39; SageFs.Tests/SnapshotRenderGuardTests.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-encoding-sinks.md</td><td><code>sed -n &#39;132,139p&#39; SageFs/DashboardSinks.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-live-tweaks.md</td><td><code>sed -n &#39;233,241p&#39; SageFs/LiveBindingsTweakView.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-live-tweaks.md</td><td><code>sed -n &#39;1839,1855p&#39; SageFs/DashboardTypes.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-live-tweaks.md</td><td><code>sed -n &#39;1557,1574p&#39; SageFs/DashboardFragments.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-loop.md</td><td><code>sed -n &#39;370,380p&#39; SageFs/SageFsApp.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-loop.md</td><td><code>sed -n &#39;94,111p&#39; SageFs/SageFsApp.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-mcp.md</td><td><code>sed -n &#39;39,46p&#39; SageFs/McpTools.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-mcp.md</td><td><code>grep -n -E &#39;let private requireToolFor|GateProbe.Answered state when|GateProbe.Answered state -&gt;|GateProbe.HostCrashed crash|GateProbe.TimedOut waited|AwaitReady \(toSessionId sessionId\)|Affordances.checkToolAvailability|SageFsError.FsiHostCrashed crash|SageFsError.WorkerTimeout&#39; SageFs/Mcp.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-route-refusal.md</td><td><code>sed -n &#39;94,105p&#39; SageFs/DashboardTypes.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-route-refusal.md</td><td><code>sed -n &#39;41,51p&#39; SageFs/DashboardRequests.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-session-target.md</td><td><code>sed -n &#39;1674,1684p&#39; SageFs/Dashboard.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-theme-vars.md</td><td><code>sed -n &#39;156,165p&#39; SageFs/Theme.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-theme-vars.md</td><td><code>sed -n &#39;121,129p&#39; SageFs/ThemePresets.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-workflow-payload.md</td><td><code>sed -n &#39;334,341p&#39; SageFs/DashboardTypes.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-workflow-payload.md</td><td><code>sed -n &#39;2340,2350p&#39; SageFs/Dashboard.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sandbox-tripwire-and-version-skew.md</td><td><code>grep -n &#39;type Network&#39; scripts/lemmings/LemRun/Sandbox.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sandbox-tripwire-and-version-skew.md</td><td><code>grep -n &#39;let private under&#39; scripts/lemmings/LemScore/Provenance.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sandbox-tripwire-and-version-skew.md</td><td><code>grep -n &#39;type VersionMatch&#39; scripts/lemmings/LemScore/Provenance.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/seed-before-the-baseline.md</td><td><code>grep -n &#39;let copyFixture&#39; scripts/lemmings/LemRun/Workspace.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/seed-before-the-baseline.md</td><td><code>grep -n &#39;let initRepository&#39; scripts/lemmings/LemRun/Workspace.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/session-seam.md</td><td><code>sed -n &#39;49,63p&#39; SageFs.Core/FsiSession.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/session-seam.md</td><td><code>sed -n &#39;138,146p&#39; SageFs.Core/FsiSession.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/session-seam.md</td><td><code>sed -n &#39;159,177p&#39; SageFs.Core/FsiSession.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/session-seam.md</td><td><code>sed -n &#39;217,224p&#39; SageFs.Core/FsiSession.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/session-seam.md</td><td><code>sed -n &#39;131,143p&#39; SageFs.Core/RemoteFsiSession.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sse-snapshot-contract.md</td><td><code>grep -n &quot;let vscodeHandledEventsDerived&quot; SageFs.Tests/SseParityTests.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/suite-proof-needs-a-summary.md</td><td><code>sed -n &#39;75,82p&#39; scripts/lemmings/LemRun/Oracles.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/suite-proof-needs-a-summary.md</td><td><code>sed -n &#39;61,78p&#39; scripts/lemmings/LemScore.Tests/OracleTests.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/watcher-mailbox.md</td><td><code>grep -n &quot;let startWatcher&quot; SageFs/DaemonMode.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/watcher-mailbox.md</td><td><code>grep -n &quot;fi.Length &gt;= 1_048_576L&quot; SageFs/DaemonMode.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/wire-contract.md</td><td><code>sed -n &#39;269,284p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/wire-contract.md</td><td><code>sed -n &#39;419,430p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/wire-contract.md</td><td><code>sed -n &#39;3,8p&#39; SageFs.Tests/FsiProtocolThroughputTests.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/wire-contract.md</td><td><code>sed -n &#39;30,42p&#39; SageFs.Tests/FsiProtocolThroughputTests.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/wire-contract.md</td><td><code>sed -n &#39;632,641p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/worktree-session-roots.md</td><td><code>sed -n &#39;263,280p&#39; SageFs/McpSessionRouting.fs</code></td><td>held</td></tr>
+        </tbody></table>
+        <h2 id="evidence-passed">what passed</h2>
+        <p>Proofs whose command held, and gate runs whose newest recorded standing is a current claim. Nothing else counts as passed.</p>
+        <table id="evidence-passed-table"><thead><tr><th>what</th><th>standing</th><th>detail</th></tr></thead><tbody>
+          <tr><td>proof .grugschool/topics/binary-persistence-contract.md</td><td>held</td><td><code>sed -n &#39;24,34p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/binary-persistence-contract.md</td><td>held</td><td><code>sed -n &#39;36,46p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/binary-persistence-contract.md</td><td>held</td><td><code>sed -n &#39;141,145p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/binary-persistence-contract.md</td><td>held</td><td><code>sed -n &#39;155,165p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/binary-persistence-contract.md</td><td>held</td><td><code>sed -n &#39;385,397p&#39; SageFs.Core/Features/TestCachePersistence.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/binary-persistence-contract.md</td><td>held</td><td><code>sed -n &#39;301,316p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/binary-persistence-contract.md</td><td>held</td><td><code>sed -n &#39;48,62p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/binary-persistence-contract.md</td><td>held</td><td><code>sed -n &#39;341,348p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/buffer-vs-disk-freshness.md</td><td>held</td><td><code>grep -n &quot;let evalLiveTestFile&quot; SageFs.Host/WorkerMain.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/cohort-gate-proves-a-negative.md</td><td>held</td><td><code>grep -n &#39;let! baseline = getLiveSnapshot&#39; scripts/demos/cohort-orchestrator/Program.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/cohort-gate-proves-a-negative.md</td><td>held</td><td><code>grep -n &#39;let! failedSnapshot =&#39; scripts/demos/cohort-orchestrator/Program.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/cohort-state-and-veto-proofs.md</td><td>held</td><td><code>grep -n &quot;let vetoNeedsStanding&quot; SageFs.Simulation/CohortVetoSpec.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/core-adoption-version-gate.md</td><td>held</td><td><code>grep -n &quot;let isStaleCopy&quot; SageFs.Core/HostCoreAdoption.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/coverage-drill-state.md</td><td>held</td><td><code>sed -n &#39;1636,1650p&#39; SageFs/DashboardFragments.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/coverage-drill-state.md</td><td>held</td><td><code>sed -n &#39;1713,1732p&#39; SageFs/DashboardFragments.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/daemon-port-ownership-ttl.md</td><td>held</td><td><code>grep -n &quot;let hasOwnPortWith&quot; SageFs.Core/DaemonPort.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/daemon-worker-process-model.md</td><td>held</td><td><code>grep -n &quot;let main args&quot; SageFs.Host/Program.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/daemon-worker-process-model.md</td><td>held</td><td><code>grep -n &quot;let psi = ProcessStartInfo&quot; SageFs.Core/FsiHostClient.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/daemon-worker-process-model.md</td><td>held</td><td><code>grep -n &quot;Isolated FSI host started&quot; SageFs.Core/IsolatedFsiSession.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/debug-hold-lifetime.md</td><td>held</td><td><code>grep -n &quot;let continueDebug&quot; SageFs.Core/DebugTestRequest.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/dock-view-state.md</td><td>held</td><td><code>sed -n &#39;1114,1129p&#39; SageFs/LiveBindingsDock.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/dock-view-state.md</td><td>held</td><td><code>sed -n &#39;76,79p&#39; SageFs/LiveBindingsDock.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/dock-view-state.md</td><td>held</td><td><code>sed -n &#39;1185,1201p&#39; SageFs/LiveBindingsDock.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/dock-view-state.md</td><td>held</td><td><code>sed -n &#39;97,106p&#39; SageFs/LiveBindingsDock.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/fsharp-core-rewrite.md</td><td>held</td><td><code>sed -n &#39;190,197p&#39; SageFs.Core/IsolatedFsiSession.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/fsharp-core-rewrite.md</td><td>held</td><td><code>sed -n &#39;390,409p&#39; SageFs.Core/IsolatedFsiSession.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/fsharp-core-rewrite.md</td><td>held</td><td><code>sed -n &#39;412,425p&#39; SageFs.Core/IsolatedFsiSession.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/fsharp-core-rewrite.md</td><td>held</td><td><code>sed -n &#39;445,455p&#39; SageFs.Core/IsolatedFsiSession.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/fsharp-core-rewrite.md</td><td>held</td><td><code>sed -n &#39;145,152p&#39; SageFs.Core/ActorCreation.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/fsharp-core-rewrite.md</td><td>held</td><td><code>sed -n &#39;538,547p&#39; SageFs.Core/IsolatedFsiSession.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/fsharp-core-variant.md</td><td>held</td><td><code>sed -n &#39;416,431p&#39; SageFs.Core/FsiHostBuild.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/fsharp-core-variant.md</td><td>held</td><td><code>sed -n &#39;448,463p&#39; SageFs.Core/FsiHostBuild.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/fsharp-values-make-state-explicit.md</td><td>held</td><td><code>sed -n &#39;35,51p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/fsharp-values-make-state-explicit.md</td><td>held</td><td><code>sed -n &#39;623,635p&#39; SageFs.Core/WorkspaceHygiene.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/fsharp-values-make-state-explicit.md</td><td>held</td><td><code>sed -n &#39;280,295p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/host-bound-reset.md</td><td>held</td><td><code>grep -n &quot;member _.SetRunTest&quot; SageFs.Host/HostBoundState.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/host-build-cache.md</td><td>held</td><td><code>sed -n &#39;140,155p&#39; SageFs.Core/FsiHostBuild.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/host-build-cache.md</td><td>held</td><td><code>sed -n &#39;325,340p&#39; SageFs.Core/FsiHostBuild.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/host-lifecycle.md</td><td>held</td><td><code>sed -n &#39;257,273p&#39; SageFs.Core/FsiHostClient.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/host-lifecycle.md</td><td>held</td><td><code>sed -n &#39;160,164p&#39; SageFs.Core/FsiHostClient.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/host-lifecycle.md</td><td>held</td><td><code>sed -n &#39;305,322p&#39; SageFs.Core/FsiHostClient.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/host-lifecycle.md</td><td>held</td><td><code>sed -n &#39;806,821p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/http-api-version-gate.md</td><td>held</td><td><code>grep -n &quot;let apiVersion = 5&quot; SageFs.Core/EndpointContracts.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/http-api-version-gate.md</td><td>held</td><td><code>grep -n &quot;Update the plugin first&quot; scripts/sync-nvim-version.fsx</code></td></tr>
+          <tr><td>proof .grugschool/topics/hygiene-decisions.md</td><td>held</td><td><code>sed -n &#39;672,681p&#39; SageFs.Core/WorkspaceHygiene.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/hygiene-decisions.md</td><td>held</td><td><code>sed -n &#39;1023,1028p&#39; SageFs.Core/WorkspaceHygiene.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/hygiene-decisions.md</td><td>held</td><td><code>sed -n &#39;788,801p&#39; SageFs.Core/WorkspaceHygiene.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/hygiene-decisions.md</td><td>held</td><td><code>sed -n &#39;1115,1129p&#39; SageFs.Core/WorkspaceHygiene.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/mcp-bridge-and-test-contracts.md</td><td>held</td><td><code>sed -n &#39;86,88p&#39; SageFs/McpStdioBridge.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/oracle-owns-the-verdict.md</td><td>held</td><td><code>grep -n &#39;let private changedOrUntracked&#39; scripts/lemmings/LemRun/Oracles.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/pure-outcome-scoring.md</td><td>held</td><td><code>sed -n &#39;322,339p&#39; scripts/lemmings/LemScore/Classify.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/pure-outcome-scoring.md</td><td>held</td><td><code>sed -n &#39;92,101p&#39; scripts/lemmings/LemScore/Classify.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/recorder-keeps-the-edge-explicit.md</td><td>held</td><td><code>grep -n &#39;let private runRecord&#39; SageFs.Demos/Program.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/recorder-keeps-the-edge-explicit.md</td><td>held</td><td><code>grep -n &#39;type Freshness&#39; SageFs.Demos/Domain.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/recorder-keeps-the-edge-explicit.md</td><td>held</td><td><code>sed -n &#39;35,39p&#39; SageFs.Demos/Actors/Dashboard.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/recorder-keeps-the-edge-explicit.md</td><td>held</td><td><code>sed -n &#39;75,85p&#39; SageFs.Demos/Actors/Dashboard.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/recorder-keeps-the-edge-explicit.md</td><td>held</td><td><code>sed -n &#39;697,711p&#39; SageFs.Demos/Domain.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/repo-root-resolution.md</td><td>held</td><td><code>sed -n &#39;136,152p&#39; SageFs.Core/RepoPaths.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/repo-root-resolution.md</td><td>held</td><td><code>sed -n &#39;214,228p&#39; SageFs.Core/RepoPaths.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/repo-root-resolution.md</td><td>held</td><td><code>sed -n &#39;240,244p&#39; SageFs.Core/RepoPaths.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/run-app-delta-serialization.md</td><td>held</td><td><code>grep -n &quot;let answerFaults&quot; SageFs.Host/RunAppDelta.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-boot.md</td><td>held</td><td><code>sed -n &#39;20,38p&#39; SageFs/Program.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-boot.md</td><td>held</td><td><code>sed -n &#39;61,67p&#39; SageFs.Core/OrphanTempDirSweep.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-cohort-owner.md</td><td>held</td><td><code>sed -n &#39;3736,3751p&#39; SageFs/DaemonMode.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-cohort-owner.md</td><td>held</td><td><code>sed -n &#39;3712,3724p&#39; SageFs/DaemonMode.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-cohort-rows.md</td><td>held</td><td><code>sed -n &#39;18,26p&#39; SageFs.Core/Features/CohortBoundedView.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-cohort-rows.md</td><td>held</td><td><code>sed -n &#39;129,145p&#39; SageFs.Tests/CohortPanelTests.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-cohort-seats.md</td><td>held</td><td><code>sed -n &#39;3302,3317p&#39; SageFs/DashboardFragments.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-cohort-seats.md</td><td>held</td><td><code>sed -n &#39;107,125p&#39; SageFs.Tests/CohortPanelTests.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-dashboard-shell.md</td><td>held</td><td><code>sed -n &#39;385,401p&#39; SageFs/Dashboard.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-dashboard-shell.md</td><td>held</td><td><code>sed -n &#39;297,315p&#39; SageFs/DashboardFragments.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-dashboard-stream.md</td><td>held</td><td><code>sed -n &#39;102,110p&#39; SageFs/DashboardConnection.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-dashboard-stream.md</td><td>held</td><td><code>sed -n &#39;28,41p&#39; SageFs.Tests/SnapshotRenderGuardTests.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-encoding-sinks.md</td><td>held</td><td><code>sed -n &#39;132,139p&#39; SageFs/DashboardSinks.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-live-tweaks.md</td><td>held</td><td><code>sed -n &#39;233,241p&#39; SageFs/LiveBindingsTweakView.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-live-tweaks.md</td><td>held</td><td><code>sed -n &#39;1839,1855p&#39; SageFs/DashboardTypes.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-live-tweaks.md</td><td>held</td><td><code>sed -n &#39;1557,1574p&#39; SageFs/DashboardFragments.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-loop.md</td><td>held</td><td><code>sed -n &#39;370,380p&#39; SageFs/SageFsApp.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-loop.md</td><td>held</td><td><code>sed -n &#39;94,111p&#39; SageFs/SageFsApp.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-mcp.md</td><td>held</td><td><code>sed -n &#39;39,46p&#39; SageFs/McpTools.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-mcp.md</td><td>held</td><td><code>grep -n -E &#39;let private requireToolFor|GateProbe.Answered state when|GateProbe.Answered state -&gt;|GateProbe.HostCrashed crash|GateProbe.TimedOut waited|AwaitReady \(toSessionId sessionId\)|Affordances.checkToolAvailability|SageFsError.FsiHostCrashed crash|SageFsError.WorkerTimeout&#39; SageFs/Mcp.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-route-refusal.md</td><td>held</td><td><code>sed -n &#39;94,105p&#39; SageFs/DashboardTypes.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-route-refusal.md</td><td>held</td><td><code>sed -n &#39;41,51p&#39; SageFs/DashboardRequests.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-session-target.md</td><td>held</td><td><code>sed -n &#39;1674,1684p&#39; SageFs/Dashboard.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-theme-vars.md</td><td>held</td><td><code>sed -n &#39;156,165p&#39; SageFs/Theme.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-theme-vars.md</td><td>held</td><td><code>sed -n &#39;121,129p&#39; SageFs/ThemePresets.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-workflow-payload.md</td><td>held</td><td><code>sed -n &#39;334,341p&#39; SageFs/DashboardTypes.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sagefs-workflow-payload.md</td><td>held</td><td><code>sed -n &#39;2340,2350p&#39; SageFs/Dashboard.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sandbox-tripwire-and-version-skew.md</td><td>held</td><td><code>grep -n &#39;type Network&#39; scripts/lemmings/LemRun/Sandbox.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sandbox-tripwire-and-version-skew.md</td><td>held</td><td><code>grep -n &#39;let private under&#39; scripts/lemmings/LemScore/Provenance.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sandbox-tripwire-and-version-skew.md</td><td>held</td><td><code>grep -n &#39;type VersionMatch&#39; scripts/lemmings/LemScore/Provenance.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/seed-before-the-baseline.md</td><td>held</td><td><code>grep -n &#39;let copyFixture&#39; scripts/lemmings/LemRun/Workspace.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/seed-before-the-baseline.md</td><td>held</td><td><code>grep -n &#39;let initRepository&#39; scripts/lemmings/LemRun/Workspace.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/session-seam.md</td><td>held</td><td><code>sed -n &#39;49,63p&#39; SageFs.Core/FsiSession.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/session-seam.md</td><td>held</td><td><code>sed -n &#39;138,146p&#39; SageFs.Core/FsiSession.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/session-seam.md</td><td>held</td><td><code>sed -n &#39;159,177p&#39; SageFs.Core/FsiSession.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/session-seam.md</td><td>held</td><td><code>sed -n &#39;217,224p&#39; SageFs.Core/FsiSession.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/session-seam.md</td><td>held</td><td><code>sed -n &#39;131,143p&#39; SageFs.Core/RemoteFsiSession.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/sse-snapshot-contract.md</td><td>held</td><td><code>grep -n &quot;let vscodeHandledEventsDerived&quot; SageFs.Tests/SseParityTests.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/suite-proof-needs-a-summary.md</td><td>held</td><td><code>sed -n &#39;75,82p&#39; scripts/lemmings/LemRun/Oracles.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/suite-proof-needs-a-summary.md</td><td>held</td><td><code>sed -n &#39;61,78p&#39; scripts/lemmings/LemScore.Tests/OracleTests.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/watcher-mailbox.md</td><td>held</td><td><code>grep -n &quot;let startWatcher&quot; SageFs/DaemonMode.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/watcher-mailbox.md</td><td>held</td><td><code>grep -n &quot;fi.Length &gt;= 1_048_576L&quot; SageFs/DaemonMode.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/wire-contract.md</td><td>held</td><td><code>sed -n &#39;269,284p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/wire-contract.md</td><td>held</td><td><code>sed -n &#39;419,430p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/wire-contract.md</td><td>held</td><td><code>sed -n &#39;3,8p&#39; SageFs.Tests/FsiProtocolThroughputTests.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/wire-contract.md</td><td>held</td><td><code>sed -n &#39;30,42p&#39; SageFs.Tests/FsiProtocolThroughputTests.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/wire-contract.md</td><td>held</td><td><code>sed -n &#39;632,641p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td></tr>
+          <tr><td>proof .grugschool/topics/worktree-session-roots.md</td><td>held</td><td><code>sed -n &#39;263,280p&#39; SageFs/McpSessionRouting.fs</code></td></tr>
+        </tbody></table>
+        <h2 id="evidence-not-checked">what was not checked</h2>
+        <p>Risk verdicts nobody has judged yet, proof runs that never finished, and gate runs that gave no verdict. Each of these earned no outcome, and none is invented here.</p>
+        <p id="evidence-not-checked-none">nothing is recorded as not checked</p>
+        <h2 id="evidence-uncertain">what remains uncertain</h2>
+        <p>An open dispute, a topic the school does not stand behind, a topic that reasons about the architecture, and a failure mode the ledger records as missing. A reader weighs each of these.</p>
+        <table id="evidence-uncertain-table"><thead><tr><th>what</th><th>standing</th><th>detail</th></tr></thead><tbody>
+          <tr><td>topic daemon-worker-process-model</td><td>interpretation</td><td><code>the topic declares class architectural-interpretation</code></td></tr>
+        </tbody></table>
         <p>Read the <a href="risks.html">risk ledger</a> for the current verdicts, then open a lesson's source anchor to inspect the line behind its claim.</p>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>

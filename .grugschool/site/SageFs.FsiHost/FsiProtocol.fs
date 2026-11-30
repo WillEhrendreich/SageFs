@@ -1,821 +1,838 @@
-/// Wire protocol between SageFs and an isolated FSI host process.
-///
-/// BCL + FSharp.Core ONLY. This single file is compiled into BOTH SageFs.Core and the per-SDK
-/// generated FSI host (see FsiHostBuild in SageFs.Core), and the host may reference nothing from
-/// SageFs: that is what makes it impossible for a SageFs package or runtime to conflict with the
-/// user's code.
-///
-/// It cannot drift, by construction:
-///   * the message types below are the ONLY definition of the protocol, shared by source between
-///     both sides, so a sender and a receiver can never disagree about a shape;
-///   * the codec is generic over those types (F# reflection): case names and field names on the wire
-///     ARE the type's own names, there is not one hand-written wire string, and adding a case or a
-///     field changes encoding and decoding together;
-///   * consumers pattern-match on the DUs, so the compiler enforces exhaustiveness at every use;
-///   * `checkSupported` proves every type the protocol mentions is representable, and runs at host
-///     start (fail closed) and in the tests.
-///
-/// Framing: one JSON object per line (JSON escapes newlines, so a message never contains a raw one).
-module SageFs.FsiHost.FsiProtocol
-
-open System
-open System.IO
-open System.Text
-open System.Text.Json
-open Microsoft.FSharp.Reflection
-open SageFs
-open SageFs.Features
-
-type DiagnosticSeverity =
-  | DiagHidden
-  | DiagInfo
-  | DiagWarning
-  | DiagError
-
-type FsiDiagnostic =
-  { Severity: DiagnosticSeverity
-    ErrorNumber: int
-    Subcategory: string
-    Message: string
-    StartLine: int
-    StartColumn: int
-    EndLine: int
-    EndColumn: int }
-
-/// How a submission ended. Compile errors arrive as `EvalFailed` plus diagnostics.
-type EvalOutcome =
-  | EvalSucceeded
-  | EvalFailed of message: string
-  | EvalInterrupted
-  /// The eval was still queued behind another one when its caller cancelled it: it never ran, nothing was evaluated.
-  | EvalNeverRan
-
-type OutputStream =
-  | StdOut
-  | StdErr
-
-/// What a boolean feature gate (`_SageFsHotReload`, `_SageFsCompExpr`) holds in the session.
-type FlagReading =
-  | FlagWasUnbound
-  | FlagWasBool of value: bool
-  | FlagWasNotBool of typeName: string
-
-/// What a bound name holds, as display text (a value itself cannot cross the process boundary).
-type ValueReading =
-  | ValueUnbound
-  | ValueText of typeName: string * text: string
-
-/// How a symbol occurs in checked code (a DU, not a bool: a use is not merely "not a definition").
-type WireSymbolUse =
-  | WireDefinition
-  | WireUsage
-
-/// A resolved symbol occurrence, for the live-testing dependency graph.
-type WireSymbolRef =
-  { SymbolFullName: string
-    Use: WireSymbolUse
-    FilePath: string
-    Line: int }
-
-/// One completion candidate. The glyph is FCS's own case name for it, mapped back by SageFs's exhaustive
-/// `ofGlyph`; the (possibly expensive) description is fetched on demand with `Describe`.
-type WireCompletion =
-  { DisplayText: string
-    ReplacementText: string
-    Glyph: string }
-
-/// Why the host could not list candidates at the caret. An empty list means there are none; these mean it could not look.
-type CompletionFailure =
-  /// FCS recovered from an error and flagged the declaration list as an error (`IsError`).
-  | ListingFlaggedError
-  /// The check raised; the message is the exception's.
-  | CheckRaised of message: string
-
-/// Why a config.fsx expression did not produce a DirectoryConfig.
-type ConfigFailure =
-  | ConfigDoesNotCompile of diagnostics: FsiDiagnostic list
-  | ConfigWrongType of typeName: string
-  | ConfigNoValue
-  | ConfigThrew of message: string
-
-type ConfigOutcome =
-  | ConfigEvaluated of config: DirectoryConfig
-  | ConfigRejected of failure: ConfigFailure
-
-/// How a clicked getter was kept from doing harm, said on the row so "no I/O containment here" always comes with its reason.
-type Containment =
-  /// It ran on a thread under this syscall filter (and a deadline).
-  | ContainedBy of policy: SandboxPolicy
-  /// It ran on a thread under a deadline only: no syscall filter could be installed here, for this reason.
-  | NotContained of why: SandboxUnavailable
-
-/// Why a click on a "not evaluated" row was not run: the walk mode the session is in already settled it.
-type MemberRefusal =
-  /// Everything mode ran every getter already, so there is nothing left to click.
-  | EveryGetterAlreadyRan
-  /// Off mode does not open class instances, so there is no row to click.
-  | ClassesAreCollapsed
-
-/// Why a click could not be asked of a session at all.
-type MemberUnavailableReason =
-  /// The session's FSI lives in the worker's own process, where there is no host to contain a getter in.
-  | NoIsolatedHost
-  /// The session's host is gone, for this reason.
-  | HostNotRunning of reason: string
-
-/// What a click on a "not evaluated" row came to.
-type MemberOutcome =
-  /// The binding walked again with the clicked member run (or the reason it was not).
-  | MemberShown of binding: LiveValueTree.LiveBindingValue * containment: Containment * guards: GuardOutcome
-  /// The session has no binding of that name any more (a reset or a rebind between the pane and the click).
-  | BindingNotFound of name: string
-  /// The session's walk mode makes the click meaningless, and says so.
-  | MemberRefused of refusal: MemberRefusal
-  /// The click could not be put to the session, and says why.
-  | MemberUnavailable of reason: MemberUnavailableReason
-
-type Request =
-  | Eval of id: int64 * code: string
-  /// Evaluate a config.fsx expression (in the host, never in the daemon) and answer with the DirectoryConfig it builds.
-  | EvalConfig of id: int64 * content: string
-  | ReadFlag of id: int64 * name: string
-  | ReadValue of id: int64 * name: string
-  /// The session's bound values as an expanded, bounded tree (the dashboard's watch window). The client picks the generation.
-  | ReadLiveValues of id: int64 * generation: int64
-  /// Run ONE getter the live-values walk listed as "not evaluated", under containment, and answer with that binding walked
-  /// again. `path` is the labels from the binding down to the member. Answered beside the session thread: a getter that
-  /// never returns must never hold up an eval.
-  | EvaluateMember of id: int64 * binding: string * path: string list
-  /// Choose how much of a class the live-values walk may run, from now on. The host keeps it for the life of the session.
-  | SetWalkMode of id: int64 * mode: LiveValueTree.WalkMode
-  /// Parse + type-check a snippet against the session's current state and report diagnostics.
-  | Check of id: int64 * text: string
-  /// Like Check, plus the symbol references of error-free code (the live-testing cycle's type-check effect).
-  | CheckWithSymbols of id: int64 * filePath: string * text: string
-  /// Completion candidates for the caret position; unsorted (SageFs ranks them).
-  | Complete of id: int64 * text: string * caret: int
-  /// The description of one candidate from the most recent Complete (`completionsId` is that request's id).
-  | Describe of id: int64 * completionsId: int64 * index: int
-  /// Start the agent (hot reload + live testing) that lives beside the user's code: load the projects, register the
-  /// resolver. Answered with what could not be loaded. Every other agent request needs this first.
-  | AgentStart of id: int64 * init: HostAgent.AgentInit
-  /// The agent's work after an eval: register or detour the redefined methods, then look for tests.
-  | AgentAfterEval of id: int64 * request: HostAgent.AfterEval
-  /// Scan what the process has loaded for tests.
-  | AgentDiscoverLoaded of id: int64
-  /// The simple names of the assemblies the process has loaded.
-  | AgentLoadedAssemblies of id: int64
-  /// The coverage recorded since the last take (resets it).
-  | AgentTakeCoverage of id: int64
-  /// Run one test. Runs beside the session thread, so a long test never blocks evals or completions.
-  | AgentRunTest of id: int64 * test: LiveTesting.TestCase
-  /// Hold one test for a debugger. Answered at once with the process to attach to and the ticket that releases the test.
-  | AgentDebugBegin of id: int64 * test: LiveTesting.TestCase
-  /// Release a held test (the editor's debugger is attached), then wait up to `park` for it to finish. Runs beside the
-  /// session thread, like AgentRunTest: a test stopped on a breakpoint must not freeze evals.
-  | AgentDebugContinue of id: int64 * ticket: HostAgent.TestDebug.DebugTicket * park: TimeSpan
-  /// Where each named module value's reads went, and which readers ran (hot reload rule 2).
-  | AgentValueReads of id: int64 * values: string list
-  /// Where rule 2's reflection reads stand. Answered beside the session thread.
-  | AgentReflectionReads of id: int64
-  /// Switch the reflection read mode of the running app. Answered beside the session thread.
-  | AgentSetReflectionMode of id: int64 * mode: SageFs.Middleware.ValueReads.ReflectionReadMode
-  /// Wait until every probe has been sighted (the patched function's new body ran, or a newer save replaced it) or the
-  /// bound passes, then say what is known. Answered beside the session thread: a wait must never hold up a save.
-  | AgentAwaitEntries of id: int64 * probes: int64 list * bound: TimeSpan
-  /// Interrupt the eval of this request (the id its `Eval` carried), and no other: if it is the running one it is cancelled, if it
-  /// is still queued it is answered `EvalNeverRan` and skipped, and if it has answered already nothing happens.
-  | Interrupt of id: int64
-  | Shutdown
-
-type Response =
-  | Ready of runtime: string * fsharpCore: string
-  /// How a submission ended, with what it cost in the host: the time around the eval, the bytes allocated and the GC counts.
-  | EvalResult of id: int64 * outcome: EvalOutcome * diagnostics: FsiDiagnostic list * cost: EvalCost
-  | FlagResult of id: int64 * reading: FlagReading
-  | ValueResult of id: int64 * reading: ValueReading
-  | LiveValuesResult of id: int64 * snapshot: LiveValueTree.LiveValueSnapshot
-  | MemberResult of id: int64 * outcome: MemberOutcome
-  | WalkModeSet of id: int64 * mode: LiveValueTree.WalkMode
-  | CheckResult of id: int64 * diagnostics: FsiDiagnostic list
-  | SymbolsResult of id: int64 * diagnostics: FsiDiagnostic list * symbols: WireSymbolRef list
-  | CompletionsResult of id: int64 * items: WireCompletion list
-  | CompletionsFailed of id: int64 * failure: CompletionFailure
-  | DescriptionResult of id: int64 * text: string
-  | ConfigResult of id: int64 * outcome: ConfigOutcome
-  | AgentStartResult of id: int64 * started: HostAgent.AgentStarted
-  | AgentAfterEvalResult of id: int64 * report: HostAgent.AfterEvalReport
-  | AgentDiscoveryResult of id: int64 * discovery: HostAgent.Discovery
-  | AgentTestResult of id: int64 * result: LiveTesting.TestResult
-  | AgentDebugBeginResult of id: int64 * answer: HostAgent.TestDebug.DebugBegin
-  | AgentDebugContinueResult of id: int64 * progress: HostAgent.TestDebug.DebugProgress
-  | AgentLoadedAssembliesResult of id: int64 * names: string list
-  | AgentCoverageResult of id: int64 * coverage: HostAgent.CoverageReading
-  | AgentValueReadsResult of id: int64 * evidence: SageFs.Middleware.ValueReads.ValueEvidence list
-  | AgentReflectionReadsResult of id: int64 * report: SageFs.Middleware.ValueReads.ReflectionReadsReport
-  | AgentEntriesResult of id: int64 * reading: SageFs.Middleware.EntryProbes.EntryReading
-  /// An agent request the host cannot serve (it was not started, or the request failed): the reason, never a guess.
-  | AgentRefused of id: int64 * reason: string
-  | Output of stream: OutputStream * text: string
-
-/// Why a message could not be encoded/decoded. A typed union (never a bare string) so callers can match on the
-/// reason; `describeError` is the one place that turns it into text.
-type ProtocolError =
-  | NotJson of message: string
-  | MissingField of field: string
-  | WrongShape of expected: string * found: string
-  | UnknownCase of typeName: string * caseName: string
-  | NotRepresentable of typeName: string
-
-let describeError (error: ProtocolError) : string =
-  match error with
-  | NotJson message -> sprintf "not valid JSON: %s" message
-  | MissingField field -> sprintf "missing field '%s'" field
-  | WrongShape(expected, found) -> sprintf "expected %s but found %s" expected found
-  | UnknownCase(typeName, caseName) -> sprintf "unknown case '%s' of %s" caseName typeName
-  | NotRepresentable typeName -> sprintf "protocol type %s is not representable on the wire" typeName
-
-// ---- generic codec -------------------------------------------------------------------------
-
-/// Builds an F# list or an array of a runtime-known element type from boxed items. Reached through a generic class
-/// behind an interface (not a reflected method name), so there is no lookup-by-string to go stale. One instance per
-/// element type, made once when the type's plan is made.
-type private ICollectionBuilder =
-  abstract MakeList: ResizeArray<obj> -> obj
-  abstract MakeArray: ResizeArray<obj> -> obj
-
-type private CollectionBuilderOf<'T>() =
-  interface ICollectionBuilder with
-    member _.MakeList(items: ResizeArray<obj>) : obj =
-      let mutable list: 'T list = []
-      for index = items.Count - 1 downto 0 do
-        list <- (items.[index] :?> 'T) :: list
-      box list
-
-    member _.MakeArray(items: ResizeArray<obj>) : obj =
-      let array: 'T[] = Array.zeroCreate items.Count
-      for index = 0 to items.Count - 1 do
-        array.[index] <- items.[index] :?> 'T
-      box array
-
-let private isFSharpList (t: Type) = t.IsGenericType && t.GetGenericTypeDefinition() = typedefof<list<_>>
-
-let rec private isSupported (seen: Set<string>) (t: Type) : Result<unit, ProtocolError> =
-  // System.Type is not comparable, so key the visited set by its display name.
-  match seen.Contains(string t) with
-  | true -> Result.Ok()
-  | false ->
-    let seen = seen.Add(string t)
-    let all (types: Type seq) =
-      types |> Seq.fold (fun acc next -> acc |> Result.bind (fun () -> isSupported seen next)) (Result.Ok())
-    if t = typeof<string> || t = typeof<int> || t = typeof<int64> || t = typeof<bool> || t = typeof<DateTimeOffset> || t = typeof<TimeSpan> then Result.Ok()
-    elif isFSharpList t then isSupported seen (t.GetGenericArguments().[0])
-    elif t.IsArray && t.GetArrayRank() = 1 then isSupported seen (t.GetElementType())
-    elif FSharpType.IsRecord t then FSharpType.GetRecordFields t |> Seq.map (fun f -> f.PropertyType) |> all
-    elif FSharpType.IsUnion t then
-      FSharpType.GetUnionCases t
-      |> Seq.collect (fun case -> case.GetFields() |> Seq.map (fun f -> f.PropertyType))
-      |> all
-    else Result.Error(NotRepresentable(string t))
-
-/// Proves every type the protocol mentions is representable by the codec. Run at host start and in tests.
-let checkSupported () : Result<unit, ProtocolError> =
-  [ typeof<Request>; typeof<Response> ]
-  |> List.fold (fun acc t -> acc |> Result.bind (fun () -> isSupported Set.empty t)) (Result.Ok())
-
-// ---- the plan for a type: worked out ONCE, then read and written through ---------------------
-//
-// Reflection answers (is this a record? which fields? which union case has this name? how do I build one?) are the
-// same for every value of a type, and a live-testing reply carries hundreds of thousands of values. So each type is
-// examined exactly once into a `Plan`, cached by type, and every later value is read or written through the plan:
-// no `FSharpType.*` lookup, no `UnionCaseInfo.Name`, no `GetFields()`, no `MakeGenericType` per value.
-
-/// What the codec does for one type. The case order is the order the old per-value checks ran in, so a type is
-/// the same kind of thing as before.
-type private Plan =
-  | Text
-  | Int
-  | Long
-  | Flag
-  /// A DateTimeOffset, on the wire as its round-trip ("O") text.
-  | Moment
-  /// A TimeSpan, on the wire as its tick count.
-  | Duration
-  | ListOf of element: PlanSlot * builder: ICollectionBuilder
-  | ArrayOf of element: PlanSlot * builder: ICollectionBuilder
-  | RecordOf of RecordPlan
-  | UnionOf of UnionPlan
-  /// A type the codec cannot carry (`checkSupported` names it). Reached only if a value of it is met.
-  | Unrepresentable of Type
-
-/// A plan that may not be finished yet: a recursive type (a node with child nodes) points back at its own slot, which
-/// is filled in when the type's plan is complete. Every slot is complete before any plan is published.
-and private PlanSlot() =
-  member val Plan: Plan = Text with get, set
-
-/// One field of a record or union case: its name in every form the codec needs it, and the plan of its type.
-and private FieldPlan =
-  { FieldName: string
-    /// The name as UTF-8, for looking the property up in a parsed document without re-encoding it each time.
-    FieldUtf8: byte[]
-    /// The name already escaped for the writer.
-    FieldEncoded: JsonEncodedText
-    FieldSlot: PlanSlot }
-
-and private RecordPlan =
-  { RecordFields: FieldPlan[]
-    ReadFields: obj -> obj[]
-    MakeRecord: obj[] -> obj }
-
-and private CasePlan =
-  { CaseName: string
-    CaseEncoded: JsonEncodedText
-    CaseFields: FieldPlan[]
-    ReadCaseFields: obj -> obj[]
-    MakeCase: obj[] -> obj }
-
-and private UnionPlan =
-  { UnionTypeName: string
-    /// The case a value is, by its tag.
-    TagOf: obj -> int
-    /// Indexed by tag.
-    CasesByTag: CasePlan[]
-    CasesByName: System.Collections.Generic.Dictionary<string, CasePlan> }
-
-let private planCache = System.Collections.Concurrent.ConcurrentDictionary<Type, PlanSlot>()
-let private planBuildLock = obj ()
-
-let private caseProperty = JsonEncodedText.Encode "case"
-let private fieldsProperty = JsonEncodedText.Encode "fields"
-let private caseUtf8 = Encoding.UTF8.GetBytes "case"
-let private fieldsUtf8 = Encoding.UTF8.GetBytes "fields"
-let private noValues: obj[] = [||]
-
-let private collectionBuilderFor (elementType: Type) : ICollectionBuilder =
-  Activator.CreateInstance(typedefof<CollectionBuilderOf<_>>.MakeGenericType elementType) :?> ICollectionBuilder
-
-let rec private slotWithin (building: System.Collections.Generic.Dictionary<Type, PlanSlot>) (t: Type) : PlanSlot =
-  match planCache.TryGetValue t with
-  | true, finished -> finished
-  | false, _ ->
-    match building.TryGetValue t with
-    | true, unfinished -> unfinished
-    | false, _ ->
-      let slot = PlanSlot()
-      building.[t] <- slot
-      slot.Plan <- planOf building t
-      slot
-
-and private fieldPlan (building: System.Collections.Generic.Dictionary<Type, PlanSlot>) (field: System.Reflection.PropertyInfo) : FieldPlan =
-  { FieldName = field.Name
-    FieldUtf8 = Encoding.UTF8.GetBytes field.Name
-    FieldEncoded = JsonEncodedText.Encode field.Name
-    FieldSlot = slotWithin building field.PropertyType }
-
-and private planOf (building: System.Collections.Generic.Dictionary<Type, PlanSlot>) (t: Type) : Plan =
-  if t = typeof<string> then Text
-  elif t = typeof<int> then Int
-  elif t = typeof<int64> then Long
-  elif t = typeof<bool> then Flag
-  elif t = typeof<DateTimeOffset> then Moment
-  elif t = typeof<TimeSpan> then Duration
-  elif isFSharpList t then
-    let elementType = t.GetGenericArguments().[0]
-    ListOf(slotWithin building elementType, collectionBuilderFor elementType)
-  elif t.IsArray && t.GetArrayRank() = 1 then
-    let elementType = t.GetElementType()
-    ArrayOf(slotWithin building elementType, collectionBuilderFor elementType)
-  elif FSharpType.IsRecord t then
-    RecordOf
-      { RecordFields = FSharpType.GetRecordFields t |> Array.map (fieldPlan building)
-        ReadFields = FSharpValue.PreComputeRecordReader t
-        MakeRecord = FSharpValue.PreComputeRecordConstructor t }
-  elif FSharpType.IsUnion t then
-    let cases =
-      FSharpType.GetUnionCases t
-      |> Array.sortBy (fun case -> case.Tag)
-      |> Array.map (fun case ->
-        let fields = case.GetFields()
-        { CaseName = case.Name
-          CaseEncoded = JsonEncodedText.Encode case.Name
-          CaseFields = fields |> Array.map (fieldPlan building)
-          ReadCaseFields =
-            (match fields.Length with
-             | 0 -> fun _ -> noValues
-             | _ -> FSharpValue.PreComputeUnionReader case)
-          MakeCase = FSharpValue.PreComputeUnionConstructor case })
-    let byName = System.Collections.Generic.Dictionary<string, CasePlan>(StringComparer.Ordinal)
-    // The first case of a name wins, as the old linear search did (case names are unique, so this only states it).
-    for case in cases do
-      byName.TryAdd(case.CaseName, case) |> ignore
-    UnionOf
-      { UnionTypeName = t.Name
-        TagOf = FSharpValue.PreComputeUnionTagReader t
-        CasesByTag = cases
-        CasesByName = byName }
-  else
-    Unrepresentable t
-
-/// The finished plan of a type. A plan, once published, is never changed, so readers need no lock; building is
-/// serialized so two threads never build (or half-publish) the same recursive type.
-let private slotFor (t: Type) : PlanSlot =
-  match planCache.TryGetValue t with
-  | true, slot -> slot
-  | false, _ ->
-    lock planBuildLock (fun () ->
-      let building = System.Collections.Generic.Dictionary<Type, PlanSlot>()
-      let slot = slotWithin building t
-      for entry in building do
-        planCache.[entry.Key] <- entry.Value
-      slot)
-
-let rec private writePlan (writer: Utf8JsonWriter) (plan: Plan) (value: obj) : unit =
-  match plan with
-  | Text -> writer.WriteStringValue(value :?> string)
-  | Int -> writer.WriteNumberValue(value :?> int)
-  | Long -> writer.WriteNumberValue(value :?> int64)
-  | Flag -> writer.WriteBooleanValue(value :?> bool)
-  // The round-trip ("O") format keeps every tick and the offset.
-  | Moment ->
-    writer.WriteStringValue((value :?> DateTimeOffset).ToString("O", System.Globalization.CultureInfo.InvariantCulture))
-  // A TimeSpan travels as its tick count: exact, and independent of culture.
-  | Duration -> writer.WriteNumberValue((value :?> TimeSpan).Ticks)
-  | ListOf(element, _)
-  | ArrayOf(element, _) ->
-    let elementPlan = element.Plan
-    writer.WriteStartArray()
-    for item in (value :?> System.Collections.IEnumerable) do
-      writePlan writer elementPlan item
-    writer.WriteEndArray()
-  | RecordOf record ->
-    let values = record.ReadFields value
-    writer.WriteStartObject()
-    for index in 0 .. record.RecordFields.Length - 1 do
-      let field = record.RecordFields.[index]
-      writer.WritePropertyName field.FieldEncoded
-      writePlan writer field.FieldSlot.Plan values.[index]
-    writer.WriteEndObject()
-  | UnionOf union ->
-    let case = union.CasesByTag.[union.TagOf value]
-    writer.WriteStartObject()
-    writer.WriteString(caseProperty, case.CaseEncoded)
-    if case.CaseFields.Length > 0 then
-      let values = case.ReadCaseFields value
-      writer.WritePropertyName fieldsProperty
-      writer.WriteStartObject()
-      for index in 0 .. case.CaseFields.Length - 1 do
-        let field = case.CaseFields.[index]
-        writer.WritePropertyName field.FieldEncoded
-        writePlan writer field.FieldSlot.Plan values.[index]
-      writer.WriteEndObject()
-    writer.WriteEndObject()
-  | Unrepresentable t ->
-    invalidOp (sprintf "protocol type %s is not representable on the wire" t.FullName)
-
-let private encode<'T> (value: 'T) : string =
-  let buffer = System.Buffers.ArrayBufferWriter<byte>()
-  use writer = new Utf8JsonWriter(buffer)
-  writePlan writer (slotFor typeof<'T>).Plan (box value)
-  writer.Flush()
-  Encoding.UTF8.GetString buffer.WrittenSpan
-
-/// Where a read records why it stopped. The first error is the only one: once it is set the readers return at once, so
-/// the error reported is the first one in document order, as it was when every step returned a Result. A value read
-/// after the error is set is never used. One per decoded message.
-type private ReadOutcome() =
-  member val Verdict: Result<unit, ProtocolError> = Result.Ok() with get, set
-
-/// What a stopped read returns in place of a value. Nothing reads it: the caller sees the stopped outcome first.
-let private nothing: obj = Unchecked.defaultof<obj>
-
-let private stop (outcome: ReadOutcome) (error: ProtocolError) : obj =
-  outcome.Verdict <- Result.Error error
-  nothing
-
-let private wrongShape (outcome: ReadOutcome) (element: JsonElement) (expected: string) : obj =
-  stop outcome (WrongShape(expected, string element.ValueKind))
-
-/// Whether a read has stopped. The readers ask it between steps.
-let inline private hasStopped (outcome: ReadOutcome) =
-  match outcome.Verdict with
-  | Result.Error _ -> true
-  | Result.Ok _ -> false
-
-/// The named property of an object, or a stopped read (and a default element) saying why.
-let private propertyOf (outcome: ReadOutcome) (element: JsonElement) (utf8Name: byte[]) (name: string) : JsonElement =
-  match element.ValueKind with
-  | JsonValueKind.Object ->
-    let mutable value = Unchecked.defaultof<JsonElement>
-    match element.TryGetProperty(ReadOnlySpan<byte>(utf8Name), &value) with
-    | true -> value
-    | false ->
-      stop outcome (MissingField name) |> ignore
-      value
-  | kind ->
-    stop outcome (WrongShape("an object", string kind)) |> ignore
-    Unchecked.defaultof<JsonElement>
-
-let rec private readPlan (outcome: ReadOutcome) (plan: Plan) (element: JsonElement) : obj =
-  match plan with
-  | Text ->
-    match element.ValueKind with
-    | JsonValueKind.String ->
-      match element.GetString() with
-      | null -> wrongShape outcome element "a string"
-      | text -> box text
-    | _ -> wrongShape outcome element "a string"
-  | Int ->
-    match element.ValueKind with
-    | JsonValueKind.Number ->
-      match element.TryGetInt32() with
-      | true, n -> box n
-      | false, _ -> wrongShape outcome element "an int"
-    | _ -> wrongShape outcome element "an int"
-  | Long ->
-    match element.ValueKind with
-    | JsonValueKind.Number ->
-      match element.TryGetInt64() with
-      | true, n -> box n
-      | false, _ -> wrongShape outcome element "an int64"
-    | _ -> wrongShape outcome element "an int64"
-  | Flag ->
-    match element.ValueKind with
-    | JsonValueKind.True -> box true
-    | JsonValueKind.False -> box false
-    | _ -> wrongShape outcome element "a bool"
-  | Moment ->
-    match element.ValueKind with
-    | JsonValueKind.String ->
-      match element.TryGetDateTimeOffset() with
-      | true, moment -> box moment
-      | false, _ -> wrongShape outcome element "an ISO 8601 date-time"
-    | _ -> wrongShape outcome element "an ISO 8601 date-time"
-  | Duration ->
-    match element.ValueKind with
-    | JsonValueKind.Number ->
-      match element.TryGetInt64() with
-      | true, ticks -> box (TimeSpan.FromTicks ticks)
-      | false, _ -> wrongShape outcome element "a tick count"
-    | _ -> wrongShape outcome element "a tick count"
-  | ListOf(elementSlot, builder) ->
-    match element.ValueKind with
-    | JsonValueKind.Array ->
-      let items = readItems outcome elementSlot element
-      match hasStopped outcome with
-      | true -> nothing
-      | false -> builder.MakeList items
-    | _ -> wrongShape outcome element "an array"
-  | ArrayOf(elementSlot, builder) ->
-    match element.ValueKind with
-    | JsonValueKind.Array ->
-      let items = readItems outcome elementSlot element
-      match hasStopped outcome with
-      | true -> nothing
-      | false -> builder.MakeArray items
-    | _ -> wrongShape outcome element "an array"
-  | RecordOf record ->
-    let values = readFields outcome record.RecordFields element
-    match hasStopped outcome with
-    | true -> nothing
-    | false -> record.MakeRecord values
-  | UnionOf union ->
-    let caseElement = propertyOf outcome element caseUtf8 "case"
-    match hasStopped outcome with
-    | true -> nothing
-    | false ->
-      match caseElement.ValueKind with
-      | JsonValueKind.String ->
-        match caseElement.GetString() with
-        | null -> wrongShape outcome caseElement "a string"
-        | caseName ->
-          match union.CasesByName.TryGetValue caseName with
-          | false, _ -> stop outcome (UnknownCase(union.UnionTypeName, caseName))
-          | true, case ->
-            match case.CaseFields.Length with
-            | 0 -> case.MakeCase noValues
-            | _ ->
-              let fieldsElement = propertyOf outcome element fieldsUtf8 "fields"
-              match hasStopped outcome with
-              | true -> nothing
-              | false ->
-                let values = readFields outcome case.CaseFields fieldsElement
-                match hasStopped outcome with
-                | true -> nothing
-                | false -> case.MakeCase values
-      | _ -> wrongShape outcome caseElement "a string"
-  | Unrepresentable t -> stop outcome (NotRepresentable(string t))
-
-/// The elements of a JSON array, read in order into one list of boxed items. If one cannot be read the outcome says
-/// which, and the items so far are not to be used. The element plan is looked up once per array.
-and private readItems (outcome: ReadOutcome) (elementSlot: PlanSlot) (array: JsonElement) : ResizeArray<obj> =
-  let elementPlan = elementSlot.Plan
-  let items = ResizeArray<obj>(array.GetArrayLength())
-  let mutable enumerator = array.EnumerateArray().GetEnumerator()
-  while not (hasStopped outcome) && enumerator.MoveNext() do
-    let item = readPlan outcome elementPlan enumerator.Current
-    if not (hasStopped outcome) then
-      items.Add item
-  items
-
-/// Each field of `fields`, read from `parent` in order, into one array; stops at the first field that cannot be read.
-and private readFields (outcome: ReadOutcome) (fields: FieldPlan[]) (parent: JsonElement) : obj[] =
-  let values: obj[] = Array.zeroCreate fields.Length
-  let mutable index = 0
-  while index < fields.Length && not (hasStopped outcome) do
-    let field = fields.[index]
-    let child = propertyOf outcome parent field.FieldUtf8 field.FieldName
-    if not (hasStopped outcome) then
-      values.[index] <- readPlan outcome field.FieldSlot.Plan child
-    index <- index + 1
-  values
-
-let private decode<'T> (line: string) : Result<'T, ProtocolError> =
-  try
-    use document = JsonDocument.Parse line
-    let outcome = ReadOutcome()
-    let value = readPlan outcome (slotFor typeof<'T>).Plan document.RootElement
-    match outcome.Verdict with
-    | Result.Ok _ -> Result.Ok(value :?> 'T)
-    | Result.Error error -> Result.Error error
-  with :? JsonException as ex ->
-    Result.Error(NotJson ex.Message)
-
-let encodeRequest (request: Request) : string = encode request
-
-let decodeRequest (line: string) : Result<Request, ProtocolError> = decode line
-
-let encodeResponse (response: Response) : string = encode response
-
-let decodeResponse (line: string) : Result<Response, ProtocolError> = decode line
-
-/// What a click on a "not evaluated" row means in each walk mode. A click only has something to do in Safe mode: in Everything
-/// the getters already ran, and in Off the class is not open. Pure, so the host's decision is testable without a host.
-module MemberClick =
-  let judge (mode: LiveValueTree.WalkMode) : Result<unit, MemberRefusal> =
-    match mode with
-    | LiveValueTree.WalkMode.Safe -> Result.Ok()
-    | LiveValueTree.WalkMode.Everything -> Result.Error EveryGetterAlreadyRan
-    | LiveValueTree.WalkMode.Off -> Result.Error ClassesAreCollapsed
-
-  let describeRefusal (refusal: MemberRefusal) : string =
-    match refusal with
-    | EveryGetterAlreadyRan -> "every getter already ran, because the walk is in Everything mode"
-    | ClassesAreCollapsed -> "class instances are not opened, because the walk is in Off mode"
-
-  let describeUnavailable (reason: MemberUnavailableReason) : string =
-    match reason with
-    | NoIsolatedHost -> "this session runs F# Interactive inside the worker, so a getter cannot be run under containment"
-    | HostNotRunning why -> sprintf "the session's host is gone: %s" why
-
-/// What the host process refuses, and how it says so. Pure decisions, plus the one file read at the edge
-/// (`readArgsFile`). Lives here, not in Program.fs, because Program.fs needs the F# compiler service and
-/// so cannot be linked into the test project; this file is already compiled into SageFs.Core.
-module HostLimits =
-
-  /// How many requests may wait for the session thread. The parent runs one request at a time per
-  /// caller, so a queue anywhere near this deep means the session thread is stuck behind a long
-  /// evaluation and the caller is piling up work. Past it, requests are refused with a reason
-  /// instead of growing memory without bound or silently blocking the reader thread.
-  [<Literal>]
-  let EvalQueueCapacity = 256
-
-  /// The stack of the thread every eval runs on: 256 MB, the same as FsiMcp gives each eval. A thread's default is the
-  /// process limit (8 MB on Linux), which a plain non-tail recursion exhausts at about 520,000 frames, and the runtime ends
-  /// the whole process on a stack overflow. Only the pages a deep recursion touches are ever committed, so the size costs
-  /// address space and nothing else.
-  [<Literal>]
-  let EvalStackBytes = 268435456
-
-  /// The numbers behind a refused request, so the message can say how full the queue was.
-  type QueueRefusal = { Capacity: int; Pending: int }
-
-  type Admission =
-    | Admitted
-    | Refused of QueueRefusal
-
-  /// Whether one more request fits. The reader thread is the only producer, so the pending count can
-  /// only fall between this decision and the add: an admitted request never blocks.
-  let admit (capacity: int) (pending: int) : Admission =
-    match pending < capacity with
-    | true -> Admitted
-    | false -> Refused { Capacity = capacity; Pending = pending }
-
-  /// Which kind of reply the refused caller is waiting for.
-  type Asked =
-    | AskedEval
-    | AskedOther
-
-  let describeRefusal (refusal: QueueRefusal) : string =
-    sprintf
-      "the FSI host's request queue is full (%d pending, capacity %d): the session thread is busy with earlier work. Retry when it finishes, or interrupt the running evaluation."
-      refusal.Pending
-      refusal.Capacity
-
-  /// The reply for a refused request. An eval gets a failed EvalResult; every other request gets a
-  /// refusal carrying its id (the client turns it into a "host gone" reason). Either way the caller
-  /// is answered, never left waiting.
-  let refusalResponse (asked: Asked) (id: int64) (refusal: QueueRefusal) : Response =
-    match asked with
-    | AskedEval -> EvalResult(id, EvalFailed(describeRefusal refusal), [], EvalCost.unmeasured)
-    | AskedOther -> AgentRefused(id, describeRefusal refusal)
-
-  /// Why one line of the args file is not a valid argument.
-  type BadLineReason =
-    | ControlCharacter
-    | BlankButNotEmpty
-    | OptionInProgramNameSlot
-    | NotAnOption
-
-  /// Why the args file could not be turned into FSI arguments. Every case names the file.
-  type ArgsFileError =
-    | ArgsFileMissing of path: string
-    | ArgsFileUnreadable of path: string * reason: string
-    | ArgsFileEmpty of path: string
-    | ArgsFileBadLine of path: string * line: int * text: string * reason: BadLineReason
-
-  let private describeBadLine (reason: BadLineReason) : string =
-    match reason with
-    | ControlCharacter -> "it contains a control character"
-    | BlankButNotEmpty -> "it is blank but not empty"
-    | OptionInProgramNameSlot -> "the first argument is the program name, but this is an option"
-    | NotAnOption -> "an argument after the program name must be an option starting with '-'"
-
-  let describeArgsFileError (error: ArgsFileError) : string =
-    match error with
-    | ArgsFileMissing path -> sprintf "args file '%s' does not exist" path
-    | ArgsFileUnreadable(path, reason) -> sprintf "args file '%s' could not be read: %s" path reason
-    | ArgsFileEmpty path -> sprintf "args file '%s' has no arguments" path
-    | ArgsFileBadLine(path, line, text, reason) ->
-      sprintf "args file '%s', line %d: '%s' is not a valid argument: %s" path line text (describeBadLine reason)
-
-  let private hasControlCharacter (text: string) = text |> Seq.exists Char.IsControl
-
-  /// Check every line of an args file and return the arguments: blank lines are dropped, the first
-  /// argument is the program name, the rest are options. Line numbers are one-based and count blank
-  /// lines, so they match what an editor shows.
-  let validateArgs (path: string) (lines: string[]) : Result<string list, ArgsFileError> =
-    let judge (line: int, text: string) (accepted: Result<string list, ArgsFileError>) =
-      match accepted with
-      | Result.Error _ -> accepted
-      | Result.Ok soFar ->
-        let bad reason = Result.Error(ArgsFileBadLine(path, line, text, reason))
-        match text.Length = 0 with
-        | true -> accepted
-        | false ->
-          match hasControlCharacter text, String.IsNullOrWhiteSpace text, soFar.IsEmpty, text.StartsWith '-' with
-          | true, _, _, _ -> bad ControlCharacter
-          | false, true, _, _ -> bad BlankButNotEmpty
-          | false, false, true, true -> bad OptionInProgramNameSlot
-          | false, false, false, false -> bad NotAnOption
-          | false, false, _, _ -> Result.Ok(soFar @ [ text ])
-    let judged =
-      lines
-      |> Array.mapi (fun index text -> (index + 1, text))
-      |> Array.fold (fun accepted numbered -> judge numbered accepted) (Result.Ok [])
-    match judged with
-    | Result.Ok [] -> Result.Error(ArgsFileEmpty path)
-    | other -> other
-
-  /// Read and validate the args file. The one IO of this module: every way the read can fail comes
-  /// back as an error naming the file.
-  let readArgsFile (path: string) : Result<string list, ArgsFileError> =
-    match File.Exists path, Directory.Exists path with
-    | false, true -> Result.Error(ArgsFileUnreadable(path, "it is a directory"))
-    | false, false -> Result.Error(ArgsFileMissing path)
-    | true, _ ->
-      match (try Result.Ok(File.ReadAllLines path) with ex -> Result.Error(ArgsFileUnreadable(path, ex.Message))) with
-      | Result.Error error -> Result.Error error
-      | Result.Ok lines -> validateArgs path lines
-
-/// What an interrupt does, and when an interrupted host is killed: the decisions that make a cancel the business of the
-/// request that asked for it. Pure, and compiled into both the host and SageFs.Core, so the host acts on them and the
-/// simulation folds them.
-module EvalInterrupts =
-
-  /// What an interrupt naming a request does.
-  type Plan =
-    /// The request is the eval the host is running: cancel it and interrupt its thread.
-    | InterruptRunning
-    /// The request is still queued behind another eval: answer it at once and skip it when its turn comes.
-    | DropQueued
-    /// The request is not the running one and not queued (it already answered): nothing to do.
-    | NothingToInterrupt
-
-  /// `running` is the id of the eval on the session thread, `queued` the ids waiting behind it, `target` the request the
-  /// interrupt names.
-  let planInterrupt (running: int64 voption) (queued: int64 list) (target: int64) : Plan =
-    match running, List.contains target queued with
-    | ValueSome current, _ when current = target -> Plan.InterruptRunning
-    | _, true -> Plan.DropQueued
-    | _, false -> Plan.NothingToInterrupt
-
-  /// What to do when an interrupted request's grace has run out.
-  type GraceVerdict =
-    | KeepHost
-    | KillHost
-
-  /// `stillWaiting`: the request has not been answered.
-  let graceExpired (stillWaiting: bool) : GraceVerdict =
-    match stillWaiting with
-    | true -> KillHost
-    | false -> KeepHost
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.FsiHost/FsiProtocol.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.FsiHost/FsiProtocol.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// Wire protocol between SageFs and an isolated FSI host process.</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">///</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// BCL + FSharp.Core ONLY. This single file is compiled into BOTH SageFs.Core and the per-SDK</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-comment">/// generated FSI host (see FsiHostBuild in SageFs.Core), and the host may reference nothing from</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">/// SageFs: that is what makes it impossible for a SageFs package or runtime to conflict with the</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">/// user&#39;s code.</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">///</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">/// It cannot drift, by construction:</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">///   * the message types below are the ONLY definition of the protocol, shared by source between</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">///     both sides, so a sender and a receiver can never disagree about a shape;</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">///   * the codec is generic over those types (F# reflection): case names and field names on the wire</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">///     ARE the type&#39;s own names, there is not one hand-written wire string, and adding a case or a</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">///     field changes encoding and decoding together;</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">///   * consumers pattern-match on the DUs, so the compiler enforces exhaustiveness at every use;</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">///   * `checkSupported` proves every type the protocol mentions is representable, and runs at host</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">///     start (fail closed) and in the tests.</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">///</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">/// Framing: one JSON object per line (JSON escapes newlines, so a message never contains a raw one).</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">FsiHost</span>.<span class="hljs-title">FsiProtocol</span>
+<a id="L20"></a><span class="ln">  20</span>  
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Microsoft</span>.<span class="hljs-title">FSharp</span>.<span class="hljs-title">Reflection</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>
+<a id="L28"></a><span class="ln">  28</span>  
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DiagnosticSeverity</span> <span class="hljs-symbol">=</span>
+<a id="L30"></a><span class="ln">  30</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DiagHidden</span>
+<a id="L31"></a><span class="ln">  31</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DiagInfo</span>
+<a id="L32"></a><span class="ln">  32</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DiagWarning</span>
+<a id="L33"></a><span class="ln">  33</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DiagError</span>
+<a id="L34"></a><span class="ln">  34</span>  
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">FsiDiagnostic</span> <span class="hljs-symbol">=</span>
+<a id="L36"></a><span class="ln">  36</span>    { <span class="hljs-title">Severity</span><span class="hljs-symbol">:</span> <span class="hljs-title">DiagnosticSeverity</span>
+<a id="L37"></a><span class="ln">  37</span>      <span class="hljs-title">ErrorNumber</span><span class="hljs-symbol">:</span> int
+<a id="L38"></a><span class="ln">  38</span>      <span class="hljs-title">Subcategory</span><span class="hljs-symbol">:</span> string
+<a id="L39"></a><span class="ln">  39</span>      <span class="hljs-title">Message</span><span class="hljs-symbol">:</span> string
+<a id="L40"></a><span class="ln">  40</span>      <span class="hljs-title">StartLine</span><span class="hljs-symbol">:</span> int
+<a id="L41"></a><span class="ln">  41</span>      <span class="hljs-title">StartColumn</span><span class="hljs-symbol">:</span> int
+<a id="L42"></a><span class="ln">  42</span>      <span class="hljs-title">EndLine</span><span class="hljs-symbol">:</span> int
+<a id="L43"></a><span class="ln">  43</span>      <span class="hljs-title">EndColumn</span><span class="hljs-symbol">:</span> int }
+<a id="L44"></a><span class="ln">  44</span>  
+<a id="L45"></a><span class="ln">  45</span>  <span class="hljs-comment">/// How a submission ended. Compile errors arrive as `EvalFailed` plus diagnostics.</span>
+<a id="L46"></a><span class="ln">  46</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">EvalOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">EvalSucceeded</span>
+<a id="L48"></a><span class="ln">  48</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">EvalFailed</span> <span class="hljs-keyword">of</span> message<span class="hljs-symbol">:</span> string
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">EvalInterrupted</span>
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-comment">/// The eval was still queued behind another one when its caller cancelled it: it never ran, nothing was evaluated.</span>
+<a id="L51"></a><span class="ln">  51</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">EvalNeverRan</span>
+<a id="L52"></a><span class="ln">  52</span>  
+<a id="L53"></a><span class="ln">  53</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">OutputStream</span> <span class="hljs-symbol">=</span>
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StdOut</span>
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StdErr</span>
+<a id="L56"></a><span class="ln">  56</span>  
+<a id="L57"></a><span class="ln">  57</span>  <span class="hljs-comment">/// What a boolean feature gate (`_SageFsHotReload`, `_SageFsCompExpr`) holds in the session.</span>
+<a id="L58"></a><span class="ln">  58</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">FlagReading</span> <span class="hljs-symbol">=</span>
+<a id="L59"></a><span class="ln">  59</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">FlagWasUnbound</span>
+<a id="L60"></a><span class="ln">  60</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">FlagWasBool</span> <span class="hljs-keyword">of</span> value<span class="hljs-symbol">:</span> bool
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">FlagWasNotBool</span> <span class="hljs-keyword">of</span> typeName<span class="hljs-symbol">:</span> string
+<a id="L62"></a><span class="ln">  62</span>  
+<a id="L63"></a><span class="ln">  63</span>  <span class="hljs-comment">/// What a bound name holds, as display text (a value itself cannot cross the process boundary).</span>
+<a id="L64"></a><span class="ln">  64</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ValueReading</span> <span class="hljs-symbol">=</span>
+<a id="L65"></a><span class="ln">  65</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ValueUnbound</span>
+<a id="L66"></a><span class="ln">  66</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ValueText</span> <span class="hljs-keyword">of</span> typeName<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> text<span class="hljs-symbol">:</span> string
+<a id="L67"></a><span class="ln">  67</span>  
+<a id="L68"></a><span class="ln">  68</span>  <span class="hljs-comment">/// How a symbol occurs in checked code (a DU, not a bool: a use is not merely &quot;not a definition&quot;).</span>
+<a id="L69"></a><span class="ln">  69</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">WireSymbolUse</span> <span class="hljs-symbol">=</span>
+<a id="L70"></a><span class="ln">  70</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WireDefinition</span>
+<a id="L71"></a><span class="ln">  71</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WireUsage</span>
+<a id="L72"></a><span class="ln">  72</span>  
+<a id="L73"></a><span class="ln">  73</span>  <span class="hljs-comment">/// A resolved symbol occurrence, for the live-testing dependency graph.</span>
+<a id="L74"></a><span class="ln">  74</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">WireSymbolRef</span> <span class="hljs-symbol">=</span>
+<a id="L75"></a><span class="ln">  75</span>    { <span class="hljs-title">SymbolFullName</span><span class="hljs-symbol">:</span> string
+<a id="L76"></a><span class="ln">  76</span>      <span class="hljs-title">Use</span><span class="hljs-symbol">:</span> <span class="hljs-title">WireSymbolUse</span>
+<a id="L77"></a><span class="ln">  77</span>      <span class="hljs-title">FilePath</span><span class="hljs-symbol">:</span> string
+<a id="L78"></a><span class="ln">  78</span>      <span class="hljs-title">Line</span><span class="hljs-symbol">:</span> int }
+<a id="L79"></a><span class="ln">  79</span>  
+<a id="L80"></a><span class="ln">  80</span>  <span class="hljs-comment">/// One completion candidate. The glyph is FCS&#39;s own case name for it, mapped back by SageFs&#39;s exhaustive</span>
+<a id="L81"></a><span class="ln">  81</span>  <span class="hljs-comment">/// `ofGlyph`; the (possibly expensive) description is fetched on demand with `Describe`.</span>
+<a id="L82"></a><span class="ln">  82</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">WireCompletion</span> <span class="hljs-symbol">=</span>
+<a id="L83"></a><span class="ln">  83</span>    { <span class="hljs-title">DisplayText</span><span class="hljs-symbol">:</span> string
+<a id="L84"></a><span class="ln">  84</span>      <span class="hljs-title">ReplacementText</span><span class="hljs-symbol">:</span> string
+<a id="L85"></a><span class="ln">  85</span>      <span class="hljs-title">Glyph</span><span class="hljs-symbol">:</span> string }
+<a id="L86"></a><span class="ln">  86</span>  
+<a id="L87"></a><span class="ln">  87</span>  <span class="hljs-comment">/// Why the host could not list candidates at the caret. An empty list means there are none; these mean it could not look.</span>
+<a id="L88"></a><span class="ln">  88</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">CompletionFailure</span> <span class="hljs-symbol">=</span>
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-comment">/// FCS recovered from an error and flagged the declaration list as an error (`IsError`).</span>
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ListingFlaggedError</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-comment">/// The check raised; the message is the exception&#39;s.</span>
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CheckRaised</span> <span class="hljs-keyword">of</span> message<span class="hljs-symbol">:</span> string
+<a id="L93"></a><span class="ln">  93</span>  
+<a id="L94"></a><span class="ln">  94</span>  <span class="hljs-comment">/// Why a config.fsx expression did not produce a DirectoryConfig.</span>
+<a id="L95"></a><span class="ln">  95</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ConfigFailure</span> <span class="hljs-symbol">=</span>
+<a id="L96"></a><span class="ln">  96</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ConfigDoesNotCompile</span> <span class="hljs-keyword">of</span> diagnostics<span class="hljs-symbol">:</span> <span class="hljs-title">FsiDiagnostic</span> list
+<a id="L97"></a><span class="ln">  97</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ConfigWrongType</span> <span class="hljs-keyword">of</span> typeName<span class="hljs-symbol">:</span> string
+<a id="L98"></a><span class="ln">  98</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ConfigNoValue</span>
+<a id="L99"></a><span class="ln">  99</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ConfigThrew</span> <span class="hljs-keyword">of</span> message<span class="hljs-symbol">:</span> string
+<a id="L100"></a><span class="ln"> 100</span>  
+<a id="L101"></a><span class="ln"> 101</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ConfigOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L102"></a><span class="ln"> 102</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ConfigEvaluated</span> <span class="hljs-keyword">of</span> config<span class="hljs-symbol">:</span> <span class="hljs-title">DirectoryConfig</span>
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ConfigRejected</span> <span class="hljs-keyword">of</span> failure<span class="hljs-symbol">:</span> <span class="hljs-title">ConfigFailure</span>
+<a id="L104"></a><span class="ln"> 104</span>  
+<a id="L105"></a><span class="ln"> 105</span>  <span class="hljs-comment">/// How a clicked getter was kept from doing harm, said on the row so &quot;no I/O containment here&quot; always comes with its reason.</span>
+<a id="L106"></a><span class="ln"> 106</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Containment</span> <span class="hljs-symbol">=</span>
+<a id="L107"></a><span class="ln"> 107</span>    <span class="hljs-comment">/// It ran on a thread under this syscall filter (and a deadline).</span>
+<a id="L108"></a><span class="ln"> 108</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ContainedBy</span> <span class="hljs-keyword">of</span> policy<span class="hljs-symbol">:</span> <span class="hljs-title">SandboxPolicy</span>
+<a id="L109"></a><span class="ln"> 109</span>    <span class="hljs-comment">/// It ran on a thread under a deadline only: no syscall filter could be installed here, for this reason.</span>
+<a id="L110"></a><span class="ln"> 110</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotContained</span> <span class="hljs-keyword">of</span> why<span class="hljs-symbol">:</span> <span class="hljs-title">SandboxUnavailable</span>
+<a id="L111"></a><span class="ln"> 111</span>  
+<a id="L112"></a><span class="ln"> 112</span>  <span class="hljs-comment">/// Why a click on a &quot;not evaluated&quot; row was not run: the walk mode the session is in already settled it.</span>
+<a id="L113"></a><span class="ln"> 113</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">MemberRefusal</span> <span class="hljs-symbol">=</span>
+<a id="L114"></a><span class="ln"> 114</span>    <span class="hljs-comment">/// Everything mode ran every getter already, so there is nothing left to click.</span>
+<a id="L115"></a><span class="ln"> 115</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">EveryGetterAlreadyRan</span>
+<a id="L116"></a><span class="ln"> 116</span>    <span class="hljs-comment">/// Off mode does not open class instances, so there is no row to click.</span>
+<a id="L117"></a><span class="ln"> 117</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ClassesAreCollapsed</span>
+<a id="L118"></a><span class="ln"> 118</span>  
+<a id="L119"></a><span class="ln"> 119</span>  <span class="hljs-comment">/// Why a click could not be asked of a session at all.</span>
+<a id="L120"></a><span class="ln"> 120</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">MemberUnavailableReason</span> <span class="hljs-symbol">=</span>
+<a id="L121"></a><span class="ln"> 121</span>    <span class="hljs-comment">/// The session&#39;s FSI lives in the worker&#39;s own process, where there is no host to contain a getter in.</span>
+<a id="L122"></a><span class="ln"> 122</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoIsolatedHost</span>
+<a id="L123"></a><span class="ln"> 123</span>    <span class="hljs-comment">/// The session&#39;s host is gone, for this reason.</span>
+<a id="L124"></a><span class="ln"> 124</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HostNotRunning</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> string
+<a id="L125"></a><span class="ln"> 125</span>    <span class="hljs-comment">/// The host was asked and did not answer within the click&#39;s ceiling. Not the same as gone: the answer may come</span>
+<a id="L126"></a><span class="ln"> 126</span>    <span class="hljs-comment">/// later and still count, but the caller cannot wait forever, so the click says why it has no answer yet.</span>
+<a id="L127"></a><span class="ln"> 127</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HostDidNotAnswer</span> <span class="hljs-keyword">of</span> waitedMs<span class="hljs-symbol">:</span> int
+<a id="L128"></a><span class="ln"> 128</span>  
+<a id="L129"></a><span class="ln"> 129</span>  <span class="hljs-comment">/// What a click on a &quot;not evaluated&quot; row came to.</span>
+<a id="L130"></a><span class="ln"> 130</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">MemberOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L131"></a><span class="ln"> 131</span>    <span class="hljs-comment">/// The binding walked again with the clicked member run (or the reason it was not).</span>
+<a id="L132"></a><span class="ln"> 132</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MemberShown</span> <span class="hljs-keyword">of</span> binding<span class="hljs-symbol">:</span> <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">LiveBindingValue</span> <span class="hljs-symbol">*</span> containment<span class="hljs-symbol">:</span> <span class="hljs-title">Containment</span> <span class="hljs-symbol">*</span> guards<span class="hljs-symbol">:</span> <span class="hljs-title">GuardOutcome</span>
+<a id="L133"></a><span class="ln"> 133</span>    <span class="hljs-comment">/// The session has no binding of that name any more (a reset or a rebind between the pane and the click).</span>
+<a id="L134"></a><span class="ln"> 134</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">BindingNotFound</span> <span class="hljs-keyword">of</span> name<span class="hljs-symbol">:</span> string
+<a id="L135"></a><span class="ln"> 135</span>    <span class="hljs-comment">/// The session&#39;s walk mode makes the click meaningless, and says so.</span>
+<a id="L136"></a><span class="ln"> 136</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MemberRefused</span> <span class="hljs-keyword">of</span> refusal<span class="hljs-symbol">:</span> <span class="hljs-title">MemberRefusal</span>
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-comment">/// The click could not be put to the session, and says why.</span>
+<a id="L138"></a><span class="ln"> 138</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MemberUnavailable</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> <span class="hljs-title">MemberUnavailableReason</span>
+<a id="L139"></a><span class="ln"> 139</span>  
+<a id="L140"></a><span class="ln"> 140</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Request</span> <span class="hljs-symbol">=</span>
+<a id="L141"></a><span class="ln"> 141</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Eval</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> code<span class="hljs-symbol">:</span> string
+<a id="L142"></a><span class="ln"> 142</span>    <span class="hljs-comment">/// Evaluate a config.fsx expression (in the host, never in the daemon) and answer with the DirectoryConfig it builds.</span>
+<a id="L143"></a><span class="ln"> 143</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">EvalConfig</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> content<span class="hljs-symbol">:</span> string
+<a id="L144"></a><span class="ln"> 144</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ReadFlag</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> name<span class="hljs-symbol">:</span> string
+<a id="L145"></a><span class="ln"> 145</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ReadValue</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> name<span class="hljs-symbol">:</span> string
+<a id="L146"></a><span class="ln"> 146</span>    <span class="hljs-comment">/// The session&#39;s bound values as an expanded, bounded tree (the dashboard&#39;s watch window). The client picks the generation.</span>
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ReadLiveValues</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> generation<span class="hljs-symbol">:</span> int64
+<a id="L148"></a><span class="ln"> 148</span>    <span class="hljs-comment">/// Run ONE getter the live-values walk listed as &quot;not evaluated&quot;, under containment, and answer with that binding walked</span>
+<a id="L149"></a><span class="ln"> 149</span>    <span class="hljs-comment">/// again. `path` is the labels from the binding down to the member. Answered beside the session thread: a getter that</span>
+<a id="L150"></a><span class="ln"> 150</span>    <span class="hljs-comment">/// never returns must never hold up an eval.</span>
+<a id="L151"></a><span class="ln"> 151</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">EvaluateMember</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> binding<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> path<span class="hljs-symbol">:</span> string list
+<a id="L152"></a><span class="ln"> 152</span>    <span class="hljs-comment">/// Choose how much of a class the live-values walk may run, from now on. The host keeps it for the life of the session.</span>
+<a id="L153"></a><span class="ln"> 153</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SetWalkMode</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> mode<span class="hljs-symbol">:</span> <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">WalkMode</span>
+<a id="L154"></a><span class="ln"> 154</span>    <span class="hljs-comment">/// Parse + type-check a snippet against the session&#39;s current state and report diagnostics.</span>
+<a id="L155"></a><span class="ln"> 155</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Check</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> text<span class="hljs-symbol">:</span> string
+<a id="L156"></a><span class="ln"> 156</span>    <span class="hljs-comment">/// Like Check, plus the symbol references of error-free code (the live-testing cycle&#39;s type-check effect).</span>
+<a id="L157"></a><span class="ln"> 157</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CheckWithSymbols</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> filePath<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> text<span class="hljs-symbol">:</span> string
+<a id="L158"></a><span class="ln"> 158</span>    <span class="hljs-comment">/// Completion candidates for the caret position; unsorted (SageFs ranks them).</span>
+<a id="L159"></a><span class="ln"> 159</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Complete</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> text<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> caret<span class="hljs-symbol">:</span> int
+<a id="L160"></a><span class="ln"> 160</span>    <span class="hljs-comment">/// The description of one candidate from the most recent Complete (`completionsId` is that request&#39;s id).</span>
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Describe</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> completionsId<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> index<span class="hljs-symbol">:</span> int
+<a id="L162"></a><span class="ln"> 162</span>    <span class="hljs-comment">/// Start the agent (hot reload + live testing) that lives beside the user&#39;s code: load the projects, register the</span>
+<a id="L163"></a><span class="ln"> 163</span>    <span class="hljs-comment">/// resolver. Answered with what could not be loaded. Every other agent request needs this first.</span>
+<a id="L164"></a><span class="ln"> 164</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentStart</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> init<span class="hljs-symbol">:</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentInit</span>
+<a id="L165"></a><span class="ln"> 165</span>    <span class="hljs-comment">/// The agent&#39;s work after an eval: register or detour the redefined methods, then look for tests.</span>
+<a id="L166"></a><span class="ln"> 166</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentAfterEval</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> request<span class="hljs-symbol">:</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AfterEval</span>
+<a id="L167"></a><span class="ln"> 167</span>    <span class="hljs-comment">/// Scan what the process has loaded for tests.</span>
+<a id="L168"></a><span class="ln"> 168</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentDiscoverLoaded</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64
+<a id="L169"></a><span class="ln"> 169</span>    <span class="hljs-comment">/// The simple names of the assemblies the process has loaded.</span>
+<a id="L170"></a><span class="ln"> 170</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentLoadedAssemblies</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64
+<a id="L171"></a><span class="ln"> 171</span>    <span class="hljs-comment">/// The coverage recorded since the last take (resets it).</span>
+<a id="L172"></a><span class="ln"> 172</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentTakeCoverage</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64
+<a id="L173"></a><span class="ln"> 173</span>    <span class="hljs-comment">/// Run one test. Runs beside the session thread, so a long test never blocks evals or completions.</span>
+<a id="L174"></a><span class="ln"> 174</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentRunTest</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> test<span class="hljs-symbol">:</span> <span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span>
+<a id="L175"></a><span class="ln"> 175</span>    <span class="hljs-comment">/// Hold one test for a debugger. Answered at once with the process to attach to and the ticket that releases the test.</span>
+<a id="L176"></a><span class="ln"> 176</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentDebugBegin</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> test<span class="hljs-symbol">:</span> <span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span>
+<a id="L177"></a><span class="ln"> 177</span>    <span class="hljs-comment">/// Release a held test (the editor&#39;s debugger is attached), then wait up to `park` for it to finish. Runs beside the</span>
+<a id="L178"></a><span class="ln"> 178</span>    <span class="hljs-comment">/// session thread, like AgentRunTest: a test stopped on a breakpoint must not freeze evals.</span>
+<a id="L179"></a><span class="ln"> 179</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentDebugContinue</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> ticket<span class="hljs-symbol">:</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugTicket</span> <span class="hljs-symbol">*</span> park<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>
+<a id="L180"></a><span class="ln"> 180</span>    <span class="hljs-comment">/// Where each named module value&#39;s reads went, and which readers ran (hot reload rule 2).</span>
+<a id="L181"></a><span class="ln"> 181</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentValueReads</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> values<span class="hljs-symbol">:</span> string list
+<a id="L182"></a><span class="ln"> 182</span>    <span class="hljs-comment">/// Where rule 2&#39;s reflection reads stand. Answered beside the session thread.</span>
+<a id="L183"></a><span class="ln"> 183</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentReflectionReads</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64
+<a id="L184"></a><span class="ln"> 184</span>    <span class="hljs-comment">/// Switch the reflection read mode of the running app. Answered beside the session thread.</span>
+<a id="L185"></a><span class="ln"> 185</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentSetReflectionMode</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> mode<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ReflectionReadMode</span>
+<a id="L186"></a><span class="ln"> 186</span>    <span class="hljs-comment">/// Wait until every probe has been sighted (the patched function&#39;s new body ran, or a newer save replaced it) or the</span>
+<a id="L187"></a><span class="ln"> 187</span>    <span class="hljs-comment">/// bound passes, then say what is known. Answered beside the session thread: a wait must never hold up a save.</span>
+<a id="L188"></a><span class="ln"> 188</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentAwaitEntries</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> probes<span class="hljs-symbol">:</span> int64 list <span class="hljs-symbol">*</span> bound<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>
+<a id="L189"></a><span class="ln"> 189</span>    <span class="hljs-comment">/// Interrupt the eval of this request (the id its `Eval` carried), and no other: if it is the running one it is cancelled, if it</span>
+<a id="L190"></a><span class="ln"> 190</span>    <span class="hljs-comment">/// is still queued it is answered `EvalNeverRan` and skipped, and if it has answered already nothing happens.</span>
+<a id="L191"></a><span class="ln"> 191</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Interrupt</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64
+<a id="L192"></a><span class="ln"> 192</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Shutdown</span>
+<a id="L193"></a><span class="ln"> 193</span>  
+<a id="L194"></a><span class="ln"> 194</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Response</span> <span class="hljs-symbol">=</span>
+<a id="L195"></a><span class="ln"> 195</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Ready</span> <span class="hljs-keyword">of</span> runtime<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> fsharpCore<span class="hljs-symbol">:</span> string
+<a id="L196"></a><span class="ln"> 196</span>    <span class="hljs-comment">/// How a submission ended, with what it cost in the host: the time around the eval, the bytes allocated and the GC counts.</span>
+<a id="L197"></a><span class="ln"> 197</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">EvalResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> outcome<span class="hljs-symbol">:</span> <span class="hljs-title">EvalOutcome</span> <span class="hljs-symbol">*</span> diagnostics<span class="hljs-symbol">:</span> <span class="hljs-title">FsiDiagnostic</span> list <span class="hljs-symbol">*</span> cost<span class="hljs-symbol">:</span> <span class="hljs-title">EvalCost</span>
+<a id="L198"></a><span class="ln"> 198</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">FlagResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> reading<span class="hljs-symbol">:</span> <span class="hljs-title">FlagReading</span>
+<a id="L199"></a><span class="ln"> 199</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ValueResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> reading<span class="hljs-symbol">:</span> <span class="hljs-title">ValueReading</span>
+<a id="L200"></a><span class="ln"> 200</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LiveValuesResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> snapshot<span class="hljs-symbol">:</span> <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">LiveValueSnapshot</span>
+<a id="L201"></a><span class="ln"> 201</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MemberResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> outcome<span class="hljs-symbol">:</span> <span class="hljs-title">MemberOutcome</span>
+<a id="L202"></a><span class="ln"> 202</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WalkModeSet</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> mode<span class="hljs-symbol">:</span> <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">WalkMode</span>
+<a id="L203"></a><span class="ln"> 203</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CheckResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> diagnostics<span class="hljs-symbol">:</span> <span class="hljs-title">FsiDiagnostic</span> list
+<a id="L204"></a><span class="ln"> 204</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SymbolsResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> diagnostics<span class="hljs-symbol">:</span> <span class="hljs-title">FsiDiagnostic</span> list <span class="hljs-symbol">*</span> symbols<span class="hljs-symbol">:</span> <span class="hljs-title">WireSymbolRef</span> list
+<a id="L205"></a><span class="ln"> 205</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CompletionsResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> items<span class="hljs-symbol">:</span> <span class="hljs-title">WireCompletion</span> list
+<a id="L206"></a><span class="ln"> 206</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CompletionsFailed</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> failure<span class="hljs-symbol">:</span> <span class="hljs-title">CompletionFailure</span>
+<a id="L207"></a><span class="ln"> 207</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DescriptionResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> text<span class="hljs-symbol">:</span> string
+<a id="L208"></a><span class="ln"> 208</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ConfigResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> outcome<span class="hljs-symbol">:</span> <span class="hljs-title">ConfigOutcome</span>
+<a id="L209"></a><span class="ln"> 209</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentStartResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> started<span class="hljs-symbol">:</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AgentStarted</span>
+<a id="L210"></a><span class="ln"> 210</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentAfterEvalResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> report<span class="hljs-symbol">:</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">AfterEvalReport</span>
+<a id="L211"></a><span class="ln"> 211</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentDiscoveryResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> discovery<span class="hljs-symbol">:</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">Discovery</span>
+<a id="L212"></a><span class="ln"> 212</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentTestResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> result<span class="hljs-symbol">:</span> <span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span>
+<a id="L213"></a><span class="ln"> 213</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentDebugBeginResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> answer<span class="hljs-symbol">:</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugBegin</span>
+<a id="L214"></a><span class="ln"> 214</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentDebugContinueResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> progress<span class="hljs-symbol">:</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">TestDebug</span>.<span class="hljs-title">DebugProgress</span>
+<a id="L215"></a><span class="ln"> 215</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentLoadedAssembliesResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> names<span class="hljs-symbol">:</span> string list
+<a id="L216"></a><span class="ln"> 216</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentCoverageResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> coverage<span class="hljs-symbol">:</span> <span class="hljs-title">HostAgent</span>.<span class="hljs-title">CoverageReading</span>
+<a id="L217"></a><span class="ln"> 217</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentValueReadsResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> evidence<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ValueEvidence</span> list
+<a id="L218"></a><span class="ln"> 218</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentReflectionReadsResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> report<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">ValueReads</span>.<span class="hljs-title">ReflectionReadsReport</span>
+<a id="L219"></a><span class="ln"> 219</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentEntriesResult</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> reading<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">EntryProbes</span>.<span class="hljs-title">EntryReading</span>
+<a id="L220"></a><span class="ln"> 220</span>    <span class="hljs-comment">/// An agent request the host cannot serve (it was not started, or the request failed): the reason, never a guess.</span>
+<a id="L221"></a><span class="ln"> 221</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentRefused</span> <span class="hljs-keyword">of</span> id<span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">*</span> reason<span class="hljs-symbol">:</span> string
+<a id="L222"></a><span class="ln"> 222</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Output</span> <span class="hljs-keyword">of</span> stream<span class="hljs-symbol">:</span> <span class="hljs-title">OutputStream</span> <span class="hljs-symbol">*</span> text<span class="hljs-symbol">:</span> string
+<a id="L223"></a><span class="ln"> 223</span>  
+<a id="L224"></a><span class="ln"> 224</span>  <span class="hljs-comment">/// Why a message could not be encoded/decoded. A typed union (never a bare string) so callers can match on the</span>
+<a id="L225"></a><span class="ln"> 225</span>  <span class="hljs-comment">/// reason; `describeError` is the one place that turns it into text.</span>
+<a id="L226"></a><span class="ln"> 226</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ProtocolError</span> <span class="hljs-symbol">=</span>
+<a id="L227"></a><span class="ln"> 227</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotJson</span> <span class="hljs-keyword">of</span> message<span class="hljs-symbol">:</span> string
+<a id="L228"></a><span class="ln"> 228</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MissingField</span> <span class="hljs-keyword">of</span> field<span class="hljs-symbol">:</span> string
+<a id="L229"></a><span class="ln"> 229</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WrongShape</span> <span class="hljs-keyword">of</span> expected<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> found<span class="hljs-symbol">:</span> string
+<a id="L230"></a><span class="ln"> 230</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownCase</span> <span class="hljs-keyword">of</span> typeName<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> caseName<span class="hljs-symbol">:</span> string
+<a id="L231"></a><span class="ln"> 231</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotRepresentable</span> <span class="hljs-keyword">of</span> typeName<span class="hljs-symbol">:</span> string
+<a id="L232"></a><span class="ln"> 232</span>  
+<a id="L233"></a><span class="ln"> 233</span>  <span class="hljs-keyword">let</span> describeError (error<span class="hljs-symbol">:</span> <span class="hljs-title">ProtocolError</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L234"></a><span class="ln"> 234</span>    <span class="hljs-keyword">match</span> error <span class="hljs-keyword">with</span>
+<a id="L235"></a><span class="ln"> 235</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotJson</span> message <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;not valid JSON: %s&quot;</span> message
+<a id="L236"></a><span class="ln"> 236</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MissingField</span> field <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;missing field &#39;%s&#39;&quot;</span> field
+<a id="L237"></a><span class="ln"> 237</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WrongShape</span>(expected, found) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;expected %s but found %s&quot;</span> expected found
+<a id="L238"></a><span class="ln"> 238</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownCase</span>(typeName, caseName) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;unknown case &#39;%s&#39; of %s&quot;</span> caseName typeName
+<a id="L239"></a><span class="ln"> 239</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotRepresentable</span> typeName <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;protocol type %s is not representable on the wire&quot;</span> typeName
+<a id="L240"></a><span class="ln"> 240</span>  
+<a id="L241"></a><span class="ln"> 241</span>  <span class="hljs-comment">// ---- generic codec -------------------------------------------------------------------------</span>
+<a id="L242"></a><span class="ln"> 242</span>  
+<a id="L243"></a><span class="ln"> 243</span>  <span class="hljs-comment">/// Builds an F# list or an array of a runtime-known element type from boxed items. Reached through a generic class</span>
+<a id="L244"></a><span class="ln"> 244</span>  <span class="hljs-comment">/// behind an interface (not a reflected method name), so there is no lookup-by-string to go stale. One instance per</span>
+<a id="L245"></a><span class="ln"> 245</span>  <span class="hljs-comment">/// element type, made once when the type&#39;s plan is made.</span>
+<a id="L246"></a><span class="ln"> 246</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">ICollectionBuilder</span> <span class="hljs-symbol">=</span>
+<a id="L247"></a><span class="ln"> 247</span>    <span class="hljs-keyword">abstract</span> <span class="hljs-title">MakeList</span><span class="hljs-symbol">:</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span>obj<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">-&gt;</span> obj
+<a id="L248"></a><span class="ln"> 248</span>    <span class="hljs-keyword">abstract</span> <span class="hljs-title">MakeArray</span><span class="hljs-symbol">:</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span>obj<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">-&gt;</span> obj
+<a id="L249"></a><span class="ln"> 249</span>  
+<a id="L250"></a><span class="ln"> 250</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">CollectionBuilderOf</span><span class="hljs-symbol">&lt;</span>&#39;<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span>() <span class="hljs-symbol">=</span>
+<a id="L251"></a><span class="ln"> 251</span>    <span class="hljs-keyword">interface</span> <span class="hljs-title">ICollectionBuilder</span> <span class="hljs-keyword">with</span>
+<a id="L252"></a><span class="ln"> 252</span>      <span class="hljs-keyword">member</span> _.<span class="hljs-title">MakeList</span>(items<span class="hljs-symbol">:</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span>obj<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> obj <span class="hljs-symbol">=</span>
+<a id="L253"></a><span class="ln"> 253</span>        <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> list<span class="hljs-symbol">:</span> &#39;<span class="hljs-title">T</span> list <span class="hljs-symbol">=</span> []
+<a id="L254"></a><span class="ln"> 254</span>        <span class="hljs-keyword">for</span> index <span class="hljs-symbol">=</span> items.<span class="hljs-title">Count</span> <span class="hljs-symbol">-</span> <span class="hljs-number">1</span> <span class="hljs-keyword">downto</span> <span class="hljs-number">0</span> <span class="hljs-keyword">do</span>
+<a id="L255"></a><span class="ln"> 255</span>          list <span class="hljs-symbol">&lt;-</span> (items.[index] <span class="hljs-symbol">:?&gt;</span> &#39;<span class="hljs-title">T</span>) <span class="hljs-symbol">::</span> list
+<a id="L256"></a><span class="ln"> 256</span>        box list
+<a id="L257"></a><span class="ln"> 257</span>  
+<a id="L258"></a><span class="ln"> 258</span>      <span class="hljs-keyword">member</span> _.<span class="hljs-title">MakeArray</span>(items<span class="hljs-symbol">:</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span>obj<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> obj <span class="hljs-symbol">=</span>
+<a id="L259"></a><span class="ln"> 259</span>        <span class="hljs-keyword">let</span> array<span class="hljs-symbol">:</span> &#39;<span class="hljs-title">T</span>[] <span class="hljs-symbol">=</span> <span class="hljs-title">Array</span>.zeroCreate items.<span class="hljs-title">Count</span>
+<a id="L260"></a><span class="ln"> 260</span>        <span class="hljs-keyword">for</span> index <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> <span class="hljs-keyword">to</span> items.<span class="hljs-title">Count</span> <span class="hljs-symbol">-</span> <span class="hljs-number">1</span> <span class="hljs-keyword">do</span>
+<a id="L261"></a><span class="ln"> 261</span>          array.[index] <span class="hljs-symbol">&lt;-</span> items.[index] <span class="hljs-symbol">:?&gt;</span> &#39;<span class="hljs-title">T</span>
+<a id="L262"></a><span class="ln"> 262</span>        box array
+<a id="L263"></a><span class="ln"> 263</span>  
+<a id="L264"></a><span class="ln"> 264</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> isFSharpList (t<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>) <span class="hljs-symbol">=</span> t.<span class="hljs-title">IsGenericType</span> <span class="hljs-symbol">&amp;&amp;</span> t.<span class="hljs-title">GetGenericTypeDefinition</span>() <span class="hljs-symbol">=</span> typedefof<span class="hljs-symbol">&lt;</span>list<span class="hljs-symbol">&lt;</span>_<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L265"></a><span class="ln"> 265</span>  
+<a id="L266"></a><span class="ln"> 266</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> <span class="hljs-keyword">private</span> isSupported (seen<span class="hljs-symbol">:</span> <span class="hljs-title">Set</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span>) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">ProtocolError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L267"></a><span class="ln"> 267</span>    <span class="hljs-comment">// System.Type is not comparable, so key the visited set by its display name.</span>
+<a id="L268"></a><span class="ln"> 268</span>    <span class="hljs-keyword">match</span> seen.<span class="hljs-title">Contains</span>(string t) <span class="hljs-keyword">with</span>
+<a id="L269"></a><span class="ln"> 269</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>()
+<a id="L270"></a><span class="ln"> 270</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L271"></a><span class="ln"> 271</span>      <span class="hljs-keyword">let</span> seen <span class="hljs-symbol">=</span> seen.<span class="hljs-title">Add</span>(string t)
+<a id="L272"></a><span class="ln"> 272</span>      <span class="hljs-keyword">let</span> all (types<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span> seq) <span class="hljs-symbol">=</span>
+<a id="L273"></a><span class="ln"> 273</span>        types <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.fold (<span class="hljs-keyword">fun</span> acc next <span class="hljs-symbol">-&gt;</span> acc <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.bind (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> isSupported seen next)) (<span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>())
+<a id="L274"></a><span class="ln"> 274</span>      <span class="hljs-keyword">if</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">||</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>int<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">||</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>int64<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">||</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>bool<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">||</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">DateTimeOffset</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">||</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">TimeSpan</span><span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>()
+<a id="L275"></a><span class="ln"> 275</span>      <span class="hljs-keyword">elif</span> isFSharpList t <span class="hljs-keyword">then</span> isSupported seen (t.<span class="hljs-title">GetGenericArguments</span>().[<span class="hljs-number">0</span>])
+<a id="L276"></a><span class="ln"> 276</span>      <span class="hljs-keyword">elif</span> t.<span class="hljs-title">IsArray</span> <span class="hljs-symbol">&amp;&amp;</span> t.<span class="hljs-title">GetArrayRank</span>() <span class="hljs-symbol">=</span> <span class="hljs-number">1</span> <span class="hljs-keyword">then</span> isSupported seen (t.<span class="hljs-title">GetElementType</span>())
+<a id="L277"></a><span class="ln"> 277</span>      <span class="hljs-keyword">elif</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">IsRecord</span> t <span class="hljs-keyword">then</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetRecordFields</span> t <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">PropertyType</span>) <span class="hljs-symbol">|&gt;</span> all
+<a id="L278"></a><span class="ln"> 278</span>      <span class="hljs-keyword">elif</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">IsUnion</span> t <span class="hljs-keyword">then</span>
+<a id="L279"></a><span class="ln"> 279</span>        <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span> t
+<a id="L280"></a><span class="ln"> 280</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.collect (<span class="hljs-keyword">fun</span> case <span class="hljs-symbol">-&gt;</span> case.<span class="hljs-title">GetFields</span>() <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">PropertyType</span>))
+<a id="L281"></a><span class="ln"> 281</span>        <span class="hljs-symbol">|&gt;</span> all
+<a id="L282"></a><span class="ln"> 282</span>      <span class="hljs-keyword">else</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">NotRepresentable</span>(string t))
+<a id="L283"></a><span class="ln"> 283</span>  
+<a id="L284"></a><span class="ln"> 284</span>  <span class="hljs-comment">/// Proves every type the protocol mentions is representable by the codec. Run at host start and in tests.</span>
+<a id="L285"></a><span class="ln"> 285</span>  <span class="hljs-keyword">let</span> checkSupported () <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">ProtocolError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L286"></a><span class="ln"> 286</span>    [ typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">Request</span><span class="hljs-symbol">&gt;</span>; typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">Response</span><span class="hljs-symbol">&gt;</span> ]
+<a id="L287"></a><span class="ln"> 287</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold (<span class="hljs-keyword">fun</span> acc t <span class="hljs-symbol">-&gt;</span> acc <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.bind (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> isSupported <span class="hljs-title">Set</span>.empty t)) (<span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>())
+<a id="L288"></a><span class="ln"> 288</span>  
+<a id="L289"></a><span class="ln"> 289</span>  <span class="hljs-comment">// ---- the plan for a type: worked out ONCE, then read and written through ---------------------</span>
+<a id="L290"></a><span class="ln"> 290</span>  <span class="hljs-comment">//</span>
+<a id="L291"></a><span class="ln"> 291</span>  <span class="hljs-comment">// Reflection answers (is this a record? which fields? which union case has this name? how do I build one?) are the</span>
+<a id="L292"></a><span class="ln"> 292</span>  <span class="hljs-comment">// same for every value of a type, and a live-testing reply carries hundreds of thousands of values. So each type is</span>
+<a id="L293"></a><span class="ln"> 293</span>  <span class="hljs-comment">// examined exactly once into a `Plan`, cached by type, and every later value is read or written through the plan:</span>
+<a id="L294"></a><span class="ln"> 294</span>  <span class="hljs-comment">// no `FSharpType.*` lookup, no `UnionCaseInfo.Name`, no `GetFields()`, no `MakeGenericType` per value.</span>
+<a id="L295"></a><span class="ln"> 295</span>  
+<a id="L296"></a><span class="ln"> 296</span>  <span class="hljs-comment">/// What the codec does for one type. The case order is the order the old per-value checks ran in, so a type is</span>
+<a id="L297"></a><span class="ln"> 297</span>  <span class="hljs-comment">/// the same kind of thing as before.</span>
+<a id="L298"></a><span class="ln"> 298</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Plan</span> <span class="hljs-symbol">=</span>
+<a id="L299"></a><span class="ln"> 299</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Text</span>
+<a id="L300"></a><span class="ln"> 300</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Int</span>
+<a id="L301"></a><span class="ln"> 301</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Long</span>
+<a id="L302"></a><span class="ln"> 302</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Flag</span>
+<a id="L303"></a><span class="ln"> 303</span>    <span class="hljs-comment">/// A DateTimeOffset, on the wire as its round-trip (&quot;O&quot;) text.</span>
+<a id="L304"></a><span class="ln"> 304</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Moment</span>
+<a id="L305"></a><span class="ln"> 305</span>    <span class="hljs-comment">/// A TimeSpan, on the wire as its tick count.</span>
+<a id="L306"></a><span class="ln"> 306</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Duration</span>
+<a id="L307"></a><span class="ln"> 307</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ListOf</span> <span class="hljs-keyword">of</span> element<span class="hljs-symbol">:</span> <span class="hljs-title">PlanSlot</span> <span class="hljs-symbol">*</span> builder<span class="hljs-symbol">:</span> <span class="hljs-title">ICollectionBuilder</span>
+<a id="L308"></a><span class="ln"> 308</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ArrayOf</span> <span class="hljs-keyword">of</span> element<span class="hljs-symbol">:</span> <span class="hljs-title">PlanSlot</span> <span class="hljs-symbol">*</span> builder<span class="hljs-symbol">:</span> <span class="hljs-title">ICollectionBuilder</span>
+<a id="L309"></a><span class="ln"> 309</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RecordOf</span> <span class="hljs-keyword">of</span> <span class="hljs-title">RecordPlan</span>
+<a id="L310"></a><span class="ln"> 310</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UnionOf</span> <span class="hljs-keyword">of</span> <span class="hljs-title">UnionPlan</span>
+<a id="L311"></a><span class="ln"> 311</span>    <span class="hljs-comment">/// A type the codec cannot carry (`checkSupported` names it). Reached only if a value of it is met.</span>
+<a id="L312"></a><span class="ln"> 312</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unrepresentable</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Type</span>
+<a id="L313"></a><span class="ln"> 313</span>  
+<a id="L314"></a><span class="ln"> 314</span>  <span class="hljs-comment">/// A plan that may not be finished yet: a recursive type (a node with child nodes) points back at its own slot, which</span>
+<a id="L315"></a><span class="ln"> 315</span>  <span class="hljs-comment">/// is filled in when the type&#39;s plan is complete. Every slot is complete before any plan is published.</span>
+<a id="L316"></a><span class="ln"> 316</span>  <span class="hljs-keyword">and</span> <span class="hljs-keyword">private</span> <span class="hljs-title">PlanSlot</span>() <span class="hljs-symbol">=</span>
+<a id="L317"></a><span class="ln"> 317</span>    <span class="hljs-keyword">member</span> <span class="hljs-keyword">val</span> <span class="hljs-title">Plan</span><span class="hljs-symbol">:</span> <span class="hljs-title">Plan</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Text</span> <span class="hljs-keyword">with</span> get, set
+<a id="L318"></a><span class="ln"> 318</span>  
+<a id="L319"></a><span class="ln"> 319</span>  <span class="hljs-comment">/// One field of a record or union case: its name in every form the codec needs it, and the plan of its type.</span>
+<a id="L320"></a><span class="ln"> 320</span>  <span class="hljs-keyword">and</span> <span class="hljs-keyword">private</span> <span class="hljs-title">FieldPlan</span> <span class="hljs-symbol">=</span>
+<a id="L321"></a><span class="ln"> 321</span>    { <span class="hljs-title">FieldName</span><span class="hljs-symbol">:</span> string
+<a id="L322"></a><span class="ln"> 322</span>      <span class="hljs-comment">/// The name as UTF-8, for looking the property up in a parsed document without re-encoding it each time.</span>
+<a id="L323"></a><span class="ln"> 323</span>      <span class="hljs-title">FieldUtf8</span><span class="hljs-symbol">:</span> byte[]
+<a id="L324"></a><span class="ln"> 324</span>      <span class="hljs-comment">/// The name already escaped for the writer.</span>
+<a id="L325"></a><span class="ln"> 325</span>      <span class="hljs-title">FieldEncoded</span><span class="hljs-symbol">:</span> <span class="hljs-title">JsonEncodedText</span>
+<a id="L326"></a><span class="ln"> 326</span>      <span class="hljs-title">FieldSlot</span><span class="hljs-symbol">:</span> <span class="hljs-title">PlanSlot</span> }
+<a id="L327"></a><span class="ln"> 327</span>  
+<a id="L328"></a><span class="ln"> 328</span>  <span class="hljs-keyword">and</span> <span class="hljs-keyword">private</span> <span class="hljs-title">RecordPlan</span> <span class="hljs-symbol">=</span>
+<a id="L329"></a><span class="ln"> 329</span>    { <span class="hljs-title">RecordFields</span><span class="hljs-symbol">:</span> <span class="hljs-title">FieldPlan</span>[]
+<a id="L330"></a><span class="ln"> 330</span>      <span class="hljs-title">ReadFields</span><span class="hljs-symbol">:</span> obj <span class="hljs-symbol">-&gt;</span> obj[]
+<a id="L331"></a><span class="ln"> 331</span>      <span class="hljs-title">MakeRecord</span><span class="hljs-symbol">:</span> obj[] <span class="hljs-symbol">-&gt;</span> obj }
+<a id="L332"></a><span class="ln"> 332</span>  
+<a id="L333"></a><span class="ln"> 333</span>  <span class="hljs-keyword">and</span> <span class="hljs-keyword">private</span> <span class="hljs-title">CasePlan</span> <span class="hljs-symbol">=</span>
+<a id="L334"></a><span class="ln"> 334</span>    { <span class="hljs-title">CaseName</span><span class="hljs-symbol">:</span> string
+<a id="L335"></a><span class="ln"> 335</span>      <span class="hljs-title">CaseEncoded</span><span class="hljs-symbol">:</span> <span class="hljs-title">JsonEncodedText</span>
+<a id="L336"></a><span class="ln"> 336</span>      <span class="hljs-title">CaseFields</span><span class="hljs-symbol">:</span> <span class="hljs-title">FieldPlan</span>[]
+<a id="L337"></a><span class="ln"> 337</span>      <span class="hljs-title">ReadCaseFields</span><span class="hljs-symbol">:</span> obj <span class="hljs-symbol">-&gt;</span> obj[]
+<a id="L338"></a><span class="ln"> 338</span>      <span class="hljs-title">MakeCase</span><span class="hljs-symbol">:</span> obj[] <span class="hljs-symbol">-&gt;</span> obj }
+<a id="L339"></a><span class="ln"> 339</span>  
+<a id="L340"></a><span class="ln"> 340</span>  <span class="hljs-keyword">and</span> <span class="hljs-keyword">private</span> <span class="hljs-title">UnionPlan</span> <span class="hljs-symbol">=</span>
+<a id="L341"></a><span class="ln"> 341</span>    { <span class="hljs-title">UnionTypeName</span><span class="hljs-symbol">:</span> string
+<a id="L342"></a><span class="ln"> 342</span>      <span class="hljs-comment">/// The case a value is, by its tag.</span>
+<a id="L343"></a><span class="ln"> 343</span>      <span class="hljs-title">TagOf</span><span class="hljs-symbol">:</span> obj <span class="hljs-symbol">-&gt;</span> int
+<a id="L344"></a><span class="ln"> 344</span>      <span class="hljs-comment">/// Indexed by tag.</span>
+<a id="L345"></a><span class="ln"> 345</span>      <span class="hljs-title">CasesByTag</span><span class="hljs-symbol">:</span> <span class="hljs-title">CasePlan</span>[]
+<a id="L346"></a><span class="ln"> 346</span>      <span class="hljs-title">CasesByName</span><span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">Dictionary</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">CasePlan</span><span class="hljs-symbol">&gt;</span> }
+<a id="L347"></a><span class="ln"> 347</span>  
+<a id="L348"></a><span class="ln"> 348</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> planCache <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Type</span>, <span class="hljs-title">PlanSlot</span><span class="hljs-symbol">&gt;</span>()
+<a id="L349"></a><span class="ln"> 349</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> planBuildLock <span class="hljs-symbol">=</span> obj ()
+<a id="L350"></a><span class="ln"> 350</span>  
+<a id="L351"></a><span class="ln"> 351</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> caseProperty <span class="hljs-symbol">=</span> <span class="hljs-title">JsonEncodedText</span>.<span class="hljs-title">Encode</span> <span class="hljs-string">&quot;case&quot;</span>
+<a id="L352"></a><span class="ln"> 352</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> fieldsProperty <span class="hljs-symbol">=</span> <span class="hljs-title">JsonEncodedText</span>.<span class="hljs-title">Encode</span> <span class="hljs-string">&quot;fields&quot;</span>
+<a id="L353"></a><span class="ln"> 353</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> caseUtf8 <span class="hljs-symbol">=</span> <span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>.<span class="hljs-title">GetBytes</span> <span class="hljs-string">&quot;case&quot;</span>
+<a id="L354"></a><span class="ln"> 354</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> fieldsUtf8 <span class="hljs-symbol">=</span> <span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>.<span class="hljs-title">GetBytes</span> <span class="hljs-string">&quot;fields&quot;</span>
+<a id="L355"></a><span class="ln"> 355</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> noValues<span class="hljs-symbol">:</span> obj[] <span class="hljs-symbol">=</span> [<span class="hljs-symbol">||</span>]
+<a id="L356"></a><span class="ln"> 356</span>  
+<a id="L357"></a><span class="ln"> 357</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> collectionBuilderFor (elementType<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ICollectionBuilder</span> <span class="hljs-symbol">=</span>
+<a id="L358"></a><span class="ln"> 358</span>    <span class="hljs-title">Activator</span>.<span class="hljs-title">CreateInstance</span>(typedefof<span class="hljs-symbol">&lt;</span><span class="hljs-title">CollectionBuilderOf</span><span class="hljs-symbol">&lt;</span>_<span class="hljs-symbol">&gt;&gt;</span>.<span class="hljs-title">MakeGenericType</span> elementType) <span class="hljs-symbol">:?&gt;</span> <span class="hljs-title">ICollectionBuilder</span>
+<a id="L359"></a><span class="ln"> 359</span>  
+<a id="L360"></a><span class="ln"> 360</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> <span class="hljs-keyword">private</span> slotWithin (building<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">Dictionary</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Type</span>, <span class="hljs-title">PlanSlot</span><span class="hljs-symbol">&gt;</span>) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">PlanSlot</span> <span class="hljs-symbol">=</span>
+<a id="L361"></a><span class="ln"> 361</span>    <span class="hljs-keyword">match</span> planCache.<span class="hljs-title">TryGetValue</span> t <span class="hljs-keyword">with</span>
+<a id="L362"></a><span class="ln"> 362</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, finished <span class="hljs-symbol">-&gt;</span> finished
+<a id="L363"></a><span class="ln"> 363</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L364"></a><span class="ln"> 364</span>      <span class="hljs-keyword">match</span> building.<span class="hljs-title">TryGetValue</span> t <span class="hljs-keyword">with</span>
+<a id="L365"></a><span class="ln"> 365</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, unfinished <span class="hljs-symbol">-&gt;</span> unfinished
+<a id="L366"></a><span class="ln"> 366</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L367"></a><span class="ln"> 367</span>        <span class="hljs-keyword">let</span> slot <span class="hljs-symbol">=</span> <span class="hljs-title">PlanSlot</span>()
+<a id="L368"></a><span class="ln"> 368</span>        building.[t] <span class="hljs-symbol">&lt;-</span> slot
+<a id="L369"></a><span class="ln"> 369</span>        slot.<span class="hljs-title">Plan</span> <span class="hljs-symbol">&lt;-</span> planOf building t
+<a id="L370"></a><span class="ln"> 370</span>        slot
+<a id="L371"></a><span class="ln"> 371</span>  
+<a id="L372"></a><span class="ln"> 372</span>  <span class="hljs-keyword">and</span> <span class="hljs-keyword">private</span> fieldPlan (building<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">Dictionary</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Type</span>, <span class="hljs-title">PlanSlot</span><span class="hljs-symbol">&gt;</span>) (field<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">PropertyInfo</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">FieldPlan</span> <span class="hljs-symbol">=</span>
+<a id="L373"></a><span class="ln"> 373</span>    { <span class="hljs-title">FieldName</span> <span class="hljs-symbol">=</span> field.<span class="hljs-title">Name</span>
+<a id="L374"></a><span class="ln"> 374</span>      <span class="hljs-title">FieldUtf8</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>.<span class="hljs-title">GetBytes</span> field.<span class="hljs-title">Name</span>
+<a id="L375"></a><span class="ln"> 375</span>      <span class="hljs-title">FieldEncoded</span> <span class="hljs-symbol">=</span> <span class="hljs-title">JsonEncodedText</span>.<span class="hljs-title">Encode</span> field.<span class="hljs-title">Name</span>
+<a id="L376"></a><span class="ln"> 376</span>      <span class="hljs-title">FieldSlot</span> <span class="hljs-symbol">=</span> slotWithin building field.<span class="hljs-title">PropertyType</span> }
+<a id="L377"></a><span class="ln"> 377</span>  
+<a id="L378"></a><span class="ln"> 378</span>  <span class="hljs-keyword">and</span> <span class="hljs-keyword">private</span> planOf (building<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">Dictionary</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Type</span>, <span class="hljs-title">PlanSlot</span><span class="hljs-symbol">&gt;</span>) (t<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Plan</span> <span class="hljs-symbol">=</span>
+<a id="L379"></a><span class="ln"> 379</span>    <span class="hljs-keyword">if</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span> <span class="hljs-title">Text</span>
+<a id="L380"></a><span class="ln"> 380</span>    <span class="hljs-keyword">elif</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>int<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span> <span class="hljs-title">Int</span>
+<a id="L381"></a><span class="ln"> 381</span>    <span class="hljs-keyword">elif</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>int64<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span> <span class="hljs-title">Long</span>
+<a id="L382"></a><span class="ln"> 382</span>    <span class="hljs-keyword">elif</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>bool<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span> <span class="hljs-title">Flag</span>
+<a id="L383"></a><span class="ln"> 383</span>    <span class="hljs-keyword">elif</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">DateTimeOffset</span><span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span> <span class="hljs-title">Moment</span>
+<a id="L384"></a><span class="ln"> 384</span>    <span class="hljs-keyword">elif</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">TimeSpan</span><span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span> <span class="hljs-title">Duration</span>
+<a id="L385"></a><span class="ln"> 385</span>    <span class="hljs-keyword">elif</span> isFSharpList t <span class="hljs-keyword">then</span>
+<a id="L386"></a><span class="ln"> 386</span>      <span class="hljs-keyword">let</span> elementType <span class="hljs-symbol">=</span> t.<span class="hljs-title">GetGenericArguments</span>().[<span class="hljs-number">0</span>]
+<a id="L387"></a><span class="ln"> 387</span>      <span class="hljs-title">ListOf</span>(slotWithin building elementType, collectionBuilderFor elementType)
+<a id="L388"></a><span class="ln"> 388</span>    <span class="hljs-keyword">elif</span> t.<span class="hljs-title">IsArray</span> <span class="hljs-symbol">&amp;&amp;</span> t.<span class="hljs-title">GetArrayRank</span>() <span class="hljs-symbol">=</span> <span class="hljs-number">1</span> <span class="hljs-keyword">then</span>
+<a id="L389"></a><span class="ln"> 389</span>      <span class="hljs-keyword">let</span> elementType <span class="hljs-symbol">=</span> t.<span class="hljs-title">GetElementType</span>()
+<a id="L390"></a><span class="ln"> 390</span>      <span class="hljs-title">ArrayOf</span>(slotWithin building elementType, collectionBuilderFor elementType)
+<a id="L391"></a><span class="ln"> 391</span>    <span class="hljs-keyword">elif</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">IsRecord</span> t <span class="hljs-keyword">then</span>
+<a id="L392"></a><span class="ln"> 392</span>      <span class="hljs-title">RecordOf</span>
+<a id="L393"></a><span class="ln"> 393</span>        { <span class="hljs-title">RecordFields</span> <span class="hljs-symbol">=</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetRecordFields</span> t <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (fieldPlan building)
+<a id="L394"></a><span class="ln"> 394</span>          <span class="hljs-title">ReadFields</span> <span class="hljs-symbol">=</span> <span class="hljs-title">FSharpValue</span>.<span class="hljs-title">PreComputeRecordReader</span> t
+<a id="L395"></a><span class="ln"> 395</span>          <span class="hljs-title">MakeRecord</span> <span class="hljs-symbol">=</span> <span class="hljs-title">FSharpValue</span>.<span class="hljs-title">PreComputeRecordConstructor</span> t }
+<a id="L396"></a><span class="ln"> 396</span>    <span class="hljs-keyword">elif</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">IsUnion</span> t <span class="hljs-keyword">then</span>
+<a id="L397"></a><span class="ln"> 397</span>      <span class="hljs-keyword">let</span> cases <span class="hljs-symbol">=</span>
+<a id="L398"></a><span class="ln"> 398</span>        <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span> t
+<a id="L399"></a><span class="ln"> 399</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.sortBy (<span class="hljs-keyword">fun</span> case <span class="hljs-symbol">-&gt;</span> case.<span class="hljs-title">Tag</span>)
+<a id="L400"></a><span class="ln"> 400</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> case <span class="hljs-symbol">-&gt;</span>
+<a id="L401"></a><span class="ln"> 401</span>          <span class="hljs-keyword">let</span> fields <span class="hljs-symbol">=</span> case.<span class="hljs-title">GetFields</span>()
+<a id="L402"></a><span class="ln"> 402</span>          { <span class="hljs-title">CaseName</span> <span class="hljs-symbol">=</span> case.<span class="hljs-title">Name</span>
+<a id="L403"></a><span class="ln"> 403</span>            <span class="hljs-title">CaseEncoded</span> <span class="hljs-symbol">=</span> <span class="hljs-title">JsonEncodedText</span>.<span class="hljs-title">Encode</span> case.<span class="hljs-title">Name</span>
+<a id="L404"></a><span class="ln"> 404</span>            <span class="hljs-title">CaseFields</span> <span class="hljs-symbol">=</span> fields <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (fieldPlan building)
+<a id="L405"></a><span class="ln"> 405</span>            <span class="hljs-title">ReadCaseFields</span> <span class="hljs-symbol">=</span>
+<a id="L406"></a><span class="ln"> 406</span>              (<span class="hljs-keyword">match</span> fields.<span class="hljs-title">Length</span> <span class="hljs-keyword">with</span>
+<a id="L407"></a><span class="ln"> 407</span>               <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> noValues
+<a id="L408"></a><span class="ln"> 408</span>               <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FSharpValue</span>.<span class="hljs-title">PreComputeUnionReader</span> case)
+<a id="L409"></a><span class="ln"> 409</span>            <span class="hljs-title">MakeCase</span> <span class="hljs-symbol">=</span> <span class="hljs-title">FSharpValue</span>.<span class="hljs-title">PreComputeUnionConstructor</span> case })
+<a id="L410"></a><span class="ln"> 410</span>      <span class="hljs-keyword">let</span> byName <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">Dictionary</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">CasePlan</span><span class="hljs-symbol">&gt;</span>(<span class="hljs-title">StringComparer</span>.<span class="hljs-title">Ordinal</span>)
+<a id="L411"></a><span class="ln"> 411</span>      <span class="hljs-comment">// The first case of a name wins, as the old linear search did (case names are unique, so this only states it).</span>
+<a id="L412"></a><span class="ln"> 412</span>      <span class="hljs-keyword">for</span> case <span class="hljs-keyword">in</span> cases <span class="hljs-keyword">do</span>
+<a id="L413"></a><span class="ln"> 413</span>        byName.<span class="hljs-title">TryAdd</span>(case.<span class="hljs-title">CaseName</span>, case) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L414"></a><span class="ln"> 414</span>      <span class="hljs-title">UnionOf</span>
+<a id="L415"></a><span class="ln"> 415</span>        { <span class="hljs-title">UnionTypeName</span> <span class="hljs-symbol">=</span> t.<span class="hljs-title">Name</span>
+<a id="L416"></a><span class="ln"> 416</span>          <span class="hljs-title">TagOf</span> <span class="hljs-symbol">=</span> <span class="hljs-title">FSharpValue</span>.<span class="hljs-title">PreComputeUnionTagReader</span> t
+<a id="L417"></a><span class="ln"> 417</span>          <span class="hljs-title">CasesByTag</span> <span class="hljs-symbol">=</span> cases
+<a id="L418"></a><span class="ln"> 418</span>          <span class="hljs-title">CasesByName</span> <span class="hljs-symbol">=</span> byName }
+<a id="L419"></a><span class="ln"> 419</span>    <span class="hljs-keyword">else</span>
+<a id="L420"></a><span class="ln"> 420</span>      <span class="hljs-title">Unrepresentable</span> t
+<a id="L421"></a><span class="ln"> 421</span>  
+<a id="L422"></a><span class="ln"> 422</span>  <span class="hljs-comment">/// The finished plan of a type. A plan, once published, is never changed, so readers need no lock; building is</span>
+<a id="L423"></a><span class="ln"> 423</span>  <span class="hljs-comment">/// serialized so two threads never build (or half-publish) the same recursive type.</span>
+<a id="L424"></a><span class="ln"> 424</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> slotFor (t<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">PlanSlot</span> <span class="hljs-symbol">=</span>
+<a id="L425"></a><span class="ln"> 425</span>    <span class="hljs-keyword">match</span> planCache.<span class="hljs-title">TryGetValue</span> t <span class="hljs-keyword">with</span>
+<a id="L426"></a><span class="ln"> 426</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, slot <span class="hljs-symbol">-&gt;</span> slot
+<a id="L427"></a><span class="ln"> 427</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L428"></a><span class="ln"> 428</span>      lock planBuildLock (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L429"></a><span class="ln"> 429</span>        <span class="hljs-keyword">let</span> building <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">Dictionary</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Type</span>, <span class="hljs-title">PlanSlot</span><span class="hljs-symbol">&gt;</span>()
+<a id="L430"></a><span class="ln"> 430</span>        <span class="hljs-keyword">let</span> slot <span class="hljs-symbol">=</span> slotWithin building t
+<a id="L431"></a><span class="ln"> 431</span>        <span class="hljs-keyword">for</span> entry <span class="hljs-keyword">in</span> building <span class="hljs-keyword">do</span>
+<a id="L432"></a><span class="ln"> 432</span>          planCache.[entry.<span class="hljs-title">Key</span>] <span class="hljs-symbol">&lt;-</span> entry.<span class="hljs-title">Value</span>
+<a id="L433"></a><span class="ln"> 433</span>        slot)
+<a id="L434"></a><span class="ln"> 434</span>  
+<a id="L435"></a><span class="ln"> 435</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> <span class="hljs-keyword">private</span> writePlan (writer<span class="hljs-symbol">:</span> <span class="hljs-title">Utf8JsonWriter</span>) (plan<span class="hljs-symbol">:</span> <span class="hljs-title">Plan</span>) (value<span class="hljs-symbol">:</span> obj) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L436"></a><span class="ln"> 436</span>    <span class="hljs-keyword">match</span> plan <span class="hljs-keyword">with</span>
+<a id="L437"></a><span class="ln"> 437</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Text</span> <span class="hljs-symbol">-&gt;</span> writer.<span class="hljs-title">WriteStringValue</span>(value <span class="hljs-symbol">:?&gt;</span> string)
+<a id="L438"></a><span class="ln"> 438</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Int</span> <span class="hljs-symbol">-&gt;</span> writer.<span class="hljs-title">WriteNumberValue</span>(value <span class="hljs-symbol">:?&gt;</span> int)
+<a id="L439"></a><span class="ln"> 439</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Long</span> <span class="hljs-symbol">-&gt;</span> writer.<span class="hljs-title">WriteNumberValue</span>(value <span class="hljs-symbol">:?&gt;</span> int64)
+<a id="L440"></a><span class="ln"> 440</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Flag</span> <span class="hljs-symbol">-&gt;</span> writer.<span class="hljs-title">WriteBooleanValue</span>(value <span class="hljs-symbol">:?&gt;</span> bool)
+<a id="L441"></a><span class="ln"> 441</span>    <span class="hljs-comment">// The round-trip (&quot;O&quot;) format keeps every tick and the offset.</span>
+<a id="L442"></a><span class="ln"> 442</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Moment</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L443"></a><span class="ln"> 443</span>      writer.<span class="hljs-title">WriteStringValue</span>((value <span class="hljs-symbol">:?&gt;</span> <span class="hljs-title">DateTimeOffset</span>).<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;O&quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">Globalization</span>.<span class="hljs-title">CultureInfo</span>.<span class="hljs-title">InvariantCulture</span>))
+<a id="L444"></a><span class="ln"> 444</span>    <span class="hljs-comment">// A TimeSpan travels as its tick count: exact, and independent of culture.</span>
+<a id="L445"></a><span class="ln"> 445</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Duration</span> <span class="hljs-symbol">-&gt;</span> writer.<span class="hljs-title">WriteNumberValue</span>((value <span class="hljs-symbol">:?&gt;</span> <span class="hljs-title">TimeSpan</span>).<span class="hljs-title">Ticks</span>)
+<a id="L446"></a><span class="ln"> 446</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ListOf</span>(element, _)
+<a id="L447"></a><span class="ln"> 447</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ArrayOf</span>(element, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L448"></a><span class="ln"> 448</span>      <span class="hljs-keyword">let</span> elementPlan <span class="hljs-symbol">=</span> element.<span class="hljs-title">Plan</span>
+<a id="L449"></a><span class="ln"> 449</span>      writer.<span class="hljs-title">WriteStartArray</span>()
+<a id="L450"></a><span class="ln"> 450</span>      <span class="hljs-keyword">for</span> item <span class="hljs-keyword">in</span> (value <span class="hljs-symbol">:?&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">IEnumerable</span>) <span class="hljs-keyword">do</span>
+<a id="L451"></a><span class="ln"> 451</span>        writePlan writer elementPlan item
+<a id="L452"></a><span class="ln"> 452</span>      writer.<span class="hljs-title">WriteEndArray</span>()
+<a id="L453"></a><span class="ln"> 453</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RecordOf</span> record <span class="hljs-symbol">-&gt;</span>
+<a id="L454"></a><span class="ln"> 454</span>      <span class="hljs-keyword">let</span> values <span class="hljs-symbol">=</span> record.<span class="hljs-title">ReadFields</span> value
+<a id="L455"></a><span class="ln"> 455</span>      writer.<span class="hljs-title">WriteStartObject</span>()
+<a id="L456"></a><span class="ln"> 456</span>      <span class="hljs-keyword">for</span> index <span class="hljs-keyword">in</span> <span class="hljs-number">0</span> .. record.<span class="hljs-title">RecordFields</span>.<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> <span class="hljs-number">1</span> <span class="hljs-keyword">do</span>
+<a id="L457"></a><span class="ln"> 457</span>        <span class="hljs-keyword">let</span> field <span class="hljs-symbol">=</span> record.<span class="hljs-title">RecordFields</span>.[index]
+<a id="L458"></a><span class="ln"> 458</span>        writer.<span class="hljs-title">WritePropertyName</span> field.<span class="hljs-title">FieldEncoded</span>
+<a id="L459"></a><span class="ln"> 459</span>        writePlan writer field.<span class="hljs-title">FieldSlot</span>.<span class="hljs-title">Plan</span> values.[index]
+<a id="L460"></a><span class="ln"> 460</span>      writer.<span class="hljs-title">WriteEndObject</span>()
+<a id="L461"></a><span class="ln"> 461</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UnionOf</span> union <span class="hljs-symbol">-&gt;</span>
+<a id="L462"></a><span class="ln"> 462</span>      <span class="hljs-keyword">let</span> case <span class="hljs-symbol">=</span> union.<span class="hljs-title">CasesByTag</span>.[union.<span class="hljs-title">TagOf</span> value]
+<a id="L463"></a><span class="ln"> 463</span>      writer.<span class="hljs-title">WriteStartObject</span>()
+<a id="L464"></a><span class="ln"> 464</span>      writer.<span class="hljs-title">WriteString</span>(caseProperty, case.<span class="hljs-title">CaseEncoded</span>)
+<a id="L465"></a><span class="ln"> 465</span>      <span class="hljs-keyword">if</span> case.<span class="hljs-title">CaseFields</span>.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span> <span class="hljs-keyword">then</span>
+<a id="L466"></a><span class="ln"> 466</span>        <span class="hljs-keyword">let</span> values <span class="hljs-symbol">=</span> case.<span class="hljs-title">ReadCaseFields</span> value
+<a id="L467"></a><span class="ln"> 467</span>        writer.<span class="hljs-title">WritePropertyName</span> fieldsProperty
+<a id="L468"></a><span class="ln"> 468</span>        writer.<span class="hljs-title">WriteStartObject</span>()
+<a id="L469"></a><span class="ln"> 469</span>        <span class="hljs-keyword">for</span> index <span class="hljs-keyword">in</span> <span class="hljs-number">0</span> .. case.<span class="hljs-title">CaseFields</span>.<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> <span class="hljs-number">1</span> <span class="hljs-keyword">do</span>
+<a id="L470"></a><span class="ln"> 470</span>          <span class="hljs-keyword">let</span> field <span class="hljs-symbol">=</span> case.<span class="hljs-title">CaseFields</span>.[index]
+<a id="L471"></a><span class="ln"> 471</span>          writer.<span class="hljs-title">WritePropertyName</span> field.<span class="hljs-title">FieldEncoded</span>
+<a id="L472"></a><span class="ln"> 472</span>          writePlan writer field.<span class="hljs-title">FieldSlot</span>.<span class="hljs-title">Plan</span> values.[index]
+<a id="L473"></a><span class="ln"> 473</span>        writer.<span class="hljs-title">WriteEndObject</span>()
+<a id="L474"></a><span class="ln"> 474</span>      writer.<span class="hljs-title">WriteEndObject</span>()
+<a id="L475"></a><span class="ln"> 475</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unrepresentable</span> t <span class="hljs-symbol">-&gt;</span>
+<a id="L476"></a><span class="ln"> 476</span>      invalidOp (sprintf <span class="hljs-string">&quot;protocol type %s is not representable on the wire&quot;</span> t.<span class="hljs-title">FullName</span>)
+<a id="L477"></a><span class="ln"> 477</span>  
+<a id="L478"></a><span class="ln"> 478</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> encode<span class="hljs-symbol">&lt;</span>&#39;<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span> (value<span class="hljs-symbol">:</span> &#39;<span class="hljs-title">T</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L479"></a><span class="ln"> 479</span>    <span class="hljs-keyword">let</span> buffer <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Buffers</span>.<span class="hljs-title">ArrayBufferWriter</span><span class="hljs-symbol">&lt;</span>byte<span class="hljs-symbol">&gt;</span>()
+<a id="L480"></a><span class="ln"> 480</span>    <span class="hljs-keyword">use</span> writer <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">Utf8JsonWriter</span>(buffer)
+<a id="L481"></a><span class="ln"> 481</span>    writePlan writer (slotFor typeof<span class="hljs-symbol">&lt;</span>&#39;<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span>).<span class="hljs-title">Plan</span> (box value)
+<a id="L482"></a><span class="ln"> 482</span>    writer.<span class="hljs-title">Flush</span>()
+<a id="L483"></a><span class="ln"> 483</span>    <span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>.<span class="hljs-title">GetString</span> buffer.<span class="hljs-title">WrittenSpan</span>
+<a id="L484"></a><span class="ln"> 484</span>  
+<a id="L485"></a><span class="ln"> 485</span>  <span class="hljs-comment">/// Where a read records why it stopped. The first error is the only one: once it is set the readers return at once, so</span>
+<a id="L486"></a><span class="ln"> 486</span>  <span class="hljs-comment">/// the error reported is the first one in document order, as it was when every step returned a Result. A value read</span>
+<a id="L487"></a><span class="ln"> 487</span>  <span class="hljs-comment">/// after the error is set is never used. One per decoded message.</span>
+<a id="L488"></a><span class="ln"> 488</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">ReadOutcome</span>() <span class="hljs-symbol">=</span>
+<a id="L489"></a><span class="ln"> 489</span>    <span class="hljs-keyword">member</span> <span class="hljs-keyword">val</span> <span class="hljs-title">Verdict</span><span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">ProtocolError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>() <span class="hljs-keyword">with</span> get, set
+<a id="L490"></a><span class="ln"> 490</span>  
+<a id="L491"></a><span class="ln"> 491</span>  <span class="hljs-comment">/// What a stopped read returns in place of a value. Nothing reads it: the caller sees the stopped outcome first.</span>
+<a id="L492"></a><span class="ln"> 492</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> nothing<span class="hljs-symbol">:</span> obj <span class="hljs-symbol">=</span> <span class="hljs-title">Unchecked</span>.defaultof<span class="hljs-symbol">&lt;</span>obj<span class="hljs-symbol">&gt;</span>
+<a id="L493"></a><span class="ln"> 493</span>  
+<a id="L494"></a><span class="ln"> 494</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> stop (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">ReadOutcome</span>) (error<span class="hljs-symbol">:</span> <span class="hljs-title">ProtocolError</span>) <span class="hljs-symbol">:</span> obj <span class="hljs-symbol">=</span>
+<a id="L495"></a><span class="ln"> 495</span>    outcome.<span class="hljs-title">Verdict</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> error
+<a id="L496"></a><span class="ln"> 496</span>    nothing
+<a id="L497"></a><span class="ln"> 497</span>  
+<a id="L498"></a><span class="ln"> 498</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> wrongShape (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">ReadOutcome</span>) (element<span class="hljs-symbol">:</span> <span class="hljs-title">JsonElement</span>) (expected<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> obj <span class="hljs-symbol">=</span>
+<a id="L499"></a><span class="ln"> 499</span>    stop outcome (<span class="hljs-title">WrongShape</span>(expected, string element.<span class="hljs-title">ValueKind</span>))
+<a id="L500"></a><span class="ln"> 500</span>  
+<a id="L501"></a><span class="ln"> 501</span>  <span class="hljs-comment">/// Whether a read has stopped. The readers ask it between steps.</span>
+<a id="L502"></a><span class="ln"> 502</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">inline</span> <span class="hljs-keyword">private</span> hasStopped (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">ReadOutcome</span>) <span class="hljs-symbol">=</span>
+<a id="L503"></a><span class="ln"> 503</span>    <span class="hljs-keyword">match</span> outcome.<span class="hljs-title">Verdict</span> <span class="hljs-keyword">with</span>
+<a id="L504"></a><span class="ln"> 504</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L505"></a><span class="ln"> 505</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L506"></a><span class="ln"> 506</span>  
+<a id="L507"></a><span class="ln"> 507</span>  <span class="hljs-comment">/// The named property of an object, or a stopped read (and a default element) saying why.</span>
+<a id="L508"></a><span class="ln"> 508</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> propertyOf (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">ReadOutcome</span>) (element<span class="hljs-symbol">:</span> <span class="hljs-title">JsonElement</span>) (utf8Name<span class="hljs-symbol">:</span> byte[]) (name<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">JsonElement</span> <span class="hljs-symbol">=</span>
+<a id="L509"></a><span class="ln"> 509</span>    <span class="hljs-keyword">match</span> element.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L510"></a><span class="ln"> 510</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Object</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L511"></a><span class="ln"> 511</span>      <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> value <span class="hljs-symbol">=</span> <span class="hljs-title">Unchecked</span>.defaultof<span class="hljs-symbol">&lt;</span><span class="hljs-title">JsonElement</span><span class="hljs-symbol">&gt;</span>
+<a id="L512"></a><span class="ln"> 512</span>      <span class="hljs-keyword">match</span> element.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-title">ReadOnlySpan</span><span class="hljs-symbol">&lt;</span>byte<span class="hljs-symbol">&gt;</span>(utf8Name), <span class="hljs-symbol">&amp;</span>value) <span class="hljs-keyword">with</span>
+<a id="L513"></a><span class="ln"> 513</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> value
+<a id="L514"></a><span class="ln"> 514</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L515"></a><span class="ln"> 515</span>        stop outcome (<span class="hljs-title">MissingField</span> name) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L516"></a><span class="ln"> 516</span>        value
+<a id="L517"></a><span class="ln"> 517</span>    <span class="hljs-symbol">|</span> kind <span class="hljs-symbol">-&gt;</span>
+<a id="L518"></a><span class="ln"> 518</span>      stop outcome (<span class="hljs-title">WrongShape</span>(<span class="hljs-string">&quot;an object&quot;</span>, string kind)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L519"></a><span class="ln"> 519</span>      <span class="hljs-title">Unchecked</span>.defaultof<span class="hljs-symbol">&lt;</span><span class="hljs-title">JsonElement</span><span class="hljs-symbol">&gt;</span>
+<a id="L520"></a><span class="ln"> 520</span>  
+<a id="L521"></a><span class="ln"> 521</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> <span class="hljs-keyword">private</span> readPlan (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">ReadOutcome</span>) (plan<span class="hljs-symbol">:</span> <span class="hljs-title">Plan</span>) (element<span class="hljs-symbol">:</span> <span class="hljs-title">JsonElement</span>) <span class="hljs-symbol">:</span> obj <span class="hljs-symbol">=</span>
+<a id="L522"></a><span class="ln"> 522</span>    <span class="hljs-keyword">match</span> plan <span class="hljs-keyword">with</span>
+<a id="L523"></a><span class="ln"> 523</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Text</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L524"></a><span class="ln"> 524</span>      <span class="hljs-keyword">match</span> element.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L525"></a><span class="ln"> 525</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">String</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L526"></a><span class="ln"> 526</span>        <span class="hljs-keyword">match</span> element.<span class="hljs-title">GetString</span>() <span class="hljs-keyword">with</span>
+<a id="L527"></a><span class="ln"> 527</span>        <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;a string&quot;</span>
+<a id="L528"></a><span class="ln"> 528</span>        <span class="hljs-symbol">|</span> text <span class="hljs-symbol">-&gt;</span> box text
+<a id="L529"></a><span class="ln"> 529</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;a string&quot;</span>
+<a id="L530"></a><span class="ln"> 530</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Int</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L531"></a><span class="ln"> 531</span>      <span class="hljs-keyword">match</span> element.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L532"></a><span class="ln"> 532</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Number</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L533"></a><span class="ln"> 533</span>        <span class="hljs-keyword">match</span> element.<span class="hljs-title">TryGetInt32</span>() <span class="hljs-keyword">with</span>
+<a id="L534"></a><span class="ln"> 534</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, n <span class="hljs-symbol">-&gt;</span> box n
+<a id="L535"></a><span class="ln"> 535</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;an int&quot;</span>
+<a id="L536"></a><span class="ln"> 536</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;an int&quot;</span>
+<a id="L537"></a><span class="ln"> 537</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Long</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L538"></a><span class="ln"> 538</span>      <span class="hljs-keyword">match</span> element.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L539"></a><span class="ln"> 539</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Number</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L540"></a><span class="ln"> 540</span>        <span class="hljs-keyword">match</span> element.<span class="hljs-title">TryGetInt64</span>() <span class="hljs-keyword">with</span>
+<a id="L541"></a><span class="ln"> 541</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, n <span class="hljs-symbol">-&gt;</span> box n
+<a id="L542"></a><span class="ln"> 542</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;an int64&quot;</span>
+<a id="L543"></a><span class="ln"> 543</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;an int64&quot;</span>
+<a id="L544"></a><span class="ln"> 544</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Flag</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L545"></a><span class="ln"> 545</span>      <span class="hljs-keyword">match</span> element.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L546"></a><span class="ln"> 546</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">True</span> <span class="hljs-symbol">-&gt;</span> box <span class="hljs-literal">true</span>
+<a id="L547"></a><span class="ln"> 547</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">False</span> <span class="hljs-symbol">-&gt;</span> box <span class="hljs-literal">false</span>
+<a id="L548"></a><span class="ln"> 548</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;a bool&quot;</span>
+<a id="L549"></a><span class="ln"> 549</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Moment</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L550"></a><span class="ln"> 550</span>      <span class="hljs-keyword">match</span> element.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L551"></a><span class="ln"> 551</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">String</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L552"></a><span class="ln"> 552</span>        <span class="hljs-keyword">match</span> element.<span class="hljs-title">TryGetDateTimeOffset</span>() <span class="hljs-keyword">with</span>
+<a id="L553"></a><span class="ln"> 553</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, moment <span class="hljs-symbol">-&gt;</span> box moment
+<a id="L554"></a><span class="ln"> 554</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;an ISO 8601 date-time&quot;</span>
+<a id="L555"></a><span class="ln"> 555</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;an ISO 8601 date-time&quot;</span>
+<a id="L556"></a><span class="ln"> 556</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Duration</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L557"></a><span class="ln"> 557</span>      <span class="hljs-keyword">match</span> element.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L558"></a><span class="ln"> 558</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Number</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L559"></a><span class="ln"> 559</span>        <span class="hljs-keyword">match</span> element.<span class="hljs-title">TryGetInt64</span>() <span class="hljs-keyword">with</span>
+<a id="L560"></a><span class="ln"> 560</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, ticks <span class="hljs-symbol">-&gt;</span> box (<span class="hljs-title">TimeSpan</span>.<span class="hljs-title">FromTicks</span> ticks)
+<a id="L561"></a><span class="ln"> 561</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;a tick count&quot;</span>
+<a id="L562"></a><span class="ln"> 562</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;a tick count&quot;</span>
+<a id="L563"></a><span class="ln"> 563</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ListOf</span>(elementSlot, builder) <span class="hljs-symbol">-&gt;</span>
+<a id="L564"></a><span class="ln"> 564</span>      <span class="hljs-keyword">match</span> element.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L565"></a><span class="ln"> 565</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Array</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L566"></a><span class="ln"> 566</span>        <span class="hljs-keyword">let</span> items <span class="hljs-symbol">=</span> readItems outcome elementSlot element
+<a id="L567"></a><span class="ln"> 567</span>        <span class="hljs-keyword">match</span> hasStopped outcome <span class="hljs-keyword">with</span>
+<a id="L568"></a><span class="ln"> 568</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> nothing
+<a id="L569"></a><span class="ln"> 569</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> builder.<span class="hljs-title">MakeList</span> items
+<a id="L570"></a><span class="ln"> 570</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;an array&quot;</span>
+<a id="L571"></a><span class="ln"> 571</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ArrayOf</span>(elementSlot, builder) <span class="hljs-symbol">-&gt;</span>
+<a id="L572"></a><span class="ln"> 572</span>      <span class="hljs-keyword">match</span> element.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L573"></a><span class="ln"> 573</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Array</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L574"></a><span class="ln"> 574</span>        <span class="hljs-keyword">let</span> items <span class="hljs-symbol">=</span> readItems outcome elementSlot element
+<a id="L575"></a><span class="ln"> 575</span>        <span class="hljs-keyword">match</span> hasStopped outcome <span class="hljs-keyword">with</span>
+<a id="L576"></a><span class="ln"> 576</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> nothing
+<a id="L577"></a><span class="ln"> 577</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> builder.<span class="hljs-title">MakeArray</span> items
+<a id="L578"></a><span class="ln"> 578</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome element <span class="hljs-string">&quot;an array&quot;</span>
+<a id="L579"></a><span class="ln"> 579</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RecordOf</span> record <span class="hljs-symbol">-&gt;</span>
+<a id="L580"></a><span class="ln"> 580</span>      <span class="hljs-keyword">let</span> values <span class="hljs-symbol">=</span> readFields outcome record.<span class="hljs-title">RecordFields</span> element
+<a id="L581"></a><span class="ln"> 581</span>      <span class="hljs-keyword">match</span> hasStopped outcome <span class="hljs-keyword">with</span>
+<a id="L582"></a><span class="ln"> 582</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> nothing
+<a id="L583"></a><span class="ln"> 583</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> record.<span class="hljs-title">MakeRecord</span> values
+<a id="L584"></a><span class="ln"> 584</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UnionOf</span> union <span class="hljs-symbol">-&gt;</span>
+<a id="L585"></a><span class="ln"> 585</span>      <span class="hljs-keyword">let</span> caseElement <span class="hljs-symbol">=</span> propertyOf outcome element caseUtf8 <span class="hljs-string">&quot;case&quot;</span>
+<a id="L586"></a><span class="ln"> 586</span>      <span class="hljs-keyword">match</span> hasStopped outcome <span class="hljs-keyword">with</span>
+<a id="L587"></a><span class="ln"> 587</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> nothing
+<a id="L588"></a><span class="ln"> 588</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L589"></a><span class="ln"> 589</span>        <span class="hljs-keyword">match</span> caseElement.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L590"></a><span class="ln"> 590</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">String</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L591"></a><span class="ln"> 591</span>          <span class="hljs-keyword">match</span> caseElement.<span class="hljs-title">GetString</span>() <span class="hljs-keyword">with</span>
+<a id="L592"></a><span class="ln"> 592</span>          <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> wrongShape outcome caseElement <span class="hljs-string">&quot;a string&quot;</span>
+<a id="L593"></a><span class="ln"> 593</span>          <span class="hljs-symbol">|</span> caseName <span class="hljs-symbol">-&gt;</span>
+<a id="L594"></a><span class="ln"> 594</span>            <span class="hljs-keyword">match</span> union.<span class="hljs-title">CasesByName</span>.<span class="hljs-title">TryGetValue</span> caseName <span class="hljs-keyword">with</span>
+<a id="L595"></a><span class="ln"> 595</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> stop outcome (<span class="hljs-title">UnknownCase</span>(union.<span class="hljs-title">UnionTypeName</span>, caseName))
+<a id="L596"></a><span class="ln"> 596</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, case <span class="hljs-symbol">-&gt;</span>
+<a id="L597"></a><span class="ln"> 597</span>              <span class="hljs-keyword">match</span> case.<span class="hljs-title">CaseFields</span>.<span class="hljs-title">Length</span> <span class="hljs-keyword">with</span>
+<a id="L598"></a><span class="ln"> 598</span>              <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> case.<span class="hljs-title">MakeCase</span> noValues
+<a id="L599"></a><span class="ln"> 599</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L600"></a><span class="ln"> 600</span>                <span class="hljs-keyword">let</span> fieldsElement <span class="hljs-symbol">=</span> propertyOf outcome element fieldsUtf8 <span class="hljs-string">&quot;fields&quot;</span>
+<a id="L601"></a><span class="ln"> 601</span>                <span class="hljs-keyword">match</span> hasStopped outcome <span class="hljs-keyword">with</span>
+<a id="L602"></a><span class="ln"> 602</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> nothing
+<a id="L603"></a><span class="ln"> 603</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L604"></a><span class="ln"> 604</span>                  <span class="hljs-keyword">let</span> values <span class="hljs-symbol">=</span> readFields outcome case.<span class="hljs-title">CaseFields</span> fieldsElement
+<a id="L605"></a><span class="ln"> 605</span>                  <span class="hljs-keyword">match</span> hasStopped outcome <span class="hljs-keyword">with</span>
+<a id="L606"></a><span class="ln"> 606</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> nothing
+<a id="L607"></a><span class="ln"> 607</span>                  <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> case.<span class="hljs-title">MakeCase</span> values
+<a id="L608"></a><span class="ln"> 608</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> wrongShape outcome caseElement <span class="hljs-string">&quot;a string&quot;</span>
+<a id="L609"></a><span class="ln"> 609</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unrepresentable</span> t <span class="hljs-symbol">-&gt;</span> stop outcome (<span class="hljs-title">NotRepresentable</span>(string t))
+<a id="L610"></a><span class="ln"> 610</span>  
+<a id="L611"></a><span class="ln"> 611</span>  <span class="hljs-comment">/// The elements of a JSON array, read in order into one list of boxed items. If one cannot be read the outcome says</span>
+<a id="L612"></a><span class="ln"> 612</span>  <span class="hljs-comment">/// which, and the items so far are not to be used. The element plan is looked up once per array.</span>
+<a id="L613"></a><span class="ln"> 613</span>  <span class="hljs-keyword">and</span> <span class="hljs-keyword">private</span> readItems (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">ReadOutcome</span>) (elementSlot<span class="hljs-symbol">:</span> <span class="hljs-title">PlanSlot</span>) (array<span class="hljs-symbol">:</span> <span class="hljs-title">JsonElement</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span>obj<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L614"></a><span class="ln"> 614</span>    <span class="hljs-keyword">let</span> elementPlan <span class="hljs-symbol">=</span> elementSlot.<span class="hljs-title">Plan</span>
+<a id="L615"></a><span class="ln"> 615</span>    <span class="hljs-keyword">let</span> items <span class="hljs-symbol">=</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span>obj<span class="hljs-symbol">&gt;</span>(array.<span class="hljs-title">GetArrayLength</span>())
+<a id="L616"></a><span class="ln"> 616</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> enumerator <span class="hljs-symbol">=</span> array.<span class="hljs-title">EnumerateArray</span>().<span class="hljs-title">GetEnumerator</span>()
+<a id="L617"></a><span class="ln"> 617</span>    <span class="hljs-keyword">while</span> <span class="hljs-keyword">not</span> (hasStopped outcome) <span class="hljs-symbol">&amp;&amp;</span> enumerator.<span class="hljs-title">MoveNext</span>() <span class="hljs-keyword">do</span>
+<a id="L618"></a><span class="ln"> 618</span>      <span class="hljs-keyword">let</span> item <span class="hljs-symbol">=</span> readPlan outcome elementPlan enumerator.<span class="hljs-title">Current</span>
+<a id="L619"></a><span class="ln"> 619</span>      <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (hasStopped outcome) <span class="hljs-keyword">then</span>
+<a id="L620"></a><span class="ln"> 620</span>        items.<span class="hljs-title">Add</span> item
+<a id="L621"></a><span class="ln"> 621</span>    items
+<a id="L622"></a><span class="ln"> 622</span>  
+<a id="L623"></a><span class="ln"> 623</span>  <span class="hljs-comment">/// Each field of `fields`, read from `parent` in order, into one array; stops at the first field that cannot be read.</span>
+<a id="L624"></a><span class="ln"> 624</span>  <span class="hljs-keyword">and</span> <span class="hljs-keyword">private</span> readFields (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">ReadOutcome</span>) (fields<span class="hljs-symbol">:</span> <span class="hljs-title">FieldPlan</span>[]) (parent<span class="hljs-symbol">:</span> <span class="hljs-title">JsonElement</span>) <span class="hljs-symbol">:</span> obj[] <span class="hljs-symbol">=</span>
+<a id="L625"></a><span class="ln"> 625</span>    <span class="hljs-keyword">let</span> values<span class="hljs-symbol">:</span> obj[] <span class="hljs-symbol">=</span> <span class="hljs-title">Array</span>.zeroCreate fields.<span class="hljs-title">Length</span>
+<a id="L626"></a><span class="ln"> 626</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> index <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L627"></a><span class="ln"> 627</span>    <span class="hljs-keyword">while</span> index <span class="hljs-symbol">&lt;</span> fields.<span class="hljs-title">Length</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (hasStopped outcome) <span class="hljs-keyword">do</span>
+<a id="L628"></a><span class="ln"> 628</span>      <span class="hljs-keyword">let</span> field <span class="hljs-symbol">=</span> fields.[index]
+<a id="L629"></a><span class="ln"> 629</span>      <span class="hljs-keyword">let</span> child <span class="hljs-symbol">=</span> propertyOf outcome parent field.<span class="hljs-title">FieldUtf8</span> field.<span class="hljs-title">FieldName</span>
+<a id="L630"></a><span class="ln"> 630</span>      <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (hasStopped outcome) <span class="hljs-keyword">then</span>
+<a id="L631"></a><span class="ln"> 631</span>        values.[index] <span class="hljs-symbol">&lt;-</span> readPlan outcome field.<span class="hljs-title">FieldSlot</span>.<span class="hljs-title">Plan</span> child
+<a id="L632"></a><span class="ln"> 632</span>      index <span class="hljs-symbol">&lt;-</span> index <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L633"></a><span class="ln"> 633</span>    values
+<a id="L634"></a><span class="ln"> 634</span>  
+<a id="L635"></a><span class="ln"> 635</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> decode<span class="hljs-symbol">&lt;</span>&#39;<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span> (line<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>&#39;<span class="hljs-title">T</span>, <span class="hljs-title">ProtocolError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L636"></a><span class="ln"> 636</span>    <span class="hljs-keyword">try</span>
+<a id="L637"></a><span class="ln"> 637</span>      <span class="hljs-keyword">use</span> document <span class="hljs-symbol">=</span> <span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span> line
+<a id="L638"></a><span class="ln"> 638</span>      <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span> <span class="hljs-title">ReadOutcome</span>()
+<a id="L639"></a><span class="ln"> 639</span>      <span class="hljs-keyword">let</span> value <span class="hljs-symbol">=</span> readPlan outcome (slotFor typeof<span class="hljs-symbol">&lt;</span>&#39;<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span>).<span class="hljs-title">Plan</span> document.<span class="hljs-title">RootElement</span>
+<a id="L640"></a><span class="ln"> 640</span>      <span class="hljs-keyword">match</span> outcome.<span class="hljs-title">Verdict</span> <span class="hljs-keyword">with</span>
+<a id="L641"></a><span class="ln"> 641</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(value <span class="hljs-symbol">:?&gt;</span> &#39;<span class="hljs-title">T</span>)
+<a id="L642"></a><span class="ln"> 642</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> error <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> error
+<a id="L643"></a><span class="ln"> 643</span>    <span class="hljs-keyword">with</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">JsonException</span> <span class="hljs-keyword">as</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L644"></a><span class="ln"> 644</span>      <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">NotJson</span> ex.<span class="hljs-title">Message</span>)
+<a id="L645"></a><span class="ln"> 645</span>  
+<a id="L646"></a><span class="ln"> 646</span>  <span class="hljs-keyword">let</span> encodeRequest (request<span class="hljs-symbol">:</span> <span class="hljs-title">Request</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> encode request
+<a id="L647"></a><span class="ln"> 647</span>  
+<a id="L648"></a><span class="ln"> 648</span>  <span class="hljs-keyword">let</span> decodeRequest (line<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Request</span>, <span class="hljs-title">ProtocolError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> decode line
+<a id="L649"></a><span class="ln"> 649</span>  
+<a id="L650"></a><span class="ln"> 650</span>  <span class="hljs-keyword">let</span> encodeResponse (response<span class="hljs-symbol">:</span> <span class="hljs-title">Response</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> encode response
+<a id="L651"></a><span class="ln"> 651</span>  
+<a id="L652"></a><span class="ln"> 652</span>  <span class="hljs-keyword">let</span> decodeResponse (line<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Response</span>, <span class="hljs-title">ProtocolError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> decode line
+<a id="L653"></a><span class="ln"> 653</span>  
+<a id="L654"></a><span class="ln"> 654</span>  <span class="hljs-comment">/// What a click on a &quot;not evaluated&quot; row means in each walk mode. A click only has something to do in Safe mode: in Everything</span>
+<a id="L655"></a><span class="ln"> 655</span>  <span class="hljs-comment">/// the getters already ran, and in Off the class is not open. Pure, so the host&#39;s decision is testable without a host.</span>
+<a id="L656"></a><span class="ln"> 656</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">MemberClick</span> <span class="hljs-symbol">=</span>
+<a id="L657"></a><span class="ln"> 657</span>    <span class="hljs-keyword">let</span> judge (mode<span class="hljs-symbol">:</span> <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">WalkMode</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>unit, <span class="hljs-title">MemberRefusal</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L658"></a><span class="ln"> 658</span>      <span class="hljs-keyword">match</span> mode <span class="hljs-keyword">with</span>
+<a id="L659"></a><span class="ln"> 659</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">WalkMode</span>.<span class="hljs-title">Safe</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>()
+<a id="L660"></a><span class="ln"> 660</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">WalkMode</span>.<span class="hljs-title">Everything</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> <span class="hljs-title">EveryGetterAlreadyRan</span>
+<a id="L661"></a><span class="ln"> 661</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">WalkMode</span>.<span class="hljs-title">Off</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> <span class="hljs-title">ClassesAreCollapsed</span>
+<a id="L662"></a><span class="ln"> 662</span>  
+<a id="L663"></a><span class="ln"> 663</span>    <span class="hljs-keyword">let</span> describeRefusal (refusal<span class="hljs-symbol">:</span> <span class="hljs-title">MemberRefusal</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L664"></a><span class="ln"> 664</span>      <span class="hljs-keyword">match</span> refusal <span class="hljs-keyword">with</span>
+<a id="L665"></a><span class="ln"> 665</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EveryGetterAlreadyRan</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;every getter already ran, because the walk is in Everything mode&quot;</span>
+<a id="L666"></a><span class="ln"> 666</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ClassesAreCollapsed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;class instances are not opened, because the walk is in Off mode&quot;</span>
+<a id="L667"></a><span class="ln"> 667</span>  
+<a id="L668"></a><span class="ln"> 668</span>    <span class="hljs-keyword">let</span> describeUnavailable (reason<span class="hljs-symbol">:</span> <span class="hljs-title">MemberUnavailableReason</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L669"></a><span class="ln"> 669</span>      <span class="hljs-keyword">match</span> reason <span class="hljs-keyword">with</span>
+<a id="L670"></a><span class="ln"> 670</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NoIsolatedHost</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;this session runs F# Interactive inside the worker, so a getter cannot be run under containment&quot;</span>
+<a id="L671"></a><span class="ln"> 671</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HostNotRunning</span> why <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;the session&#39;s host is gone: %s&quot;</span> why
+<a id="L672"></a><span class="ln"> 672</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">HostDidNotAnswer</span> waitedMs <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;the click did not return in time: the host did not answer within %dms&quot;</span> waitedMs
+<a id="L673"></a><span class="ln"> 673</span>  
+<a id="L674"></a><span class="ln"> 674</span>  <span class="hljs-comment">/// What the host process refuses, and how it says so. Pure decisions, plus the one file read at the edge</span>
+<a id="L675"></a><span class="ln"> 675</span>  <span class="hljs-comment">/// (`readArgsFile`). Lives here, not in Program.fs, because Program.fs needs the F# compiler service and</span>
+<a id="L676"></a><span class="ln"> 676</span>  <span class="hljs-comment">/// so cannot be linked into the test project; this file is already compiled into SageFs.Core.</span>
+<a id="L677"></a><span class="ln"> 677</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">HostLimits</span> <span class="hljs-symbol">=</span>
+<a id="L678"></a><span class="ln"> 678</span>  
+<a id="L679"></a><span class="ln"> 679</span>    <span class="hljs-comment">/// How many requests may wait for the session thread. The parent runs one request at a time per</span>
+<a id="L680"></a><span class="ln"> 680</span>    <span class="hljs-comment">/// caller, so a queue anywhere near this deep means the session thread is stuck behind a long</span>
+<a id="L681"></a><span class="ln"> 681</span>    <span class="hljs-comment">/// evaluation and the caller is piling up work. Past it, requests are refused with a reason</span>
+<a id="L682"></a><span class="ln"> 682</span>    <span class="hljs-comment">/// instead of growing memory without bound or silently blocking the reader thread.</span>
+<a id="L683"></a><span class="ln"> 683</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L684"></a><span class="ln"> 684</span>    <span class="hljs-keyword">let</span> <span class="hljs-title">EvalQueueCapacity</span> <span class="hljs-symbol">=</span> <span class="hljs-number">256</span>
+<a id="L685"></a><span class="ln"> 685</span>  
+<a id="L686"></a><span class="ln"> 686</span>    <span class="hljs-comment">/// The stack of the thread every eval runs on: 256 MB, the same as FsiMcp gives each eval. A thread&#39;s default is the</span>
+<a id="L687"></a><span class="ln"> 687</span>    <span class="hljs-comment">/// process limit (8 MB on Linux), which a plain non-tail recursion exhausts at about 520,000 frames, and the runtime ends</span>
+<a id="L688"></a><span class="ln"> 688</span>    <span class="hljs-comment">/// the whole process on a stack overflow. Only the pages a deep recursion touches are ever committed, so the size costs</span>
+<a id="L689"></a><span class="ln"> 689</span>    <span class="hljs-comment">/// address space and nothing else.</span>
+<a id="L690"></a><span class="ln"> 690</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L691"></a><span class="ln"> 691</span>    <span class="hljs-keyword">let</span> <span class="hljs-title">EvalStackBytes</span> <span class="hljs-symbol">=</span> <span class="hljs-number">268435456</span>
+<a id="L692"></a><span class="ln"> 692</span>  
+<a id="L693"></a><span class="ln"> 693</span>    <span class="hljs-comment">/// The numbers behind a refused request, so the message can say how full the queue was.</span>
+<a id="L694"></a><span class="ln"> 694</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">QueueRefusal</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Capacity</span><span class="hljs-symbol">:</span> int; <span class="hljs-title">Pending</span><span class="hljs-symbol">:</span> int }
+<a id="L695"></a><span class="ln"> 695</span>  
+<a id="L696"></a><span class="ln"> 696</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Admission</span> <span class="hljs-symbol">=</span>
+<a id="L697"></a><span class="ln"> 697</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Admitted</span>
+<a id="L698"></a><span class="ln"> 698</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Refused</span> <span class="hljs-keyword">of</span> <span class="hljs-title">QueueRefusal</span>
+<a id="L699"></a><span class="ln"> 699</span>  
+<a id="L700"></a><span class="ln"> 700</span>    <span class="hljs-comment">/// Whether one more request fits. The reader thread is the only producer, so the pending count can</span>
+<a id="L701"></a><span class="ln"> 701</span>    <span class="hljs-comment">/// only fall between this decision and the add: an admitted request never blocks.</span>
+<a id="L702"></a><span class="ln"> 702</span>    <span class="hljs-keyword">let</span> admit (capacity<span class="hljs-symbol">:</span> int) (pending<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> <span class="hljs-title">Admission</span> <span class="hljs-symbol">=</span>
+<a id="L703"></a><span class="ln"> 703</span>      <span class="hljs-keyword">match</span> pending <span class="hljs-symbol">&lt;</span> capacity <span class="hljs-keyword">with</span>
+<a id="L704"></a><span class="ln"> 704</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Admitted</span>
+<a id="L705"></a><span class="ln"> 705</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Refused</span> { <span class="hljs-title">Capacity</span> <span class="hljs-symbol">=</span> capacity; <span class="hljs-title">Pending</span> <span class="hljs-symbol">=</span> pending }
+<a id="L706"></a><span class="ln"> 706</span>  
+<a id="L707"></a><span class="ln"> 707</span>    <span class="hljs-comment">/// Which kind of reply the refused caller is waiting for.</span>
+<a id="L708"></a><span class="ln"> 708</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Asked</span> <span class="hljs-symbol">=</span>
+<a id="L709"></a><span class="ln"> 709</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AskedEval</span>
+<a id="L710"></a><span class="ln"> 710</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AskedOther</span>
+<a id="L711"></a><span class="ln"> 711</span>  
+<a id="L712"></a><span class="ln"> 712</span>    <span class="hljs-keyword">let</span> describeRefusal (refusal<span class="hljs-symbol">:</span> <span class="hljs-title">QueueRefusal</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L713"></a><span class="ln"> 713</span>      sprintf
+<a id="L714"></a><span class="ln"> 714</span>        <span class="hljs-string">&quot;the FSI host&#39;s request queue is full (%d pending, capacity %d): the session thread is busy with earlier work. Retry when it finishes, or interrupt the running evaluation.&quot;</span>
+<a id="L715"></a><span class="ln"> 715</span>        refusal.<span class="hljs-title">Pending</span>
+<a id="L716"></a><span class="ln"> 716</span>        refusal.<span class="hljs-title">Capacity</span>
+<a id="L717"></a><span class="ln"> 717</span>  
+<a id="L718"></a><span class="ln"> 718</span>    <span class="hljs-comment">/// The reply for a refused request. An eval gets a failed EvalResult; every other request gets a</span>
+<a id="L719"></a><span class="ln"> 719</span>    <span class="hljs-comment">/// refusal carrying its id (the client turns it into a &quot;host gone&quot; reason). Either way the caller</span>
+<a id="L720"></a><span class="ln"> 720</span>    <span class="hljs-comment">/// is answered, never left waiting.</span>
+<a id="L721"></a><span class="ln"> 721</span>    <span class="hljs-keyword">let</span> refusalResponse (asked<span class="hljs-symbol">:</span> <span class="hljs-title">Asked</span>) (id<span class="hljs-symbol">:</span> int64) (refusal<span class="hljs-symbol">:</span> <span class="hljs-title">QueueRefusal</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Response</span> <span class="hljs-symbol">=</span>
+<a id="L722"></a><span class="ln"> 722</span>      <span class="hljs-keyword">match</span> asked <span class="hljs-keyword">with</span>
+<a id="L723"></a><span class="ln"> 723</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AskedEval</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">EvalResult</span>(id, <span class="hljs-title">EvalFailed</span>(describeRefusal refusal), [], <span class="hljs-title">EvalCost</span>.unmeasured)
+<a id="L724"></a><span class="ln"> 724</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AskedOther</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentRefused</span>(id, describeRefusal refusal)
+<a id="L725"></a><span class="ln"> 725</span>  
+<a id="L726"></a><span class="ln"> 726</span>    <span class="hljs-comment">/// Why one line of the args file is not a valid argument.</span>
+<a id="L727"></a><span class="ln"> 727</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">BadLineReason</span> <span class="hljs-symbol">=</span>
+<a id="L728"></a><span class="ln"> 728</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ControlCharacter</span>
+<a id="L729"></a><span class="ln"> 729</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">BlankButNotEmpty</span>
+<a id="L730"></a><span class="ln"> 730</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">OptionInProgramNameSlot</span>
+<a id="L731"></a><span class="ln"> 731</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NotAnOption</span>
+<a id="L732"></a><span class="ln"> 732</span>  
+<a id="L733"></a><span class="ln"> 733</span>    <span class="hljs-comment">/// Why the args file could not be turned into FSI arguments. Every case names the file.</span>
+<a id="L734"></a><span class="ln"> 734</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">ArgsFileError</span> <span class="hljs-symbol">=</span>
+<a id="L735"></a><span class="ln"> 735</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ArgsFileMissing</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string
+<a id="L736"></a><span class="ln"> 736</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ArgsFileUnreadable</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> reason<span class="hljs-symbol">:</span> string
+<a id="L737"></a><span class="ln"> 737</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ArgsFileEmpty</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string
+<a id="L738"></a><span class="ln"> 738</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ArgsFileBadLine</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> line<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> text<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> reason<span class="hljs-symbol">:</span> <span class="hljs-title">BadLineReason</span>
+<a id="L739"></a><span class="ln"> 739</span>  
+<a id="L740"></a><span class="ln"> 740</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> describeBadLine (reason<span class="hljs-symbol">:</span> <span class="hljs-title">BadLineReason</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L741"></a><span class="ln"> 741</span>      <span class="hljs-keyword">match</span> reason <span class="hljs-keyword">with</span>
+<a id="L742"></a><span class="ln"> 742</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ControlCharacter</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;it contains a control character&quot;</span>
+<a id="L743"></a><span class="ln"> 743</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">BlankButNotEmpty</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;it is blank but not empty&quot;</span>
+<a id="L744"></a><span class="ln"> 744</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">OptionInProgramNameSlot</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;the first argument is the program name, but this is an option&quot;</span>
+<a id="L745"></a><span class="ln"> 745</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NotAnOption</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;an argument after the program name must be an option starting with &#39;-&#39;&quot;</span>
+<a id="L746"></a><span class="ln"> 746</span>  
+<a id="L747"></a><span class="ln"> 747</span>    <span class="hljs-keyword">let</span> describeArgsFileError (error<span class="hljs-symbol">:</span> <span class="hljs-title">ArgsFileError</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L748"></a><span class="ln"> 748</span>      <span class="hljs-keyword">match</span> error <span class="hljs-keyword">with</span>
+<a id="L749"></a><span class="ln"> 749</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ArgsFileMissing</span> path <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;args file &#39;%s&#39; does not exist&quot;</span> path
+<a id="L750"></a><span class="ln"> 750</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ArgsFileUnreadable</span>(path, reason) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;args file &#39;%s&#39; could not be read: %s&quot;</span> path reason
+<a id="L751"></a><span class="ln"> 751</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ArgsFileEmpty</span> path <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;args file &#39;%s&#39; has no arguments&quot;</span> path
+<a id="L752"></a><span class="ln"> 752</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ArgsFileBadLine</span>(path, line, text, reason) <span class="hljs-symbol">-&gt;</span>
+<a id="L753"></a><span class="ln"> 753</span>        sprintf <span class="hljs-string">&quot;args file &#39;%s&#39;, line %d: &#39;%s&#39; is not a valid argument: %s&quot;</span> path line text (describeBadLine reason)
+<a id="L754"></a><span class="ln"> 754</span>  
+<a id="L755"></a><span class="ln"> 755</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> hasControlCharacter (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> text <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.exists <span class="hljs-title">Char</span>.<span class="hljs-title">IsControl</span>
+<a id="L756"></a><span class="ln"> 756</span>  
+<a id="L757"></a><span class="ln"> 757</span>    <span class="hljs-comment">/// Check every line of an args file and return the arguments: blank lines are dropped, the first</span>
+<a id="L758"></a><span class="ln"> 758</span>    <span class="hljs-comment">/// argument is the program name, the rest are options. Line numbers are one-based and count blank</span>
+<a id="L759"></a><span class="ln"> 759</span>    <span class="hljs-comment">/// lines, so they match what an editor shows.</span>
+<a id="L760"></a><span class="ln"> 760</span>    <span class="hljs-keyword">let</span> validateArgs (path<span class="hljs-symbol">:</span> string) (lines<span class="hljs-symbol">:</span> string[]) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string list, <span class="hljs-title">ArgsFileError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L761"></a><span class="ln"> 761</span>      <span class="hljs-keyword">let</span> judge (line<span class="hljs-symbol">:</span> int, text<span class="hljs-symbol">:</span> string) (accepted<span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string list, <span class="hljs-title">ArgsFileError</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L762"></a><span class="ln"> 762</span>        <span class="hljs-keyword">match</span> accepted <span class="hljs-keyword">with</span>
+<a id="L763"></a><span class="ln"> 763</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> accepted
+<a id="L764"></a><span class="ln"> 764</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> soFar <span class="hljs-symbol">-&gt;</span>
+<a id="L765"></a><span class="ln"> 765</span>          <span class="hljs-keyword">let</span> bad reason <span class="hljs-symbol">=</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">ArgsFileBadLine</span>(path, line, text, reason))
+<a id="L766"></a><span class="ln"> 766</span>          <span class="hljs-keyword">match</span> text.<span class="hljs-title">Length</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> <span class="hljs-keyword">with</span>
+<a id="L767"></a><span class="ln"> 767</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> accepted
+<a id="L768"></a><span class="ln"> 768</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L769"></a><span class="ln"> 769</span>            <span class="hljs-keyword">match</span> hasControlCharacter text, <span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> text, soFar.<span class="hljs-title">IsEmpty</span>, text.<span class="hljs-title">StartsWith</span> &#39;<span class="hljs-symbol">-</span>&#39; <span class="hljs-keyword">with</span>
+<a id="L770"></a><span class="ln"> 770</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _, _, _ <span class="hljs-symbol">-&gt;</span> bad <span class="hljs-title">ControlCharacter</span>
+<a id="L771"></a><span class="ln"> 771</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-literal">true</span>, _, _ <span class="hljs-symbol">-&gt;</span> bad <span class="hljs-title">BlankButNotEmpty</span>
+<a id="L772"></a><span class="ln"> 772</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-literal">false</span>, <span class="hljs-literal">true</span>, <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> bad <span class="hljs-title">OptionInProgramNameSlot</span>
+<a id="L773"></a><span class="ln"> 773</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-literal">false</span>, <span class="hljs-literal">false</span>, <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> bad <span class="hljs-title">NotAnOption</span>
+<a id="L774"></a><span class="ln"> 774</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-literal">false</span>, _, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(soFar <span class="hljs-symbol">@</span> [ text ])
+<a id="L775"></a><span class="ln"> 775</span>      <span class="hljs-keyword">let</span> judged <span class="hljs-symbol">=</span>
+<a id="L776"></a><span class="ln"> 776</span>        lines
+<a id="L777"></a><span class="ln"> 777</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.mapi (<span class="hljs-keyword">fun</span> index text <span class="hljs-symbol">-&gt;</span> (index <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>, text))
+<a id="L778"></a><span class="ln"> 778</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.fold (<span class="hljs-keyword">fun</span> accepted numbered <span class="hljs-symbol">-&gt;</span> judge numbered accepted) (<span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> [])
+<a id="L779"></a><span class="ln"> 779</span>      <span class="hljs-keyword">match</span> judged <span class="hljs-keyword">with</span>
+<a id="L780"></a><span class="ln"> 780</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">ArgsFileEmpty</span> path)
+<a id="L781"></a><span class="ln"> 781</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> other
+<a id="L782"></a><span class="ln"> 782</span>  
+<a id="L783"></a><span class="ln"> 783</span>    <span class="hljs-comment">/// Read and validate the args file. The one IO of this module: every way the read can fail comes</span>
+<a id="L784"></a><span class="ln"> 784</span>    <span class="hljs-comment">/// back as an error naming the file.</span>
+<a id="L785"></a><span class="ln"> 785</span>    <span class="hljs-keyword">let</span> readArgsFile (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string list, <span class="hljs-title">ArgsFileError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L786"></a><span class="ln"> 786</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> path, <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> path <span class="hljs-keyword">with</span>
+<a id="L787"></a><span class="ln"> 787</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">ArgsFileUnreadable</span>(path, <span class="hljs-string">&quot;it is a directory&quot;</span>))
+<a id="L788"></a><span class="ln"> 788</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">ArgsFileMissing</span> path)
+<a id="L789"></a><span class="ln"> 789</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L790"></a><span class="ln"> 790</span>        <span class="hljs-keyword">match</span> (<span class="hljs-keyword">try</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllLines</span> path) <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">ArgsFileUnreadable</span>(path, ex.<span class="hljs-title">Message</span>))) <span class="hljs-keyword">with</span>
+<a id="L791"></a><span class="ln"> 791</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> error <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> error
+<a id="L792"></a><span class="ln"> 792</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> lines <span class="hljs-symbol">-&gt;</span> validateArgs path lines
+<a id="L793"></a><span class="ln"> 793</span>  
+<a id="L794"></a><span class="ln"> 794</span>  <span class="hljs-comment">/// What an interrupt does, and when an interrupted host is killed: the decisions that make a cancel the business of the</span>
+<a id="L795"></a><span class="ln"> 795</span>  <span class="hljs-comment">/// request that asked for it. Pure, and compiled into both the host and SageFs.Core, so the host acts on them and the</span>
+<a id="L796"></a><span class="ln"> 796</span>  <span class="hljs-comment">/// simulation folds them.</span>
+<a id="L797"></a><span class="ln"> 797</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">EvalInterrupts</span> <span class="hljs-symbol">=</span>
+<a id="L798"></a><span class="ln"> 798</span>  
+<a id="L799"></a><span class="ln"> 799</span>    <span class="hljs-comment">/// What an interrupt naming a request does.</span>
+<a id="L800"></a><span class="ln"> 800</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Plan</span> <span class="hljs-symbol">=</span>
+<a id="L801"></a><span class="ln"> 801</span>      <span class="hljs-comment">/// The request is the eval the host is running: cancel it and interrupt its thread.</span>
+<a id="L802"></a><span class="ln"> 802</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InterruptRunning</span>
+<a id="L803"></a><span class="ln"> 803</span>      <span class="hljs-comment">/// The request is still queued behind another eval: answer it at once and skip it when its turn comes.</span>
+<a id="L804"></a><span class="ln"> 804</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">DropQueued</span>
+<a id="L805"></a><span class="ln"> 805</span>      <span class="hljs-comment">/// The request is not the running one and not queued (it already answered): nothing to do.</span>
+<a id="L806"></a><span class="ln"> 806</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NothingToInterrupt</span>
+<a id="L807"></a><span class="ln"> 807</span>  
+<a id="L808"></a><span class="ln"> 808</span>    <span class="hljs-comment">/// `running` is the id of the eval on the session thread, `queued` the ids waiting behind it, `target` the request the</span>
+<a id="L809"></a><span class="ln"> 809</span>    <span class="hljs-comment">/// interrupt names.</span>
+<a id="L810"></a><span class="ln"> 810</span>    <span class="hljs-keyword">let</span> planInterrupt (running<span class="hljs-symbol">:</span> int64 voption) (queued<span class="hljs-symbol">:</span> int64 list) (target<span class="hljs-symbol">:</span> int64) <span class="hljs-symbol">:</span> <span class="hljs-title">Plan</span> <span class="hljs-symbol">=</span>
+<a id="L811"></a><span class="ln"> 811</span>      <span class="hljs-keyword">match</span> running, <span class="hljs-title">List</span>.contains target queued <span class="hljs-keyword">with</span>
+<a id="L812"></a><span class="ln"> 812</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ValueSome</span> current, _ <span class="hljs-keyword">when</span> current <span class="hljs-symbol">=</span> target <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Plan</span>.<span class="hljs-title">InterruptRunning</span>
+<a id="L813"></a><span class="ln"> 813</span>      <span class="hljs-symbol">|</span> _, <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Plan</span>.<span class="hljs-title">DropQueued</span>
+<a id="L814"></a><span class="ln"> 814</span>      <span class="hljs-symbol">|</span> _, <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Plan</span>.<span class="hljs-title">NothingToInterrupt</span>
+<a id="L815"></a><span class="ln"> 815</span>  
+<a id="L816"></a><span class="ln"> 816</span>    <span class="hljs-comment">/// What to do when an interrupted request&#39;s grace has run out.</span>
+<a id="L817"></a><span class="ln"> 817</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">GraceVerdict</span> <span class="hljs-symbol">=</span>
+<a id="L818"></a><span class="ln"> 818</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">KeepHost</span>
+<a id="L819"></a><span class="ln"> 819</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">KillHost</span>
+<a id="L820"></a><span class="ln"> 820</span>  
+<a id="L821"></a><span class="ln"> 821</span>    <span class="hljs-comment">/// `stillWaiting`: the request has not been answered.</span>
+<a id="L822"></a><span class="ln"> 822</span>    <span class="hljs-keyword">let</span> graceExpired (stillWaiting<span class="hljs-symbol">:</span> bool) <span class="hljs-symbol">:</span> <span class="hljs-title">GraceVerdict</span> <span class="hljs-symbol">=</span>
+<a id="L823"></a><span class="ln"> 823</span>      <span class="hljs-keyword">match</span> stillWaiting <span class="hljs-keyword">with</span>
+<a id="L824"></a><span class="ln"> 824</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">KillHost</span>
+<a id="L825"></a><span class="ln"> 825</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">KeepHost</span>
+<a id="L826"></a><span class="ln"> 826</span>  
+</pre></body></html>

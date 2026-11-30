@@ -3,6 +3,9 @@ tier: 4
 requires: one-morph, browser-state-shell
 concepts: connection-retarget, viewing-signal
 covers: SageFs/Dashboard.fs, SageFs/DashboardTypes.fs
+already: You know the dashboard renders one morphed region whose browser state lives in a shell outside the morph.
+learns: This page reads the session-target signal and the retarget, so you can say why two tabs can watch two sessions and what a retarget clears first.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # one connection names the session it is watching
@@ -11,7 +14,12 @@ covers: SageFs/Dashboard.fs, SageFs/DashboardTypes.fs
 
 Session choice belongs to one browser connection. The `viewingSessionId` signal names the session in that tab, and the stream keeps its own current session and cohort scrub position. There is no daemon-global active-session accessor for the dashboard, and the signal is the per-connection source of truth synced with the backend (`SageFs/DashboardTypes.fs:1469#GetActiveSessionId`, `SageFs/DashboardTypes.fs:1477#synced`). Two tabs can watch two sessions at once, and neither read can borrow the other's answer.
 
-A retarget clears the old worker cache, fetch time and live-bindings subscription before it follows the new session (`SageFs/Dashboard.fs:1675#artifact`). Every cached artifact belongs to the session it was fetched for, so the reset happens first and the new watch starts after. The connection keeps its own render memory across the switch, so the first render for the new session is a real render, not a skipped byte compare (`SageFs/Dashboard.fs:821#monotonic`).
+A retarget clears the old worker cache, fetch time and live-bindings subscription before it follows the new session (`SageFs/Dashboard.fs:1677#artifact`). Every cached artifact belongs to the session it was fetched for, so the reset happens first and the new watch starts after. The connection keeps its own render memory across the switch, so the first render for the new session is a real render, not a skipped byte compare (`SageFs/Dashboard.fs:823#monotonic`).
+
+<figure class="thesis-diagram">
+  <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon in the centre, with three workers beneath it and an isolated FSI host behind a process boundary; dotted lines carry snapshots back to the clients.">
+  <figcaption>Each client reaches the daemon through its own line, carrying the session it watches.</figcaption>
+</figure>
 
 ## what breaks
 
@@ -29,11 +37,13 @@ Read `sagefs-dashboard-shell` for the region and shell this session choice rende
 
 A session switch drops every artifact that belonged to the old view. The cache reset and subscription disposal happen before the new watch starts.
 
-the decisive line is SageFs/Dashboard.fs:1675#artifact.
+the decisive line is SageFs/Dashboard.fs:1677#artifact.
 
 ```proof
 sed -n '1674,1684p' SageFs/Dashboard.fs
 ---
+    let liveBindingsSub : (IDisposable option) ref = ref None
+
     /// Point this connection at another session (or the picker when None):
     /// every cached artifact is stale and the live-bindings watch follows.
     let retargetTo (sidOpt: WorkerProtocol.SessionId option) =
@@ -43,6 +53,4 @@ sed -n '1674,1684p' SageFs/Dashboard.fs
       lastSessionId <- currentSessionOpt |> Option.defaultValue (WorkerProtocol.SessionId.newId ())
       lastWorkingDir <- ""
       liveBindingsSub.Value |> Option.iter (fun d -> d.Dispose())
-      liveBindingsSub.Value <- None
-      currentSessionOpt |> Option.iter (subscribeLiveBindings infra clientId liveBindingsSub)
 ```

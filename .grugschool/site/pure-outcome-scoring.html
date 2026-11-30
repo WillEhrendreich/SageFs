@@ -12,10 +12,17 @@
   </head>
   <body data-page="pure-outcome-scoring">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="pure-outcome-scoring.html" data-page="pure-outcome-scoring" aria-current="page">scoring stays pure so failure and recovery stay separate</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="scoring-stays-pure-so-failure-and-recovery-stay-separate">scoring stays pure so failure and recovery stay separate</h1>
+<p class="meta"><strong class="tag">senior grug (level 3 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: pure-classification, recovery-standing, eval-red-step, setup-blocked</strong><strong class="tag">needs: oracle-verdict</strong></p>
+<section class="lesson-context">
+<p class="already"><strong class="context-label">already</strong>You know the oracle owns a run's verdict and reads the stream, the diff and the filesystem.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the classifier, so you can say how measured facts become one closed outcome and which failures the vocabulary keeps visible.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> scoring stays pure so failure and recovery stay separate</p>
           <p><b>Job:</b> explanation</p>
@@ -29,26 +36,35 @@
             <li><a href="scripts/lemmings/LemScore/Classify.fs.html#L82"><code>scripts/lemmings/LemScore/Classify.fs:82#Evaluation</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="scoring-stays-pure-so-failure-and-recovery-stay-separate">scoring stays pure so failure and recovery stay separate</h1>
-<p class="meta"><span class="tag">senior grug (level 3 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: pure-classification, recovery-standing, eval-red-step, setup-blocked</span><span class="tag">needs: oracle-verdict</span></p>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<details class="tool-notes">
+          <summary>why grug give these 4 tool notes</summary>
+<a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
+        </details>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
 <p>The classifier turns measured facts into one closed outcome. It reads no files and opens no network connection, so a test can supply the whole situation and check the decision (<a href="scripts/lemmings/LemScore/Classify.fs.html#L2"><code>scripts/lemmings/LemScore/Classify.fs:2#Pure</code></a>). <code>RunFacts</code> carries the parsed stream, process exit, oracle output, cleanup state and leftover sessions (<a href="scripts/lemmings/LemScore/Classify.fs.html#L16"><code>scripts/lemmings/LemScore/Classify.fs:16#kept</code></a>). The outcome vocabulary stays closed (<a href="scripts/lemmings/LemScore/Types.fs.html#L1"><code>scripts/lemmings/LemScore/Types.fs:1#closed</code></a>).</p>
-<p><code>outcomeOf</code> gives the oracle authority while keeping other failures visible. A provider error becomes <code>ProviderQuota</code> only when the oracle has not passed (<a href="scripts/lemmings/LemScore/Classify.fs.html#L327"><code>scripts/lemmings/LemScore/Classify.fs:327#ProviderQuota</code></a>). A provider error wins only when the oracle has not passed. <code>OraclePassed</code> becomes <code>PassWithRecovery</code> when the run needed recovery and <code>Pass</code> when it did not (<a href="scripts/lemmings/LemScore/Classify.fs.html#L338"><code>scripts/lemmings/LemScore/Classify.fs:338#PassWithRecovery</code></a>). <code>OracleNotRun</code> becomes <code>HarnessError</code>. A failed oracle after a clean finish becomes <code>Fail</code>.</p>
+<p><code>outcomeOf</code> gives the oracle authority while keeping other failures visible. A provider error becomes <code>ProviderQuota</code> only when the oracle has not passed (<a href="scripts/lemmings/LemScore/Classify.fs.html#L327"><code>scripts/lemmings/LemScore/Classify.fs:327#ProviderQuota</code></a>). <code>OraclePassed</code> becomes <code>PassWithRecovery</code> when the run needed recovery and <code>Pass</code> when it did not (<a href="scripts/lemmings/LemScore/Classify.fs.html#L338"><code>scripts/lemmings/LemScore/Classify.fs:338#PassWithRecovery</code></a>). <code>OracleNotRun</code> becomes <code>HarnessError</code>. A failed oracle after a clean finish becomes <code>Fail</code>.</p>
 <p>A failed eval of the lemming's code belongs to the red step of the learning loop. <code>isEvalFailure</code> recognizes the <code>Error: Evaluation failed</code> prefix on eval tools (<a href="scripts/lemmings/LemScore/Classify.fs.html#L82"><code>scripts/lemmings/LemScore/Classify.fs:82#Evaluation</code></a>). <code>isSagefsError</code> excludes that case before it counts tool failures. When the oracle also fails, a setup error with no successful eval returns <code>Blocked</code> (<a href="scripts/lemmings/LemScore/Classify.fs.html#L348"><code>scripts/lemmings/LemScore/Classify.fs:348#succeeded</code></a>).</p>
+<figure class="thesis-diagram">
+  <img src="art/diagram-values-states.svg" alt="A paper-cutout diagram: one diagnostic slip with four labelled compartments feeds a timber wall of four named eval doors with no fifth; a value-or-typed-error parcel sits beside them, and a bench turns merge evidence into one named answer.">
+  <figcaption>Measured facts land in one closed outcome. The vocabulary names every case, so a new failure cannot slip through as prose.</figcaption>
+</figure>
 <h2 id="what-breaks">what breaks</h2>
 <p>Counting every eval error as a product error turns ordinary red steps into recovery and hides the distinction the score exists to keep. Treating a setup failure as a generic lemming failure loses the fact that SageFs blocked the run before evaluation. Provider quota also needs its own outcome because the provider stopped the run. Editor harnesses need one more adjustment: <code>forHarness</code> removes the MCP registration finding because an editor lemming may reach SageFs through its editor (<a href="scripts/lemmings/LemScore/Classify.fs.html#L374"><code>scripts/lemmings/LemScore/Classify.fs:374#forHarness</code></a>).</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read <code>scripts/lemmings/LemScore/Types.fs</code> for the closed vocabulary, then <code>scripts/lemmings/LemScore/Classify.fs</code> for the decision. <code>scripts/lemmings/LemScore.Tests/ClassifyTests.fs</code> pins clean passes, recovery, quota, setup blocks and eval errors. <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a> supplies the verdict that enters <code>RunFacts</code>. <a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a> explains the limits recorded beside the score.</p>
+<figure class="thesis-diagram">
+  <img src="art/diagram-oracle-verdict.svg" alt="A paper-cutout diagram: a model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip; one verdict slip passes out through the gate, and a dashed empty slot marks the harness error when no oracle is named.">
+  <figcaption>The oracle's verdict is one input to the score. Provider error, stream, cleanup and recovery still decide the outcome.</figcaption>
+</figure>
 <h2 id="try-it">try it</h2>
 <p>Run the same provider terminal error twice. In the first run the oracle has already passed. In the second run the oracle failed. Say both outcomes out loud before you open the window, then check yourself against the guard.</p>
 <p>the decisive line is <a href="scripts/lemmings/LemScore/Classify.fs.html#L326"><code>scripts/lemmings/LemScore/Classify.fs:326#oraclePassed</code></a>.</p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;322,339p&#39; scripts/lemmings/LemScore/Classify.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;322,339p&#39; scripts/lemmings/LemScore/Classify.fs</code></p>
 <p>It prints:</p><pre><code>let outcomeOf (facts: RunFacts) : Outcome * string * ProviderKind option =
   let provider = providerKind facts
   let oraclePassed = (facts.Oracle = OraclePassed)
@@ -70,9 +86,13 @@
 <p>The cited file <code>scripts/lemmings/LemScore/Classify.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="scripts/lemmings/LemScore/Classify.fs">open scripts/lemmings/LemScore/Classify.fs</a>.</p>
 </div>
 <p>The guard at <code>| Some kind when not oraclePassed</code> holds the provider error back while the oracle stands. With <code>OraclePassed</code> the run falls through the <code>| _ -&gt;</code> arm and scores <code>Pass</code> or <code>PassWithRecovery</code>. With <code>OracleFailed</code> it also falls through, and the oracle's own branch scores the run. The provider error becomes <code>ProviderQuota</code> only while the oracle has not passed.</p>
+<figure class="thesis-diagram">
+  <img src="art/suite-proof-needs-a-summary.svg" alt="One exit code, a passing suite summary and an untouched test folder feed a bench where a grug stamps one pass seal.">
+  <figcaption>An exit code, a suite summary and a protected test folder feed one bench that stamps a single pass.</figcaption>
+</figure>
 <p>The second proof opens the product-error predicate. Its first guard removes the lemming's eval failure before the refusal checks run.</p>
 <p>the decisive line is <a href="scripts/lemmings/LemScore/Classify.fs.html#L95"><code>scripts/lemmings/LemScore/Classify.fs:95#ToolErrored</code></a>.</p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;92,101p&#39; scripts/lemmings/LemScore/Classify.fs</code></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;92,101p&#39; scripts/lemmings/LemScore/Classify.fs</code></p>
 <p>It prints:</p><pre><code>let isSagefsError (call: ToolCall) : bool =
   match call.Outcome with
   | _ when isEvalFailure call -&gt; false
@@ -88,7 +108,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></p><p>goes on to: <a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></p><p>goes on to: <a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a></p><pre class="mermaid">
 flowchart LR
   A0["measured evidence owns the verdict"]
   H["you are here: scoring stays pure so failure and recovery stay separate"]
@@ -100,45 +120,42 @@ flowchart LR
         </details>
         </div>
         <p class="rung" data-rung></p>
-<h2 id="grill">grill: say it out loud, then tap</h2>
+        <p class="rung-note">this badge records quiz answers with a difficulty from 1 to 6. it does not measure independence or responsibility.</p>
+<h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="pure-outcome-scoring" data-total="4"><p class="grill-score"></p>
-          <div class="q" id="q-classifier-pure" data-q="pure-outcome-scoring/q-classifier-pure" data-level="3" data-kind="choice" data-answer="3" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q1 · </b>why does the classifier take RunFacts instead of reading the run directory itself?</div>
+          <div class="q" id="q-classifier-pure" data-q="pure-outcome-scoring/q-classifier-pure" data-level="3" data-kind="choice" data-answer-hash="360caa42" data-why="Supplying facts as data removes clocks, disks and sockets from the decision, so each rule gets a small deterministic test." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q1 · </b>why does the classifier take RunFacts instead of reading the run directory itself?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">so the outcome can change when a summary file is rewritten</button></li><li><button type="button" class="opt" data-i="2">so filesystem errors become product failures inside the score</button></li><li><button type="button" class="opt" data-i="3">so tests can supply every measured input without files or network</button></li><li><button type="button" class="opt" data-i="4">so the classifier can repair malformed stream lines before scoring</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. so tests can supply every measured input without files or network</p><div class="why-answer"><b>why</b><p>Supplying facts as data removes clocks, disks and sockets from the decision, so each rule gets a small deterministic test.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-classifier-recovery" data-q="pure-outcome-scoring/q-classifier-recovery" data-level="3" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q2 · </b>the oracle passes after one refused tool call. which outcome preserves both facts?</div>
+          <div class="q" id="q-classifier-recovery" data-q="pure-outcome-scoring/q-classifier-recovery" data-level="3" data-kind="choice" data-answer-hash="340ca71c" data-why="A recovery marker preserves the successful verdict while keeping the earlier refusal visible to anyone comparing runs." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q2 · </b>the oracle passes after one refused tool call. which outcome preserves both facts?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">PassWithRecovery, because the verdict passed and the run needed recovery</button></li><li><button type="button" class="opt" data-i="2">Pass, because a passed oracle erases earlier refusals</button></li><li><button type="button" class="opt" data-i="3">Fail, because any refused call invalidates the task</button></li><li><button type="button" class="opt" data-i="4">Blocked, because a refusal proves setup failed</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. PassWithRecovery, because the verdict passed and the run needed recovery</p><div class="why-answer"><b>why</b><p>A recovery marker preserves the successful verdict while keeping the earlier refusal visible to anyone comparing runs.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-classifier-eval-red" data-q="pure-outcome-scoring/q-classifier-eval-red" data-level="3" data-kind="choice" data-answer="4" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q3 · </b>an eval starts with Error: Evaluation failed for the lemming's own code. how should scoring treat it?</div>
+          <div class="q" id="q-classifier-eval-red" data-q="pure-outcome-scoring/q-classifier-eval-red" data-level="3" data-kind="choice" data-answer-hash="310ca263" data-why="The learning loop expects the learner's code to fail before it improves, so that failure measures progress rather than product health." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q3 · </b>an eval starts with Error: Evaluation failed for the lemming's own code. how should scoring treat it?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">as a provider quota because the eval stopped</button></li><li><button type="button" class="opt" data-i="2">as a SageFs product error that forces PassWithRecovery</button></li><li><button type="button" class="opt" data-i="3">as a setup block because evaluation failed</button></li><li><button type="button" class="opt" data-i="4">as the lemming's red step, apart from SageFs errors</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. as the lemming's red step, apart from SageFs errors</p><div class="why-answer"><b>why</b><p>The learning loop expects the learner's code to fail before it improves, so that failure measures progress rather than product health.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-classifier-setup-block" data-q="pure-outcome-scoring/q-classifier-setup-block" data-level="3" data-kind="choice" data-answer="4" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv3">level 3 of 6</span><b>Q4 · </b>session creation fails, no eval succeeds and the oracle fails. which outcome names the measured situation?</div>
+          <div class="q" id="q-classifier-setup-block" data-q="pure-outcome-scoring/q-classifier-setup-block" data-level="3" data-kind="choice" data-answer-hash="310ca263" data-why="A setup failure prevents the learner from reaching the code under test, which gives the reader a different diagnosis from a wrong answer." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv3">level 3 of 6</strong><b>Q4 · </b>session creation fails, no eval succeeds and the oracle fails. which outcome names the measured situation?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">Incomplete, because every failed oracle means a timeout</button></li><li><button type="button" class="opt" data-i="2">ProviderQuota, because session creation needs the provider</button></li><li><button type="button" class="opt" data-i="3">Fail, because the lemming finished with a wrong answer</button></li><li><button type="button" class="opt" data-i="4">Blocked, because SageFs failed before a successful eval</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. Blocked, because SageFs failed before a successful eval</p><div class="why-answer"><b>why</b><p>A setup failure prevents the learner from reaching the code under test, which gives the reader a different diagnosis from a wrong answer.</p>
 </div></div></details>
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="pure-outcome-scoring"><span class="path-position">step 8 of 44</span> <span class="foot-before">before this: <a href="seed-before-the-baseline.html">seed the task before the baseline</a></span> <span class="foot-next">next in the cave: <a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a></span></div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="pure-outcome-scoring"><span class="path-position">step 8 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

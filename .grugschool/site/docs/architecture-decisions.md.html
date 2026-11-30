@@ -1,186 +1,193 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>docs/architecture-decisions.md</title></head><body>
-<p><a href="../index.html">back to the school</a></p>
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>docs/architecture-decisions.md</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
 <h1>docs/architecture-decisions.md</h1>
-<pre>
-<a id="L1"></a>   1  # Architecture Decision Records
-<a id="L2"></a>   2  
-<a id="L3"></a>   3  These are the key decisions that shape SageFs&#39;s architecture, written to explain the reasoning behind them for future contributors, not just the decisions themselves.
-<a id="L4"></a>   4  
-<a id="L5"></a>   5  &gt; **Historical status:** ADR-2 and ADR-5, along with the frontend lists in other early ADRs, describe the former built-in SageTUI, legacy TUI, and `SageFs.Gui` Raylib product frontends. Those frontends are now deprecated, and for current product direction these decisions are superseded by the web dashboard, editor integrations, and MCP. The original records are unchanged and kept as architectural history. Raylib application and game demos are not deprecated.
-<a id="L6"></a>   6  
-<a id="L7"></a>   7  &gt; **Checked against the tree on 2026-10-01.** The records below stay as I wrote them, and these are the places the code has moved on.
-<a id="L8"></a>   8  &gt;
-<a id="L9"></a>   9  &gt; - ADR-3 says session state and test results go in `.sagefm`. Today `.sagefm` is the daemon&#39;s session registry, and test outcomes, coverage and flaky history are in `.sagetc` ([format spec](binary-format-spec.md)). There is no `sagefs dump-manifest` command (the CLI has `check`, `stop`, `status`, `sweep`, `hygiene`, `play` and `mcp`). To look inside a manifest you use the reader in `SageFs.Core/Features/ManifestPersistence.fs`.
-<a id="L10"></a>  10  &gt; - ADR-4 says 30 cases. `SageFsError` has grown well past that, and I don&#39;t copy the count here because it drifts (`type SageFsError` in `SageFs.Core/SageFsError.fs` is the list, and a test fails if this page states a count that isn&#39;t its size).
-<a id="L11"></a>  11  &gt; - ADR-7 says zero interfaces. There are a few: `ILogger` in `SageFs.Core/Utils.fs` and `IFsiSession`, which `RemoteFsiSession.fs` implements. Everything else is still functions and modules.
-<a id="L12"></a>  12  &gt; - ADR-6 used to carry a tool count, and it had drifted (66 when the registry had 70). The count is in [mcp-tools.md](mcp-tools.md) now, read from the registered tools by a test, and this page names none. Its two source links are permalinks to the commit I wrote it against.
-<a id="L13"></a>  13  
-<a id="L14"></a>  14  ---
-<a id="L15"></a>  15  
-<a id="L16"></a>  16  ## ADR-1: SSE as the Only Read Channel (CQRS)
-<a id="L17"></a>  17  
-<a id="L18"></a>  18  **Decision**: All client reads flow through a single SSE stream (`/events` or `/api/state`).
-<a id="L19"></a>  19  No GET endpoints return domain data. POST endpoints return only acknowledgment (`202 Accepted`).
-<a id="L20"></a>  20  
-<a id="L21"></a>  21  **Why**: SageFs has 6 concurrent frontends. VS Code, Neovim, Visual Studio, TUI, Raylib GUI,
-<a id="L22"></a>  22  and the web dashboard. If each frontend polled for state, we&#39;d need rate limiting, cache
-<a id="L23"></a>  23  invalidation, and stale-data reconciliation across all 6. SSE pushes updates instead: when
-<a id="L24"></a>  24  state changes, every connected client gets the update within milliseconds.
-<a id="L25"></a>  25  
-<a id="L26"></a>  26  **The SSE Parity Contract**: `SseParityTests.fs` is a test that checks every SSE event type
-<a id="L27"></a>  27  is handled by every client. When a new event type is added to the daemon, the test fails
-<a id="L28"></a>  28  until every client adds a handler. This catches bugs where, for example, VS Code handles an
-<a id="L29"></a>  29  event but Neovim doesn&#39;t.
-<a id="L30"></a>  30  
-<a id="L31"></a>  31  **Tradeoff**: Clients that connect after an event miss it. This is handled two ways:
-<a id="L32"></a>  32  - The `state` event broadcasts a full snapshot periodically
-<a id="L33"></a>  33  - Clients request `GET /api/state` on initial connect (the one exception to &quot;no GET for data&quot;)
-<a id="L34"></a>  34  
-<a id="L35"></a>  35  **What would change this**: Supporting offline-capable clients or multi-node daemon deployment
-<a id="L36"></a>  36  would require event persistence instead of just in-memory broadcast. Binary manifest
-<a id="L37"></a>  37  persistence (`.sagefm` files) partially covers this for session state.
-<a id="L38"></a>  38  
-<a id="L39"></a>  39  ---
-<a id="L40"></a>  40  
-<a id="L41"></a>  41  ## ADR-2: SageTUI Migration (Elm Architecture for Terminal UI)
-<a id="L42"></a>  42  
-<a id="L43"></a>  43  **Decision**: The terminal UI was rebuilt from imperative mutable code (~457 lines of `CellGrid.rent`
-<a id="L44"></a>  44  → `Screen.drawWith` → `AnsiEmitter.emit`) to SageTUI&#39;s Elm Architecture (~736 lines of
-<a id="L45"></a>  45  `init/update/view/subscribe`).
-<a id="L46"></a>  46  
-<a id="L47"></a>  47  **Why**: The imperative TUI had three problems:
-<a id="L48"></a>  48  1. **State synchronization**: SSE events arrived asynchronously and mutated shared state,
-<a id="L49"></a>  49     which could cause race conditions between render and update.
-<a id="L50"></a>  50  2. **Testability**: The imperative renderer coupled state, rendering, and I/O, so testing
-<a id="L51"></a>  51     required mocking terminal output.
-<a id="L52"></a>  52  3. **Feature velocity**: Adding a new pane or keybinding required understanding the entire
-<a id="L53"></a>  53     mutable state graph.
-<a id="L54"></a>  54  
-<a id="L55"></a>  55  The Elm Architecture (TEA) addresses all three: `update` is a pure function, so it&#39;s testable;
-<a id="L56"></a>  56  `view` is a pure function, so it&#39;s snapshot-testable; and `subscribe` declares which external
-<a id="L57"></a>  57  events to listen to. SageTUI handles terminal setup (alt screen, raw mode, mouse protocol),
-<a id="L58"></a>  58  SIMD-accelerated cell diffing, and frame scheduling.
-<a id="L59"></a>  59  
-<a id="L60"></a>  60  **Tradeoff**: 736 lines is more than 457 lines, and the functional approach has more ceremony
-<a id="L61"></a>  61  (discriminated unions for messages, explicit model threading). Each part is still reasoned
-<a id="L62"></a>  62  about locally: you can understand `update` without understanding `view`, and vice versa.
-<a id="L63"></a>  63  
-<a id="L64"></a>  64  **Legacy fallback**: `sagefs tui --legacy-tui` preserves the old renderer. It will be removed
-<a id="L65"></a>  65  once the SageTUI client reaches feature parity and is stable enough.
-<a id="L66"></a>  66  
-<a id="L67"></a>  67  ---
-<a id="L68"></a>  68  
-<a id="L69"></a>  69  ## ADR-3: Binary Manifest Persistence (.sagefm)
-<a id="L70"></a>  70  
-<a id="L71"></a>  71  **Decision**: Session state and test results are persisted in a custom binary format (`.sagefm`)
-<a id="L72"></a>  72  with CRC-32C validation, not JSON or SQLite.
-<a id="L73"></a>  73  
-<a id="L74"></a>  74  **Why**: Session state is written on every eval completion and test run. At roughly 200-500ms
-<a id="L75"></a>  75  cycle times, that&#39;s 2-5 writes per second. JSON serialization plus file I/O at that rate
-<a id="L76"></a>  76  creates GC pressure from string allocation. The binary format writes fixed-size records with
-<a id="L77"></a>  77  no allocation:
-<a id="L78"></a>  78  - `DateTimeOffset` → `int64` (Unix ms)
-<a id="L79"></a>  79  - `string` → length-prefixed UTF-8 bytes
-<a id="L80"></a>  80  - `TestResult` → tag byte + payload
-<a id="L81"></a>  81  
-<a id="L82"></a>  82  CRC-32C validates integrity on read. Corrupted manifests are discarded (not repaired).
-<a id="L83"></a>  83  
-<a id="L84"></a>  84  **Tradeoff**: The format is opaque: you can&#39;t `cat` a `.sagefm` file directly, and debugging
-<a id="L85"></a>  85  requires `sagefs dump-manifest` or the test helpers.
-<a id="L86"></a>  86  
-<a id="L87"></a>  87  **What would change this**: Supporting cross-tool interop (for example, other tools reading
-<a id="L88"></a>  88  SageFs state) would mean adding a JSON export alongside the binary format, not replacing it.
-<a id="L89"></a>  89  
-<a id="L90"></a>  90  ---
-<a id="L91"></a>  91  
-<a id="L92"></a>  92  ## ADR-4: Typed Errors (SageFsError DU)
-<a id="L93"></a>  93  
-<a id="L94"></a>  94  **Decision**: All daemon errors are represented as a 30-case discriminated union (`SageFsError`)
-<a id="L95"></a>  95  serialized to JSON with `SageFsError.toJson`. No raw exception messages reach clients.
-<a id="L96"></a>  96  
-<a id="L97"></a>  97  **Why**: SageFs has 6 different frontend rendering technologies. Each needs to display errors
-<a id="L98"></a>  98  differently:
-<a id="L99"></a>  99  - VS Code: notification toasts with action buttons
-<a id="L100"></a> 100  - Neovim: `vim.notify` with structured detail in floating windows
-<a id="L101"></a> 101  - Visual Studio: InfoBar with clickable actions
-<a id="L102"></a> 102  - TUI: status bar flash + output pane
-<a id="L103"></a> 103  - Raylib: overlay panel
-<a id="L104"></a> 104  
-<a id="L105"></a> 105  A typed error like `EvalTimeout { sessionId; elapsedMs; limitMs }` lets each client render
-<a id="L106"></a> 106  the right UI and offer contextual actions (&quot;Retry with longer timeout&quot;, &quot;Cancel&quot;). A raw
-<a id="L107"></a> 107  string like `&quot;Evaluation timed out after 5000ms&quot;` would force each client to regex-parse it
-<a id="L108"></a> 108  for context.
-<a id="L109"></a> 109  
-<a id="L110"></a> 110  **Tradeoff**: Every new error condition requires adding a DU case, updating `toJson`, and
-<a id="L111"></a> 111  potentially updating all 6 clients. This is deliberate: it forces us to think through the
-<a id="L112"></a> 112  user-facing error experience for every failure mode.
-<a id="L113"></a> 113  
-<a id="L114"></a> 114  ---
-<a id="L115"></a> 115  
-<a id="L116"></a> 116  ## ADR-5: Dual Renderer (TUI + Raylib GUI)
-<a id="L117"></a> 117  
-<a id="L118"></a> 118  **Decision**: TUI and Raylib GUI share the same `Cell[,]` grid abstraction and `Screen.draw`
-<a id="L119"></a> 119  pipeline. Backend-specific code (ANSI emission vs Raylib draw calls) is isolated to emitters.
-<a id="L120"></a> 120  
-<a id="L121"></a> 121  **Why**: SageFs targets developers who might prefer either a terminal workflow or a
-<a id="L122"></a> 122  GPU-rendered window. Maintaining two completely separate rendering pipelines would mean
-<a id="L123"></a> 123  implementing every visual feature twice, with a risk of divergent behavior. The shared
-<a id="L124"></a> 124  pipeline means:
-<a id="L125"></a> 125  - Feature parity is enforced by construction (same `RenderRegion` list, same `PaneRenderer`)
-<a id="L126"></a> 126  - Theme colors are abstract IDs: TUI maps them to 256-color ANSI, Raylib maps them to RGB
-<a id="L127"></a> 127  - Snapshot tests validate at the `CellGrid` level, so they work for both backends
-<a id="L128"></a> 128  
-<a id="L129"></a> 129  **Tradeoff**: The abstraction limits both renderers to their common ground. Raylib can do
-<a id="L130"></a> 130  things terminals can&#39;t, like alpha blending, smooth scrolling, and sub-character
-<a id="L131"></a> 131  positioning. This limitation is accepted for the sake of parity, and Raylib-only features
-<a id="L132"></a> 132  (font zoom, text selection) are added as extras on top of the shared pipeline.
-<a id="L133"></a> 133  
-<a id="L134"></a> 134  ---
-<a id="L135"></a> 135  
-<a id="L136"></a> 136  ## ADR-6: MCP as the AI Interface
-<a id="L137"></a> 137  
-<a id="L138"></a> 138  **Decision**: SageFs exposes its tools via [Model Context Protocol](https://modelcontextprotocol.io/). The count is in [mcp-tools.md](mcp-tools.md).
-<a id="L139"></a> 139  A state machine decides which tools are valid to *call* in the current session state.
-<a id="L140"></a> 140  
-<a id="L141"></a> 141  **Why**: AI agents (Copilot, Claude, and others) need structured interfaces instead of
-<a id="L142"></a> 142  parsing CLI output. MCP provides tool discovery with typed schemas and no need for
-<a id="L143"></a> 143  terminal emulation.
-<a id="L144"></a> 144  
-<a id="L145"></a> 145  **Current status: a call-time gate, not a list filtered by session state**. For a caller with
-<a id="L146"></a> 146  no member token, the `tools/list` response is unfiltered: an agent always sees the full
-<a id="L147"></a> 147  catalog, in every session state. What the state machine actually gates is *calling* a tool: `enforceToolCallGate`
-<a id="L148"></a> 148  rejects a call to a tool that doesn&#39;t apply to the current state with a structured error
-<a id="L149"></a> 149  ([`SageFs/Mcp.fs:614`](https://github.com/WillEhrendreich/SageFs/blob/073bd7f3f1324233b747bd7cb31c343dc318021c/SageFs/Mcp.fs#L614),
-<a id="L150"></a> 150  wired in [`SageFs/McpServer.fs:433`](https://github.com/WillEhrendreich/SageFs/blob/073bd7f3f1324233b747bd7cb31c343dc318021c/SageFs/McpServer.fs#L433)).
-<a id="L151"></a> 151  `get_session_status` reports which tools currently apply, but that&#39;s a self-service hint an
-<a id="L152"></a> 152  agent has to read, not an enforced visibility filter. The one list filter there is keys on *who*
-<a id="L153"></a> 153  is calling, not on session state: `createToolListFilter` in `SageFs/McpServer.fs` shows a caller
-<a id="L154"></a> 154  with a member token only the tools its role allows, and shows a connection with no token only
-<a id="L155"></a> 155  status when the daemon runs with `SAGEFS_IDENTITY_POLICY=TokenRequired`. See
-<a id="L156"></a> 156  [MCP Tools](mcp-tools.md) for the accurate framing.
-<a id="L157"></a> 157  
-<a id="L158"></a> 158  **Tradeoff**: MCP is relatively new, so significant protocol changes will require updates
-<a id="L159"></a> 159  on our side. To limit that risk, MCP is kept as a thin wrapper over the same HTTP+SSE
-<a id="L160"></a> 160  daemon APIs every other client uses; MCP tools call the same endpoints.
-<a id="L161"></a> 161  
-<a id="L162"></a> 162  ---
-<a id="L163"></a> 163  
-<a id="L164"></a> 164  ## ADR-7: No Interfaces (F# Module Composition)
-<a id="L165"></a> 165  
-<a id="L166"></a> 166  **Decision**: SageFs uses zero C#-style interfaces. Abstraction is via function signatures
-<a id="L167"></a> 167  and module composition.
-<a id="L168"></a> 168  
-<a id="L169"></a> 169  **Why**: F#&#39;s type inference, higher-order functions, and discriminated unions provide all
-<a id="L170"></a> 170  the polymorphism needed, without the ceremony of interface hierarchies. Where C# would
-<a id="L171"></a> 171  define `ITestRunner`, F# passes `TestCase -&gt; Async&lt;TestResult&gt;`. Where C# would use
-<a id="L172"></a> 172  dependency injection containers, F# partially applies functions at the composition root.
-<a id="L173"></a> 173  
-<a id="L174"></a> 174  **The exception**: interop boundaries. The Visual Studio extension (C#) uses interfaces
-<a id="L175"></a> 175  because the VS extensibility SDK requires them, but the F# core logic behind those
-<a id="L176"></a> 176  interfaces still uses module composition internally.
-<a id="L177"></a> 177  
-<a id="L178"></a> 178  **What would change this**: Runtime plugin loading (for example, third-party test framework
-<a id="L179"></a> 179  adapters loaded from NuGet) might call for a minimal interface for the plugin contract. For
-<a id="L180"></a> 180  now, all providers are statically composed.
-<a id="L181"></a> 181  
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  # Architecture Decision Records
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  These are the key decisions that shape SageFs&#39;s architecture, written to explain the reasoning behind them for future contributors, not just the decisions themselves.
+<a id="L4"></a><span class="ln">   4</span>  
+<a id="L5"></a><span class="ln">   5</span>  &gt; **Historical status:** ADR-2 and ADR-5, along with the frontend lists in other early ADRs, describe the former built-in SageTUI, legacy TUI, and `SageFs.Gui` Raylib product frontends. Those frontends are now deprecated, and for current product direction these decisions are superseded by the web dashboard, editor integrations, and MCP. The original records are unchanged and kept as architectural history. Raylib application and game demos are not deprecated.
+<a id="L6"></a><span class="ln">   6</span>  
+<a id="L7"></a><span class="ln">   7</span>  &gt; **Checked against the tree on 2026-10-01.** The records below stay as I wrote them, and these are the places the code has moved on.
+<a id="L8"></a><span class="ln">   8</span>  &gt;
+<a id="L9"></a><span class="ln">   9</span>  &gt; - ADR-3 says session state and test results go in `.sagefm`. Today `.sagefm` is the daemon&#39;s session registry, and test outcomes, coverage and flaky history are in `.sagetc` ([format spec](binary-format-spec.md)). There is no `sagefs dump-manifest` command (the CLI has `check`, `stop`, `status`, `sweep`, `hygiene`, `play` and `mcp`). To look inside a manifest you use the reader in `SageFs.Core/Features/ManifestPersistence.fs`.
+<a id="L10"></a><span class="ln">  10</span>  &gt; - ADR-4 says 30 cases. `SageFsError` has grown well past that, and I don&#39;t copy the count here because it drifts (`type SageFsError` in `SageFs.Core/SageFsError.fs` is the list, and a test fails if this page states a count that isn&#39;t its size).
+<a id="L11"></a><span class="ln">  11</span>  &gt; - ADR-7 says zero interfaces. There are a few: `ILogger` in `SageFs.Core/Utils.fs` and `IFsiSession`, which `RemoteFsiSession.fs` implements. Everything else is still functions and modules.
+<a id="L12"></a><span class="ln">  12</span>  &gt; - ADR-6 used to carry a tool count, and it had drifted (66 when the registry had 70). The count is in [mcp-tools.md](mcp-tools.md) now, read from the registered tools by a test, and this page names none. Its two source links are permalinks to the commit I wrote it against.
+<a id="L13"></a><span class="ln">  13</span>  
+<a id="L14"></a><span class="ln">  14</span>  ---
+<a id="L15"></a><span class="ln">  15</span>  
+<a id="L16"></a><span class="ln">  16</span>  ## ADR-1: SSE as the Only Read Channel (CQRS)
+<a id="L17"></a><span class="ln">  17</span>  
+<a id="L18"></a><span class="ln">  18</span>  **Decision**: All client reads flow through a single SSE stream (`/events` or `/api/state`).
+<a id="L19"></a><span class="ln">  19</span>  No GET endpoints return domain data. POST endpoints return only acknowledgment (`202 Accepted`).
+<a id="L20"></a><span class="ln">  20</span>  
+<a id="L21"></a><span class="ln">  21</span>  **Why**: SageFs has 6 concurrent frontends. VS Code, Neovim, Visual Studio, TUI, Raylib GUI,
+<a id="L22"></a><span class="ln">  22</span>  and the web dashboard. If each frontend polled for state, we&#39;d need rate limiting, cache
+<a id="L23"></a><span class="ln">  23</span>  invalidation, and stale-data reconciliation across all 6. SSE pushes updates instead: when
+<a id="L24"></a><span class="ln">  24</span>  state changes, every connected client gets the update within milliseconds.
+<a id="L25"></a><span class="ln">  25</span>  
+<a id="L26"></a><span class="ln">  26</span>  **The SSE Parity Contract**: `SseParityTests.fs` is a test that checks every SSE event type
+<a id="L27"></a><span class="ln">  27</span>  is handled by every client. When a new event type is added to the daemon, the test fails
+<a id="L28"></a><span class="ln">  28</span>  until every client adds a handler. This catches bugs where, for example, VS Code handles an
+<a id="L29"></a><span class="ln">  29</span>  event but Neovim doesn&#39;t.
+<a id="L30"></a><span class="ln">  30</span>  
+<a id="L31"></a><span class="ln">  31</span>  **Tradeoff**: Clients that connect after an event miss it. This is handled two ways:
+<a id="L32"></a><span class="ln">  32</span>  - The `state` event broadcasts a full snapshot periodically
+<a id="L33"></a><span class="ln">  33</span>  - Clients request `GET /api/state` on initial connect (the one exception to &quot;no GET for data&quot;)
+<a id="L34"></a><span class="ln">  34</span>  
+<a id="L35"></a><span class="ln">  35</span>  **What would change this**: Supporting offline-capable clients or multi-node daemon deployment
+<a id="L36"></a><span class="ln">  36</span>  would require event persistence instead of just in-memory broadcast. Binary manifest
+<a id="L37"></a><span class="ln">  37</span>  persistence (`.sagefm` files) partially covers this for session state.
+<a id="L38"></a><span class="ln">  38</span>  
+<a id="L39"></a><span class="ln">  39</span>  ---
+<a id="L40"></a><span class="ln">  40</span>  
+<a id="L41"></a><span class="ln">  41</span>  ## ADR-2: SageTUI Migration (Elm Architecture for Terminal UI)
+<a id="L42"></a><span class="ln">  42</span>  
+<a id="L43"></a><span class="ln">  43</span>  **Decision**: The terminal UI was rebuilt from imperative mutable code (~457 lines of `CellGrid.rent`
+<a id="L44"></a><span class="ln">  44</span>  → `Screen.drawWith` → `AnsiEmitter.emit`) to SageTUI&#39;s Elm Architecture (~736 lines of
+<a id="L45"></a><span class="ln">  45</span>  `init/update/view/subscribe`).
+<a id="L46"></a><span class="ln">  46</span>  
+<a id="L47"></a><span class="ln">  47</span>  **Why**: The imperative TUI had three problems:
+<a id="L48"></a><span class="ln">  48</span>  1. **State synchronization**: SSE events arrived asynchronously and mutated shared state,
+<a id="L49"></a><span class="ln">  49</span>     which could cause race conditions between render and update.
+<a id="L50"></a><span class="ln">  50</span>  2. **Testability**: The imperative renderer coupled state, rendering, and I/O, so testing
+<a id="L51"></a><span class="ln">  51</span>     required mocking terminal output.
+<a id="L52"></a><span class="ln">  52</span>  3. **Feature velocity**: Adding a new pane or keybinding required understanding the entire
+<a id="L53"></a><span class="ln">  53</span>     mutable state graph.
+<a id="L54"></a><span class="ln">  54</span>  
+<a id="L55"></a><span class="ln">  55</span>  The Elm Architecture (TEA) addresses all three: `update` is a pure function, so it&#39;s testable;
+<a id="L56"></a><span class="ln">  56</span>  `view` is a pure function, so it&#39;s snapshot-testable; and `subscribe` declares which external
+<a id="L57"></a><span class="ln">  57</span>  events to listen to. SageTUI handles terminal setup (alt screen, raw mode, mouse protocol),
+<a id="L58"></a><span class="ln">  58</span>  SIMD-accelerated cell diffing, and frame scheduling.
+<a id="L59"></a><span class="ln">  59</span>  
+<a id="L60"></a><span class="ln">  60</span>  **Tradeoff**: 736 lines is more than 457 lines, and the functional approach has more ceremony
+<a id="L61"></a><span class="ln">  61</span>  (discriminated unions for messages, explicit model threading). Each part is still reasoned
+<a id="L62"></a><span class="ln">  62</span>  about locally: you can understand `update` without understanding `view`, and vice versa.
+<a id="L63"></a><span class="ln">  63</span>  
+<a id="L64"></a><span class="ln">  64</span>  **Legacy fallback**: `sagefs tui --legacy-tui` preserves the old renderer. It will be removed
+<a id="L65"></a><span class="ln">  65</span>  once the SageTUI client reaches feature parity and is stable enough.
+<a id="L66"></a><span class="ln">  66</span>  
+<a id="L67"></a><span class="ln">  67</span>  ---
+<a id="L68"></a><span class="ln">  68</span>  
+<a id="L69"></a><span class="ln">  69</span>  ## ADR-3: Binary Manifest Persistence (.sagefm)
+<a id="L70"></a><span class="ln">  70</span>  
+<a id="L71"></a><span class="ln">  71</span>  **Decision**: Session state and test results are persisted in a custom binary format (`.sagefm`)
+<a id="L72"></a><span class="ln">  72</span>  with CRC-32C validation, not JSON or SQLite.
+<a id="L73"></a><span class="ln">  73</span>  
+<a id="L74"></a><span class="ln">  74</span>  **Why**: Session state is written on every eval completion and test run. At roughly 200-500ms
+<a id="L75"></a><span class="ln">  75</span>  cycle times, that&#39;s 2-5 writes per second. JSON serialization plus file I/O at that rate
+<a id="L76"></a><span class="ln">  76</span>  creates GC pressure from string allocation. The binary format writes fixed-size records with
+<a id="L77"></a><span class="ln">  77</span>  no allocation:
+<a id="L78"></a><span class="ln">  78</span>  - `DateTimeOffset` → `int64` (Unix ms)
+<a id="L79"></a><span class="ln">  79</span>  - `string` → length-prefixed UTF-8 bytes
+<a id="L80"></a><span class="ln">  80</span>  - `TestResult` → tag byte + payload
+<a id="L81"></a><span class="ln">  81</span>  
+<a id="L82"></a><span class="ln">  82</span>  CRC-32C validates integrity on read. Corrupted manifests are discarded (not repaired).
+<a id="L83"></a><span class="ln">  83</span>  
+<a id="L84"></a><span class="ln">  84</span>  **Tradeoff**: The format is opaque: you can&#39;t `cat` a `.sagefm` file directly, and debugging
+<a id="L85"></a><span class="ln">  85</span>  requires `sagefs dump-manifest` or the test helpers.
+<a id="L86"></a><span class="ln">  86</span>  
+<a id="L87"></a><span class="ln">  87</span>  **What would change this**: Supporting cross-tool interop (for example, other tools reading
+<a id="L88"></a><span class="ln">  88</span>  SageFs state) would mean adding a JSON export alongside the binary format, not replacing it.
+<a id="L89"></a><span class="ln">  89</span>  
+<a id="L90"></a><span class="ln">  90</span>  ---
+<a id="L91"></a><span class="ln">  91</span>  
+<a id="L92"></a><span class="ln">  92</span>  ## ADR-4: Typed Errors (SageFsError DU)
+<a id="L93"></a><span class="ln">  93</span>  
+<a id="L94"></a><span class="ln">  94</span>  **Decision**: All daemon errors are represented as a 30-case discriminated union (`SageFsError`)
+<a id="L95"></a><span class="ln">  95</span>  serialized to JSON with `SageFsError.toJson`. No raw exception messages reach clients.
+<a id="L96"></a><span class="ln">  96</span>  
+<a id="L97"></a><span class="ln">  97</span>  **Why**: SageFs has 6 different frontend rendering technologies. Each needs to display errors
+<a id="L98"></a><span class="ln">  98</span>  differently:
+<a id="L99"></a><span class="ln">  99</span>  - VS Code: notification toasts with action buttons
+<a id="L100"></a><span class="ln"> 100</span>  - Neovim: `vim.notify` with structured detail in floating windows
+<a id="L101"></a><span class="ln"> 101</span>  - Visual Studio: InfoBar with clickable actions
+<a id="L102"></a><span class="ln"> 102</span>  - TUI: status bar flash + output pane
+<a id="L103"></a><span class="ln"> 103</span>  - Raylib: overlay panel
+<a id="L104"></a><span class="ln"> 104</span>  
+<a id="L105"></a><span class="ln"> 105</span>  A typed error like `EvalTimeout { sessionId; elapsedMs; limitMs }` lets each client render
+<a id="L106"></a><span class="ln"> 106</span>  the right UI and offer contextual actions (&quot;Retry with longer timeout&quot;, &quot;Cancel&quot;). A raw
+<a id="L107"></a><span class="ln"> 107</span>  string like `&quot;Evaluation timed out after 5000ms&quot;` would force each client to regex-parse it
+<a id="L108"></a><span class="ln"> 108</span>  for context.
+<a id="L109"></a><span class="ln"> 109</span>  
+<a id="L110"></a><span class="ln"> 110</span>  **Tradeoff**: Every new error condition requires adding a DU case, updating `toJson`, and
+<a id="L111"></a><span class="ln"> 111</span>  potentially updating all 6 clients. This is deliberate: it forces us to think through the
+<a id="L112"></a><span class="ln"> 112</span>  user-facing error experience for every failure mode.
+<a id="L113"></a><span class="ln"> 113</span>  
+<a id="L114"></a><span class="ln"> 114</span>  ---
+<a id="L115"></a><span class="ln"> 115</span>  
+<a id="L116"></a><span class="ln"> 116</span>  ## ADR-5: Dual Renderer (TUI + Raylib GUI)
+<a id="L117"></a><span class="ln"> 117</span>  
+<a id="L118"></a><span class="ln"> 118</span>  **Decision**: TUI and Raylib GUI share the same `Cell[,]` grid abstraction and `Screen.draw`
+<a id="L119"></a><span class="ln"> 119</span>  pipeline. Backend-specific code (ANSI emission vs Raylib draw calls) is isolated to emitters.
+<a id="L120"></a><span class="ln"> 120</span>  
+<a id="L121"></a><span class="ln"> 121</span>  **Why**: SageFs targets developers who might prefer either a terminal workflow or a
+<a id="L122"></a><span class="ln"> 122</span>  GPU-rendered window. Maintaining two completely separate rendering pipelines would mean
+<a id="L123"></a><span class="ln"> 123</span>  implementing every visual feature twice, with a risk of divergent behavior. The shared
+<a id="L124"></a><span class="ln"> 124</span>  pipeline means:
+<a id="L125"></a><span class="ln"> 125</span>  - Feature parity is enforced by construction (same `RenderRegion` list, same `PaneRenderer`)
+<a id="L126"></a><span class="ln"> 126</span>  - Theme colors are abstract IDs: TUI maps them to 256-color ANSI, Raylib maps them to RGB
+<a id="L127"></a><span class="ln"> 127</span>  - Snapshot tests validate at the `CellGrid` level, so they work for both backends
+<a id="L128"></a><span class="ln"> 128</span>  
+<a id="L129"></a><span class="ln"> 129</span>  **Tradeoff**: The abstraction limits both renderers to their common ground. Raylib can do
+<a id="L130"></a><span class="ln"> 130</span>  things terminals can&#39;t, like alpha blending, smooth scrolling, and sub-character
+<a id="L131"></a><span class="ln"> 131</span>  positioning. This limitation is accepted for the sake of parity, and Raylib-only features
+<a id="L132"></a><span class="ln"> 132</span>  (font zoom, text selection) are added as extras on top of the shared pipeline.
+<a id="L133"></a><span class="ln"> 133</span>  
+<a id="L134"></a><span class="ln"> 134</span>  ---
+<a id="L135"></a><span class="ln"> 135</span>  
+<a id="L136"></a><span class="ln"> 136</span>  ## ADR-6: MCP as the AI Interface
+<a id="L137"></a><span class="ln"> 137</span>  
+<a id="L138"></a><span class="ln"> 138</span>  **Decision**: SageFs exposes its tools via [Model Context Protocol](https://modelcontextprotocol.io/). The count is in [mcp-tools.md](mcp-tools.md).
+<a id="L139"></a><span class="ln"> 139</span>  A state machine decides which tools are valid to *call* in the current session state.
+<a id="L140"></a><span class="ln"> 140</span>  
+<a id="L141"></a><span class="ln"> 141</span>  **Why**: AI agents (Copilot, Claude, and others) need structured interfaces instead of
+<a id="L142"></a><span class="ln"> 142</span>  parsing CLI output. MCP provides tool discovery with typed schemas and no need for
+<a id="L143"></a><span class="ln"> 143</span>  terminal emulation.
+<a id="L144"></a><span class="ln"> 144</span>  
+<a id="L145"></a><span class="ln"> 145</span>  **Current status: a call-time gate, not a list filtered by session state**. For a caller with
+<a id="L146"></a><span class="ln"> 146</span>  no member token, the `tools/list` response is unfiltered: an agent always sees the full
+<a id="L147"></a><span class="ln"> 147</span>  catalog, in every session state. What the state machine actually gates is *calling* a tool: `enforceToolCallGate`
+<a id="L148"></a><span class="ln"> 148</span>  rejects a call to a tool that doesn&#39;t apply to the current state with a structured error
+<a id="L149"></a><span class="ln"> 149</span>  ([`SageFs/Mcp.fs:614`](https://github.com/WillEhrendreich/SageFs/blob/073bd7f3f1324233b747bd7cb31c343dc318021c/SageFs/Mcp.fs#L614),
+<a id="L150"></a><span class="ln"> 150</span>  wired in [`SageFs/McpServer.fs:433`](https://github.com/WillEhrendreich/SageFs/blob/073bd7f3f1324233b747bd7cb31c343dc318021c/SageFs/McpServer.fs#L433)).
+<a id="L151"></a><span class="ln"> 151</span>  `get_session_status` reports which tools currently apply, but that&#39;s a self-service hint an
+<a id="L152"></a><span class="ln"> 152</span>  agent has to read, not an enforced visibility filter. The one list filter there is keys on *who*
+<a id="L153"></a><span class="ln"> 153</span>  is calling, not on session state: `createToolListFilter` in `SageFs/McpServer.fs` shows a caller
+<a id="L154"></a><span class="ln"> 154</span>  with a member token only the tools its role allows, and shows a connection with no token only
+<a id="L155"></a><span class="ln"> 155</span>  status when the daemon runs with `SAGEFS_IDENTITY_POLICY=TokenRequired`. See
+<a id="L156"></a><span class="ln"> 156</span>  [MCP Tools](mcp-tools.md) for the accurate framing.
+<a id="L157"></a><span class="ln"> 157</span>  
+<a id="L158"></a><span class="ln"> 158</span>  **Tradeoff**: MCP is relatively new, so significant protocol changes will require updates
+<a id="L159"></a><span class="ln"> 159</span>  on our side. To limit that risk, MCP is kept as a thin wrapper over the same HTTP+SSE
+<a id="L160"></a><span class="ln"> 160</span>  daemon APIs every other client uses; MCP tools call the same endpoints.
+<a id="L161"></a><span class="ln"> 161</span>  
+<a id="L162"></a><span class="ln"> 162</span>  ---
+<a id="L163"></a><span class="ln"> 163</span>  
+<a id="L164"></a><span class="ln"> 164</span>  ## ADR-7: No Interfaces (F# Module Composition)
+<a id="L165"></a><span class="ln"> 165</span>  
+<a id="L166"></a><span class="ln"> 166</span>  **Decision**: SageFs uses zero C#-style interfaces. Abstraction is via function signatures
+<a id="L167"></a><span class="ln"> 167</span>  and module composition.
+<a id="L168"></a><span class="ln"> 168</span>  
+<a id="L169"></a><span class="ln"> 169</span>  **Why**: F#&#39;s type inference, higher-order functions, and discriminated unions provide all
+<a id="L170"></a><span class="ln"> 170</span>  the polymorphism needed, without the ceremony of interface hierarchies. Where C# would
+<a id="L171"></a><span class="ln"> 171</span>  define `ITestRunner`, F# passes `TestCase -&gt; Async&lt;TestResult&gt;`. Where C# would use
+<a id="L172"></a><span class="ln"> 172</span>  dependency injection containers, F# partially applies functions at the composition root.
+<a id="L173"></a><span class="ln"> 173</span>  
+<a id="L174"></a><span class="ln"> 174</span>  **The exception**: interop boundaries. The Visual Studio extension (C#) uses interfaces
+<a id="L175"></a><span class="ln"> 175</span>  because the VS extensibility SDK requires them, but the F# core logic behind those
+<a id="L176"></a><span class="ln"> 176</span>  interfaces still uses module composition internally.
+<a id="L177"></a><span class="ln"> 177</span>  
+<a id="L178"></a><span class="ln"> 178</span>  **What would change this**: Runtime plugin loading (for example, third-party test framework
+<a id="L179"></a><span class="ln"> 179</span>  adapters loaded from NuGet) might call for a minimal interface for the plugin contract. For
+<a id="L180"></a><span class="ln"> 180</span>  now, all providers are statically composed.
+<a id="L181"></a><span class="ln"> 181</span>  
 </pre></body></html>

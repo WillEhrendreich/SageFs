@@ -1,41 +1,54 @@
-namespace SageFs.Server
-
-open System.Threading
-
-/// What the worker holds about the code in its FSI host, and so loses its meaning when the host is replaced.
-///
-/// A reset disposes the host and builds a new one. The worker kept four things that describe the old one: the run-test
-/// function an editor buffer's tests defined (it points into the disposed host), the tests that buffer discovered, and the two
-/// records of which modules have been evaluated into the host (one for the buffer evals, one for the file watcher's, which
-/// `preprocessForFsi` reads to decide what a file needs opened or wrapped). None of them was cleared, so after any reset a test
-/// run could be handed to a disposed host and a file evaluated as if its modules were already there. `Forget` empties all four,
-/// and every reset the worker performs calls it.
-type HostBound() =
-  let mutable runTest : (SageFs.Features.LiveTesting.TestCase -> Async<SageFs.Features.LiveTesting.TestResult>) option = None
-  let mutable discovery : SageFs.Features.LiveTesting.TestCase array = [||]
-  let mutable bufferEvals = SageFs.Middleware.CompilationContext.CompilationState.empty
-  let mutable watcherEvals = SageFs.Middleware.CompilationContext.CompilationState.empty
-
-  /// The run-test function tests defined from an editor buffer's eval left in the host, if any.
-  member _.RunTest = Volatile.Read(&runTest)
-  member _.SetRunTest (value: SageFs.Features.LiveTesting.TestCase -> Async<SageFs.Features.LiveTesting.TestResult>) : unit =
-    Volatile.Write(&runTest, Some value)
-
-  /// The tests the latest buffer eval discovered.
-  member _.Discovery = Volatile.Read(&discovery)
-  member _.SetDiscovery (tests: SageFs.Features.LiveTesting.TestCase array) : unit = Volatile.Write(&discovery, tests)
-
-  /// Which modules the buffer evals have put in the host, and the parse cache beside it.
-  member _.BufferEvals = Volatile.Read(&bufferEvals)
-  member _.SetBufferEvals (state: SageFs.Middleware.CompilationContext.CompilationState) : unit = Volatile.Write(&bufferEvals, state)
-
-  /// The same for the file watcher's evals.
-  member _.WatcherEvals = Volatile.Read(&watcherEvals)
-  member _.SetWatcherEvals (state: SageFs.Middleware.CompilationContext.CompilationState) : unit = Volatile.Write(&watcherEvals, state)
-
-  /// The host was replaced: nothing that described the old one is true of the new one.
-  member _.Forget () : unit =
-    Volatile.Write(&runTest, None)
-    Volatile.Write(&discovery, [||])
-    Volatile.Write(&bufferEvals, SageFs.Middleware.CompilationContext.CompilationState.empty)
-    Volatile.Write(&watcherEvals, SageFs.Middleware.CompilationContext.CompilationState.empty)
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Host/HostBoundState.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Host/HostBoundState.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>
+<a id="L4"></a><span class="ln">   4</span>  
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">/// What the worker holds about the code in its FSI host, and so loses its meaning when the host is replaced.</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">///</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">/// A reset disposes the host and builds a new one. The worker kept four things that describe the old one: the run-test</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">/// function an editor buffer&#39;s tests defined (it points into the disposed host), the tests that buffer discovered, and the two</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">/// records of which modules have been evaluated into the host (one for the buffer evals, one for the file watcher&#39;s, which</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">/// `preprocessForFsi` reads to decide what a file needs opened or wrapped). None of them was cleared, so after any reset a test</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">/// run could be handed to a disposed host and a file evaluated as if its modules were already there. `Forget` empties all four,</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">/// and every reset the worker performs calls it.</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">HostBound</span>() <span class="hljs-symbol">=</span>
+<a id="L14"></a><span class="ln">  14</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> runTest <span class="hljs-symbol">:</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span><span class="hljs-symbol">&gt;</span>) option <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L15"></a><span class="ln">  15</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> discovery <span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> array <span class="hljs-symbol">=</span> [<span class="hljs-symbol">||</span>]
+<a id="L16"></a><span class="ln">  16</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> bufferEvals <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">CompilationState</span>.empty
+<a id="L17"></a><span class="ln">  17</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> watcherEvals <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">CompilationState</span>.empty
+<a id="L18"></a><span class="ln">  18</span>  
+<a id="L19"></a><span class="ln">  19</span>    <span class="hljs-comment">/// The run-test function tests defined from an editor buffer&#39;s eval left in the host, if any.</span>
+<a id="L20"></a><span class="ln">  20</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">RunTest</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Volatile</span>.<span class="hljs-title">Read</span>(<span class="hljs-symbol">&amp;</span>runTest)
+<a id="L21"></a><span class="ln">  21</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">SetRunTest</span> (value<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestResult</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L22"></a><span class="ln">  22</span>      <span class="hljs-title">Volatile</span>.<span class="hljs-title">Write</span>(<span class="hljs-symbol">&amp;</span>runTest, <span class="hljs-title">Some</span> value)
+<a id="L23"></a><span class="ln">  23</span>  
+<a id="L24"></a><span class="ln">  24</span>    <span class="hljs-comment">/// The tests the latest buffer eval discovered.</span>
+<a id="L25"></a><span class="ln">  25</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Discovery</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Volatile</span>.<span class="hljs-title">Read</span>(<span class="hljs-symbol">&amp;</span>discovery)
+<a id="L26"></a><span class="ln">  26</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">SetDiscovery</span> (tests<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestCase</span> array) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span> <span class="hljs-title">Volatile</span>.<span class="hljs-title">Write</span>(<span class="hljs-symbol">&amp;</span>discovery, tests)
+<a id="L27"></a><span class="ln">  27</span>  
+<a id="L28"></a><span class="ln">  28</span>    <span class="hljs-comment">/// Which modules the buffer evals have put in the host, and the parse cache beside it.</span>
+<a id="L29"></a><span class="ln">  29</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">BufferEvals</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Volatile</span>.<span class="hljs-title">Read</span>(<span class="hljs-symbol">&amp;</span>bufferEvals)
+<a id="L30"></a><span class="ln">  30</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">SetBufferEvals</span> (state<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">CompilationState</span>) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span> <span class="hljs-title">Volatile</span>.<span class="hljs-title">Write</span>(<span class="hljs-symbol">&amp;</span>bufferEvals, state)
+<a id="L31"></a><span class="ln">  31</span>  
+<a id="L32"></a><span class="ln">  32</span>    <span class="hljs-comment">/// The same for the file watcher&#39;s evals.</span>
+<a id="L33"></a><span class="ln">  33</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">WatcherEvals</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Volatile</span>.<span class="hljs-title">Read</span>(<span class="hljs-symbol">&amp;</span>watcherEvals)
+<a id="L34"></a><span class="ln">  34</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">SetWatcherEvals</span> (state<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">CompilationState</span>) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span> <span class="hljs-title">Volatile</span>.<span class="hljs-title">Write</span>(<span class="hljs-symbol">&amp;</span>watcherEvals, state)
+<a id="L35"></a><span class="ln">  35</span>  
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-comment">/// The host was replaced: nothing that described the old one is true of the new one.</span>
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Forget</span> () <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L38"></a><span class="ln">  38</span>      <span class="hljs-title">Volatile</span>.<span class="hljs-title">Write</span>(<span class="hljs-symbol">&amp;</span>runTest, <span class="hljs-title">None</span>)
+<a id="L39"></a><span class="ln">  39</span>      <span class="hljs-title">Volatile</span>.<span class="hljs-title">Write</span>(<span class="hljs-symbol">&amp;</span>discovery, [<span class="hljs-symbol">||</span>])
+<a id="L40"></a><span class="ln">  40</span>      <span class="hljs-title">Volatile</span>.<span class="hljs-title">Write</span>(<span class="hljs-symbol">&amp;</span>bufferEvals, <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">CompilationState</span>.empty)
+<a id="L41"></a><span class="ln">  41</span>      <span class="hljs-title">Volatile</span>.<span class="hljs-title">Write</span>(<span class="hljs-symbol">&amp;</span>watcherEvals, <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">CompilationContext</span>.<span class="hljs-title">CompilationState</span>.empty)
+<a id="L42"></a><span class="ln">  42</span>  
+</pre></body></html>

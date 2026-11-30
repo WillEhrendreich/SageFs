@@ -1,358 +1,371 @@
-namespace SageFs
-
-open System
-
-// ── SourceState: is the build this session runs behind the files on disk? ─────────
-//
-// Two different facts sit next to each other on every status surface, and a reader must not confuse them:
-//
-//   * `ReplFreshness` (SessionReload.fs): the REPL is BEHIND THE APP. A save was patched into the running app by a
-//     metadata delta, and the FSI host the REPL and the tests run in kept the build from before it.
-//   * `SourceState` (this file): the DISK IS AHEAD OF THE BUILD. A file the build was made from was written after that
-//     build, so the host (and the tests in it) run code that is not what the files say.
-//
-// They can be true together, apart, or not at all. Neither implies the other.
-//
-// The decision is a pure function of what an edge read (when the worker loaded its build, when the build's output was
-// written, when each source file was written) and of the session's rebuild record. Every IO failure arrives as a CASE
-// (`StampRead.Unreadable`, `LoadedAt.NotReported`, `ProjectEvidence.NotInspectable`), so "could not tell" is its own
-// answer and can never be read as "in sync".
-
-/// A file's last-write time as the edge read it. A read that failed is a case, never a missing value.
-[<RequireQualifiedAccess>]
-type StampRead =
-  | Written of at: DateTime
-  | Unreadable of reason: string
-
-/// One file and what the edge read of it.
-type StampedFile = { Path: string; Stamp: StampRead }
-
-/// What the edge found out about one project the session loaded.
-[<RequireQualifiedAccess>]
-type ProjectEvidence =
-  /// The project's build output, and every file that builds into it (the project file included).
-  | Inspected of project: string * output: StampedFile * sources: StampedFile list
-  /// What builds into it could not be listed (project file unreadable or unparsable, a wildcard item, no loaded
-  /// assembly that the project built).
-  | NotInspectable of project: string * reason: string
-
-/// When the worker loaded the build it runs.
-[<RequireQualifiedAccess>]
-type LoadedAt =
-  | Reported of at: DateTime
-  | NotReported of reason: string
-
-/// Why a file counts as changed.
-[<RequireQualifiedAccess>]
-type StaleBecause =
-  /// The file was written after the build this session runs was made.
-  | EditedAfterBuild of editedAt: DateTime * builtAt: DateTime
-  /// A newer build of the project exists on disk than the one this session loaded.
-  | RebuiltAfterLoad of builtAt: DateTime * loadedAt: DateTime
-
-type StaleFile = { Path: string; Because: StaleBecause }
-
-/// Why nothing can be said about the build. Each case names what is missing.
-[<RequireQualifiedAccess>]
-type UnknownReason =
-  /// Nobody looked: the receipt was read without a source check.
-  | NotAssessed
-  /// The session loaded no project, so there is no build to be behind.
-  | NoProjectLoaded
-  /// The worker did not say when it loaded its build.
-  | LoadTimeNotReported of reason: string
-  /// A file's write time could not be read.
-  | Unreadable of path: string * reason: string
-  /// What builds into a project could not be listed.
-  | NotInspectable of project: string * reason: string
-
-[<RequireQualifiedAccess>]
-type SourceState =
-  /// Nothing the build was made from has been written since the build the session runs. `builtAt` is the oldest
-  /// build among the session's projects; `filesChecked` is how many files were compared.
-  | InSync of builtAt: DateTime * filesChecked: int
-  /// These files changed on disk after the build the session runs.
-  | Stale of changed: StaleFile list
-  /// A rebuild is in progress. The old worker keeps serving the build from before it.
-  | Rebuilding of since: DateTime
-  /// Could not tell, and why. Never to be read as in sync.
-  | Unknown of reason: UnknownReason
-
-/// The directory a session works in, as a card knows it. A session that reported none has none to be relative to.
-[<RequireQualifiedAccess>]
-type WorkingDirectory =
-  | Reported of path: string
-  | NotReported
-
-/// What a card says about the build when it is not known to be current: one short sentence a reader takes in at a glance, and
-/// the detail (when, and which files) to keep behind a disclosure. Paths are relative to the session's working directory.
-[<RequireQualifiedAccess>]
-type CardNote =
-  /// The build is current, or there is no build to be behind. The card says nothing.
-  | NothingToSay
-  | Note of headline: string * details: string list
-
-[<RequireQualifiedAccess>]
-module SourceState =
-
-  /// How many changed files a sentence names before it says how many more there are.
-  let private namedInSentence = 5
-
-  /// How many lines of detail a card lists before it says how many more there are.
-  let detailLines = 20
-
-  let private clock (at: DateTime) = at.ToString("yyyy-MM-dd HH:mm:ss'Z'")
-
-  let private stamp (file: StampedFile) : Result<DateTime, string> =
-    match file.Stamp with
-    | StampRead.Written at -> Result.Ok at
-    | StampRead.Unreadable reason -> Result.Error reason
-
-  /// What one project says: the files that changed after the build it ran, what it could not read, and how many files it
-  /// compared.
-  type private Reading =
-    { Changed: StaleFile list
-      Unknown: UnknownReason list
-      Compared: int
-      BuiltAt: DateTime voption }
-
-  let private readProject (loadedAt: DateTime) (evidence: ProjectEvidence) : Reading =
-    match evidence with
-    | ProjectEvidence.NotInspectable (project, reason) ->
-      { Changed = []; Unknown = [ UnknownReason.NotInspectable (project, reason) ]; Compared = 0; BuiltAt = ValueNone }
-    | ProjectEvidence.Inspected (_, output, sources) ->
-      match stamp output with
-      | Result.Error reason ->
-        { Changed = []; Unknown = [ UnknownReason.Unreadable (output.Path, reason) ]; Compared = 0; BuiltAt = ValueNone }
-      | Result.Ok builtAt ->
-        let outputChange =
-          match builtAt > loadedAt with
-          | true -> [ { Path = output.Path; Because = StaleBecause.RebuiltAfterLoad (builtAt, loadedAt) } ]
-          | false -> []
-        let readSources =
-          sources
-          |> List.map (fun source ->
-            match stamp source with
-            | Result.Ok editedAt when editedAt > builtAt ->
-              Result.Ok (ValueSome { Path = source.Path; Because = StaleBecause.EditedAfterBuild (editedAt, builtAt) })
-            | Result.Ok _ -> Result.Ok ValueNone
-            | Result.Error reason -> Result.Error (UnknownReason.Unreadable (source.Path, reason)))
-        { Changed = outputChange @ (readSources |> List.choose (function Result.Ok (ValueSome change) -> Some change | _ -> None))
-          Unknown = readSources |> List.choose (function Result.Error reason -> Some reason | _ -> None)
-          Compared = sources.Length
-          BuiltAt = ValueSome builtAt }
-
-  /// The decision. The rebuild record answers first (a rebuild in progress answers by itself), then there must be a project and
-  /// a load time, then what changed is named, then what could not be read, and only when every part of the evidence checked
-  /// out is the answer InSync. A file that changed outranks one that could not be read: it is the fact someone can act on, and
-  /// the rebuild that fixes it reads the rest again.
-  let decide (rebuild: LastRebuild) (loaded: LoadedAt) (projects: ProjectEvidence list) : SourceState =
-    match rebuild with
-    | LastRebuild.Latest (RebuildOutcome.InProgress since) -> SourceState.Rebuilding since
-    | LastRebuild.NeverRebuilt
-    | LastRebuild.Latest (RebuildOutcome.Succeeded _)
-    | LastRebuild.Latest (RebuildOutcome.FailedStillServing _)
-    | LastRebuild.Latest (RebuildOutcome.FailedNotServing _) ->
-      match projects, loaded with
-      | [], _ -> SourceState.Unknown UnknownReason.NoProjectLoaded
-      | _, LoadedAt.NotReported reason -> SourceState.Unknown (UnknownReason.LoadTimeNotReported reason)
-      | _, LoadedAt.Reported loadedAt ->
-        let readings = projects |> List.map (readProject loadedAt)
-        match readings |> List.collect (fun r -> r.Changed), readings |> List.collect (fun r -> r.Unknown) with
-        | _ :: _ as changed, _ -> SourceState.Stale changed
-        | [], firstUnknown :: _ -> SourceState.Unknown firstUnknown
-        | [], [] ->
-          let oldestBuild = readings |> List.choose (fun r -> match r.BuiltAt with ValueSome at -> Some at | ValueNone -> None) |> List.min
-          SourceState.InSync (oldestBuild, readings |> List.sumBy (fun r -> r.Compared))
-
-  /// The one wire spelling of each state.
-  let token (state: SourceState) : string =
-    match state with
-    | SourceState.InSync _ -> "InSync"
-    | SourceState.Stale _ -> "Stale"
-    | SourceState.Rebuilding _ -> "Rebuilding"
-    | SourceState.Unknown _ -> "Unknown"
-
-  /// Stale outranks a rebuild, a rebuild outranks not knowing, and not knowing outranks in sync.
-  let private rank (state: SourceState) : int =
-    match state with
-    | SourceState.InSync _ -> 0
-    | SourceState.Unknown _ -> 1
-    | SourceState.Rebuilding _ -> 2
-    | SourceState.Stale _ -> 3
-
-  /// The worse of two readings of the same session, for a run that spans both (dispatched at one, finished at the other).
-  /// Two stale readings keep every file either named, each once.
-  let worse (earlier: SourceState) (later: SourceState) : SourceState =
-    match earlier, later with
-    | SourceState.Stale first, SourceState.Stale second ->
-      SourceState.Stale (first @ second |> List.distinctBy (fun file -> file.Path))
-    | _ when rank earlier > rank later -> earlier
-    | SourceState.Unknown _, SourceState.Unknown _ -> earlier
-    | _ -> later
-
-  let private reasonText (reason: UnknownReason) : string =
-    match reason with
-    | UnknownReason.NotAssessed -> "this receipt was read without a source check"
-    | UnknownReason.NoProjectLoaded -> "the session loaded no project, so there is no build to be behind"
-    | UnknownReason.LoadTimeNotReported detail -> sprintf "the worker did not report when it loaded its build (%s)" detail
-    | UnknownReason.Unreadable (path, detail) -> sprintf "%s could not be read (%s)" path detail
-    | UnknownReason.NotInspectable (project, detail) -> sprintf "what builds into %s could not be listed (%s)" project detail
-
-  let private reasonKind (reason: UnknownReason) : string =
-    match reason with
-    | UnknownReason.NotAssessed -> "NotAssessed"
-    | UnknownReason.NoProjectLoaded -> "NoProjectLoaded"
-    | UnknownReason.LoadTimeNotReported _ -> "LoadTimeNotReported"
-    | UnknownReason.Unreadable _ -> "Unreadable"
-    | UnknownReason.NotInspectable _ -> "NotInspectable"
-
-  let private becauseKind (because: StaleBecause) : string =
-    match because with
-    | StaleBecause.EditedAfterBuild _ -> "EditedAfterBuild"
-    | StaleBecause.RebuiltAfterLoad _ -> "RebuiltAfterLoad"
-
-  let private becauseText (file: StaleFile) : string =
-    match file.Because with
-    | StaleBecause.EditedAfterBuild (editedAt, builtAt) ->
-      sprintf "%s (edited %s, the build is from %s)" file.Path (clock editedAt) (clock builtAt)
-    | StaleBecause.RebuiltAfterLoad (builtAt, loadedAt) ->
-      sprintf "%s (a build from %s exists, this session loaded at %s)" file.Path (clock builtAt) (clock loadedAt)
-
-  /// What the state says, in a sentence a reader can act on without knowing the history.
-  let describe (state: SourceState) : string =
-    match state with
-    | SourceState.InSync (builtAt, checkedFiles) ->
-      sprintf "Nothing the build was made from has changed since the build (%s); %d file(s) compared." (clock builtAt) checkedFiles
-    | SourceState.Stale changed ->
-      let named =
-        match changed.Length <= namedInSentence with
-        | true -> changed |> List.map becauseText |> String.concat "; "
-        | false ->
-          sprintf "%s; and %d more" (changed |> List.truncate namedInSentence |> List.map becauseText |> String.concat "; ") (changed.Length - namedInSentence)
-      sprintf
-        "STALE SOURCE: %d file(s) changed on disk after the build this session runs, so the REPL and the tests run code that is not what the files say: %s. To build the files and load them, press HARD_RESET in the dashboard, run SageFs: Hard Reset (Rebuild) in VS Code or :SageFsHardReset in Neovim, or from an MCP client call hard_reset_fsi_session with rebuild=true."
-        changed.Length named
-    | SourceState.Rebuilding since ->
-      sprintf "A rebuild is in progress (started %s). The session keeps serving the build from before it, so a run now says nothing about the edits the rebuild is picking up." (clock since)
-    | SourceState.Unknown reason ->
-      sprintf "Whether the build is current could not be told: %s." (reasonText reason)
-
-  /// The warning a tool result carries, or nothing when the build is current.
-  let banner (state: SourceState) : string =
-    match state with
-    | SourceState.InSync _ -> ""
-    | SourceState.Stale _
-    | SourceState.Rebuilding _
-    | SourceState.Unknown _ -> sprintf "WARNING: %s" (describe state)
-
-  /// The line a session list carries under each session: always one, so a reader never has to read an absence as "fine".
-  let listLine (state: SourceState) : string =
-    match state with
-    | SourceState.InSync (_, checkedFiles) -> sprintf "Source: in sync with the build (%d file(s) compared)" checkedFiles
-    | SourceState.Unknown UnknownReason.NoProjectLoaded -> "Source: no project is loaded, so there is no build to be behind"
-    | SourceState.Stale _
-    | SourceState.Rebuilding _
-    | SourceState.Unknown _ -> banner state
-
-  /// A path as a reader of the card sees it: relative to the session's working directory, so it never starts at the root of
-  /// the disk. A path outside the working directory (a chain of `..`), on another drive, or with no working directory to be
-  /// relative to shrinks to its file name.
-  let relativeTo (root: WorkingDirectory) (path: string) : string =
-    match root with
-    | WorkingDirectory.NotReported -> System.IO.Path.GetFileName path
-    | WorkingDirectory.Reported workingDir ->
-      let relative = System.IO.Path.GetRelativePath(workingDir, path)
-      let leavesWorkingDir =
-        relative = ".." || relative.StartsWith("../", StringComparison.Ordinal) || relative.StartsWith("..\\", StringComparison.Ordinal)
-      match System.IO.Path.IsPathRooted relative || leavesWorkingDir with
-      | true -> System.IO.Path.GetFileName path
-      | false -> relative
-
-  let count (n: int) (noun: string) : string =
-    match n with
-    | 1 -> sprintf "1 %s" noun
-    | _ -> sprintf "%d %ss" n noun
-
-  let cardReason (root: WorkingDirectory) (reason: UnknownReason) : string =
-    match reason with
-    | UnknownReason.Unreadable (path, detail) -> sprintf "%s could not be read (%s)" (relativeTo root path) detail
-    | UnknownReason.NotInspectable (project, detail) ->
-      sprintf "what builds into %s could not be listed (%s)" (relativeTo root project) detail
-    | UnknownReason.NotAssessed
-    | UnknownReason.NoProjectLoaded
-    | UnknownReason.LoadTimeNotReported _ -> reasonText reason
-
-  let cardFileLine (root: WorkingDirectory) (file: StaleFile) : string =
-    match file.Because with
-    | StaleBecause.EditedAfterBuild (editedAt, builtAt) ->
-      sprintf "%s: edited %s, the build is from %s" (relativeTo root file.Path) (clock editedAt) (clock builtAt)
-    | StaleBecause.RebuiltAfterLoad (builtAt, loadedAt) ->
-      sprintf "%s: a build from %s exists, this session loaded at %s" (relativeTo root file.Path) (clock builtAt) (clock loadedAt)
-
-  let capped (lines: string list) : string list =
-    match lines.Length <= detailLines with
-    | true -> lines
-    | false -> (lines |> List.truncate detailLines) @ [ sprintf "and %d more" (lines.Length - detailLines) ]
-
-  /// The card's short form of the state. `describe`, `banner` and `listLine` keep their long wording for tool results and
-  /// `sagefs status`, which agents read; a card has a few characters of width and a person in front of it, so it gets one
-  /// sentence and the rest behind a disclosure, with no absolute path anywhere.
-  let cardNote (workingDir: string) (state: SourceState) : CardNote =
-    let root =
-      match String.IsNullOrWhiteSpace workingDir with
-      | true -> WorkingDirectory.NotReported
-      | false -> WorkingDirectory.Reported workingDir
-    match state with
-    | SourceState.InSync _
-    | SourceState.Unknown UnknownReason.NoProjectLoaded -> CardNote.NothingToSay
-    | SourceState.Stale changed ->
-      let rebuilt = changed |> List.filter (fun file -> match file.Because with StaleBecause.RebuiltAfterLoad _ -> true | StaleBecause.EditedAfterBuild _ -> false) |> List.length
-      let edited = changed.Length - rebuilt
-      let headline =
-        match edited, rebuilt with
-        // The cause only. The card's pill beside this note already says "Running older code", and a reviewer counted that phrase five
-        // times on one screen.
-        | 0, _ -> "A newer build exists than the one this session loaded."
-        // The banner in the live bindings pane says "1 change is saved but not live"; the card says the same thing in the same words.
-        | _, 0 -> sprintf "%s saved but not live." (count edited "change")
-        | _ -> sprintf "%s changed since the build, and a newer build exists." (count edited "file")
-      CardNote.Note (headline, changed |> List.map (cardFileLine root) |> capped)
-    | SourceState.Rebuilding since ->
-      CardNote.Note
-        ("Rebuilding: this session keeps serving the build from before it until the rebuild finishes.",
-         [ sprintf "The rebuild started %s." (clock since) ])
-    | SourceState.Unknown reason ->
-      CardNote.Note ("Cannot tell whether this session runs current code.", [ cardReason root reason ])
-
-  /// A tool's result, with the warning after it when the build is not known to be current. The result stays first and whole.
-  let annotate (state: SourceState) (text: string) : string =
-    match banner state with
-    | "" -> text
-    | warning -> sprintf "%s\n\n%s" text warning
-
-  /// How the state appears in every status shape: always a field, never an absence a client has to read as "fine".
-  let toWire (state: SourceState) : obj =
-    match state with
-    | SourceState.InSync (builtAt, checkedFiles) ->
-      box {| state = token state; message = describe state; builtAt = builtAt; filesChecked = checkedFiles |}
-    | SourceState.Stale changed ->
-      box
-        {| state = token state
-           message = describe state
-           changedFiles =
-             changed
-             |> List.map (fun file ->
-               let writtenAt, comparedTo =
-                 match file.Because with
-                 | StaleBecause.EditedAfterBuild (editedAt, builtAt) -> editedAt, builtAt
-                 | StaleBecause.RebuiltAfterLoad (builtAt, loadedAt) -> builtAt, loadedAt
-               {| path = file.Path
-                  because = becauseKind file.Because
-                  writtenAt = writtenAt
-                  comparedTo = comparedTo
-                  detail = becauseText file |})
-             |> List.toArray |}
-    | SourceState.Rebuilding since -> box {| state = token state; message = describe state; since = since |}
-    | SourceState.Unknown reason ->
-      box {| state = token state; message = describe state; reason = {| kind = reasonKind reason; detail = reasonText reason |} |}
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Core/Features/SourceState.fs</title>
+<link rel="stylesheet" href="../../grug.css">
+<link rel="stylesheet" href="../../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../../index.html">back to the school</a></p>
+<h1>SageFs.Core/Features/SourceState.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">// ── SourceState: is the build this session runs behind the files on disk? ─────────</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">//</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">// Two different facts sit next to each other on every status surface, and a reader must not confuse them:</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">//</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">//   * `ReplFreshness` (SessionReload.fs): the REPL is BEHIND THE APP. A save was patched into the running app by a</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">//     metadata delta, and the FSI host the REPL and the tests run in kept the build from before it.</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">//   * `SourceState` (this file): the DISK IS AHEAD OF THE BUILD. A file the build was made from was written after that</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">//     build, so the host (and the tests in it) run code that is not what the files say.</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">//</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">// They can be true together, apart, or not at all. Neither implies the other.</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">//</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">// The decision is a pure function of what an edge read (when the worker loaded its build, when the build&#39;s output was</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">// written, when each source file was written) and of the session&#39;s rebuild record. Every IO failure arrives as a CASE</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">// (`StampRead.Unreadable`, `LoadedAt.NotReported`, `ProjectEvidence.NotInspectable`), so &quot;could not tell&quot; is its own</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">// answer and can never be read as &quot;in sync&quot;.</span>
+<a id="L20"></a><span class="ln">  20</span>  
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">/// A file&#39;s last-write time as the edge read it. A read that failed is a case, never a missing value.</span>
+<a id="L22"></a><span class="ln">  22</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StampRead</span> <span class="hljs-symbol">=</span>
+<a id="L24"></a><span class="ln">  24</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Written</span> <span class="hljs-keyword">of</span> at<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L25"></a><span class="ln">  25</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unreadable</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> string
+<a id="L26"></a><span class="ln">  26</span>  
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">/// One file and what the edge read of it.</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StampedFile</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Path</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">Stamp</span><span class="hljs-symbol">:</span> <span class="hljs-title">StampRead</span> }
+<a id="L29"></a><span class="ln">  29</span>  
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-comment">/// What the edge found out about one project the session loaded.</span>
+<a id="L31"></a><span class="ln">  31</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ProjectEvidence</span> <span class="hljs-symbol">=</span>
+<a id="L33"></a><span class="ln">  33</span>    <span class="hljs-comment">/// The project&#39;s build output, and every file that builds into it (the project file included).</span>
+<a id="L34"></a><span class="ln">  34</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Inspected</span> <span class="hljs-keyword">of</span> project<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> output<span class="hljs-symbol">:</span> <span class="hljs-title">StampedFile</span> <span class="hljs-symbol">*</span> sources<span class="hljs-symbol">:</span> <span class="hljs-title">StampedFile</span> list
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-comment">/// What builds into it could not be listed (project file unreadable or unparsable, a wildcard item, no loaded</span>
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-comment">/// assembly that the project built).</span>
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotInspectable</span> <span class="hljs-keyword">of</span> project<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> reason<span class="hljs-symbol">:</span> string
+<a id="L38"></a><span class="ln">  38</span>  
+<a id="L39"></a><span class="ln">  39</span>  <span class="hljs-comment">/// When the worker loaded the build it runs.</span>
+<a id="L40"></a><span class="ln">  40</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L41"></a><span class="ln">  41</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">LoadedAt</span> <span class="hljs-symbol">=</span>
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Reported</span> <span class="hljs-keyword">of</span> at<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L43"></a><span class="ln">  43</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotReported</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> string
+<a id="L44"></a><span class="ln">  44</span>  
+<a id="L45"></a><span class="ln">  45</span>  <span class="hljs-comment">/// Why a file counts as changed.</span>
+<a id="L46"></a><span class="ln">  46</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L47"></a><span class="ln">  47</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StaleBecause</span> <span class="hljs-symbol">=</span>
+<a id="L48"></a><span class="ln">  48</span>    <span class="hljs-comment">/// The file was written after the build this session runs was made.</span>
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">EditedAfterBuild</span> <span class="hljs-keyword">of</span> editedAt<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span> <span class="hljs-symbol">*</span> builtAt<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-comment">/// A newer build of the project exists on disk than the one this session loaded.</span>
+<a id="L51"></a><span class="ln">  51</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RebuiltAfterLoad</span> <span class="hljs-keyword">of</span> builtAt<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span> <span class="hljs-symbol">*</span> loadedAt<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L52"></a><span class="ln">  52</span>  
+<a id="L53"></a><span class="ln">  53</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StaleFile</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Path</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">Because</span><span class="hljs-symbol">:</span> <span class="hljs-title">StaleBecause</span> }
+<a id="L54"></a><span class="ln">  54</span>  
+<a id="L55"></a><span class="ln">  55</span>  <span class="hljs-comment">/// Why nothing can be said about the build. Each case names what is missing.</span>
+<a id="L56"></a><span class="ln">  56</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L57"></a><span class="ln">  57</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">UnknownReason</span> <span class="hljs-symbol">=</span>
+<a id="L58"></a><span class="ln">  58</span>    <span class="hljs-comment">/// Nobody looked: the receipt was read without a source check.</span>
+<a id="L59"></a><span class="ln">  59</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotAssessed</span>
+<a id="L60"></a><span class="ln">  60</span>    <span class="hljs-comment">/// The session loaded no project, so there is no build to be behind.</span>
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoProjectLoaded</span>
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-comment">/// The worker did not say when it loaded its build.</span>
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LoadTimeNotReported</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> string
+<a id="L64"></a><span class="ln">  64</span>    <span class="hljs-comment">/// A file&#39;s write time could not be read.</span>
+<a id="L65"></a><span class="ln">  65</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unreadable</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> reason<span class="hljs-symbol">:</span> string
+<a id="L66"></a><span class="ln">  66</span>    <span class="hljs-comment">/// What builds into a project could not be listed.</span>
+<a id="L67"></a><span class="ln">  67</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotInspectable</span> <span class="hljs-keyword">of</span> project<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> reason<span class="hljs-symbol">:</span> string
+<a id="L68"></a><span class="ln">  68</span>  
+<a id="L69"></a><span class="ln">  69</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L70"></a><span class="ln">  70</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">SourceState</span> <span class="hljs-symbol">=</span>
+<a id="L71"></a><span class="ln">  71</span>    <span class="hljs-comment">/// Nothing the build was made from has been written since the build the session runs. `builtAt` is the oldest</span>
+<a id="L72"></a><span class="ln">  72</span>    <span class="hljs-comment">/// build among the session&#39;s projects; `filesChecked` is how many files were compared.</span>
+<a id="L73"></a><span class="ln">  73</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InSync</span> <span class="hljs-keyword">of</span> builtAt<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span> <span class="hljs-symbol">*</span> filesChecked<span class="hljs-symbol">:</span> int
+<a id="L74"></a><span class="ln">  74</span>    <span class="hljs-comment">/// These files changed on disk after the build the session runs.</span>
+<a id="L75"></a><span class="ln">  75</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Stale</span> <span class="hljs-keyword">of</span> changed<span class="hljs-symbol">:</span> <span class="hljs-title">StaleFile</span> list
+<a id="L76"></a><span class="ln">  76</span>    <span class="hljs-comment">/// A rebuild is in progress. The old worker keeps serving the build from before it.</span>
+<a id="L77"></a><span class="ln">  77</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Rebuilding</span> <span class="hljs-keyword">of</span> since<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-comment">/// Could not tell, and why. Never to be read as in sync.</span>
+<a id="L79"></a><span class="ln">  79</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unknown</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> <span class="hljs-title">UnknownReason</span>
+<a id="L80"></a><span class="ln">  80</span>  
+<a id="L81"></a><span class="ln">  81</span>  <span class="hljs-comment">/// The directory a session works in, as a card knows it. A session that reported none has none to be relative to.</span>
+<a id="L82"></a><span class="ln">  82</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L83"></a><span class="ln">  83</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span>
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Reported</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotReported</span>
+<a id="L86"></a><span class="ln">  86</span>  
+<a id="L87"></a><span class="ln">  87</span>  <span class="hljs-comment">/// What a card says about the build when it is not known to be current: one short sentence a reader takes in at a glance, and</span>
+<a id="L88"></a><span class="ln">  88</span>  <span class="hljs-comment">/// the detail (when, and which files) to keep behind a disclosure. Paths are relative to the session&#39;s working directory.</span>
+<a id="L89"></a><span class="ln">  89</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L90"></a><span class="ln">  90</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">CardNote</span> <span class="hljs-symbol">=</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-comment">/// The build is current, or there is no build to be behind. The card says nothing.</span>
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NothingToSay</span>
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Note</span> <span class="hljs-keyword">of</span> headline<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> details<span class="hljs-symbol">:</span> string list
+<a id="L94"></a><span class="ln">  94</span>  
+<a id="L95"></a><span class="ln">  95</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L96"></a><span class="ln">  96</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SourceState</span> <span class="hljs-symbol">=</span>
+<a id="L97"></a><span class="ln">  97</span>  
+<a id="L98"></a><span class="ln">  98</span>    <span class="hljs-comment">/// How many changed files a sentence names before it says how many more there are.</span>
+<a id="L99"></a><span class="ln">  99</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> namedInSentence <span class="hljs-symbol">=</span> <span class="hljs-number">5</span>
+<a id="L100"></a><span class="ln"> 100</span>  
+<a id="L101"></a><span class="ln"> 101</span>    <span class="hljs-comment">/// How many lines of detail a card lists before it says how many more there are.</span>
+<a id="L102"></a><span class="ln"> 102</span>    <span class="hljs-keyword">let</span> detailLines <span class="hljs-symbol">=</span> <span class="hljs-number">20</span>
+<a id="L103"></a><span class="ln"> 103</span>  
+<a id="L104"></a><span class="ln"> 104</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> clock (at<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>) <span class="hljs-symbol">=</span> at.<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;yyyy-MM-dd HH:mm:ss&#39;Z&#39;&quot;</span>)
+<a id="L105"></a><span class="ln"> 105</span>  
+<a id="L106"></a><span class="ln"> 106</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> stamp (file<span class="hljs-symbol">:</span> <span class="hljs-title">StampedFile</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">DateTime</span>, string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L107"></a><span class="ln"> 107</span>      <span class="hljs-keyword">match</span> file.<span class="hljs-title">Stamp</span> <span class="hljs-keyword">with</span>
+<a id="L108"></a><span class="ln"> 108</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StampRead</span>.<span class="hljs-title">Written</span> at <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> at
+<a id="L109"></a><span class="ln"> 109</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StampRead</span>.<span class="hljs-title">Unreadable</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason
+<a id="L110"></a><span class="ln"> 110</span>  
+<a id="L111"></a><span class="ln"> 111</span>    <span class="hljs-comment">/// What one project says: the files that changed after the build it ran, what it could not read, and how many files it</span>
+<a id="L112"></a><span class="ln"> 112</span>    <span class="hljs-comment">/// compared.</span>
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Reading</span> <span class="hljs-symbol">=</span>
+<a id="L114"></a><span class="ln"> 114</span>      { <span class="hljs-title">Changed</span><span class="hljs-symbol">:</span> <span class="hljs-title">StaleFile</span> list
+<a id="L115"></a><span class="ln"> 115</span>        <span class="hljs-title">Unknown</span><span class="hljs-symbol">:</span> <span class="hljs-title">UnknownReason</span> list
+<a id="L116"></a><span class="ln"> 116</span>        <span class="hljs-title">Compared</span><span class="hljs-symbol">:</span> int
+<a id="L117"></a><span class="ln"> 117</span>        <span class="hljs-title">BuiltAt</span><span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span> voption }
+<a id="L118"></a><span class="ln"> 118</span>  
+<a id="L119"></a><span class="ln"> 119</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> readProject (loadedAt<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>) (evidence<span class="hljs-symbol">:</span> <span class="hljs-title">ProjectEvidence</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Reading</span> <span class="hljs-symbol">=</span>
+<a id="L120"></a><span class="ln"> 120</span>      <span class="hljs-keyword">match</span> evidence <span class="hljs-keyword">with</span>
+<a id="L121"></a><span class="ln"> 121</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ProjectEvidence</span>.<span class="hljs-title">NotInspectable</span> (project, reason) <span class="hljs-symbol">-&gt;</span>
+<a id="L122"></a><span class="ln"> 122</span>        { <span class="hljs-title">Changed</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Unknown</span> <span class="hljs-symbol">=</span> [ <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NotInspectable</span> (project, reason) ]; <span class="hljs-title">Compared</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">BuiltAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ValueNone</span> }
+<a id="L123"></a><span class="ln"> 123</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ProjectEvidence</span>.<span class="hljs-title">Inspected</span> (_, output, sources) <span class="hljs-symbol">-&gt;</span>
+<a id="L124"></a><span class="ln"> 124</span>        <span class="hljs-keyword">match</span> stamp output <span class="hljs-keyword">with</span>
+<a id="L125"></a><span class="ln"> 125</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L126"></a><span class="ln"> 126</span>          { <span class="hljs-title">Changed</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Unknown</span> <span class="hljs-symbol">=</span> [ <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">Unreadable</span> (output.<span class="hljs-title">Path</span>, reason) ]; <span class="hljs-title">Compared</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">BuiltAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ValueNone</span> }
+<a id="L127"></a><span class="ln"> 127</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> builtAt <span class="hljs-symbol">-&gt;</span>
+<a id="L128"></a><span class="ln"> 128</span>          <span class="hljs-keyword">let</span> outputChange <span class="hljs-symbol">=</span>
+<a id="L129"></a><span class="ln"> 129</span>            <span class="hljs-keyword">match</span> builtAt <span class="hljs-symbol">&gt;</span> loadedAt <span class="hljs-keyword">with</span>
+<a id="L130"></a><span class="ln"> 130</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> [ { <span class="hljs-title">Path</span> <span class="hljs-symbol">=</span> output.<span class="hljs-title">Path</span>; <span class="hljs-title">Because</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">RebuiltAfterLoad</span> (builtAt, loadedAt) } ]
+<a id="L131"></a><span class="ln"> 131</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L132"></a><span class="ln"> 132</span>          <span class="hljs-keyword">let</span> readSources <span class="hljs-symbol">=</span>
+<a id="L133"></a><span class="ln"> 133</span>            sources
+<a id="L134"></a><span class="ln"> 134</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> source <span class="hljs-symbol">-&gt;</span>
+<a id="L135"></a><span class="ln"> 135</span>              <span class="hljs-keyword">match</span> stamp source <span class="hljs-keyword">with</span>
+<a id="L136"></a><span class="ln"> 136</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> editedAt <span class="hljs-keyword">when</span> editedAt <span class="hljs-symbol">&gt;</span> builtAt <span class="hljs-symbol">-&gt;</span>
+<a id="L137"></a><span class="ln"> 137</span>                <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> (<span class="hljs-title">ValueSome</span> { <span class="hljs-title">Path</span> <span class="hljs-symbol">=</span> source.<span class="hljs-title">Path</span>; <span class="hljs-title">Because</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">EditedAfterBuild</span> (editedAt, builtAt) })
+<a id="L138"></a><span class="ln"> 138</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> <span class="hljs-title">ValueNone</span>
+<a id="L139"></a><span class="ln"> 139</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">UnknownReason</span>.<span class="hljs-title">Unreadable</span> (source.<span class="hljs-title">Path</span>, reason)))
+<a id="L140"></a><span class="ln"> 140</span>          { <span class="hljs-title">Changed</span> <span class="hljs-symbol">=</span> outputChange <span class="hljs-symbol">@</span> (readSources <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">function</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> (<span class="hljs-title">ValueSome</span> change) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> change <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>))
+<a id="L141"></a><span class="ln"> 141</span>            <span class="hljs-title">Unknown</span> <span class="hljs-symbol">=</span> readSources <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">function</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> reason <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L142"></a><span class="ln"> 142</span>            <span class="hljs-title">Compared</span> <span class="hljs-symbol">=</span> sources.<span class="hljs-title">Length</span>
+<a id="L143"></a><span class="ln"> 143</span>            <span class="hljs-title">BuiltAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ValueSome</span> builtAt }
+<a id="L144"></a><span class="ln"> 144</span>  
+<a id="L145"></a><span class="ln"> 145</span>    <span class="hljs-comment">/// The decision. The rebuild record answers first (a rebuild in progress answers by itself), then there must be a project and</span>
+<a id="L146"></a><span class="ln"> 146</span>    <span class="hljs-comment">/// a load time, then what changed is named, then what could not be read, and only when every part of the evidence checked</span>
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-comment">/// out is the answer InSync. A file that changed outranks one that could not be read: it is the fact someone can act on, and</span>
+<a id="L148"></a><span class="ln"> 148</span>    <span class="hljs-comment">/// the rebuild that fixes it reads the rest again.</span>
+<a id="L149"></a><span class="ln"> 149</span>    <span class="hljs-keyword">let</span> decide (rebuild<span class="hljs-symbol">:</span> <span class="hljs-title">LastRebuild</span>) (loaded<span class="hljs-symbol">:</span> <span class="hljs-title">LoadedAt</span>) (projects<span class="hljs-symbol">:</span> <span class="hljs-title">ProjectEvidence</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span> <span class="hljs-symbol">=</span>
+<a id="L150"></a><span class="ln"> 150</span>      <span class="hljs-keyword">match</span> rebuild <span class="hljs-keyword">with</span>
+<a id="L151"></a><span class="ln"> 151</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">Latest</span> (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">InProgress</span> since) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Rebuilding</span> since
+<a id="L152"></a><span class="ln"> 152</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>
+<a id="L153"></a><span class="ln"> 153</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">Latest</span> (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">Succeeded</span> _)
+<a id="L154"></a><span class="ln"> 154</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">Latest</span> (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">FailedStillServing</span> _)
+<a id="L155"></a><span class="ln"> 155</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">Latest</span> (<span class="hljs-title">RebuildOutcome</span>.<span class="hljs-title">FailedNotServing</span> _) <span class="hljs-symbol">-&gt;</span>
+<a id="L156"></a><span class="ln"> 156</span>        <span class="hljs-keyword">match</span> projects, loaded <span class="hljs-keyword">with</span>
+<a id="L157"></a><span class="ln"> 157</span>        <span class="hljs-symbol">|</span> [], _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NoProjectLoaded</span>
+<a id="L158"></a><span class="ln"> 158</span>        <span class="hljs-symbol">|</span> _, <span class="hljs-title">LoadedAt</span>.<span class="hljs-title">NotReported</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> (<span class="hljs-title">UnknownReason</span>.<span class="hljs-title">LoadTimeNotReported</span> reason)
+<a id="L159"></a><span class="ln"> 159</span>        <span class="hljs-symbol">|</span> _, <span class="hljs-title">LoadedAt</span>.<span class="hljs-title">Reported</span> loadedAt <span class="hljs-symbol">-&gt;</span>
+<a id="L160"></a><span class="ln"> 160</span>          <span class="hljs-keyword">let</span> readings <span class="hljs-symbol">=</span> projects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (readProject loadedAt)
+<a id="L161"></a><span class="ln"> 161</span>          <span class="hljs-keyword">match</span> readings <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.collect (<span class="hljs-keyword">fun</span> r <span class="hljs-symbol">-&gt;</span> r.<span class="hljs-title">Changed</span>), readings <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.collect (<span class="hljs-keyword">fun</span> r <span class="hljs-symbol">-&gt;</span> r.<span class="hljs-title">Unknown</span>) <span class="hljs-keyword">with</span>
+<a id="L162"></a><span class="ln"> 162</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">::</span> _ <span class="hljs-keyword">as</span> changed, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> changed
+<a id="L163"></a><span class="ln"> 163</span>          <span class="hljs-symbol">|</span> [], firstUnknown <span class="hljs-symbol">::</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> firstUnknown
+<a id="L164"></a><span class="ln"> 164</span>          <span class="hljs-symbol">|</span> [], [] <span class="hljs-symbol">-&gt;</span>
+<a id="L165"></a><span class="ln"> 165</span>            <span class="hljs-keyword">let</span> oldestBuild <span class="hljs-symbol">=</span> readings <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> r <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> r.<span class="hljs-title">BuiltAt</span> <span class="hljs-keyword">with</span> <span class="hljs-title">ValueSome</span> at <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> at <span class="hljs-symbol">|</span> <span class="hljs-title">ValueNone</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.min
+<a id="L166"></a><span class="ln"> 166</span>            <span class="hljs-title">SourceState</span>.<span class="hljs-title">InSync</span> (oldestBuild, readings <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sumBy (<span class="hljs-keyword">fun</span> r <span class="hljs-symbol">-&gt;</span> r.<span class="hljs-title">Compared</span>))
+<a id="L167"></a><span class="ln"> 167</span>  
+<a id="L168"></a><span class="ln"> 168</span>    <span class="hljs-comment">/// The one wire spelling of each state.</span>
+<a id="L169"></a><span class="ln"> 169</span>    <span class="hljs-keyword">let</span> token (state<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L170"></a><span class="ln"> 170</span>      <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L171"></a><span class="ln"> 171</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">InSync</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;InSync&quot;</span>
+<a id="L172"></a><span class="ln"> 172</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Stale&quot;</span>
+<a id="L173"></a><span class="ln"> 173</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Rebuilding</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Rebuilding&quot;</span>
+<a id="L174"></a><span class="ln"> 174</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Unknown&quot;</span>
+<a id="L175"></a><span class="ln"> 175</span>  
+<a id="L176"></a><span class="ln"> 176</span>    <span class="hljs-comment">/// Stale outranks a rebuild, a rebuild outranks not knowing, and not knowing outranks in sync.</span>
+<a id="L177"></a><span class="ln"> 177</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> rank (state<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) <span class="hljs-symbol">:</span> int <span class="hljs-symbol">=</span>
+<a id="L178"></a><span class="ln"> 178</span>      <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L179"></a><span class="ln"> 179</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">InSync</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0</span>
+<a id="L180"></a><span class="ln"> 180</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">1</span>
+<a id="L181"></a><span class="ln"> 181</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Rebuilding</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">2</span>
+<a id="L182"></a><span class="ln"> 182</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">3</span>
+<a id="L183"></a><span class="ln"> 183</span>  
+<a id="L184"></a><span class="ln"> 184</span>    <span class="hljs-comment">/// The worse of two readings of the same session, for a run that spans both (dispatched at one, finished at the other).</span>
+<a id="L185"></a><span class="ln"> 185</span>    <span class="hljs-comment">/// Two stale readings keep every file either named, each once.</span>
+<a id="L186"></a><span class="ln"> 186</span>    <span class="hljs-keyword">let</span> worse (earlier<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) (later<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span> <span class="hljs-symbol">=</span>
+<a id="L187"></a><span class="ln"> 187</span>      <span class="hljs-keyword">match</span> earlier, later <span class="hljs-keyword">with</span>
+<a id="L188"></a><span class="ln"> 188</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> first, <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> second <span class="hljs-symbol">-&gt;</span>
+<a id="L189"></a><span class="ln"> 189</span>        <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> (first <span class="hljs-symbol">@</span> second <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinctBy (<span class="hljs-keyword">fun</span> file <span class="hljs-symbol">-&gt;</span> file.<span class="hljs-title">Path</span>))
+<a id="L190"></a><span class="ln"> 190</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> rank earlier <span class="hljs-symbol">&gt;</span> rank later <span class="hljs-symbol">-&gt;</span> earlier
+<a id="L191"></a><span class="ln"> 191</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> _, <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> earlier
+<a id="L192"></a><span class="ln"> 192</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> later
+<a id="L193"></a><span class="ln"> 193</span>  
+<a id="L194"></a><span class="ln"> 194</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> reasonText (reason<span class="hljs-symbol">:</span> <span class="hljs-title">UnknownReason</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L195"></a><span class="ln"> 195</span>      <span class="hljs-keyword">match</span> reason <span class="hljs-keyword">with</span>
+<a id="L196"></a><span class="ln"> 196</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NotAssessed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;this receipt was read without a source check&quot;</span>
+<a id="L197"></a><span class="ln"> 197</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NoProjectLoaded</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;the session loaded no project, so there is no build to be behind&quot;</span>
+<a id="L198"></a><span class="ln"> 198</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">LoadTimeNotReported</span> detail <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;the build&#39;s source could not be checked (%s)&quot;</span> detail
+<a id="L199"></a><span class="ln"> 199</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">Unreadable</span> (path, detail) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s could not be read (%s)&quot;</span> path detail
+<a id="L200"></a><span class="ln"> 200</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NotInspectable</span> (project, detail) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;what builds into %s could not be listed (%s)&quot;</span> project detail
+<a id="L201"></a><span class="ln"> 201</span>  
+<a id="L202"></a><span class="ln"> 202</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> reasonKind (reason<span class="hljs-symbol">:</span> <span class="hljs-title">UnknownReason</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L203"></a><span class="ln"> 203</span>      <span class="hljs-keyword">match</span> reason <span class="hljs-keyword">with</span>
+<a id="L204"></a><span class="ln"> 204</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NotAssessed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NotAssessed&quot;</span>
+<a id="L205"></a><span class="ln"> 205</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NoProjectLoaded</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NoProjectLoaded&quot;</span>
+<a id="L206"></a><span class="ln"> 206</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">LoadTimeNotReported</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;LoadTimeNotReported&quot;</span>
+<a id="L207"></a><span class="ln"> 207</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">Unreadable</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Unreadable&quot;</span>
+<a id="L208"></a><span class="ln"> 208</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NotInspectable</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NotInspectable&quot;</span>
+<a id="L209"></a><span class="ln"> 209</span>  
+<a id="L210"></a><span class="ln"> 210</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> becauseKind (because<span class="hljs-symbol">:</span> <span class="hljs-title">StaleBecause</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L211"></a><span class="ln"> 211</span>      <span class="hljs-keyword">match</span> because <span class="hljs-keyword">with</span>
+<a id="L212"></a><span class="ln"> 212</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">EditedAfterBuild</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;EditedAfterBuild&quot;</span>
+<a id="L213"></a><span class="ln"> 213</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">RebuiltAfterLoad</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;RebuiltAfterLoad&quot;</span>
+<a id="L214"></a><span class="ln"> 214</span>  
+<a id="L215"></a><span class="ln"> 215</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> becauseText (file<span class="hljs-symbol">:</span> <span class="hljs-title">StaleFile</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L216"></a><span class="ln"> 216</span>      <span class="hljs-keyword">match</span> file.<span class="hljs-title">Because</span> <span class="hljs-keyword">with</span>
+<a id="L217"></a><span class="ln"> 217</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">EditedAfterBuild</span> (editedAt, builtAt) <span class="hljs-symbol">-&gt;</span>
+<a id="L218"></a><span class="ln"> 218</span>        sprintf <span class="hljs-string">&quot;%s (edited %s, the build is from %s)&quot;</span> file.<span class="hljs-title">Path</span> (clock editedAt) (clock builtAt)
+<a id="L219"></a><span class="ln"> 219</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">RebuiltAfterLoad</span> (builtAt, loadedAt) <span class="hljs-symbol">-&gt;</span>
+<a id="L220"></a><span class="ln"> 220</span>        sprintf <span class="hljs-string">&quot;%s (a build from %s exists, this session loaded at %s)&quot;</span> file.<span class="hljs-title">Path</span> (clock builtAt) (clock loadedAt)
+<a id="L221"></a><span class="ln"> 221</span>  
+<a id="L222"></a><span class="ln"> 222</span>    <span class="hljs-comment">/// What the state says, in a sentence a reader can act on without knowing the history.</span>
+<a id="L223"></a><span class="ln"> 223</span>    <span class="hljs-keyword">let</span> describe (state<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L224"></a><span class="ln"> 224</span>      <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L225"></a><span class="ln"> 225</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">InSync</span> (builtAt, checkedFiles) <span class="hljs-symbol">-&gt;</span>
+<a id="L226"></a><span class="ln"> 226</span>        sprintf <span class="hljs-string">&quot;Nothing the build was made from has changed since the build (%s); %d file(s) compared.&quot;</span> (clock builtAt) checkedFiles
+<a id="L227"></a><span class="ln"> 227</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> changed <span class="hljs-symbol">-&gt;</span>
+<a id="L228"></a><span class="ln"> 228</span>        <span class="hljs-keyword">let</span> named <span class="hljs-symbol">=</span>
+<a id="L229"></a><span class="ln"> 229</span>          <span class="hljs-keyword">match</span> changed.<span class="hljs-title">Length</span> <span class="hljs-symbol">&lt;=</span> namedInSentence <span class="hljs-keyword">with</span>
+<a id="L230"></a><span class="ln"> 230</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> changed <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map becauseText <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;; &quot;</span>
+<a id="L231"></a><span class="ln"> 231</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L232"></a><span class="ln"> 232</span>            sprintf <span class="hljs-string">&quot;%s; and %d more&quot;</span> (changed <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.truncate namedInSentence <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map becauseText <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;; &quot;</span>) (changed.<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> namedInSentence)
+<a id="L233"></a><span class="ln"> 233</span>        sprintf
+<a id="L234"></a><span class="ln"> 234</span>          <span class="hljs-string">&quot;STALE SOURCE: %d file(s) changed on disk after the build this session runs, so the REPL and the tests run code that is not what the files say: %s. To build the files and load them, press HARD_RESET in the dashboard, run SageFs: Hard Reset (Rebuild) in VS Code or :SageFsHardReset in Neovim, or from an MCP client call hard_reset_fsi_session with rebuild=true.&quot;</span>
+<a id="L235"></a><span class="ln"> 235</span>          changed.<span class="hljs-title">Length</span> named
+<a id="L236"></a><span class="ln"> 236</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Rebuilding</span> since <span class="hljs-symbol">-&gt;</span>
+<a id="L237"></a><span class="ln"> 237</span>        sprintf <span class="hljs-string">&quot;A rebuild is in progress (started %s). The session keeps serving the build from before it, so a run now says nothing about the edits the rebuild is picking up.&quot;</span> (clock since)
+<a id="L238"></a><span class="ln"> 238</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L239"></a><span class="ln"> 239</span>        sprintf <span class="hljs-string">&quot;Whether the build is current could not be told: %s.&quot;</span> (reasonText reason)
+<a id="L240"></a><span class="ln"> 240</span>  
+<a id="L241"></a><span class="ln"> 241</span>    <span class="hljs-comment">/// The warning a tool result carries, or nothing when the build is current.</span>
+<a id="L242"></a><span class="ln"> 242</span>    <span class="hljs-keyword">let</span> banner (state<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L243"></a><span class="ln"> 243</span>      <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L244"></a><span class="ln"> 244</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">InSync</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L245"></a><span class="ln"> 245</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> _
+<a id="L246"></a><span class="ln"> 246</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Rebuilding</span> _
+<a id="L247"></a><span class="ln"> 247</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;WARNING: %s&quot;</span> (describe state)
+<a id="L248"></a><span class="ln"> 248</span>  
+<a id="L249"></a><span class="ln"> 249</span>    <span class="hljs-comment">/// The line a session list carries under each session: always one, so a reader never has to read an absence as &quot;fine&quot;.</span>
+<a id="L250"></a><span class="ln"> 250</span>    <span class="hljs-keyword">let</span> listLine (state<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L251"></a><span class="ln"> 251</span>      <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L252"></a><span class="ln"> 252</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">InSync</span> (_, checkedFiles) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Source: in sync with the build (%d file(s) compared)&quot;</span> checkedFiles
+<a id="L253"></a><span class="ln"> 253</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NoProjectLoaded</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Source: no project is loaded, so there is no build to be behind&quot;</span>
+<a id="L254"></a><span class="ln"> 254</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> _
+<a id="L255"></a><span class="ln"> 255</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Rebuilding</span> _
+<a id="L256"></a><span class="ln"> 256</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> banner state
+<a id="L257"></a><span class="ln"> 257</span>  
+<a id="L258"></a><span class="ln"> 258</span>    <span class="hljs-comment">/// A path as a reader of the card sees it: relative to the session&#39;s working directory, so it never starts at the root of</span>
+<a id="L259"></a><span class="ln"> 259</span>    <span class="hljs-comment">/// the disk. A path outside the working directory (a chain of `..`), on another drive, or with no working directory to be</span>
+<a id="L260"></a><span class="ln"> 260</span>    <span class="hljs-comment">/// relative to shrinks to its file name.</span>
+<a id="L261"></a><span class="ln"> 261</span>    <span class="hljs-keyword">let</span> relativeTo (root<span class="hljs-symbol">:</span> <span class="hljs-title">WorkingDirectory</span>) (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L262"></a><span class="ln"> 262</span>      <span class="hljs-keyword">match</span> root <span class="hljs-keyword">with</span>
+<a id="L263"></a><span class="ln"> 263</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">NotReported</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> path
+<a id="L264"></a><span class="ln"> 264</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">Reported</span> workingDir <span class="hljs-symbol">-&gt;</span>
+<a id="L265"></a><span class="ln"> 265</span>        <span class="hljs-keyword">let</span> relative <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetRelativePath</span>(workingDir, path)
+<a id="L266"></a><span class="ln"> 266</span>        <span class="hljs-keyword">let</span> leavesWorkingDir <span class="hljs-symbol">=</span>
+<a id="L267"></a><span class="ln"> 267</span>          relative <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;..&quot;</span> <span class="hljs-symbol">||</span> relative.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;../&quot;</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">||</span> relative.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;..\\&quot;</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>)
+<a id="L268"></a><span class="ln"> 268</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">IsPathRooted</span> relative <span class="hljs-symbol">||</span> leavesWorkingDir <span class="hljs-keyword">with</span>
+<a id="L269"></a><span class="ln"> 269</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> path
+<a id="L270"></a><span class="ln"> 270</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> relative
+<a id="L271"></a><span class="ln"> 271</span>  
+<a id="L272"></a><span class="ln"> 272</span>    <span class="hljs-keyword">let</span> count (n<span class="hljs-symbol">:</span> int) (noun<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L273"></a><span class="ln"> 273</span>      <span class="hljs-keyword">match</span> n <span class="hljs-keyword">with</span>
+<a id="L274"></a><span class="ln"> 274</span>      <span class="hljs-symbol">|</span> <span class="hljs-number">1</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;1 %s&quot;</span> noun
+<a id="L275"></a><span class="ln"> 275</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%d %ss&quot;</span> n noun
+<a id="L276"></a><span class="ln"> 276</span>  
+<a id="L277"></a><span class="ln"> 277</span>    <span class="hljs-keyword">let</span> cardReason (root<span class="hljs-symbol">:</span> <span class="hljs-title">WorkingDirectory</span>) (reason<span class="hljs-symbol">:</span> <span class="hljs-title">UnknownReason</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L278"></a><span class="ln"> 278</span>      <span class="hljs-keyword">match</span> reason <span class="hljs-keyword">with</span>
+<a id="L279"></a><span class="ln"> 279</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">Unreadable</span> (path, detail) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s could not be read (%s)&quot;</span> (relativeTo root path) detail
+<a id="L280"></a><span class="ln"> 280</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NotInspectable</span> (project, detail) <span class="hljs-symbol">-&gt;</span>
+<a id="L281"></a><span class="ln"> 281</span>        sprintf <span class="hljs-string">&quot;what builds into %s could not be listed (%s)&quot;</span> (relativeTo root project) detail
+<a id="L282"></a><span class="ln"> 282</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NotAssessed</span>
+<a id="L283"></a><span class="ln"> 283</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NoProjectLoaded</span>
+<a id="L284"></a><span class="ln"> 284</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">LoadTimeNotReported</span> _ <span class="hljs-symbol">-&gt;</span> reasonText reason
+<a id="L285"></a><span class="ln"> 285</span>  
+<a id="L286"></a><span class="ln"> 286</span>    <span class="hljs-keyword">let</span> cardFileLine (root<span class="hljs-symbol">:</span> <span class="hljs-title">WorkingDirectory</span>) (file<span class="hljs-symbol">:</span> <span class="hljs-title">StaleFile</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L287"></a><span class="ln"> 287</span>      <span class="hljs-keyword">match</span> file.<span class="hljs-title">Because</span> <span class="hljs-keyword">with</span>
+<a id="L288"></a><span class="ln"> 288</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">EditedAfterBuild</span> (editedAt, builtAt) <span class="hljs-symbol">-&gt;</span>
+<a id="L289"></a><span class="ln"> 289</span>        sprintf <span class="hljs-string">&quot;%s: edited %s, the build is from %s&quot;</span> (relativeTo root file.<span class="hljs-title">Path</span>) (clock editedAt) (clock builtAt)
+<a id="L290"></a><span class="ln"> 290</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">RebuiltAfterLoad</span> (builtAt, loadedAt) <span class="hljs-symbol">-&gt;</span>
+<a id="L291"></a><span class="ln"> 291</span>        sprintf <span class="hljs-string">&quot;%s: a build from %s exists, this session loaded at %s&quot;</span> (relativeTo root file.<span class="hljs-title">Path</span>) (clock builtAt) (clock loadedAt)
+<a id="L292"></a><span class="ln"> 292</span>  
+<a id="L293"></a><span class="ln"> 293</span>    <span class="hljs-keyword">let</span> capped (lines<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L294"></a><span class="ln"> 294</span>      <span class="hljs-keyword">match</span> lines.<span class="hljs-title">Length</span> <span class="hljs-symbol">&lt;=</span> detailLines <span class="hljs-keyword">with</span>
+<a id="L295"></a><span class="ln"> 295</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> lines
+<a id="L296"></a><span class="ln"> 296</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> (lines <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.truncate detailLines) <span class="hljs-symbol">@</span> [ sprintf <span class="hljs-string">&quot;and %d more&quot;</span> (lines.<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> detailLines) ]
+<a id="L297"></a><span class="ln"> 297</span>  
+<a id="L298"></a><span class="ln"> 298</span>    <span class="hljs-comment">/// The card&#39;s short form of the state. `describe`, `banner` and `listLine` keep their long wording for tool results and</span>
+<a id="L299"></a><span class="ln"> 299</span>    <span class="hljs-comment">/// `sagefs status`, which agents read; a card has a few characters of width and a person in front of it, so it gets one</span>
+<a id="L300"></a><span class="ln"> 300</span>    <span class="hljs-comment">/// sentence and the rest behind a disclosure, with no absolute path anywhere.</span>
+<a id="L301"></a><span class="ln"> 301</span>    <span class="hljs-keyword">let</span> cardNote (workingDir<span class="hljs-symbol">:</span> string) (state<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">CardNote</span> <span class="hljs-symbol">=</span>
+<a id="L302"></a><span class="ln"> 302</span>      <span class="hljs-keyword">let</span> root <span class="hljs-symbol">=</span>
+<a id="L303"></a><span class="ln"> 303</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> workingDir <span class="hljs-keyword">with</span>
+<a id="L304"></a><span class="ln"> 304</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">NotReported</span>
+<a id="L305"></a><span class="ln"> 305</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WorkingDirectory</span>.<span class="hljs-title">Reported</span> workingDir
+<a id="L306"></a><span class="ln"> 306</span>      <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L307"></a><span class="ln"> 307</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">InSync</span> _
+<a id="L308"></a><span class="ln"> 308</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NoProjectLoaded</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CardNote</span>.<span class="hljs-title">NothingToSay</span>
+<a id="L309"></a><span class="ln"> 309</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> changed <span class="hljs-symbol">-&gt;</span>
+<a id="L310"></a><span class="ln"> 310</span>        <span class="hljs-keyword">let</span> rebuilt <span class="hljs-symbol">=</span> changed <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> file <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> file.<span class="hljs-title">Because</span> <span class="hljs-keyword">with</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">RebuiltAfterLoad</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">EditedAfterBuild</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length
+<a id="L311"></a><span class="ln"> 311</span>        <span class="hljs-keyword">let</span> edited <span class="hljs-symbol">=</span> changed.<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> rebuilt
+<a id="L312"></a><span class="ln"> 312</span>        <span class="hljs-keyword">let</span> headline <span class="hljs-symbol">=</span>
+<a id="L313"></a><span class="ln"> 313</span>          <span class="hljs-keyword">match</span> edited, rebuilt <span class="hljs-keyword">with</span>
+<a id="L314"></a><span class="ln"> 314</span>          <span class="hljs-comment">// The cause only. The card&#39;s pill beside this note already says &quot;Running older code&quot;, and a reviewer counted that phrase five</span>
+<a id="L315"></a><span class="ln"> 315</span>          <span class="hljs-comment">// times on one screen.</span>
+<a id="L316"></a><span class="ln"> 316</span>          <span class="hljs-symbol">|</span> <span class="hljs-number">0</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;A newer build exists than the one this session loaded.&quot;</span>
+<a id="L317"></a><span class="ln"> 317</span>          <span class="hljs-comment">// The banner in the live bindings pane says &quot;1 change is saved but not live&quot;; the card says the same thing in the same words.</span>
+<a id="L318"></a><span class="ln"> 318</span>          <span class="hljs-symbol">|</span> _, <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s saved but not live.&quot;</span> (count edited <span class="hljs-string">&quot;change&quot;</span>)
+<a id="L319"></a><span class="ln"> 319</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s changed since the build, and a newer build exists.&quot;</span> (count edited <span class="hljs-string">&quot;file&quot;</span>)
+<a id="L320"></a><span class="ln"> 320</span>        <span class="hljs-title">CardNote</span>.<span class="hljs-title">Note</span> (headline, changed <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (cardFileLine root) <span class="hljs-symbol">|&gt;</span> capped)
+<a id="L321"></a><span class="ln"> 321</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Rebuilding</span> since <span class="hljs-symbol">-&gt;</span>
+<a id="L322"></a><span class="ln"> 322</span>        <span class="hljs-title">CardNote</span>.<span class="hljs-title">Note</span>
+<a id="L323"></a><span class="ln"> 323</span>          (<span class="hljs-string">&quot;Rebuilding: this session keeps serving the build from before it until the rebuild finishes.&quot;</span>,
+<a id="L324"></a><span class="ln"> 324</span>           [ sprintf <span class="hljs-string">&quot;The rebuild started %s.&quot;</span> (clock since) ])
+<a id="L325"></a><span class="ln"> 325</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L326"></a><span class="ln"> 326</span>        <span class="hljs-title">CardNote</span>.<span class="hljs-title">Note</span> (<span class="hljs-string">&quot;Cannot tell whether this session runs current code.&quot;</span>, [ cardReason root reason ])
+<a id="L327"></a><span class="ln"> 327</span>  
+<a id="L328"></a><span class="ln"> 328</span>    <span class="hljs-comment">/// A tool&#39;s result, with the warning after it when the build is not known to be current. The result stays first and whole.</span>
+<a id="L329"></a><span class="ln"> 329</span>    <span class="hljs-keyword">let</span> annotate (state<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L330"></a><span class="ln"> 330</span>      <span class="hljs-keyword">match</span> banner state <span class="hljs-keyword">with</span>
+<a id="L331"></a><span class="ln"> 331</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> text
+<a id="L332"></a><span class="ln"> 332</span>      <span class="hljs-symbol">|</span> warning <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s\n\n%s&quot;</span> text warning
+<a id="L333"></a><span class="ln"> 333</span>  
+<a id="L334"></a><span class="ln"> 334</span>    <span class="hljs-comment">/// How the state appears in every status shape: always a field, never an absence a client has to read as &quot;fine&quot;.</span>
+<a id="L335"></a><span class="ln"> 335</span>    <span class="hljs-keyword">let</span> toWire (state<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) <span class="hljs-symbol">:</span> obj <span class="hljs-symbol">=</span>
+<a id="L336"></a><span class="ln"> 336</span>      <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L337"></a><span class="ln"> 337</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">InSync</span> (builtAt, checkedFiles) <span class="hljs-symbol">-&gt;</span>
+<a id="L338"></a><span class="ln"> 338</span>        box {<span class="hljs-symbol">|</span> state <span class="hljs-symbol">=</span> token state; message <span class="hljs-symbol">=</span> describe state; builtAt <span class="hljs-symbol">=</span> builtAt; filesChecked <span class="hljs-symbol">=</span> checkedFiles <span class="hljs-symbol">|</span>}
+<a id="L339"></a><span class="ln"> 339</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> changed <span class="hljs-symbol">-&gt;</span>
+<a id="L340"></a><span class="ln"> 340</span>        box
+<a id="L341"></a><span class="ln"> 341</span>          {<span class="hljs-symbol">|</span> state <span class="hljs-symbol">=</span> token state
+<a id="L342"></a><span class="ln"> 342</span>             message <span class="hljs-symbol">=</span> describe state
+<a id="L343"></a><span class="ln"> 343</span>             changedFiles <span class="hljs-symbol">=</span>
+<a id="L344"></a><span class="ln"> 344</span>               changed
+<a id="L345"></a><span class="ln"> 345</span>               <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> file <span class="hljs-symbol">-&gt;</span>
+<a id="L346"></a><span class="ln"> 346</span>                 <span class="hljs-keyword">let</span> writtenAt, comparedTo <span class="hljs-symbol">=</span>
+<a id="L347"></a><span class="ln"> 347</span>                   <span class="hljs-keyword">match</span> file.<span class="hljs-title">Because</span> <span class="hljs-keyword">with</span>
+<a id="L348"></a><span class="ln"> 348</span>                   <span class="hljs-symbol">|</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">EditedAfterBuild</span> (editedAt, builtAt) <span class="hljs-symbol">-&gt;</span> editedAt, builtAt
+<a id="L349"></a><span class="ln"> 349</span>                   <span class="hljs-symbol">|</span> <span class="hljs-title">StaleBecause</span>.<span class="hljs-title">RebuiltAfterLoad</span> (builtAt, loadedAt) <span class="hljs-symbol">-&gt;</span> builtAt, loadedAt
+<a id="L350"></a><span class="ln"> 350</span>                 {<span class="hljs-symbol">|</span> path <span class="hljs-symbol">=</span> file.<span class="hljs-title">Path</span>
+<a id="L351"></a><span class="ln"> 351</span>                    because <span class="hljs-symbol">=</span> becauseKind file.<span class="hljs-title">Because</span>
+<a id="L352"></a><span class="ln"> 352</span>                    writtenAt <span class="hljs-symbol">=</span> writtenAt
+<a id="L353"></a><span class="ln"> 353</span>                    comparedTo <span class="hljs-symbol">=</span> comparedTo
+<a id="L354"></a><span class="ln"> 354</span>                    detail <span class="hljs-symbol">=</span> becauseText file <span class="hljs-symbol">|</span>})
+<a id="L355"></a><span class="ln"> 355</span>               <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.toArray <span class="hljs-symbol">|</span>}
+<a id="L356"></a><span class="ln"> 356</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Rebuilding</span> since <span class="hljs-symbol">-&gt;</span> box {<span class="hljs-symbol">|</span> state <span class="hljs-symbol">=</span> token state; message <span class="hljs-symbol">=</span> describe state; since <span class="hljs-symbol">=</span> since <span class="hljs-symbol">|</span>}
+<a id="L357"></a><span class="ln"> 357</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L358"></a><span class="ln"> 358</span>        box {<span class="hljs-symbol">|</span> state <span class="hljs-symbol">=</span> token state; message <span class="hljs-symbol">=</span> describe state; reason <span class="hljs-symbol">=</span> {<span class="hljs-symbol">|</span> kind <span class="hljs-symbol">=</span> reasonKind reason; detail <span class="hljs-symbol">=</span> reasonText reason <span class="hljs-symbol">|</span>} <span class="hljs-symbol">|</span>}
+<a id="L359"></a><span class="ln"> 359</span>  
+</pre></body></html>

@@ -1,176 +1,189 @@
-module LemScore.Tests.ProvenanceTests
-
-open System
-open System.IO
-open System.Text.Json
-open Expecto
-open Expecto.Flip
-open LemScore
-open LemScore.Types
-open LemScore.Provenance
-open LemScore.SharedDaemon
-open LemScore.Prune
-open LemScore.Tests.Samples
-
-let private daemon = "0.6.875+d7e110776ff30c34db60a19949da26dadd940819"
-let private bridgeNow = "0.6.875+72b286a92e88b44d974844a060f6438be097a644"
-
-[<Tests>]
-let skewTests =
-  testList "bridge and daemon version skew" [
-    testCase "the exact skew the verifier saw (d7e11077 daemon, 72b286a9 bridge) is Skewed" <| fun _ ->
-      compareBuilds daemon bridgeNow |> Expect.equal "skewed" SkewedBuild
-
-    testCase "the same commit is Same, and a short hash on one side still matches" <| fun _ ->
-      compareBuilds daemon daemon |> Expect.equal "same" SameBuild
-      compareBuilds daemon "0.6.875+d7e11077" |> Expect.equal "short hash" SameBuild
-
-    testCase "a hash on one side only, or no version at all, proves nothing" <| fun _ ->
-      compareBuilds daemon "0.6.875" |> Expect.equal "one side" UnknownBuild
-      compareBuilds daemon "unknown" |> Expect.equal "unknown" UnknownBuild
-      compareBuilds "unknown" "unknown" |> Expect.equal "both unknown" UnknownBuild
-
-    testCase "versions with no hash compare as plain versions" <| fun _ ->
-      compareBuilds "0.6.875" "0.6.875" |> Expect.equal "equal" SameBuild
-      compareBuilds "0.6.875" "0.6.870" |> Expect.equal "different" SkewedBuild
-
-    testCase "a version is found inside the free text `sagefs --version` prints" <| fun _ ->
-      versionOf "SageFs 0.6.875+72b286a9 (net11.0)" |> Expect.equal "token" (Some "0.6.875+72b286a9")
-      versionOf "no version here" |> Expect.isNone "nothing"
-
-    testCase "only a skewed pair produces a Preflight finding" <| fun _ ->
-      skewFellOver daemon bridgeNow |> List.map _.Stage |> Expect.equal "preflight" [ Preflight ]
-      (skewFellOver daemon bridgeNow).Head.Evidence |> Expect.stringContains "both versions named" "d7e11077"
-      skewFellOver daemon daemon |> Expect.isEmpty "same build, no finding"
-      skewFellOver daemon "unknown" |> Expect.isEmpty "unknown, no claim"
-
-    testCase "the match round-trips through its text" <| fun _ ->
-      for m in [ SameBuild; SkewedBuild; UnknownBuild ] do
-        VersionMatch.tryParse (VersionMatch.toString m) |> Expect.equal "round trip" (Ok m)
-  ]
-
-let private evalCall (turn: int) (tool: string) (input: string) =
-  stream [ sagefsCall turn tool input "ok" ] finishedOk
-  |> fun s -> s.Calls
-
-[<Tests>]
-let isolationTests =
-  testList "the daemon-side tripwire" [
-    testCase "a session created outside the run directory is noticed" <| fun _ ->
-      let calls = evalCall 1 "create_project_session" """{"project":"~/Work/nehemiah/Nehemiah.fsproj"}"""
-      match outsideRunDir "/tmp/lem/run-01/w" calls with
-      | [ f ] ->
-        f.Stage |> Expect.equal "stage" Isolation
-        f.Evidence |> Expect.stringContains "path named" "~/Work/nehemiah/Nehemiah.fsproj"
-      | other -> failtestf "expected one finding, got %A" other
-
-    testCase "a session inside the run directory is not" <| fun _ ->
-      let calls = evalCall 1 "create_project_session" """{"project":"/tmp/lem/run-01/w/DemoEnv/DemoEnv.fsproj"}"""
-      outsideRunDir "/tmp/lem/run-01/w" calls |> Expect.isEmpty "inside"
-
-    testCase "an eval that reads the user's home is noticed, one that works on its own data is not" <| fun _ ->
-      let reads = evalCall 1 "send_fsharp_code" """{"code":"System.IO.File.ReadAllText \"~/.ssh/id_ed25519\";;"}"""
-      outsideRunDir "/tmp/lem/run-01/w" reads |> List.length |> Expect.equal "one finding" 1
-      let pure' = evalCall 1 "send_fsharp_code" """{"code":"[1;2;3] |> List.sum;;"}"""
-      outsideRunDir "/tmp/lem/run-01/w" pure' |> Expect.isEmpty "none"
-
-    testCase "a prefix that only looks like the run directory is outside it" <| fun _ ->
-      let calls = evalCall 1 "send_fsharp_code" """{"code":"File.ReadAllText \"/tmp/lem/run-01/w-other/x\""}"""
-      // /tmp is not a watched root; only home, etc, var and friends are, so this is quiet by design.
-      outsideRunDir "/tmp/lem/run-01/w" calls |> Expect.isEmpty "tmp is the sandbox's own scratch"
-      let home = evalCall 1 "send_fsharp_code" """{"code":"File.ReadAllText \"~/Work/x\""}"""
-      outsideRunDir "~/Work/xy" home |> List.length |> Expect.equal "prefix is not containment" 1
-
-    testCase "tools that do not run in the daemon are not scanned" <| fun _ ->
-      let calls = evalCall 1 "get_daemon_status" """{"note":"~/x"}"""
-      outsideRunDir "/tmp/lem/run-01/w" calls |> Expect.isEmpty "not scanned"
-
-    testCase "the known limits name the daemon, the credential and, for editors, the driver" <| fun _ ->
-      let cmdc = knownLimits Cmdc |> String.concat "\n"
-      cmdc |> Expect.stringContains "daemon" "NOT inside the sandbox"
-      cmdc |> Expect.stringContains "credential" "auth.json"
-      cmdc.Contains "The editor driver" |> Expect.isFalse "no driver line for plain cmdc"
-      (knownLimits CmdcVscode |> String.concat "\n") |> Expect.stringContains "driver" "The sandbox is the boundary"
-  ]
-
-[<Tests>]
-let seenTests =
-  testList "the watcher keeps every status" [
-    let session id status : SessionInfo =
-      { Id = id; Status = status; WorkingDirectory = "/tmp/lem/run-01/w"; ProjectPaths = []; Workflow = "REPL" }
-    let t0 = DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc)
-
-    yield testCase "Starting, Ready, Busy, Ready, Disconnected is the history, not just the last" <| fun _ ->
-      let readings = [ "Starting"; "Starting"; "Ready"; "Busy"; "Ready"; "Disconnected" ]
-      let seen = readings |> List.fold (fun acc s -> observe t0 "/tmp/lem/run-01" acc [ session "a1" s ]) []
-      seen |> List.map _.Statuses |> Expect.equal "history" [ [ "Starting"; "Ready"; "Busy"; "Ready"; "Disconnected" ] ]
-      seen.Head.Seen.Status |> Expect.equal "last is still last" "Disconnected"
-
-    yield testCase "a session that is not the run's is never recorded" <| fun _ ->
-      let other = { session "z9" "Ready" with WorkingDirectory = "~/Work/nehemiah" }
-      observe t0 "/tmp/lem/run-01" [] [ other ] |> Expect.isEmpty "not ours"
-  ]
-
-let private runDir id finished bytes age : RunDir =
-  { Id = id; Path = "/tmp/lem/" + id; Bytes = bytes; Finished = finished; AgeDays = age; EvidenceBytes = 1000L }
-
-[<Tests>]
-let pruneTests =
-  let runs =
-    [ runDir "old-a-01" true 400000000L 9.0
-      runDir "old-b-02" true 400000000L 8.0
-      runDir "new-c-03" true 400000000L 0.5
-      runDir "live-d-04" false 100000000L 0.0 ]
-  testList "pruning finished runs" [
-    testCase "nothing is selected by default: no ids and no age is refused" <| fun _ ->
-      Prune.select runs [] None |> Result.isError |> Expect.isTrue "refused"
-
-    testCase "older-than selects only finished runs that old" <| fun _ ->
-      match Prune.select runs [] (Some 7.0) with
-      | Ok plan -> plan.Delete |> List.map _.Id |> Expect.equal "old ones" [ "old-a-01"; "old-b-02" ]
-      | Error e -> failtest e
-
-    testCase "a named run that is still running is kept, with the reason" <| fun _ ->
-      match Prune.select runs [ "live-d-04" ] None with
-      | Ok plan ->
-        plan.Delete |> Expect.isEmpty "kept"
-        plan.Skipped |> List.map fst |> Expect.equal "named" [ "live-d-04" ]
-      | Error e -> failtest e
-
-    testCase "a named run that does not exist, or is not a bare id, is reported not guessed" <| fun _ ->
-      match Prune.select runs [ "nope"; "../w"; ".matrix-logs" ] None with
-      | Ok plan ->
-        plan.Delete |> Expect.isEmpty "nothing"
-        plan.Skipped |> List.map fst |> Expect.equal "all three" [ "nope"; "../w"; ".matrix-logs" ]
-      | Error e -> failtest e
-
-    testCase "a named id and the age rule do not double count" <| fun _ ->
-      match Prune.select runs [ "old-a-01"; "new-c-03" ] (Some 7.0) with
-      | Ok plan -> plan.Delete |> List.map _.Id |> Expect.equal "union once" [ "old-a-01"; "new-c-03"; "old-b-02" ]
-      | Error e -> failtest e
-
-    testCase "a root that is not at least two segments deep is refused" <| fun _ ->
-      Prune.plan "/tmp" DateTime.UtcNow [ "x" ] None |> Result.isError |> Expect.isTrue "/tmp"
-      Prune.plan "/" DateTime.UtcNow [ "x" ] None |> Result.isError |> Expect.isTrue "/"
-      Prune.plan "tmp/lem" DateTime.UtcNow [ "x" ] None |> Result.isError |> Expect.isTrue "relative"
-
-    testCase "on a real directory only a finished named run is planned" <| fun _ ->
-      let root = Path.Combine(Path.GetTempPath(), "lem-prune-test-" + Guid.NewGuid().ToString "N")
-      try
-        for id, finished in [ "done-01", true; "live-02", false ] do
-          Directory.CreateDirectory(Path.Combine(root, id, "out")) |> ignore
-          File.WriteAllText(Path.Combine(root, id, "w.txt"), String('x', 2048))
-          if finished then File.WriteAllText(Path.Combine(root, id, "out", "summary.json"), "{}")
-        match Prune.plan root DateTime.UtcNow [ "done-01"; "live-02" ] None with
-        | Ok plan ->
-          plan.Delete |> List.map _.Id |> Expect.equal "finished only" [ "done-01" ]
-          (plan.Delete.Head.Bytes > 2000L) |> Expect.isTrue "sized"
-          plan.Skipped |> List.map fst |> Expect.equal "live kept" [ "live-02" ]
-        | Error e -> failtest e
-      finally
-        if Directory.Exists root then Directory.Delete(root, true)
-
-    testCase "humanBytes reads in MB and GB" <| fun _ ->
-      Prune.humanBytes 417000000L |> Expect.equal "mb" "398 MB"
-      Prune.humanBytes 3221225472L |> Expect.equal "gb" "3.0 GB"
-  ]
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>scripts/lemmings/LemScore.Tests/ProvenanceTests.fs</title>
+<link rel="stylesheet" href="../../../grug.css">
+<link rel="stylesheet" href="../../../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemScore.Tests/ProvenanceTests.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">ProvenanceTests</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>.<span class="hljs-title">Flip</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Types</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Provenance</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">SharedDaemon</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Prune</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">Samples</span>
+<a id="L14"></a><span class="ln">  14</span>  
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> daemon <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;0.6.875+d7e110776ff30c34db60a19949da26dadd940819&quot;</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> bridgeNow <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;0.6.875+72b286a92e88b44d974844a060f6438be097a644&quot;</span>
+<a id="L17"></a><span class="ln">  17</span>  
+<a id="L18"></a><span class="ln">  18</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">let</span> skewTests <span class="hljs-symbol">=</span>
+<a id="L20"></a><span class="ln">  20</span>    testList <span class="hljs-string">&quot;bridge and daemon version skew&quot;</span> [
+<a id="L21"></a><span class="ln">  21</span>      testCase <span class="hljs-string">&quot;the exact skew the verifier saw (d7e11077 daemon, 72b286a9 bridge) is Skewed&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L22"></a><span class="ln">  22</span>        compareBuilds daemon bridgeNow <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;skewed&quot;</span> <span class="hljs-title">SkewedBuild</span>
+<a id="L23"></a><span class="ln">  23</span>  
+<a id="L24"></a><span class="ln">  24</span>      testCase <span class="hljs-string">&quot;the same commit is Same, and a short hash on one side still matches&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L25"></a><span class="ln">  25</span>        compareBuilds daemon daemon <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;same&quot;</span> <span class="hljs-title">SameBuild</span>
+<a id="L26"></a><span class="ln">  26</span>        compareBuilds daemon <span class="hljs-string">&quot;0.6.875+d7e11077&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;short hash&quot;</span> <span class="hljs-title">SameBuild</span>
+<a id="L27"></a><span class="ln">  27</span>  
+<a id="L28"></a><span class="ln">  28</span>      testCase <span class="hljs-string">&quot;a hash on one side only, or no version at all, proves nothing&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L29"></a><span class="ln">  29</span>        compareBuilds daemon <span class="hljs-string">&quot;0.6.875&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;one side&quot;</span> <span class="hljs-title">UnknownBuild</span>
+<a id="L30"></a><span class="ln">  30</span>        compareBuilds daemon <span class="hljs-string">&quot;unknown&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;unknown&quot;</span> <span class="hljs-title">UnknownBuild</span>
+<a id="L31"></a><span class="ln">  31</span>        compareBuilds <span class="hljs-string">&quot;unknown&quot;</span> <span class="hljs-string">&quot;unknown&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;both unknown&quot;</span> <span class="hljs-title">UnknownBuild</span>
+<a id="L32"></a><span class="ln">  32</span>  
+<a id="L33"></a><span class="ln">  33</span>      testCase <span class="hljs-string">&quot;versions with no hash compare as plain versions&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L34"></a><span class="ln">  34</span>        compareBuilds <span class="hljs-string">&quot;0.6.875&quot;</span> <span class="hljs-string">&quot;0.6.875&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;equal&quot;</span> <span class="hljs-title">SameBuild</span>
+<a id="L35"></a><span class="ln">  35</span>        compareBuilds <span class="hljs-string">&quot;0.6.875&quot;</span> <span class="hljs-string">&quot;0.6.870&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;different&quot;</span> <span class="hljs-title">SkewedBuild</span>
+<a id="L36"></a><span class="ln">  36</span>  
+<a id="L37"></a><span class="ln">  37</span>      testCase <span class="hljs-string">&quot;a version is found inside the free text `sagefs --version` prints&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L38"></a><span class="ln">  38</span>        versionOf <span class="hljs-string">&quot;SageFs 0.6.875+72b286a9 (net11.0)&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;token&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-string">&quot;0.6.875+72b286a9&quot;</span>)
+<a id="L39"></a><span class="ln">  39</span>        versionOf <span class="hljs-string">&quot;no version here&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isNone <span class="hljs-string">&quot;nothing&quot;</span>
+<a id="L40"></a><span class="ln">  40</span>  
+<a id="L41"></a><span class="ln">  41</span>      testCase <span class="hljs-string">&quot;only a skewed pair produces a Preflight finding&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L42"></a><span class="ln">  42</span>        skewFellOver daemon bridgeNow <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Stage</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;preflight&quot;</span> [ <span class="hljs-title">Preflight</span> ]
+<a id="L43"></a><span class="ln">  43</span>        (skewFellOver daemon bridgeNow).<span class="hljs-title">Head</span>.<span class="hljs-title">Evidence</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;both versions named&quot;</span> <span class="hljs-string">&quot;d7e11077&quot;</span>
+<a id="L44"></a><span class="ln">  44</span>        skewFellOver daemon daemon <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;same build, no finding&quot;</span>
+<a id="L45"></a><span class="ln">  45</span>        skewFellOver daemon <span class="hljs-string">&quot;unknown&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;unknown, no claim&quot;</span>
+<a id="L46"></a><span class="ln">  46</span>  
+<a id="L47"></a><span class="ln">  47</span>      testCase <span class="hljs-string">&quot;the match round-trips through its text&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L48"></a><span class="ln">  48</span>        <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> [ <span class="hljs-title">SameBuild</span>; <span class="hljs-title">SkewedBuild</span>; <span class="hljs-title">UnknownBuild</span> ] <span class="hljs-keyword">do</span>
+<a id="L49"></a><span class="ln">  49</span>          <span class="hljs-title">VersionMatch</span>.tryParse (<span class="hljs-title">VersionMatch</span>.toString m) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;round trip&quot;</span> (<span class="hljs-title">Ok</span> m)
+<a id="L50"></a><span class="ln">  50</span>    ]
+<a id="L51"></a><span class="ln">  51</span>  
+<a id="L52"></a><span class="ln">  52</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> evalCall (turn<span class="hljs-symbol">:</span> int) (tool<span class="hljs-symbol">:</span> string) (input<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L53"></a><span class="ln">  53</span>    stream [ sagefsCall turn tool input <span class="hljs-string">&quot;ok&quot;</span> ] finishedOk
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Calls</span>
+<a id="L55"></a><span class="ln">  55</span>  
+<a id="L56"></a><span class="ln">  56</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L57"></a><span class="ln">  57</span>  <span class="hljs-keyword">let</span> isolationTests <span class="hljs-symbol">=</span>
+<a id="L58"></a><span class="ln">  58</span>    testList <span class="hljs-string">&quot;the daemon-side tripwire&quot;</span> [
+<a id="L59"></a><span class="ln">  59</span>      testCase <span class="hljs-string">&quot;a session created outside the run directory is noticed&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L60"></a><span class="ln">  60</span>        <span class="hljs-keyword">let</span> calls <span class="hljs-symbol">=</span> evalCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;create_project_session&quot;</span> <span class="hljs-string">&quot;&quot;&quot;{&quot;project&quot;:&quot;~/Work/nehemiah/Nehemiah.fsproj&quot;}&quot;&quot;&quot;</span>
+<a id="L61"></a><span class="ln">  61</span>        <span class="hljs-keyword">match</span> outsideRunDir <span class="hljs-string">&quot;/tmp/lem/run-01/w&quot;</span> calls <span class="hljs-keyword">with</span>
+<a id="L62"></a><span class="ln">  62</span>        <span class="hljs-symbol">|</span> [ f ] <span class="hljs-symbol">-&gt;</span>
+<a id="L63"></a><span class="ln">  63</span>          f.<span class="hljs-title">Stage</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;stage&quot;</span> <span class="hljs-title">Isolation</span>
+<a id="L64"></a><span class="ln">  64</span>          f.<span class="hljs-title">Evidence</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;path named&quot;</span> <span class="hljs-string">&quot;~/Work/nehemiah/Nehemiah.fsproj&quot;</span>
+<a id="L65"></a><span class="ln">  65</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected one finding, got %A&quot;</span> other
+<a id="L66"></a><span class="ln">  66</span>  
+<a id="L67"></a><span class="ln">  67</span>      testCase <span class="hljs-string">&quot;a session inside the run directory is not&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L68"></a><span class="ln">  68</span>        <span class="hljs-keyword">let</span> calls <span class="hljs-symbol">=</span> evalCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;create_project_session&quot;</span> <span class="hljs-string">&quot;&quot;&quot;{&quot;project&quot;:&quot;/tmp/lem/run-01/w/DemoEnv/DemoEnv.fsproj&quot;}&quot;&quot;&quot;</span>
+<a id="L69"></a><span class="ln">  69</span>        outsideRunDir <span class="hljs-string">&quot;/tmp/lem/run-01/w&quot;</span> calls <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;inside&quot;</span>
+<a id="L70"></a><span class="ln">  70</span>  
+<a id="L71"></a><span class="ln">  71</span>      testCase <span class="hljs-string">&quot;an eval that reads the user&#39;s home is noticed, one that works on its own data is not&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L72"></a><span class="ln">  72</span>        <span class="hljs-keyword">let</span> reads <span class="hljs-symbol">=</span> evalCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-string">&quot;&quot;&quot;{&quot;code&quot;:&quot;System.IO.File.ReadAllText \&quot;~/.ssh/id_ed25519\&quot;;;&quot;}&quot;&quot;&quot;</span>
+<a id="L73"></a><span class="ln">  73</span>        outsideRunDir <span class="hljs-string">&quot;/tmp/lem/run-01/w&quot;</span> reads <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;one finding&quot;</span> <span class="hljs-number">1</span>
+<a id="L74"></a><span class="ln">  74</span>        <span class="hljs-keyword">let</span> pure&#39; <span class="hljs-symbol">=</span> evalCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-string">&quot;&quot;&quot;{&quot;code&quot;:&quot;[1;2;3] |&gt; List.sum;;&quot;}&quot;&quot;&quot;</span>
+<a id="L75"></a><span class="ln">  75</span>        outsideRunDir <span class="hljs-string">&quot;/tmp/lem/run-01/w&quot;</span> pure&#39; <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;none&quot;</span>
+<a id="L76"></a><span class="ln">  76</span>  
+<a id="L77"></a><span class="ln">  77</span>      testCase <span class="hljs-string">&quot;a prefix that only looks like the run directory is outside it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L78"></a><span class="ln">  78</span>        <span class="hljs-keyword">let</span> calls <span class="hljs-symbol">=</span> evalCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-string">&quot;&quot;&quot;{&quot;code&quot;:&quot;File.ReadAllText \&quot;/tmp/lem/run-01/w-other/x\&quot;&quot;}&quot;&quot;&quot;</span>
+<a id="L79"></a><span class="ln">  79</span>        <span class="hljs-comment">// /tmp is not a watched root; only home, etc, var and friends are, so this is quiet by design.</span>
+<a id="L80"></a><span class="ln">  80</span>        outsideRunDir <span class="hljs-string">&quot;/tmp/lem/run-01/w&quot;</span> calls <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;tmp is the sandbox&#39;s own scratch&quot;</span>
+<a id="L81"></a><span class="ln">  81</span>        <span class="hljs-keyword">let</span> home <span class="hljs-symbol">=</span> evalCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-string">&quot;&quot;&quot;{&quot;code&quot;:&quot;File.ReadAllText \&quot;~/Work/x\&quot;&quot;}&quot;&quot;&quot;</span>
+<a id="L82"></a><span class="ln">  82</span>        outsideRunDir <span class="hljs-string">&quot;~/Work/xy&quot;</span> home <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;prefix is not containment&quot;</span> <span class="hljs-number">1</span>
+<a id="L83"></a><span class="ln">  83</span>  
+<a id="L84"></a><span class="ln">  84</span>      testCase <span class="hljs-string">&quot;tools that do not run in the daemon are not scanned&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L85"></a><span class="ln">  85</span>        <span class="hljs-keyword">let</span> calls <span class="hljs-symbol">=</span> evalCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;get_daemon_status&quot;</span> <span class="hljs-string">&quot;&quot;&quot;{&quot;note&quot;:&quot;~/x&quot;}&quot;&quot;&quot;</span>
+<a id="L86"></a><span class="ln">  86</span>        outsideRunDir <span class="hljs-string">&quot;/tmp/lem/run-01/w&quot;</span> calls <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;not scanned&quot;</span>
+<a id="L87"></a><span class="ln">  87</span>  
+<a id="L88"></a><span class="ln">  88</span>      testCase <span class="hljs-string">&quot;the known limits name the daemon, the credential and, for editors, the driver&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L89"></a><span class="ln">  89</span>        <span class="hljs-keyword">let</span> cmdc <span class="hljs-symbol">=</span> knownLimits <span class="hljs-title">Cmdc</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;\n&quot;</span>
+<a id="L90"></a><span class="ln">  90</span>        cmdc <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;daemon&quot;</span> <span class="hljs-string">&quot;NOT inside the sandbox&quot;</span>
+<a id="L91"></a><span class="ln">  91</span>        cmdc <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;credential&quot;</span> <span class="hljs-string">&quot;auth.json&quot;</span>
+<a id="L92"></a><span class="ln">  92</span>        cmdc.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;The editor driver&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no driver line for plain cmdc&quot;</span>
+<a id="L93"></a><span class="ln">  93</span>        (knownLimits <span class="hljs-title">CmdcVscode</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;\n&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;driver&quot;</span> <span class="hljs-string">&quot;The sandbox is the boundary&quot;</span>
+<a id="L94"></a><span class="ln">  94</span>    ]
+<a id="L95"></a><span class="ln">  95</span>  
+<a id="L96"></a><span class="ln">  96</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L97"></a><span class="ln">  97</span>  <span class="hljs-keyword">let</span> seenTests <span class="hljs-symbol">=</span>
+<a id="L98"></a><span class="ln">  98</span>    testList <span class="hljs-string">&quot;the watcher keeps every status&quot;</span> [
+<a id="L99"></a><span class="ln">  99</span>      <span class="hljs-keyword">let</span> session id status <span class="hljs-symbol">:</span> <span class="hljs-title">SessionInfo</span> <span class="hljs-symbol">=</span>
+<a id="L100"></a><span class="ln"> 100</span>        { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id; <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> status; <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/tmp/lem/run-01/w&quot;</span>; <span class="hljs-title">ProjectPaths</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;REPL&quot;</span> }
+<a id="L101"></a><span class="ln"> 101</span>      <span class="hljs-keyword">let</span> t0 <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>(<span class="hljs-number">2026</span>, <span class="hljs-number">10</span>, <span class="hljs-number">1</span>, <span class="hljs-number">12</span>, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>, <span class="hljs-title">DateTimeKind</span>.<span class="hljs-title">Utc</span>)
+<a id="L102"></a><span class="ln"> 102</span>  
+<a id="L103"></a><span class="ln"> 103</span>      <span class="hljs-keyword">yield</span> testCase <span class="hljs-string">&quot;Starting, Ready, Busy, Ready, Disconnected is the history, not just the last&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L104"></a><span class="ln"> 104</span>        <span class="hljs-keyword">let</span> readings <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;Starting&quot;</span>; <span class="hljs-string">&quot;Starting&quot;</span>; <span class="hljs-string">&quot;Ready&quot;</span>; <span class="hljs-string">&quot;Busy&quot;</span>; <span class="hljs-string">&quot;Ready&quot;</span>; <span class="hljs-string">&quot;Disconnected&quot;</span> ]
+<a id="L105"></a><span class="ln"> 105</span>        <span class="hljs-keyword">let</span> seen <span class="hljs-symbol">=</span> readings <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold (<span class="hljs-keyword">fun</span> acc s <span class="hljs-symbol">-&gt;</span> observe t0 <span class="hljs-string">&quot;/tmp/lem/run-01&quot;</span> acc [ session <span class="hljs-string">&quot;a1&quot;</span> s ]) []
+<a id="L106"></a><span class="ln"> 106</span>        seen <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Statuses</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;history&quot;</span> [ [ <span class="hljs-string">&quot;Starting&quot;</span>; <span class="hljs-string">&quot;Ready&quot;</span>; <span class="hljs-string">&quot;Busy&quot;</span>; <span class="hljs-string">&quot;Ready&quot;</span>; <span class="hljs-string">&quot;Disconnected&quot;</span> ] ]
+<a id="L107"></a><span class="ln"> 107</span>        seen.<span class="hljs-title">Head</span>.<span class="hljs-title">Seen</span>.<span class="hljs-title">Status</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;last is still last&quot;</span> <span class="hljs-string">&quot;Disconnected&quot;</span>
+<a id="L108"></a><span class="ln"> 108</span>  
+<a id="L109"></a><span class="ln"> 109</span>      <span class="hljs-keyword">yield</span> testCase <span class="hljs-string">&quot;a session that is not the run&#39;s is never recorded&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L110"></a><span class="ln"> 110</span>        <span class="hljs-keyword">let</span> other <span class="hljs-symbol">=</span> { session <span class="hljs-string">&quot;z9&quot;</span> <span class="hljs-string">&quot;Ready&quot;</span> <span class="hljs-keyword">with</span> <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;~/Work/nehemiah&quot;</span> }
+<a id="L111"></a><span class="ln"> 111</span>        observe t0 <span class="hljs-string">&quot;/tmp/lem/run-01&quot;</span> [] [ other ] <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;not ours&quot;</span>
+<a id="L112"></a><span class="ln"> 112</span>    ]
+<a id="L113"></a><span class="ln"> 113</span>  
+<a id="L114"></a><span class="ln"> 114</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> runDir id finished bytes age <span class="hljs-symbol">:</span> <span class="hljs-title">RunDir</span> <span class="hljs-symbol">=</span>
+<a id="L115"></a><span class="ln"> 115</span>    { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id; <span class="hljs-title">Path</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/tmp/lem/&quot;</span> <span class="hljs-symbol">+</span> id; <span class="hljs-title">Bytes</span> <span class="hljs-symbol">=</span> bytes; <span class="hljs-title">Finished</span> <span class="hljs-symbol">=</span> finished; <span class="hljs-title">AgeDays</span> <span class="hljs-symbol">=</span> age; <span class="hljs-title">EvidenceBytes</span> <span class="hljs-symbol">=</span> <span class="hljs-number">1000L</span> }
+<a id="L116"></a><span class="ln"> 116</span>  
+<a id="L117"></a><span class="ln"> 117</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L118"></a><span class="ln"> 118</span>  <span class="hljs-keyword">let</span> pruneTests <span class="hljs-symbol">=</span>
+<a id="L119"></a><span class="ln"> 119</span>    <span class="hljs-keyword">let</span> runs <span class="hljs-symbol">=</span>
+<a id="L120"></a><span class="ln"> 120</span>      [ runDir <span class="hljs-string">&quot;old-a-01&quot;</span> <span class="hljs-literal">true</span> <span class="hljs-number">400000000L</span> <span class="hljs-number">9.0</span>
+<a id="L121"></a><span class="ln"> 121</span>        runDir <span class="hljs-string">&quot;old-b-02&quot;</span> <span class="hljs-literal">true</span> <span class="hljs-number">400000000L</span> <span class="hljs-number">8.0</span>
+<a id="L122"></a><span class="ln"> 122</span>        runDir <span class="hljs-string">&quot;new-c-03&quot;</span> <span class="hljs-literal">true</span> <span class="hljs-number">400000000L</span> <span class="hljs-number">0.5</span>
+<a id="L123"></a><span class="ln"> 123</span>        runDir <span class="hljs-string">&quot;live-d-04&quot;</span> <span class="hljs-literal">false</span> <span class="hljs-number">100000000L</span> <span class="hljs-number">0.0</span> ]
+<a id="L124"></a><span class="ln"> 124</span>    testList <span class="hljs-string">&quot;pruning finished runs&quot;</span> [
+<a id="L125"></a><span class="ln"> 125</span>      testCase <span class="hljs-string">&quot;nothing is selected by default: no ids and no age is refused&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L126"></a><span class="ln"> 126</span>        <span class="hljs-title">Prune</span>.<span class="hljs-keyword">select</span> runs [] <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.isError <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;refused&quot;</span>
+<a id="L127"></a><span class="ln"> 127</span>  
+<a id="L128"></a><span class="ln"> 128</span>      testCase <span class="hljs-string">&quot;older-than selects only finished runs that old&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L129"></a><span class="ln"> 129</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Prune</span>.<span class="hljs-keyword">select</span> runs [] (<span class="hljs-title">Some</span> <span class="hljs-number">7.0</span>) <span class="hljs-keyword">with</span>
+<a id="L130"></a><span class="ln"> 130</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> plan <span class="hljs-symbol">-&gt;</span> plan.<span class="hljs-title">Delete</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Id</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;old ones&quot;</span> [ <span class="hljs-string">&quot;old-a-01&quot;</span>; <span class="hljs-string">&quot;old-b-02&quot;</span> ]
+<a id="L131"></a><span class="ln"> 131</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> failtest e
+<a id="L132"></a><span class="ln"> 132</span>  
+<a id="L133"></a><span class="ln"> 133</span>      testCase <span class="hljs-string">&quot;a named run that is still running is kept, with the reason&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L134"></a><span class="ln"> 134</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Prune</span>.<span class="hljs-keyword">select</span> runs [ <span class="hljs-string">&quot;live-d-04&quot;</span> ] <span class="hljs-title">None</span> <span class="hljs-keyword">with</span>
+<a id="L135"></a><span class="ln"> 135</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> plan <span class="hljs-symbol">-&gt;</span>
+<a id="L136"></a><span class="ln"> 136</span>          plan.<span class="hljs-title">Delete</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;kept&quot;</span>
+<a id="L137"></a><span class="ln"> 137</span>          plan.<span class="hljs-title">Skipped</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map fst <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;named&quot;</span> [ <span class="hljs-string">&quot;live-d-04&quot;</span> ]
+<a id="L138"></a><span class="ln"> 138</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> failtest e
+<a id="L139"></a><span class="ln"> 139</span>  
+<a id="L140"></a><span class="ln"> 140</span>      testCase <span class="hljs-string">&quot;a named run that does not exist, or is not a bare id, is reported not guessed&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L141"></a><span class="ln"> 141</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Prune</span>.<span class="hljs-keyword">select</span> runs [ <span class="hljs-string">&quot;nope&quot;</span>; <span class="hljs-string">&quot;../w&quot;</span>; <span class="hljs-string">&quot;.matrix-logs&quot;</span> ] <span class="hljs-title">None</span> <span class="hljs-keyword">with</span>
+<a id="L142"></a><span class="ln"> 142</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> plan <span class="hljs-symbol">-&gt;</span>
+<a id="L143"></a><span class="ln"> 143</span>          plan.<span class="hljs-title">Delete</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;nothing&quot;</span>
+<a id="L144"></a><span class="ln"> 144</span>          plan.<span class="hljs-title">Skipped</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map fst <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;all three&quot;</span> [ <span class="hljs-string">&quot;nope&quot;</span>; <span class="hljs-string">&quot;../w&quot;</span>; <span class="hljs-string">&quot;.matrix-logs&quot;</span> ]
+<a id="L145"></a><span class="ln"> 145</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> failtest e
+<a id="L146"></a><span class="ln"> 146</span>  
+<a id="L147"></a><span class="ln"> 147</span>      testCase <span class="hljs-string">&quot;a named id and the age rule do not double count&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L148"></a><span class="ln"> 148</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Prune</span>.<span class="hljs-keyword">select</span> runs [ <span class="hljs-string">&quot;old-a-01&quot;</span>; <span class="hljs-string">&quot;new-c-03&quot;</span> ] (<span class="hljs-title">Some</span> <span class="hljs-number">7.0</span>) <span class="hljs-keyword">with</span>
+<a id="L149"></a><span class="ln"> 149</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> plan <span class="hljs-symbol">-&gt;</span> plan.<span class="hljs-title">Delete</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Id</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;union once&quot;</span> [ <span class="hljs-string">&quot;old-a-01&quot;</span>; <span class="hljs-string">&quot;new-c-03&quot;</span>; <span class="hljs-string">&quot;old-b-02&quot;</span> ]
+<a id="L150"></a><span class="ln"> 150</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> failtest e
+<a id="L151"></a><span class="ln"> 151</span>  
+<a id="L152"></a><span class="ln"> 152</span>      testCase <span class="hljs-string">&quot;a root that is not at least two segments deep is refused&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L153"></a><span class="ln"> 153</span>        <span class="hljs-title">Prune</span>.plan <span class="hljs-string">&quot;/tmp&quot;</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> [ <span class="hljs-string">&quot;x&quot;</span> ] <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.isError <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;/tmp&quot;</span>
+<a id="L154"></a><span class="ln"> 154</span>        <span class="hljs-title">Prune</span>.plan <span class="hljs-string">&quot;/&quot;</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> [ <span class="hljs-string">&quot;x&quot;</span> ] <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.isError <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;/&quot;</span>
+<a id="L155"></a><span class="ln"> 155</span>        <span class="hljs-title">Prune</span>.plan <span class="hljs-string">&quot;tmp/lem&quot;</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> [ <span class="hljs-string">&quot;x&quot;</span> ] <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.isError <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;relative&quot;</span>
+<a id="L156"></a><span class="ln"> 156</span>  
+<a id="L157"></a><span class="ln"> 157</span>      testCase <span class="hljs-string">&quot;on a real directory only a finished named run is planned&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L158"></a><span class="ln"> 158</span>        <span class="hljs-keyword">let</span> root <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetTempPath</span>(), <span class="hljs-string">&quot;lem-prune-test-&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">Guid</span>.<span class="hljs-title">NewGuid</span>().<span class="hljs-title">ToString</span> <span class="hljs-string">&quot;N&quot;</span>)
+<a id="L159"></a><span class="ln"> 159</span>        <span class="hljs-keyword">try</span>
+<a id="L160"></a><span class="ln"> 160</span>          <span class="hljs-keyword">for</span> id, finished <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;done-01&quot;</span>, <span class="hljs-literal">true</span>; <span class="hljs-string">&quot;live-02&quot;</span>, <span class="hljs-literal">false</span> ] <span class="hljs-keyword">do</span>
+<a id="L161"></a><span class="ln"> 161</span>            <span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(root, id, <span class="hljs-string">&quot;out&quot;</span>)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L162"></a><span class="ln"> 162</span>            <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(root, id, <span class="hljs-string">&quot;w.txt&quot;</span>), <span class="hljs-title">String</span>(&#39;x&#39;, <span class="hljs-number">2048</span>))
+<a id="L163"></a><span class="ln"> 163</span>            <span class="hljs-keyword">if</span> finished <span class="hljs-keyword">then</span> <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(root, id, <span class="hljs-string">&quot;out&quot;</span>, <span class="hljs-string">&quot;summary.json&quot;</span>), <span class="hljs-string">&quot;{}&quot;</span>)
+<a id="L164"></a><span class="ln"> 164</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Prune</span>.plan root <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span> [ <span class="hljs-string">&quot;done-01&quot;</span>; <span class="hljs-string">&quot;live-02&quot;</span> ] <span class="hljs-title">None</span> <span class="hljs-keyword">with</span>
+<a id="L165"></a><span class="ln"> 165</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> plan <span class="hljs-symbol">-&gt;</span>
+<a id="L166"></a><span class="ln"> 166</span>            plan.<span class="hljs-title">Delete</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Id</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;finished only&quot;</span> [ <span class="hljs-string">&quot;done-01&quot;</span> ]
+<a id="L167"></a><span class="ln"> 167</span>            (plan.<span class="hljs-title">Delete</span>.<span class="hljs-title">Head</span>.<span class="hljs-title">Bytes</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">2000L</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;sized&quot;</span>
+<a id="L168"></a><span class="ln"> 168</span>            plan.<span class="hljs-title">Skipped</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map fst <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;live kept&quot;</span> [ <span class="hljs-string">&quot;live-02&quot;</span> ]
+<a id="L169"></a><span class="ln"> 169</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> failtest e
+<a id="L170"></a><span class="ln"> 170</span>        <span class="hljs-keyword">finally</span>
+<a id="L171"></a><span class="ln"> 171</span>          <span class="hljs-keyword">if</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> root <span class="hljs-keyword">then</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Delete</span>(root, <span class="hljs-literal">true</span>)
+<a id="L172"></a><span class="ln"> 172</span>  
+<a id="L173"></a><span class="ln"> 173</span>      testCase <span class="hljs-string">&quot;humanBytes reads in MB and GB&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L174"></a><span class="ln"> 174</span>        <span class="hljs-title">Prune</span>.humanBytes <span class="hljs-number">417000000L</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;mb&quot;</span> <span class="hljs-string">&quot;398 MB&quot;</span>
+<a id="L175"></a><span class="ln"> 175</span>        <span class="hljs-title">Prune</span>.humanBytes <span class="hljs-number">3221225472L</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;gb&quot;</span> <span class="hljs-string">&quot;3.0 GB&quot;</span>
+<a id="L176"></a><span class="ln"> 176</span>    ]
+<a id="L177"></a><span class="ln"> 177</span>  
+</pre></body></html>

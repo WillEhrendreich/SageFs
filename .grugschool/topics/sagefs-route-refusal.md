@@ -3,6 +3,9 @@ tier: 4
 requires: connection-retarget
 concepts: name-the-session, eval-refusal
 covers: SageFs/DashboardTypes.fs, SageFs/DashboardRequests.fs
+already: You know each browser tab targets its own session through the viewing signal.
+learns: This page reads the mutating routes and the Evaluate click, so you can say why an ambiguous session is refused by name and why the code stays in the box.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # a mutating route names its session, or it refuses with the candidates
@@ -20,6 +23,11 @@ A mutating route that reads the active pointer can change another tab's session.
 One shared refusal for "no session" leaves the caller guessing between an empty registry, an ambiguous choice and a typo. The three answers are distinct values, and the caller acts on each differently.
 
 An Evaluate that drops the typed code on a refusal makes the person retype it. Every refusal path leaves the code where the person wrote it.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-mcp-gate.svg" alt="A caller's tool call crosses four stamps for identity, route, authority and state, while a chute below sorts refusals into typed bins.">
+  <figcaption>A refusal keeps its reason as a typed value, the way a call gate sorts refusals by kind.</figcaption>
+</figure>
 
 ## where it fits
 

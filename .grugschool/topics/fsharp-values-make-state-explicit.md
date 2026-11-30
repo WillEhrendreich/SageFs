@@ -2,9 +2,22 @@
 tier: 1
 concepts: records-name-fields, closed-unions-name-states, exhaustive-matches-force-changes, result-carries-failure
 covers: SageFs.FsiHost/FsiProtocol.fs, SageFs.Core/WorkspaceHygiene.fs
+already: You can read an F# record type and a discriminated union in a source file.
+learns: This page reads the FsiProtocol records and closed unions, so you can name every state and failure a protocol value can carry, including the ones that never ran.
+tools: proof, grill, quiz-why, demon-watch, claim, oracle
+breadth: subsystem
+depth: mechanism
+competency: read a protocol value and name every state and failure it can carry, including the ones that never ran
+tests: SageFs.Tests/FsiProtocolTests.fs, SageFs.Tests/WorkspaceHygieneTests.fs
+claims: eval-outcome-closed-union
 ---
 
 # name the fields, name the states, carry the failure
+
+<figure class="thesis-diagram">
+<img src="art/diagram-values-states.svg" alt="A named record slip, a wall of four named state doors with no fifth slot, and a two-compartment Result parcel; a match bench below turns every merge-evidence slip into a named answer, and a wildcard slip lies torn beside it">
+<figcaption>A record names its fields. A closed union names its doors. Result carries both halves.</figcaption>
+</figure>
 
 ## why
 
@@ -36,6 +49,11 @@ type EvalOutcome =
   | EvalNeverRan
 ```
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-host-id.svg" alt="A read loop matches each reply to its id and lists every Response case with no wildcard; a silence ceiling leaves one ticket on the pending board.">
+  <figcaption>The read loop names every case and leaves no wildcard. byGit answers every merge-evidence case the same way.</figcaption>
+</figure>
+
 an exhaustive match makes a new state visible to the compiler. byGit handles real dirty files first, then unmerged commits, undecidable merge evidence, generated-only changes and a clean merge (SageFs.Core/WorkspaceHygiene.fs:630#MergeEvidence.UnmergedCommits). a new MergeEvidence case needs a new answer here before the code compiles.
 
 the decisive line is SageFs.Core/WorkspaceHygiene.fs:630#MergeEvidence.UnmergedCommits.
@@ -58,7 +76,12 @@ let private byGit (merge: MergeEvidence) (changes: ChangedFile list) : Standing 
       | None -> Standing.Merged how
 ```
 
-Result carries failure beside success. checkSupported walks every protocol type and binds the next check only after the previous one succeeds (SageFs.FsiHost/FsiProtocol.fs:281#Proves). the caller can match the error without catching an exception.
+<figure class="thesis-diagram">
+  <img src="art/wire-contract.svg" alt="One protocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
+  <figcaption>A typed NotRepresentable seal stops at the shape gate. Result carries that failure in the same channel as success.</figcaption>
+</figure>
+
+Result carries failure beside success. checkSupported walks every protocol type and binds the next check only after the previous one succeeds (SageFs.FsiHost/FsiProtocol.fs:284#Proves). the caller can match the error without catching an exception.
 
 ## what breaks
 
@@ -66,11 +89,11 @@ a loose string for an eval outcome lets one caller treat failure as success. a c
 
 a wildcard match hides a new merge state until a worktree gets the wrong standing. the explicit branches turn that omission into a compiler error (SageFs.Core/WorkspaceHygiene.fs:631#MergeEvidence.MergeNotDecidable).
 
-throwing for an unsupported protocol type makes malformed input escape the decoder. Result keeps NotRepresentable in the same typed channel as NotJson and MissingField (SageFs.FsiHost/FsiProtocol.fs:221#encoded).
+throwing for an unsupported protocol type makes malformed input escape the decoder. Result keeps NotRepresentable in the same typed channel as NotJson and MissingField (SageFs.FsiHost/FsiProtocol.fs:224#encoded).
 
 ## where it fits
 
-read this before the oracle lesson and before any protocol or cleanup page. `wire-contract` uses these values on the process boundary. `hygiene-decisions` uses the same closed states to decide what may be removed. later pages assume that a new case has nowhere quiet to hide.
+`daemon-worker-process-model` drew the process boundary; this page shows what crosses it. session messages are values, states are closed unions, and failures travel as `Result`. `wire-contract` uses these values on the boundary. `hygiene-decisions` uses the same states to decide what may be removed. later pages assume that a new case has nowhere quiet to hide.
 
 ## try it
 
@@ -78,13 +101,25 @@ read this before the oracle lesson and before any protocol or cleanup page. `wir
 2. add a hypothetical MergeEvidence case and find the compiler's stop in byGit.
 3. run the Result window below. follow the bind from Request to Response, then predict the first error that stops the walk.
 
-the decisive line is SageFs.FsiHost/FsiProtocol.fs:284#List.fold.
+the decisive line is SageFs.FsiHost/FsiProtocol.fs:287#List.fold.
 
 ```proof
-sed -n '281,284p' SageFs.FsiHost/FsiProtocol.fs
+sed -n '280,295p' SageFs.FsiHost/FsiProtocol.fs
 ---
+      |> Seq.collect (fun case -> case.GetFields() |> Seq.map (fun f -> f.PropertyType))
+      |> all
+    else Result.Error(NotRepresentable(string t))
+
 /// Proves every type the protocol mentions is representable by the codec. Run at host start and in tests.
 let checkSupported () : Result<unit, ProtocolError> =
   [ typeof<Request>; typeof<Response> ]
   |> List.fold (fun acc t -> acc |> Result.bind (fun () -> isSupported Set.empty t)) (Result.Ok())
+
+// ---- the plan for a type: worked out ONCE, then read and written through ---------------------
+//
+// Reflection answers (is this a record? which fields? which union case has this name? how do I build one?) are the
+// same for every value of a type, and a live-testing reply carries hundreds of thousands of values. So each type is
+// examined exactly once into a `Plan`, cached by type, and every later value is read or written through the plan:
+// no `FSharpType.*` lookup, no `UnionCaseInfo.Name`, no `GetFields()`, no `MakeGenericType` per value.
+
 ```

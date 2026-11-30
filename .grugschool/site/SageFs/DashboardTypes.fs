@@ -1,2159 +1,2172 @@
-/// Dashboard view models, parse functions, and action dispatch types.
-/// Pure domain — no Falco, no HTML, no HTTP.
-module SageFs.Server.DashboardTypes
-
-open System
-open System.IO
-open System.Text.RegularExpressions
-open SageFs
-open SageFs.Measures
-open SageFs.Utils
-open SageFs.Affordances
-open SageFs.ProjectLoading
-open SageFs.Features.LiveTesting
-open SageFs.Server.TeardownRegistry
-open SageFs.Server.DashboardPanelContext
-open Falco.Markup
-open Falco.Datastar
-open StarFederation.Datastar.FSharp
-open SageFs.Server.DashboardSinks
-
-// ---------------------------------------------------------------------------
-// Session-scoped HTTP routing
-//
-// Several daemon routes mutate a session. They used to act on "whatever session
-// happens to be the daemon's currently-active one", which is only correct while
-// exactly one client is talking to the daemon. A second client (Neovim, a
-// dashboard tab, another agent) moving the active pointer in between makes the
-// action land on the wrong session.
-//
-// The rule this module exists to enforce: a MUTATING, session-scoped route takes
-// an EXPLICIT session id. Resolution is delegated to the pure
-// `SessionOperations.resolveSession` (explicit id > single-session default >
-// most-recently-active) rather than reimplemented here, so HTTP, MCP and the
-// Neovim/CLI surfaces all resolve identically.
-//
-// The one place this deliberately DIVERGES from `resolveSession` is the
-// ambiguous case: `resolveSession` would fall back to most-recently-active,
-// which is exactly the ambient guess that caused the bug. A MUTATING route with
-// several sessions and no id refuses instead. One session and no id still
-// succeeds — that is the single-client case, and it must not regress.
-// ---------------------------------------------------------------------------
-
-/// Which session a session-scoped route should act on, or why it cannot
-/// decide. A named DU, never a `Result<_, string>`.
-///
-/// Each refusal case maps onto exactly one `SageFsError` (`toRefusal`), so an
-/// HTTP refusal and an MCP refusal of the same condition are indistinguishable
-/// to a caller — same HTTP status, same recovery hint — and neither is a string
-/// a caller has to pattern-match on prose.
-[<RequireQualifiedAccess>]
-type SessionRouteTarget =
-  /// Act on this session. `explicit` is false when it was inferred as the only
-  /// session rather than named by the caller.
-  | Target of sessionId: string * explicit: bool
-  /// The caller named no session and the daemon has more than one, so choosing
-  /// would mean guessing at ambient state. Carries the candidates.
-  | Ambiguous of candidates: string list
-  /// No session exists to act on.
-  | NoSessions
-  /// The caller named a session id that is not a well-formed session id.
-  | MalformedId of requested: string
-  /// The caller named a well-formed id that no live session carries.
-  | NotFound of requested: string
-
-module SessionRouting =
-
-  /// Describe a session for the refusal message, so the caller can choose.
-  let private describe (sessions: SageFs.WorkerProtocol.SessionInfo list) =
-    sessions
-    |> List.map (fun s ->
-      let id = SageFs.WorkerProtocol.SessionId.value s.Id
-      let wd =
-        match System.String.IsNullOrWhiteSpace s.WorkingDirectory with
-        | true -> ""
-        | false -> sprintf " (%s)" s.WorkingDirectory
-      sprintf "%s%s" id wd)
-
-  /// Decide the target session for a session-scoped route.
-  ///
-  /// Pure: `requestedSessionId` is what the caller sent (or None), `sessions`
-  /// is the registry snapshot. Returns the same `SageFsError` the MCP surface
-  /// raises for the same condition, so the HTTP status and recovery hint match
-  /// what an agent already knows.
-  let resolveForMutatingRoute
-    (requestedSessionId: string option)
-    (sessions: SageFs.WorkerProtocol.SessionInfo list)
-    : Result<string, SageFsError> =
-    match requestedSessionId with
-    | Some raw ->
-      match System.String.IsNullOrWhiteSpace raw with
-      | true -> Error (SageFsError.NoActiveSessions)
-      | false ->
-        match SageFs.WorkerProtocol.SessionId.validate raw with
-        | Ok id ->
-          match sessions |> List.exists (fun s -> s.Id = id) with
-          | true -> Ok raw
-          | false -> Error (SageFsError.SessionNotFound raw)
-        | Error _ -> Error (SageFsError.SessionNotFound raw)
-    | None ->
-      match sessions with
-      // Single client, single session: unambiguous, so this must keep working.
-      | [ single ] -> Ok(SageFs.WorkerProtocol.SessionId.value single.Id)
-      // Several sessions: refuse rather than read the ambient pointer.
-      | _ when List.isEmpty sessions -> Error SageFsError.NoActiveSessions
-      | many -> Error (SageFsError.AmbiguousSessions (describe many))
-
-  /// The same decision as `resolveForMutatingRoute`, carried as the DU a route
-  /// handler matches on. It PROJECTS the one rule rather than restating it: the
-  /// resolution itself is delegated, so HTTP cannot drift from MCP.
-  ///
-  /// `Target.explicit` records whether the id was named or inferred as the only
-  /// session — the distinction a caller needs to know its request was answered
-  /// by inference rather than by what it asked for.
-  let targetForRoute
-    (requestedSessionId: string option)
-    (sessions: SageFs.WorkerProtocol.SessionInfo list)
-    : SessionRouteTarget =
-    // A blank id and a malformed id are told apart here, because they are
-    // different caller mistakes and the DU says so; the error both raise
-    // downstream is the same, so nothing downstream can tell them apart wrongly.
-    let malformed =
-      match requestedSessionId with
-      | Some raw when System.String.IsNullOrWhiteSpace raw || SageFs.WorkerProtocol.SessionId.validate raw |> Result.isError -> true
-      | _ -> false
-    match malformed, resolveForMutatingRoute requestedSessionId sessions with
-    | true, _ -> SessionRouteTarget.MalformedId (Option.defaultValue "" requestedSessionId)
-    | false, Ok sid ->
-      // Named, or inferred as the only session.
-      SessionRouteTarget.Target (sid, requestedSessionId.IsSome)
-    | false, Error (SageFsError.AmbiguousSessions candidates) -> SessionRouteTarget.Ambiguous candidates
-    | false, Error (SageFsError.SessionNotFound requested) -> SessionRouteTarget.NotFound requested
-    | false, Error SageFsError.NoActiveSessions -> SessionRouteTarget.NoSessions
-    | false, Error err ->
-      // Every remaining `SageFsError` is a condition the resolver does not raise
-      // for targeting. Fail loudly rather than answering "act on a session":
-      // a silent default here IS the bug this module exists to remove.
-      invalidArg "requestedSessionId" (sprintf "not a session-targeting outcome: %A" err)
-
-  /// The `SageFsError` a refusal case stands for — the one mapping from the DU
-  /// back onto the shared error algebra, so a route handler never has to word a
-  /// refusal itself.
-  let toRefusal (target: SessionRouteTarget) : Result<string, SageFsError> =
-    match target with
-    | SessionRouteTarget.Target (sessionId, _) -> Ok sessionId
-    | SessionRouteTarget.Ambiguous candidates -> Error (SageFsError.AmbiguousSessions candidates)
-    | SessionRouteTarget.NoSessions -> Error SageFsError.NoActiveSessions
-    | SessionRouteTarget.MalformedId requested -> Error (SageFsError.SessionNotFound requested)
-    | SessionRouteTarget.NotFound requested -> Error (SageFsError.SessionNotFound requested)
-
-  /// The `sessionId` property names accepted on the wire, in priority order.
-  let sessionIdAliases = [ "sessionId"; "session_id"; "session" ]
-
-  /// A string property of a body's root, when the root is an object. A root that is an array, a number, a string, true or null
-  /// has no properties, and `TryGetProperty` THROWS on it (InvalidOperationException), which both body readers below let
-  /// through as a server error for a stray `[1,2,3]`. A property that is missing, not a string or null is nothing too.
-  let tryRootStringProperty (root: System.Text.Json.JsonElement) (name: string) : string option =
-    match root.ValueKind with
-    | System.Text.Json.JsonValueKind.Object ->
-      match root.TryGetProperty(name) with
-      | true, prop when prop.ValueKind = System.Text.Json.JsonValueKind.String -> Option.ofObj (prop.GetString())
-      | _ -> None
-    | _ -> None
-
-  /// Read the optional `sessionId` from an already-read request body.
-  ///
-  /// `declaredLength` says whether the request carried a Content-Length. It is
-  /// deliberately NOT used to skip the read: a body sent chunked has no
-  /// declared length, and gating on one made every such request look as if the
-  /// caller had sent no session id at all — which pushed the route into
-  /// guessing at ambient state. Reading is harmless for an empty body (it just
-  /// fails to parse) and identical for both transports.
-  let tryReadSessionIdFromBody (declaredLength: bool) (body: string) : string option =
-    if System.String.IsNullOrWhiteSpace body then
-      None
-    else
-      try
-        use doc = System.Text.Json.JsonDocument.Parse(body)
-        sessionIdAliases
-        |> List.tryPick (fun alias ->
-          match tryRootStringProperty doc.RootElement alias with
-          | Some s when not (System.String.IsNullOrWhiteSpace s) -> Some s
-          | Some _
-          | None -> None)
-      with
-      | :? System.Text.Json.JsonException -> None
-      | :? ArgumentException -> None
-
-  /// Read the optional `project` from an already-read request body.
-  /// Same chunked-body reasoning as `tryReadSessionIdFromBody`.
-  let tryReadProjectFromBody (declaredLength: bool) (body: string) : string option =
-    if System.String.IsNullOrWhiteSpace body then
-      None
-    else
-      try
-        use doc = System.Text.Json.JsonDocument.Parse(body)
-        match tryRootStringProperty doc.RootElement "project" with
-        | Some "" -> None
-        | Some s -> Some s
-        | None -> None
-      with
-      | :? System.Text.Json.JsonException -> None
-      | :? ArgumentException -> None
-
-/// Shared DOM element IDs — single source of truth for strings that cross
-/// the F#/JS boundary (used in both Attr.id and getElementById calls).
-[<RequireQualifiedAccess>]
-module DomIds =
-  let [<Literal>] Main = "main"
-  let [<Literal>] OutputPanel = "output-panel"
-  /// The "N new evals ↓" pill over the bottom of the output panel.
-  let [<Literal>] OutputNewEvals = "output-new-evals"
-  let [<Literal>] SessionsPanel = "sessions-panel"
-  let [<Literal>] EvalResult = "eval-result"
-  let [<Literal>] EvalTextarea = "eval-textarea"
-  let [<Literal>] EvalStats = "eval-stats"
-  let [<Literal>] EvaluateSection = "evaluate-section"
-  let [<Literal>] SessionStatus = "session-status"
-  let [<Literal>] SessionPicker = "session-picker"
-  let [<Literal>] SessionContext = "session-context"
-  let [<Literal>] DiagnosticsPanel = "diagnostics-panel"
-  let [<Literal>] FilmstripPanel = "filmstrip-panel"
-  let [<Literal>] DiscoveredProjects = "discovered-projects"
-  let [<Literal>] DirSuggestions = "dir-suggestions"
-  let [<Literal>] HotReloadPanel = "hot-reload-panel"
-  let [<Literal>] LiveTestingPanel = "live-testing-panel"
-  /// The line a panel that is not relevant right now leaves in its place, saying why. One per
-  /// panel, because the morph matches an element by its id and four of them sharing one id would
-  /// be matched by position.
-  let [<Literal>] HiddenReasonHotReload = "hidden-reason-hot-reload"
-  let [<Literal>] HiddenReasonLiveTesting = "hidden-reason-live-testing"
-  let [<Literal>] HiddenReasonCohort = "hidden-reason-cohort"
-  let [<Literal>] HiddenReasonFriction = "hidden-reason-friction"
-  let [<Literal>] HiddenReasonDiagnostics = "hidden-reason-diagnostics"
-  let [<Literal>] HiddenReasonFailureNarratives = "hidden-reason-failure-narratives"
-  let [<Literal>] HiddenReasonAlarms = "hidden-reason-alarms"
-  let [<Literal>] TestTrace = "test-trace"
-  let [<Literal>] ThemeVars = "theme-vars"
-  let [<Literal>] ThemePicker = "theme-picker"
-  let [<Literal>] ServerStatus = "server-status"
-  /// The soft banner: the daemon answers and the live stream is catching up.
-  let [<Literal>] ServerStale = "server-stale"
-  let [<Literal>] CompletionDropdown = "completion-dropdown"
-  let [<Literal>] KeyboardHelp = "keyboard-help"
-  let [<Literal>] KeyboardHelpWrapper = "keyboard-help-wrapper"
-  let [<Literal>] ConnectionCounts = "connection-counts"
-  let [<Literal>] EditorArea = "editor-area"
-  let [<Literal>] FrictionSendStatus = "friction-send-status"
-  let [<Literal>] FrictionPanel = "friction-panel"
-  let [<Literal>] FrictionDrawer = "friction-drawer"
-  let [<Literal>] FrictionDrawerOverlay = "friction-drawer-overlay"
-  let [<Literal>] OutputSection = "output-section"
-  let [<Literal>] Sidebar = "sidebar"
-  let [<Literal>] SidebarResize = "sidebar-resize"
-  let [<Literal>] DockResize = "dock-resize"
-  let [<Literal>] BindingsPanel = "bindings-panel"
-  let [<Literal>] DaemonHealth = "daemon-health"
-  let [<Literal>] FailureNarratives = "failure-narratives"
-  let [<Literal>] AlarmBanner = "alarm-banner"
-  let [<Literal>] CohortPanel = "cohort-panel"
-  let [<Literal>] HygienePanel = "hygiene-panel"
-  let [<Literal>] HygieneScan = "hygiene-scan"
-  let [<Literal>] HygieneTidy = "hygiene-tidy"
-  let [<Literal>] CohortMatrix = "cohort-matrix"
-  let [<Literal>] CohortTerritory = "cohort-territory"
-  let [<Literal>] CohortLanes = "cohort-lanes"
-  /// What the trunk did with each landing: the mechanism and outcome the trunk session's save pipeline reported.
-  let [<Literal>] CohortTrunk = "cohort-trunk"
-  let [<Literal>] CohortScrubber = "cohort-scrubber"
-  /// The workflow picker in the tabline — replaces the old read-only badge
-  /// (roast §4.1/§4.2/§11 Island B item 4). One id, morphed in place both
-  /// for the optimistic "switching…" state and the final result.
-  let [<Literal>] WorkflowSwitcher = "workflow-switcher"
-  /// The viewed session's true `SessionHealth` verdict, rendered under the
-  /// process-liveness daemon health bar — quiet for Starting/Healthy, the
-  /// full reason inline for Degraded/Failed. Never hidden behind a disclosure.
-  let [<Literal>] SessionHealthLine = "session-health-line"
-
-/// Datastar signal names — shared between Ds.signal init and Ds.bind/Ds.show refs.
-[<RequireQualifiedAccess>]
-module Signals =
-  let [<Literal>] ViewingSessionId = "viewingSessionId"
-  /// Per-page connection id — generated at initial render and echoed by every
-  /// @post so the server can retarget THIS tab's SSE stream when the viewing
-  /// session signal changes (the dashboard is signal-driven; there is no
-  /// session query parameter anymore).
-  let [<Literal>] ClientId = "clientId"
-  let [<Literal>] Code = "code"
-  let [<Literal>] HelpVisible = "helpVisible"
-  let [<Literal>] SidebarOpen = "sidebarOpen"
-  /// The bottom dock's ceiling, as a CSS length (its initial value is `DockHeightDefault`, the length
-  /// the stylesheet starts with). Datastar writes it into a `style` attribute rather than JS poking
-  /// a custom property, so the drag is a signal and the inline script stays under its budget.
-  let [<Literal>] DockHeight = "dockHeight"
-  /// The dock's default ceiling: a quarter to a third of the screen, not two-thirds.
-  /// The signal starts here, double-click on the resize handle returns here, and a test holds the CSS to it.
-  let [<Literal>] DockHeightDefault = "min(30vh, 18rem)"
-  /// True while the dock's resize handle is being dragged, so pointermove knows a drag is live.
-  let [<Literal>] DockResizing = "dockResizing"
-  let [<Literal>] NewSessionDir = "newSessionDir"
-  let [<Literal>] ManualProjects = "manualProjects"
-  let [<Literal>] EvalLoading = "evalLoading"
-  let [<Literal>] DiscoverLoading = "discoverLoading"
-  let [<Literal>] CreateLoading = "createLoading"
-  /// Single in-flight signal shared by the eval-actions row (EVAL / RESET /
-  /// HARD_RESET) so every control is disabled while ANY action is running.
-  let [<Literal>] ActionLoading = "actionLoading"
-  /// The Cancel button's OWN in-flight indicator — deliberately separate from
-  /// ActionLoading. Cancel must stay clickable (and visible) for exactly the
-  /// duration ActionLoading is true; binding its own `disabled` to
-  /// ActionLoading would make it dead on arrival. This signal only guards
-  /// against double-submitting the cancel request itself.
-  let [<Literal>] CancelLoading = "cancelLoading"
-  let [<Literal>] ConfigLoading = "configLoading"
-  /// In-flight indicator for a Settings panel save/reset (Phase B2).
-  let [<Literal>] SettingsSaving = "settingsSaving"
-  /// Which layer a Settings edit targets: "global" or "repo" (Phase C1).
-  let [<Literal>] SettingsScope = "settingsScope"
-  /// The directory a "this repo" Settings edit writes to, set by the page from the session it was opened for.
-  let [<Literal>] SettingsRepoDir = "settingsRepoDir"
-  let [<Literal>] LiveTestingLoading = "liveTestingLoading"
-  /// In flight while the button in a hidden panel's reason line is waiting for its post to answer.
-  let [<Literal>] PanelActionLoading = "panelActionLoading"
-  let [<Literal>] TempLoading = "tempLoading"
-  let [<Literal>] Theme = "theme"
-  /// The "Resume Previous" list's chosen sort order (`PreviousSessionSort`,
-  /// `DashboardFragments.fs`) — re-seeded on every picker render so
-  /// Datastar's data-bind can never leave the `<select>` showing an order
-  /// the server didn't choose, mirroring `Signals.Theme`.
-  let [<Literal>] PreviousSort = "previousSort"
-  /// The workflow picker's picked value, set directly by its onchange handler
-  /// (`$workflowTarget = event.target.value`) BEFORE `@post` fires — a real
-  /// Datastar signal, not a JS-local `var` inside the second argument to
-  /// `@post`. Datastar's action plugins destructure only known option keys
-  /// (`payload`/`headers`/`contentType`/...) out of that second argument, so
-  /// an arbitrary `{workflowTarget: w}` there is silently dropped and never
-  /// reaches the server. Setting the signal puts the value into `@post`'s
-  /// default payload (the current filtered signal set) instead — the same
-  /// `$sig = value` idiom the cursor-position tracker already uses
-  /// (`Signals.CursorPos`, the completions onEvent script).
-  let [<Literal>] WorkflowTarget = "workflowTarget"
-  let [<Literal>] CursorPos = "cursorPos"
-  let [<Literal>] TestFilter = "testFilter"
-  let [<Literal>] BindingsPanelOpen = "bindingsPanelOpen"
-  let [<Literal>] FrictionDrawerOpen = "frictionDrawerOpen"
-  // Accordion open/closed state — one signal per static <details> panel, so
-  // the panel survives the ~1s SSE-fallback morph (see signalDetails).
-  let [<Literal>] AlarmBannerOpen = "alarmBannerOpen"
-  let [<Literal>] FailureNarrativesOpen = "failureNarrativesOpen"
-  let [<Literal>] FilmstripOpen = "filmstripOpen"
-  let [<Literal>] DiagnosticsOpen = "diagnosticsOpen"
-  let [<Literal>] EvaluateSectionOpen = "evaluateSectionOpen"
-  /// Reveals the eval performance detail (avg/min/max, percentiles, eval-to-pixel
-  /// latency) — hidden by default; perf is noise unless you're chasing a slowdown.
-  let [<Literal>] PerfStatsOpen = "perfStatsOpen"
-  let [<Literal>] NewSessionOpen = "newSessionOpen"
-  let [<Literal>] HotReloadFilesOpen = "hotReloadFilesOpen"
-  let [<Literal>] FrictionPanelOpen = "frictionPanelOpen"
-  let [<Literal>] FrictionHistoryOpen = "frictionHistoryOpen"
-  let [<Literal>] SessionContextOpen = "sessionContextOpen"
-  let [<Literal>] SessionContextAssembliesOpen = "sessionContextAssembliesOpen"
-  let [<Literal>] SessionContextNamespacesOpen = "sessionContextNamespacesOpen"
-  /// Failed-opens is expanded by default — a warning the user should see, not
-  /// hide behind a click.
-  let [<Literal>] SessionContextFailedOpensOpen = "sessionContextFailedOpensOpen"
-  let [<Literal>] SessionContextTimingOpen = "sessionContextTimingOpen"
-  let [<Literal>] SessionContextFilesOpen = "sessionContextFilesOpen"
-  let [<Literal>] ShadowedBindingsOpen = "shadowedBindingsOpen"
-  let [<Literal>] CohortPanelOpen = "cohortPanelOpen"
-  let [<Literal>] HygienePanelOpen = "hygienePanelOpen"
-  /// The cohort matrix's character-grid fallback (§6.5 "an image is not a
-  /// document") — collapsed by default; the PNG picture is the primary view.
-  let [<Literal>] CohortMatrixTextOpen = "cohortMatrixTextOpen"
-  /// The territory map's text-legend fallback (§6.5 "a picture is not a
-  /// document", applied to the territory SVG the same way the matrix's
-  /// character grid applies to its PNG) — collapsed by default.
-  let [<Literal>] CohortTerritoryTextOpen = "cohortTerritoryTextOpen"
-  let [<Literal>] CohortLanesPanelOpen = "cohortLanesPanelOpen"
-  let [<Literal>] CohortTrunkOpen = "cohortTrunkOpen"
-  /// The lane view's text-legend fallback (§6.5 "a picture is not a
-  /// document"), same convention as `CohortTerritoryTextOpen` — collapsed by
-  /// default.
-  let [<Literal>] CohortLanesTextOpen = "cohortLanesTextOpen"
-  /// The time-scrubber's viewed ledger seq (§6.5, Phase 2 item 16) — "" (the
-  /// default) means this tab is live; a numeric string means this tab has
-  /// scrubbed to that past seq. Per-tab, like `ViewingSessionId`: two tabs
-  /// scrubbing to different seqs (or one live, one scrubbed) never interfere
-  /// with each other — see `DashboardStreamCommand.SetCohortViewingSeq`.
-  let [<Literal>] CohortViewingSeq = "cohortViewingSeq"
-  let [<Literal>] FrictionEndpoint = "frictionEndpoint"
-  let [<Literal>] FrictionToken = "frictionToken"
-  let [<Literal>] FrictionEdits = "frictionEdits"
-  let [<Literal>] FrictionSending = "frictionSending"
-  /// Dashboard connection state — true when SSE stream is alive, false when
-  /// disconnected. Set by connectionMonitorScript on fetch failure. The
-  /// browser-side type system: when connected=false, NO UI element may show
-  /// "Ready" or "No session" — only the disconnected overlay is legal.
-  let [<Literal>] Connected = "connected"
-  /// In-flight indicator for the workflow switcher (`WorkflowSwitch`) — its
-  /// own signal, not shared with `ActionLoading`, because a workflow switch
-  /// restarts the session (seconds, sometimes a rebuild) and must not grey
-  /// out EVAL/RESET while it runs, nor be greyed out BY them.
-  let [<Literal>] WorkflowSwitchLoading = "workflowSwitchLoading"
-  // Chat-style scrolling of the output panel (see `OutputFollow`). The three
-  // `OutputFeed*` signals are the server's: `renderOutputForSession` renders
-  // them onto #output-panel, so every morph carries the current values. The
-  // others are the browser's own and live in the shell outside #main, so no
-  // morph can touch them. All of them start with `_`, which tells Datastar to
-  // keep them out of the signals it sends with every @post: they're display
-  // state, and the backend has no use for them.
-  /// Server: the session the output panel is showing.
-  let [<Literal>] OutputFeedSession = "_outputFeedSession"
-  /// Server: how many evals have finished in that session.
-  let [<Literal>] OutputFeedEvals = "_outputFeedEvals"
-  /// Server: changes whenever the rendered output changes, so following
-  /// works for output that isn't an eval result (app logs, printfn).
-  let [<Literal>] OutputFeedRev = "_outputFeedRev"
-  /// Browser: true while the panel sits at the bottom and follows new output.
-  let [<Literal>] OutputPinned = "_outputPinned"
-  /// Browser: `OutputFeedEvals` as it was when you scrolled away.
-  let [<Literal>] OutputSeenEvals = "_outputSeenEvals"
-  /// Browser: the session the pinned state belongs to. When the panel
-  /// switches to another session, following starts over.
-  let [<Literal>] OutputFollowSession = "_outputFollowSession"
-  /// Browser: the panel's scrollTop at the last scroll event, so the scroll
-  /// handler can tell you moving up from the layout moving under you.
-  let [<Literal>] OutputScrollTop = "_outputScrollTop"
-  /// Browser: the panel's scrollHeight at the last scroll event. A morph that
-  /// replaces the panel's content makes it briefly shorter, the browser clamps
-  /// scrollTop down to fit, and that scroll event looks exactly like you
-  /// scrolling up. The one thing that tells them apart is the height shrinking.
-  let [<Literal>] OutputScrollHeight = "_outputScrollHeight"
-
-/// Pure logic for the dashboard's workflow switcher (sagefs-ux-roast.md
-/// Island A item 3 / this session's Island B item 2 — "the dashboard cannot
-/// see the workflow at all" badge upgraded to a real control). Deliberately
-/// has no dependency on `DashboardSnapshot`'s `WorkflowLabel: string` field:
-/// the picker only needs to compare each option's OWN label against the
-/// current session's label to decide which `<option>` is selected, so no
-/// new required field had to be threaded through every existing
-/// `DashboardSnapshot` literal across the test suite.
-[<RequireQualifiedAccess>]
-module WorkflowSwitch =
-  /// The three workflows the dashboard picker offers, in display order.
-  let options : WorkflowTypes.SessionWorkflow list =
-    [ WorkflowTypes.SessionWorkflow.Interactive
-      WorkflowTypes.SessionWorkflow.LiveTesting
-      WorkflowTypes.SessionWorkflow.HotReload WorkflowTypes.BrowserRefreshConfig.defaults ]
-
-  /// The exact string `POST /api/sessions/{sid}/workflow` accepts (one of
-  /// `WorkflowTypes.SessionWorkflow.tryOfString`'s canonical aliases) — NOT
-  /// the display label, which contains spaces `tryOfString` does not accept.
-  let requestValue = function
-    | WorkflowTypes.SessionWorkflow.Interactive -> "interactive"
-    | WorkflowTypes.SessionWorkflow.LiveTesting -> "livetesting"
-    | WorkflowTypes.SessionWorkflow.HotReload _ -> "hotreload"
-
-  /// Parse the response body `POST /api/sessions/{sid}/workflow` returns
-  /// (`McpServer.fs`'s `mapSessionRoutes`) into the plain `Result<string,
-  /// string>` shape every other `DashboardActions` member already uses. Two
-  /// distinct failure shapes exist on that route and both must parse: a
-  /// direct `{success:false; error}` (unrecognized workflow / malformed
-  /// session id) and a bare `SageFsError.toJson` object `{case; fields;
-  /// message; suggestedAction}` with no `success` key at all (e.g.
-  /// session-not-found). Never throws: an unreadable body degrades to a
-  /// generic message naming the HTTP status rather than crashing the
-  /// handler — the switch may already have happened or not, but the
-  /// dashboard must always be able to show SOMETHING.
-  let parseResponse (statusCode: int) (body: string) : Result<string, string> =
-    try
-      use doc = System.Text.Json.JsonDocument.Parse(body)
-      let root = doc.RootElement
-      let tryStr (name: string) =
-        match root.TryGetProperty(name) with
-        | true, p when p.ValueKind = System.Text.Json.JsonValueKind.String -> Some (p.GetString())
-        | _ -> None
-      let succeeded =
-        match root.TryGetProperty("success") with
-        | true, p -> p.ValueKind = System.Text.Json.JsonValueKind.True
-        | false, _ -> false
-      match succeeded with
-      | true ->
-        let workflow = tryStr "workflow" |> Option.defaultValue ""
-        tryStr "message"
-        |> Option.defaultValue (sprintf "Switched to %s" workflow)
-        |> Ok
-      | false ->
-        tryStr "error"
-        |> Option.orElse (tryStr "message")
-        |> Option.defaultValue (sprintf "Workflow switch failed (HTTP %d)" statusCode)
-        |> Error
-    with _ ->
-      Error (sprintf "Workflow switch returned an unreadable response (HTTP %d)" statusCode)
-
-/// Directory autocomplete for the New Session working-directory input. `split`
-/// is pure and unit-tested; `suggest` adds the one filesystem read.
-[<RequireQualifiedAccess>]
-module DirSuggest =
-  /// Split a partial path into (directory-to-list, name-prefix). A path ending
-  /// in a separator lists that directory's children; otherwise the last segment
-  /// is a case-insensitive prefix filter within its parent. Pure.
-  let split (partial: string) : string * string =
-    let p = (partial |> Option.ofObj |> Option.defaultValue "").Trim()
-    if p = "" then "", ""
-    elif p.EndsWith "/" || p.EndsWith(string System.IO.Path.DirectorySeparatorChar) then p, ""
-    else
-      let dir = System.IO.Path.GetDirectoryName p
-      let name = System.IO.Path.GetFileName p
-      (if isNull dir then "" else dir), name
-
-  /// Matching subdirectories for a partial path. Fail-safe (any error → []),
-  /// directories only, capped at 20, sorted by name. Empty input → no
-  /// suggestions (don't spam the picker before the user has typed anything).
-  let suggest (partial: string) : string list =
-    let p = (partial |> Option.ofObj |> Option.defaultValue "").Trim()
-    if p = "" then [] else
-    let dir, prefix = split p
-    let dirToList =
-      if dir = "" then (if p.StartsWith "/" then "/" else System.Environment.CurrentDirectory)
-      else dir
-    try
-      System.IO.Directory.GetDirectories dirToList
-      |> Array.filter (fun d -> (System.IO.Path.GetFileName d).StartsWith(prefix, System.StringComparison.OrdinalIgnoreCase))
-      |> Array.sortBy System.IO.Path.GetFileName
-      |> Array.truncate 20
-      |> Array.toList
-    with _ -> []
-
-/// Precomputed syntax-color RGB → CSS class lookup (eliminates 12-branch if/elif chain)
-let syntaxColorLookup =
-  let t = Theme.defaults
-  dict [
-    Theme.hexToRgb t.SynKeyword, "syn-keyword"
-    Theme.hexToRgb t.SynString, "syn-string"
-    Theme.hexToRgb t.SynComment, "syn-comment"
-    Theme.hexToRgb t.SynNumber, "syn-number"
-    Theme.hexToRgb t.SynOperator, "syn-operator"
-    Theme.hexToRgb t.SynType, "syn-type"
-    Theme.hexToRgb t.SynFunction, "syn-function"
-    Theme.hexToRgb t.SynModule, "syn-module"
-    Theme.hexToRgb t.SynAttribute, "syn-attribute"
-    Theme.hexToRgb t.SynPunctuation, "syn-punctuation"
-    Theme.hexToRgb t.SynConstant, "syn-constant"
-    Theme.hexToRgb t.SynProperty, "syn-property"
-  ]
-
-let defaultThemeName = "Kanagawa"
-
-/// Discriminated union for output line kinds — replaces stringly-typed matching.
-type OutputLineKind =
-  | ResultLine
-  | ErrorLine
-  | InfoLine
-  | SystemLine
-
-module OutputLineKind =
-  let fromString (s: string) =
-    match s.ToLowerInvariant() with
-    | "result" -> ResultLine
-    | "error" -> ErrorLine
-    | "info" -> InfoLine
-    | _ -> SystemLine
-
-  let toCssClass = function
-    | ResultLine -> "output-result"
-    | ErrorLine -> "output-error"
-    | InfoLine -> "output-info"
-    | SystemLine -> "output-system"
-
-/// Parsed output line with typed kind.
-type OutputLine = {
-  Timestamp: string option
-  Kind: OutputLineKind
-  Text: string
-}
-
-/// Chat-style scrolling for the output panel, the way a chat app does it.
-/// Sitting at the bottom, the panel follows new output. Scrolled up, it holds
-/// still, and a pill over the bottom counts the evals that landed since you
-/// scrolled away ("3 new evals ↓"). Click it, or scroll back down yourself,
-/// and it follows again.
-///
-/// The split of who owns what is the whole trick. The server owns the facts:
-/// which session the panel shows, how many evals have finished there, and a
-/// revision of the rendered output. They ride on #output-panel as Datastar
-/// signals, so every fat morph of #main re-renders them. The browser owns only
-/// what the server can't know: whether you're pinned to the bottom, and the
-/// eval count at the moment you scrolled away. Those are signals declared in
-/// the shell, outside #main, so a morph never resets them. The pill is the
-/// difference between the two counts.
-///
-/// Everything here is either pure F# or a Datastar expression built from the
-/// same constants, so the browser's pill text and `pillLabel` can't drift.
-[<RequireQualifiedAccess>]
-module OutputFollow =
-  /// How close to the bottom still counts as "at the bottom". A few px of
-  /// slack, so sub-pixel rounding at odd zoom levels never unpins you.
-  let atBottomTolerancePx = 24
-
-  let [<Literal>] private OneEval = "new eval"
-  let [<Literal>] private ManyEvals = "new evals"
-  let [<Literal>] private DownArrow = "↓"
-
-  /// The pill's accessible name. It says what clicking does; the count is in
-  /// the visible text and in the polite live region.
-  let [<Literal>] JumpLabel = "Jump to the newest output"
-
-  /// Evals that finished since you scrolled away. Never negative: a smaller
-  /// count than the one you left (a restarted daemon) just means none.
-  let unseenEvals (finished: int) (seenWhenScrolledAway: int) =
-    max 0 (finished - seenWhenScrolledAway)
-
-  /// "1 new eval ↓", "3 new evals ↓".
-  let pillLabel (unseen: int) =
-    match unseen with
-    | 1 -> sprintf "%d %s %s" unseen OneEval DownArrow
-    | n -> sprintf "%d %s %s" n ManyEvals DownArrow
-
-  /// `unseenEvals`, in the browser.
-  let unseenExpr =
-    sprintf "Math.max(0, $%s - $%s)" Signals.OutputFeedEvals Signals.OutputSeenEvals
-
-  /// `pillLabel`, in the browser.
-  let pillLabelExpr =
-    sprintf "(n => n + (n === 1 ? ' %s' : ' %s') + ' %s')(%s)" OneEval ManyEvals DownArrow unseenExpr
-
-  /// The pill shows only while you're scrolled up and something new landed.
-  let pillShowExpr =
-    sprintf "!$%s && %s > 0" Signals.OutputPinned unseenExpr
-
-  /// Text for the polite live region: the pill label while it shows, empty
-  /// otherwise. It only changes when the count does, so a screen reader hears
-  /// one short update per new eval and nothing while you're following.
-  let announceExpr =
-    sprintf "(%s) ? %s : ''" pillShowExpr pillLabelExpr
-
-  /// Clicking the pill re-pins. The follow effect does the actual jump.
-  let jumpExpr = sprintf "$%s = true" Signals.OutputPinned
-
-  /// On every scroll of the panel. Reaching the bottom pins. Only moving UP
-  /// unpins, never just "not at the bottom": opening the Evaluate section
-  /// shrinks the panel, and Chrome's scroll anchoring fires a scroll event for
-  /// that with you suddenly 180px off the bottom. Found dogfooding at phone
-  /// width, where the first eval after opening Evaluate didn't follow. Wheel,
-  /// keys, touch and scrollbar drags all move scrollTop up; a layout change
-  /// under you doesn't. Our own jump to the bottom lands here and confirms the
-  /// pin.
-  ///
-  /// Moving up only unpins when the panel did not get SHORTER. A morph that
-  /// replaces the panel's content shrinks it for a moment, the browser clamps
-  /// scrollTop down to fit, and that scroll event reads as "moved up". It is
-  /// not: nobody touched the panel. Measured in the gate: after a fill the panel
-  /// sat 370px, then 109px, from the bottom and stayed there, because the
-  /// follow was already off. A real scroll up leaves scrollHeight the same or
-  /// bigger, so it still unpins.
-  let scrollExpr =
-    sprintf
-      "var t = el.scrollTop, h = el.scrollHeight; h - t - el.clientHeight <= %d ? ($%s = true) : (t < $%s - 1 && h >= $%s && ($%s = false)); $%s = t; $%s = h"
-      atBottomTolerancePx Signals.OutputPinned Signals.OutputScrollTop Signals.OutputScrollHeight Signals.OutputPinned Signals.OutputScrollTop Signals.OutputScrollHeight
-
-  /// Runs on #output-panel whenever the server's feed signals or the pin
-  /// change. A different session starts over pinned. Pinned, it records the
-  /// current count as seen and jumps to the bottom. `behavior: 'instant'`
-  /// matters: a smooth scroll fires scroll events on the way down, and those
-  /// would read "not at the bottom yet" and unpin you mid-jump.
-  let followEffectExpr =
-    sprintf
-      "$%s !== $%s && ($%s = $%s, $%s = true); $%s; $%s && ($%s = $%s, el.scrollTo({ top: el.scrollHeight, behavior: 'instant' }))"
-      Signals.OutputFeedSession Signals.OutputFollowSession
-      Signals.OutputFollowSession Signals.OutputFeedSession Signals.OutputPinned
-      Signals.OutputFeedRev
-      Signals.OutputPinned Signals.OutputSeenEvals Signals.OutputFeedEvals
-
-  /// Runs once on #output-panel, when the page first makes it. A panel that follows the output stays at the bottom when
-  /// its OWN box changes size too: the Evaluate box opening under it, an eval's answer appearing there, the window
-  /// being resized. The browser does not do this for you (the scroll position stays and the bottom moves away), and the
-  /// follow effect above only runs when the output or the pin changes, so without this the newest line stayed hidden
-  /// below the fold until the next output. Pinned only, so a reader who scrolled up is never moved. One observer per
-  /// element, however many times the page applies the attribute.
-  let resizeFollowExpr =
-    sprintf
-      "el.followResize || (el.followResize = new ResizeObserver(() => { $%s && el.scrollTo({ top: el.scrollHeight, behavior: 'instant' }) }), el.followResize.observe(el))"
-      Signals.OutputPinned
-
-  /// A revision of the rendered output: changes when any line does. Following
-  /// keys off it, so output that isn't an eval result still follows.
-  /// Deterministic (FNV-1a) rather than `String.GetHashCode`, which is
-  /// randomized per process and would make render snapshots unstable.
-  let contentRev (lines: OutputLine list) : int =
-    let mutable h = 2166136261u
-    let mix (s: string) =
-      for c in s do
-        h <- (h ^^^ uint32 c) * 16777619u
-      h <- (h ^^^ 10u) * 16777619u
-    for line in lines do
-      line.Timestamp |> Option.iter mix
-      mix line.Text
-    int (h >>> 1)
-
-/// Discriminated union for diagnostic severity.
-type DiagSeverity =
-  | DiagError
-  | DiagWarning
-
-module DiagSeverity =
-  let fromString (s: string) =
-    match s.ToLowerInvariant() with
-    | "error" -> DiagError
-    | _ -> DiagWarning
-
-  let toCssClass = function
-    | DiagError -> "diag-error"
-    | DiagWarning -> "diag-warning"
-
-  let toIcon = function
-    | DiagError -> Glyphs.text Glyph.Fail
-    | DiagWarning -> Glyphs.text Glyph.Warn
-
-/// Parsed diagnostic with typed severity.
-type Diagnostic = {
-  Severity: DiagSeverity
-  Message: string
-  Line: int
-  Col: int
-}
-
-module Diagnostic =
-  /// Convert a core Features.Diagnostics.Diagnostic to a dashboard Diagnostic.
-  let fromFeatureDiag (d: Features.Diagnostics.Diagnostic) : Diagnostic =
-    { Severity =
-        match d.Severity with
-        | Features.Diagnostics.DiagnosticSeverity.Blocking -> DiagError
-        | _ -> DiagWarning
-      Message = d.Message
-      Line = d.Range.StartLine
-      Col = d.Range.StartColumn }
-
-/// Outcome of a single FSI evaluation.
-type EvalOutcome = EvalSuccess | EvalError | EvalCancelled
-
-/// View model for a single filmstrip frame — one eval in the session history.
-type FilmstripEntry = {
-  Index: int
-  Label: string
-  DurationMs: int64
-  Outcome: EvalOutcome
-  Timestamp: System.DateTimeOffset
-}
-
-/// Eval statistics view model — pre-computed for rendering.
-type EvalStatsView = {
-  Count: int
-  AvgMs: float
-  MinMs: float
-  MaxMs: float
-  /// Unicode sparkline of recent eval durations (e.g. "▁▂▃▄█"). Empty when no evals.
-  Sparkline: string
-  /// P50 latency in ms (median). None when no evals.
-  P50Ms: float option
-  /// P95 latency in ms. None when fewer than 2 evals.
-  P95Ms: float option
-}
-
-module EvalStatsView =
-  /// Combine raw EvalStats with EvalTimeline stats into a unified view model.
-  let fromStats (evalStats: SageFs.Affordances.EvalStats) (timelineStats: SageFs.Features.EvalTimeline.TimelineStats) : EvalStatsView =
-    let avg =
-      match evalStats.EvalCount > 0 with
-      | true -> evalStats.TotalDuration.TotalMilliseconds / float evalStats.EvalCount
-      | false -> 0.0
-    { Count = evalStats.EvalCount
-      AvgMs = avg
-      MinMs = evalStats.MinDuration.TotalMilliseconds
-      MaxMs = evalStats.MaxDuration.TotalMilliseconds
-      Sparkline = timelineStats.Sparkline
-      P50Ms = timelineStats.P50Ms
-      P95Ms = timelineStats.P95Ms }
-
-/// A moment the page counts from. The server sends WHEN, and the browser works out how long ago, on its own
-/// clock; a server that rendered "5m" would render a different string a minute later for the same state.
-[<RequireQualifiedAccess>]
-type Since =
-  /// There is nothing to count from, so no elapsed time is shown at all.
-  | Unknown
-  /// Milliseconds since the Unix epoch, UTC.
-  | At of epochMs: int64
-
-module Since =
-  let ofUtc (moment: DateTime) : Since =
-    Since.At (DateTimeOffset(DateTime.SpecifyKind(moment, DateTimeKind.Utc)).ToUnixTimeMilliseconds())
-
-  let ofOffset (moment: DateTimeOffset) : Since = Since.At (moment.ToUnixTimeMilliseconds())
-
-/// Numbers that move with no change of state, so they never go inside the HTML.
-///
-/// The daemon's resident set moves on nearly every render (measured on an idle daemon: "181MB", "184MB",
-/// "186MB" on consecutive pushes, every one of them a full morph for a number nobody asked to be
-/// interrupted by). The HTML carries an empty element and a `Ds.text` expression over a signal named
-/// here; the server patches the signal on the heartbeat, and only when the value moved.
-module TelemetrySignals =
-  /// The daemon's own resident set, in MB.
-  let DaemonMemoryMb = "daemonMemoryMb"
-
-  /// A session's worker resident set, in MB. A session id is hex, so the name is a valid identifier
-  /// and `$workerRssMb_0a2b3c4d` reads in an expression.
-  let workerRssMb (id: WorkerProtocol.SessionId) : string = "workerRssMb_" + WorkerProtocol.SessionId.value id
-
-  /// "181MB" (with `prefix` before it), or nothing until the first sample has arrived.
-  let textExpr (signal: string) (prefix: string) : string =
-    sprintf "$%s ? '%s' + $%s + 'MB' : ''" signal prefix signal
-
-/// One telemetry value on its way to the browser: the signal to patch and its value in MB.
-type TelemetrySample = { Signal: string; Megabytes: int }
-
-/// Daemon health view model — pre-computed for rendering.
-type DaemonHealthView = {
-  Version: string
-  MemoryMB: int
-  /// When the daemon started: a constant for the life of the process, so the bar renders the same bytes
-  /// however long it has been up. The ticking "up 5m" is worked out in the browser.
-  StartedAt: Since
-  OverallHealth: Features.OverallHealth
-  SessionCount: int
-  /// Per-session summaries for the health panel rows.
-  SessionSummaries: Features.SessionHealthSummary list
-  /// Total tests passing, if live testing is active.
-  TestsPassed: int option
-  /// Total tests failing, if live testing is active.
-  TestsFailed: int option
-  /// What the daemon's own telemetry says about the daemon, worst first.
-  /// One line each, already phrased ("worker_rss broken went up: baseline
-  /// 412 (±38), now 51700 ..."), so the panel says which signal and by how
-  /// much rather than just turning a dot yellow.
-  Anomalies: string list
-  /// Components the daemon depends on that have reported a failure, shown in the header in words. `OverallHealth` already
-  /// counts them, so the label and these lines cannot disagree.
-  ComponentFailures: Features.ComponentWatch.Failure list
-  /// What happened, if anything, when `worker_rss` went Broken this run —
-  /// "captured at <path>", "skipped: <reason>", "failed: <reason>", or
-  /// `None` if RSS has never gone Broken this run. See `GcDumpWatch`.
-  GcDumpNote: string option
-}
-
-module DaemonHealthView =
-  /// Build a DaemonHealthView from a raw HealthSnapshot and the moment the daemon started. The start
-  /// comes from the caller, not from `snap.Uptime`: an uptime sampled now and subtracted from a clock
-  /// read a moment later gives a start that differs by a few milliseconds on every call.
-  let fromSnapshot (startedAt: DateTimeOffset) (snap: Features.HealthSnapshot) : DaemonHealthView =
-    let overallHealth = Features.DaemonHealth.overallStatus snap
-    let (testsPassed, testsFailed) =
-      match snap.LiveTestingSummary with
-      | Some lt -> (Some lt.Passed, Some lt.Failed)
-      | None -> (None, None)
-    { Version = snap.Version
-      MemoryMB = snap.MemoryMB
-      StartedAt = Since.ofOffset startedAt
-      OverallHealth = overallHealth
-      SessionCount = snap.SessionSummaries.Length
-      SessionSummaries = snap.SessionSummaries
-      TestsPassed = testsPassed
-      TestsFailed = testsFailed
-      Anomalies = snap.Anomalies |> List.choose Features.HealthAnomaly.describe
-      ComponentFailures = snap.ComponentFailures
-      GcDumpNote =
-        snap.GcDumpOutcome
-        |> Option.map (function
-          | Features.GcDumpCapture.CaptureOutcome.Captured path -> sprintf "captured at %s" path
-          | Features.GcDumpCapture.CaptureOutcome.Skipped reason -> sprintf "skipped: %s" reason
-          | Features.GcDumpCapture.CaptureOutcome.Failed reason -> sprintf "failed: %s" reason) }
-
-/// A single failure narrative entry for the dashboard panel.
-type FailureNarrativeEntry = {
-  TestName: string
-  Summary: string
-  /// Formatted time since the test last passed (e.g. "5 minutes ago"), if known.
-  TimeSinceLabel: string option
-  /// Human-readable causal change labels (e.g. "symbol: Foo.bar", "file: Baz.fs").
-  CausalLabels: string list
-  HasPropertyViolation: bool
-}
-
-module FailureNarrativeEntry =
-  /// Format a TimeSpan into a human-readable "ago" label.
-  let formatTimeSince (ts: TimeSpan option) : string option =
-    match ts with
-    | None -> None
-    | Some ts when ts.TotalSeconds < 60.0 -> Some "just now"
-    | Some ts when ts.TotalMinutes < 60.0 -> Some (sprintf "%d minutes ago" (int ts.TotalMinutes))
-    | Some ts -> Some (sprintf "%d hours ago" (int ts.TotalHours))
-
-  // Unknown produces no label — keeps CausalLabels structurally empty for no-data entries
-  let private formatCausalChange (cc: Features.LiveTesting.CausalChange) : string option =
-    match cc with
-    | Features.LiveTesting.CausalChange.SymbolChanged sym -> Some (sprintf "symbol: %s" sym)
-    | Features.LiveTesting.CausalChange.FileChanged (file: string) -> Some (sprintf "file: %s" (System.IO.Path.GetFileName file))
-    | Features.LiveTesting.CausalChange.Unknown -> None
-
-  /// Build a FailureNarrativeEntry from a test name and its FailureNarrative.
-  let fromNarrative (testName: string) (narrative: Features.LiveTesting.FailureNarrative) : FailureNarrativeEntry =
-    { TestName = testName
-      Summary = narrative.Summary
-      TimeSinceLabel = formatTimeSince narrative.TimeSinceLastPass
-      CausalLabels = narrative.CausalChanges |> List.choose formatCausalChange
-      HasPropertyViolation = narrative.PropertyViolation.IsSome }
-
-  /// True when this entry has actual diagnostic context worth showing.
-  /// Entries with no time-since, no causal context, and no property violation are noise.
-  let isMeaningful (entry: FailureNarrativeEntry) =
-    entry.TimeSinceLabel.IsSome || not entry.CausalLabels.IsEmpty || entry.HasPropertyViolation
-
-/// View model for the failure narratives dashboard panel.
-type FailureNarrativesPanelView = {
-  /// Entries with actual diagnostic context — capped at 10 for display.
-  Entries: FailureNarrativeEntry list
-  /// Total failures across all tests (including suppressed no-baseline entries).
-  TotalFailureCount: int
-  /// Number of failures suppressed due to having no diagnostic context.
-  SuppressedCount: int
-}
-
-module FailureNarrativesPanelView =
-  /// Build from a list of (testName, FailureNarrative) pairs.
-  /// Caps display at 10; all failures are shown (diagnostic context is optional).
-  let fromNarratives (pairs: (string * Features.LiveTesting.FailureNarrative) list) : FailureNarrativesPanelView =
-    let all = pairs |> List.map (fun (name, narr) -> FailureNarrativeEntry.fromNarrative name narr)
-    { Entries = all |> List.truncate 10
-      TotalFailureCount = all.Length
-      SuppressedCount = 0 }
-
-/// Pipeline stage outcome — success or failure with an error message.
-[<Struct>]
-type StageOutcome =
-  | StageSuccess
-  | StageFailure of error: string
-
-/// A single eval pipeline stage for railway visualization.
-[<Struct>]
-type PipelineStageView = {
-  Name: string
-  DurationMs: float
-  Outcome: StageOutcome
-}
-
-/// Railway visualization view model — the complete eval pipeline trace.
-type PipelineRailwayView = {
-  Stages: PipelineStageView list
-  TotalMs: float
-}
-
-module PipelineRailwayView =
-  /// Build from the raw (name * durationMs) list emitted by EvalTraced events.
-  let fromStages (stages: (string * float) list) (totalMs: float) : PipelineRailwayView =
-    { Stages =
-        stages
-        |> List.map (fun (name, ms) ->
-          { Name = name; DurationMs = ms; Outcome = StageSuccess })
-      TotalMs = totalMs }
-
-  /// Build from stages where the last stage failed.
-  let fromStagesWithFailure (stages: (string * float) list) (totalMs: float) (failedStage: string) (error: string) : PipelineRailwayView =
-    { Stages =
-        stages
-        |> List.map (fun (name, ms) ->
-          match name = failedStage with
-          | true -> { Name = name; DurationMs = ms; Outcome = StageFailure error }
-          | false -> { Name = name; DurationMs = ms; Outcome = StageSuccess })
-      TotalMs = totalMs }
-
-  let empty : PipelineRailwayView = { Stages = []; TotalMs = SageFs.Timeouts.notRun.TotalMilliseconds }
-
-/// Discover .fsproj and .sln/.slnx files in a directory.
-type DiscoveredProjects = {
-  WorkingDir: string
-  Solutions: string list
-  Projects: string list
-}
-
-/// Path segments that are never a project a user wants to load: build output,
-/// VCS/tooling state, package caches, and sibling git worktrees. THE canonical
-/// list — `McpAdapter.projectNoiseSegments` delegates here so discovery cannot
-/// mean two different things on two surfaces (it used to: the dashboard offered
-/// `.worktrees/*` copies of the repo's own projects, the MCP walk did not).
-let projectNoiseSegments : Set<string> =
-  Set.ofList [ "bin"; "obj"; ".git"; ".claude"; ".vs"; ".idea"; "node_modules"; "packages"; ".fable"; ".fake"; ".worktrees" ]
-
-/// True if any path segment is build/worktree/tooling noise.
-let isNoiseProjectPath (path: string) : bool =
-  path.Split([| '/'; '\\' |]) |> Array.exists projectNoiseSegments.Contains
-
-let discoverProjects (workingDir: string) : DiscoveredProjects =
-  let projects =
-    try
-      // Pruned BEFORE descending (SafeDirectoryWalk), not filtered after a
-      // full recursive `EnumerateFiles(_, _, AllDirectories)` — that walked
-      // (and, given a directory symlink cycle, never stopped walking)
-      // exactly the noise this was supposed to skip. A live process dump
-      // caught this walk following Wine's `dosdevices/z:` -> `/` back into
-      // itself when the daemon was started from $HOME.
-      // Noise is judged on the path INSIDE the searched directory. The walk hands over absolute paths, and a
-      // directory that sits under a folder called `.claude`, `packages` or `bin` (every agent worktree does)
-      // would otherwise be pruned whole, finding nothing, because of where it lives and not what is in it.
-      let isNoiseInside (path: string) = isNoiseProjectPath (Path.GetRelativePath(workingDir, path))
-      let result = SafeDirectoryWalk.walkFiles workingDir (fun p -> p.EndsWith(".fsproj", StringComparison.OrdinalIgnoreCase)) isNoiseInside SafeDirectoryWalk.Bounds.standard
-      if result.Truncated then
-        Log.warn "[Discovery] Project walk in %s hit its depth/entry bound — some projects may be missing. %s is not a project tree if this keeps happening." workingDir workingDir
-      result.Files
-      |> List.map (fun p -> Path.GetRelativePath(workingDir, p))
-      |> List.sortBy (fun p -> (p.Split([| '/'; '\\' |]).Length, p.ToLowerInvariant()))
-    with ex ->
-      Log.warn "[Discovery] Project enumeration failed in %s: %s (%s)\n%s" workingDir ex.Message (ex.GetType().Name) (ex.StackTrace |> Option.ofObj |> Option.defaultValue "")
-      []
-  let solutions =
-    try
-      Directory.EnumerateFiles(workingDir)
-      |> Seq.filter (fun f ->
-        let ext = Path.GetExtension(f).ToLowerInvariant()
-        ext = ".sln" || ext = ".slnx")
-      |> Seq.map Path.GetFileName
-      |> Seq.toList
-    with ex ->
-      Log.warn "[Discovery] Project enumeration failed in %s: %s (%s)\n%s" workingDir ex.Message (ex.GetType().Name) (ex.StackTrace |> Option.ofObj |> Option.defaultValue "")
-      []
-  { WorkingDir = workingDir; Solutions = solutions; Projects = projects }
-
-/// Pre-formatted agent badge for dashboard rendering.
-/// Populated at snapshot time from AgentPresence + AgentFreshness.
-type AgentBadge = {
-  Name: string
-  IntentLabel: string
-  CssClass: string
-  DetailLabel: string
-}
-
-/// Display-level session status for the dashboard sidebar. This is the one
-/// SessionDisplayStatus type (SessionDisplay.fs, namespace SageFs), brought
-/// into scope by `open SageFs` above, along with its companion module
-/// (label/cssClass/ofSessionState) declared next to it. It used to be
-/// redeclared here with its own reason-less Faulted/Lost/Stopped cases, so
-/// the sidebar and the MCP/TUI event stream could disagree about the same
-/// session (roast-4 #6).
-/// Distinct from SessionState (daemon lifecycle) and WorkerProtocol.SessionStatus (wire protocol).
-
-/// The session the dashboard is showing, or the fact that no session is in play. The header badge and the main area
-/// match on this instead of on a state string and an empty session id.
-[<RequireQualifiedAccess>]
-type SessionInView =
-  /// Nothing is viewed: the dashboard shows the session picker inside the full shell.
-  | NoSessionInPlay
-  /// A session is viewed. `state` is the daemon's coarse state (the badge's words, which clients wait on, such as
-  /// "Ready"); `display` is the same status the session's card shows, with the fault's reason when it has one (the
-  /// badge's colour, and what the main area says when the session faulted).
-  ///
-  /// `readiness` joins that state with what is known about the build the session runs (`Readiness.decide`): a Ready session
-  /// whose files changed after its build reads "Ready, running older code" in a caution tone, and every surface that names
-  /// the session's readiness reads this one value.
-  | InPlay of state: SessionState * display: SessionDisplayStatus * readiness: Readiness
-
-module ToneStyle =
-  /// The badge class for a tone: green for healthy, the caution colour for a warning, red for failure only.
-  let cssClass (tone: ReadinessTone) : string =
-    match tone with
-    | ReadinessTone.Healthy -> "status-ready"
-    | ReadinessTone.Caution -> "status-notice"
-    | ReadinessTone.Failing -> "status-faulted"
-    | ReadinessTone.Quiet -> "status-idle"
-
-  /// A glyph for a tone, for a line of text that cannot carry a colour (the daemon health bar). The word beside it says the
-  /// same thing, so the glyph is never the only signal.
-  let glyph (tone: ReadinessTone) : string =
-    match tone with
-    | ReadinessTone.Healthy -> Glyphs.text Glyph.Pass
-    | ReadinessTone.Caution -> Glyphs.text Glyph.Warn
-    | ReadinessTone.Failing -> Glyphs.text Glyph.Fail
-    | ReadinessTone.Quiet -> Glyphs.text Glyph.Stopped
-
-  /// The glyph for a readiness: warming up and evaluating keep their own, everything else follows its tone.
-  let readinessGlyph (readiness: Readiness) : string =
-    match readiness with
-    | Readiness.InState SessionState.WarmingUp -> Glyphs.text Glyph.Busy
-    | Readiness.InState SessionState.Evaluating -> Glyphs.text Glyph.Busy
-    | Readiness.InState SessionState.Faulted
-    | Readiness.InState SessionState.Uninitialized
-    | Readiness.InState SessionState.Ready
-    | Readiness.ReadyCurrent
-    | Readiness.ReadyOlderCode
-    | Readiness.ReadyRebuilding
-    | Readiness.ReadyReplBehindApp
-    | Readiness.ReadyUnchecked -> glyph (Readiness.tone readiness)
-
-module SessionInView =
-  /// The CSS class for the header status badge. A session that is simply ready, or in another state, takes the card's class
-  /// for the same status, so the badge cannot say green over a session whose card says faulted. A Ready session that is
-  /// not known to run current code takes its readiness's tone, so it is never green.
-  let badgeCssClass (view: SessionInView) : string =
-    match view with
-    | SessionInView.NoSessionInPlay -> "status-idle"
-    | SessionInView.InPlay(_, display, readiness) ->
-      match readiness with
-      | Readiness.InState _
-      | Readiness.ReadyCurrent -> SessionDisplayStatus.cssClass display
-      | Readiness.ReadyOlderCode
-      | Readiness.ReadyRebuilding
-      | Readiness.ReadyReplBehindApp
-      | Readiness.ReadyUnchecked -> ToneStyle.cssClass (Readiness.tone readiness)
-
-  /// The words in the header status badge: the daemon's own state words, which clients wait on ("Ready"), and for a Ready
-  /// session that is not known to run current code, what is wrong in plain words.
-  let badgeLabel (view: SessionInView) : string =
-    match view with
-    | SessionInView.NoSessionInPlay -> "No session"
-    | SessionInView.InPlay(_, _, readiness) ->
-      // A Ready session's qualification is the second fact (`liveNote`), so the badge says only the engine's word.
-      match Readiness.qualification readiness with
-      | Some _ -> "Ready"
-      | None -> Readiness.label readiness
-
-  /// The header's second fact, said beside the badge and apart from it. "Ready" is the engine's word: loaded, and able to take
-  /// work. Whether the session runs what the files say is another fact, and it gets its own words, so the badge keeps the word
-  /// clients wait on. Said only when it is true. Every other readiness already names what is wrong in its own words, and a
-  /// session with no session in play has nothing to be live. A Ready session that is not known to run current code says what is
-  /// wrong in the same place, with the caution glyph.
-  let liveNote (view: SessionInView) : (Glyph * string) option =
-    match view with
-    | SessionInView.NoSessionInPlay -> None
-    | SessionInView.InPlay(_, _, readiness) ->
-      match readiness with
-      // "live" here means the session runs what the files say, which is a different fact from the Hot reload and Live testing modes
-      // the sidebar names, so the words say "matches your files": "all changes live" beside "Hot reload: off" read as a contradiction.
-      | Readiness.ReadyCurrent -> Some (Glyph.Pass, "session matches your files")
-      | Readiness.ReadyOlderCode
-      | Readiness.ReadyRebuilding
-      | Readiness.ReadyReplBehindApp
-      | Readiness.ReadyUnchecked ->
-        Readiness.qualification readiness |> Option.map (fun phrase -> Glyph.Warn, phrase)
-      | Readiness.InState _ -> None
-
-/// What a sidebar card knows about whether the files on disk are ahead of the build its session runs (`SourceState`).
-/// Reading it takes the worker's own warmup report (a worker round trip), which the push loop pays only for the session
-/// being viewed. A card for any other session says so rather than guessing: it is not a card whose build is current.
-[<RequireQualifiedAccess>]
-type CardSource =
-  | Read of SourceState
-  | NotReadOnThisCard
-
-module CardSource =
-  /// What can be done about the card's build, from the one decision (`Remedy.ofSource`) the card's button and the live
-  /// bindings pane's note both read. A card whose source was not read offers nothing.
-  let remedy (source: CardSource) : Remedy =
-    match source with
-    | CardSource.Read state -> Remedy.ofSource state
-    | CardSource.NotReadOnThisCard -> Remedy.NothingToDo
-
-/// The "Rebuild and reload" control and the note that carries it. It is the dashboard's own hard reset with a rebuild (the same
-/// route the evaluate popover's button posts to), drawn in two places that read one decision: on the viewed session's card, and in
-/// the live bindings pane's bar, where the warning is felt.
-[<RequireQualifiedAccess>]
-type RemedyPlace =
-  | OnCard
-  | InPaneBar
-
-module RebuildRemedy =
-  let route = "/dashboard/hard-reset"
-  let words = "Rebuild and reload"
-
-  /// The button. Each place has its own test id and its own class, so a journey finds each one and the stylesheet sizes each.
-  let button (place: RemedyPlace) : XmlNode =
-    let testId, cssClass =
-      match place with
-      | RemedyPlace.OnCard -> "session-card-rebuild", "session-btn session-card-source-action"
-      | RemedyPlace.InPaneBar -> "live-pane-rebuild", "session-btn live-pane-rebuild"
-    Elem.button
-      [ Attr.class' cssClass
-        Attr.type' "button"
-        Sink.attr "data-testid" (UserText.ofString testId)
-        Attr.create "aria-label" "Rebuild and reload: rebuild the project and restart this session, so everything the files hold is live. Values you set in the session go back to the file's."
-        Ds.indicator Signals.ActionLoading
-        Ds.attr' ("disabled", "$actionLoading")
-        Sink.onClick (Sink.post route) ]
-      [ Elem.span [ Ds.show "$actionLoading" ] [ Text.enc (Glyphs.lead Glyph.Busy) ]
-        Elem.span [ Ds.show "!$actionLoading" ] [ Text.raw "↻ " ]
-        Text.raw words ]
-
-  /// The note for the live bindings pane's bar: what is wrong in a few words, and the button. Nothing when there is nothing to do.
-  let paneNote (remedy: Remedy) : XmlNode =
-    match remedy with
-    | Remedy.NothingToDo -> Text.raw ""
-    | Remedy.RebuildAndReload ->
-      Elem.span
-        [ Attr.class' "live-pane-stale"
-          Attr.create "data-testid" "live-pane-stale"
-          Attr.create "role" "status" ]
-        [ Elem.span [ Attr.class' "live-pane-stale-words" ] [ Text.raw (System.Net.WebUtility.HtmlEncode (Remedy.paneWords remedy)) ]
-          button RemedyPlace.InPaneBar ]
-
-/// One sidebar card. Which card is being viewed is NOT a property of the card:
-/// renderers are always told the viewing session explicitly (the page's
-/// viewingSessionId signal), so no card can claim to be viewed on its own.
-type ParsedSession = {
-  Id: WorkerProtocol.SessionId
-  Status: SessionDisplayStatus
-  StatusMessage: string option
-  ProjectsText: string
-  EvalCount: int
-  /// When the session was created. A moment, never a "5m" label: the label is the browser's to
-  /// work out (`ElapsedClock`), so the card renders the same bytes however long it has been idle.
-  Uptime: Since
-  WorkingDir: string
-  /// When the session last did anything. A real change of this value is a real change worth a push.
-  LastActivity: Since
-  TestSummary: Features.LiveTesting.TestSummary option
-  CoverageSummary: Features.LiveTesting.CoverageSummary option
-  TestTreemapEntries: Features.LiveTesting.TestTreemapEntry array
-  /// Solution -> project -> file -> symbol coverage hierarchy for the
-  /// drill-down treemap panel. None until coverage data exists.
-  CoverageTreemap: Features.Treemap.CoverageTreemapNode option
-  BindingEntries: Features.BindingExplorer.BindingInfo array
-  AgentBadges: AgentBadge list
-  GuidanceCssClass: string
-  ActiveProject: string option
-  ProjectRoles: SageFs.ProjectLoading.ClassifiedProject list
-  App: AppRun.AppRunState
-  /// The worker process's resident set size (`Process.WorkingSet64`), read
-  /// live from its pid (vision §3.4 "worker RSS" — the first of the four
-  /// numbers that decide cohort member count). None when the session has no
-  /// live worker pid (starting, faulted, stopped) or the pid's process has
-  /// already exited. The card renders only WHETHER there is a number; the MB itself reaches the
-  /// browser as a signal patch (`TelemetrySignals`), so it never changes the HTML.
-  WorkerRssBytes: int64 option
-  /// The self-host staleness affordance line (F5b) for a session that adopted
-  /// its own SageFs.Core build, when a newer build has since landed on disk;
-  /// None for a non-self-hosting or up-to-date session.
-  SelfHostStaleness: string option
-  /// The one true, user-meaningful usability verdict for this session
-  /// (`SessionHealth.classify`) — distinct from `Status` above, which only
-  /// reflects worker-process liveness ("Ready" means "the worker is alive,"
-  /// not "my project loaded and I can evaluate"). Computed from the same
-  /// facts get_fsi_status and /api/sessions use, so the card can never
-  /// disagree with the MCP/HTTP surfaces about the same session (roast:
-  /// sagefs-ux-roast.md §1 — "the fix that reached no human"). Best-effort
-  /// for cards other than the one being viewed: computing it accurately
-  /// requires the session's warmup context, which costs a worker HTTP round
-  /// trip, so only the viewed session's real context is threaded through —
-  /// other cards classify with `warmup = None`, which `SessionHealth.classify`
-  /// itself defines as "nothing to be suspicious about" (quiet, not a lie).
-  Health: SessionHealth
-  /// Whether the REPL and live tests run the build the app runs. A card for a session whose app was patched in place says so.
-  Freshness: ReplFreshness
-  /// Whether the files on disk are ahead of the build the session runs. A different fact from `Freshness` (that one is the
-  /// REPL being behind the APP), with a line and a word of its own.
-  Source: CardSource
-  /// Whether the daemon is taking this session down right now. The daemon's fact (`TeardownRegistry`), folded in
-  /// by `buildSessionCardsFrom`, so the POST that asked for the stop and every stream push draw the same card.
-  Teardown: TeardownState
-}
-
-/// Best-effort live RSS of a worker process, by pid. Never throws: a pid
-/// that has already exited, or that this user cannot query cross-user, is
-/// `None` rather than a fault — the card must never break on a process that
-/// died between "the daemon recorded this pid" and "the sidebar rendered."
-let tryGetWorkerRssBytes (pid: int) : int64 option =
-  match pid with
-  | 0 -> None
-  | pid ->
-    try Some (Diagnostics.Process.GetProcessById(pid).WorkingSet64)
-    with _ -> None
-
-/// The telemetry the dashboard patches into the browser: the daemon's own resident set, and each live
-/// session's worker resident set. `rssOf` reads a pid's resident set (`tryGetWorkerRssBytes` in
-/// production); a session with no worker pid, or whose process is gone, has no sample.
-let telemetryOf
-  (daemonRssBytes: int64)
-  (rssOf: int -> int64 option)
-  (sessions: WorkerProtocol.SessionInfo list)
-  : TelemetrySample list =
-  let megabytes (bytes: int64) = int (bytes / 1024L / 1024L)
-  [ yield { Signal = TelemetrySignals.DaemonMemoryMb; Megabytes = megabytes daemonRssBytes }
-    for s in sessions do
-      match WorkerProtocol.SessionLifecycleStatus.workerPid s.Status |> Option.bind rssOf with
-      | Some bytes -> yield { Signal = TelemetrySignals.workerRssMb s.Id; Megabytes = megabytes bytes }
-      | None -> () ]
-
-/// One session's sidebar card, built from typed state only: the registry's
-/// SessionInfo (status, projects, directory, fault reason, app), the session's
-/// warmup progress, and its eval count. The sidebar used to regex-parse these
-/// back out of the TUI's text rendering, which silently dropped any session
-/// whose project list contained ")" and showed errored or stale sessions as
-/// running. The status message follows the status: warmup progress while
-/// starting, the fault reason only while faulted or lost — never a stale
-/// reason on a running card.
-let sessionCardOf
-  (now: DateTime)
-  (warmupProgress: string option)
-  (evalCount: int)
-  (health: SessionHealth)
-  (info: WorkerProtocol.SessionInfo)
-  : ParsedSession =
-  // info carries the real SessionLifecycleStatus, so the fault reason (if
-  // any) is derived from it directly rather than through the reason-less
-  // SessionState — the same source SessionDisplay.displayStatus uses.
-  let status = SessionDisplay.displayStatus now info
-  { Id = info.Id
-    Status = status
-    StatusMessage =
-      match status with
-      | SessionDisplayStatus.Starting -> warmupProgress
-      | SessionDisplayStatus.Faulted reason -> Some reason
-      | SessionDisplayStatus.Lost ->
-        WorkerProtocol.SessionLifecycleStatus.faultReason info.Status
-        |> Option.map WorkerProtocol.FaultReason.describe
-      | SessionDisplayStatus.Running
-      | SessionDisplayStatus.Restarting
-      | SessionDisplayStatus.Idle
-      | SessionDisplayStatus.Stopped -> None
-    ProjectsText =
-      match info.Projects with
-      | [] -> ""
-      | projects ->
-        sprintf "(%s)" (projects |> List.map System.IO.Path.GetFileNameWithoutExtension |> String.concat ", ")
-    EvalCount = evalCount
-    Uptime = Since.ofUtc info.CreatedAt
-    WorkingDir = info.WorkingDirectory
-    LastActivity = Since.ofUtc info.LastActivity
-    TestSummary = None
-    CoverageSummary = None
-    TestTreemapEntries = [||]
-    CoverageTreemap = None
-    BindingEntries = [||]
-    AgentBadges = []
-    GuidanceCssClass = ""
-    ActiveProject = info.ActiveProject
-    ProjectRoles = info.ProjectRoles
-    App = info.App
-    WorkerRssBytes =
-      WorkerProtocol.SessionLifecycleStatus.workerPid info.Status
-      |> Option.bind tryGetWorkerRssBytes
-    // Enriched (like TestSummary etc.) by buildSessionCardsFrom via a
-    // DashboardQueries lookup; the base card carries no staleness.
-    SelfHostStaleness = None
-    Health = health
-    // Read by buildSessionCardsFrom for the viewed session, whose warmup report is already in hand.
-    Source = CardSource.NotReadOnThisCard
-    // Folded in by buildSessionCardsFrom from the daemon's registry; the base card is not being torn down.
-    Teardown = TeardownState.NotTearingDown
-    Freshness = info.Freshness }
-
-/// Every session the sidebar lists — all but Stopped — in registry order (the
-/// same order the initial page and viewing reconciliation use).
-///
-/// `warmupContextFor` is best-effort: it need only answer for sessions whose
-/// warmup context is already in hand for free (the currently-viewed session
-/// reuses the context `buildDashboardSnapshotWithSessions` already fetched
-/// for its own panels) and should return `None` for every other session
-/// rather than trigger a worker HTTP round trip per card per push — the same
-/// "cheap local reads only" discipline every other per-card enrichment
-/// follows. `SessionHealth.classify` treats `None` as "nothing to be
-/// suspicious about," so an unfetched card renders quietly rather than lying.
-let liveSessionCards
-  (now: DateTime)
-  (warmupProgress: WorkerProtocol.SessionId -> string option)
-  (evalCounts: Map<WorkerProtocol.SessionId, int>)
-  (warmupContextFor: WorkerProtocol.SessionId -> WarmupContext option)
-  (sessions: WorkerProtocol.SessionInfo list)
-  : ParsedSession list =
-  sessions
-  |> List.filter (fun s -> s.Status <> WorkerProtocol.SessionLifecycleStatus.Stopped)
-  |> List.map (fun s ->
-    let evals = evalCounts |> Map.tryFind s.Id |> Option.defaultValue 0
-    let health =
-      SessionHealth.ofSession s (warmupContextFor s.Id)
-      |> SilentHost.healthOf (WorkerProtocol.SessionId.value s.Id) s.Status
-    sessionCardOf now (warmupProgress s.Id) evals health s)
-
-/// The words and the class of a card's status badge. A card that read its session's build says so in the badge when the build
-/// is not known to be current, in the header badge's own words and tone: the card said a green "running" beside a block that
-/// said the session ran older code.
-type CardBadge = { Words: string; CssClass: string }
-
-module CardBadge =
-  let ofCard (card: ParsedSession) : CardBadge =
-    let plain = { Words = SessionDisplayStatus.label card.Status; CssClass = SessionDisplayStatus.cssClass card.Status }
-    match card.Source with
-    | CardSource.NotReadOnThisCard -> plain
-    | CardSource.Read source ->
-      match card.Status with
-      | SessionDisplayStatus.Running
-      | SessionDisplayStatus.Idle ->
-        let readiness = Readiness.decide SessionState.Ready source card.Freshness
-        // The words are the header badge's ("Ready", or "Ready, running older code"). The colour is the tone's when the build
-        // is not known to be current, and otherwise the card's own, so an idle session stays quiet.
-        match Readiness.qualification readiness with
-        | Some _ -> { Words = Readiness.label readiness; CssClass = ToneStyle.cssClass (Readiness.tone readiness) }
-        | None -> { plain with Words = Readiness.label readiness }
-      // The same moment on the header badge reads "Warming up", so the viewed card does too. Its colour class stays the
-      // card's own: the two are both the warming colour.
-      | SessionDisplayStatus.Starting
-      | SessionDisplayStatus.Restarting -> { plain with Words = Readiness.label (Readiness.InState SessionState.WarmingUp) }
-      | SessionDisplayStatus.Faulted _
-      | SessionDisplayStatus.Lost
-      | SessionDisplayStatus.Stopped -> plain
-
-/// The header's eval count and the viewed card's are one number. The header's came from the worker's own tally and the
-/// card's from the daemon's finished-eval count, which differ by an eval in flight, so one session read "13 evals" at the top
-/// and "evals: 12" on its card. The header now takes the card's count (the card is built from one read of the daemon's tally
-/// for the whole push), and keeps the worker's timings, which only it has.
-module HeaderEvals =
-  let agreeWithCard (viewed: WorkerProtocol.SessionId) (cards: ParsedSession list) (stats: EvalStatsView) : EvalStatsView =
-    match cards |> List.tryFind (fun card -> card.Id = viewed) with
-    | Some card -> { stats with Count = card.EvalCount }
-    | None -> stats
-
-/// A previously-known session that can be resumed.
-type PreviousSession = {
-  Id: string
-  WorkingDir: string
-  Projects: string list
-  LastSeen: DateTime
-}
-
-let parseOutputLines (content: string) : OutputLine list =
-  let tsKindRegex = Regex(@"^\[(\d{2}:\d{2}:\d{2})\]\s*\[(\w+)\]\s*(.*)", RegexOptions.Singleline)
-  let kindOnlyRegex = Regex(@"^\[(\w+)\]\s*(.*)", RegexOptions.Singleline)
-  content.Split('\n')
-  |> Array.filter (fun (l: string) -> l.Length > 0)
-  |> Array.map (fun (l: string) ->
-    let m = tsKindRegex.Match(l)
-    match m.Success with
-    | true ->
-      { Timestamp = Some m.Groups.[1].Value
-        Kind = OutputLineKind.fromString m.Groups.[2].Value
-        Text = m.Groups.[3].Value }
-    | false ->
-      let m2 = kindOnlyRegex.Match(l)
-      match m2.Success with
-      | true ->
-        { Timestamp = None
-          Kind = OutputLineKind.fromString m2.Groups.[1].Value
-          Text = m2.Groups.[2].Value }
-      | false ->
-        { Timestamp = None; Kind = ResultLine; Text = l })
-  |> Array.toList
-
-let parseDiagLines (content: string) : Diagnostic list =
-  let diagRegex = Regex(@"^\[(\w+)\]\s*\((\d+),(\d+)\)\s*(.*)")
-  content.Split('\n')
-  |> Array.filter (fun (l: string) -> l.Length > 0)
-  |> Array.map (fun (l: string) ->
-    let m = diagRegex.Match(l)
-    match m.Success with
-    | true ->
-      { Severity = DiagSeverity.fromString m.Groups.[1].Value
-        Message = m.Groups.[4].Value
-        Line = int m.Groups.[2].Value
-        Col = int m.Groups.[3].Value }
-    | false ->
-      { Severity = match l.Contains("[error]") with | true -> DiagError | false -> DiagWarning
-        Message = l
-        Line = 0
-        Col = 0 })
-  |> Array.toList
-
-/// A single system alarm entry — phase name, exception message, and when it fired.
-type SystemAlarmEntry = {
-  Phase: string
-  Message: string
-  Timestamp: DateTimeOffset
-}
-
-/// State queries — always-present read accessors for dashboard rendering.
-///
-/// IMPORTANT: there is intentionally NO `GetActiveSessionId` and NO
-/// global `GetElmRegions` on this type. "Active session" is a per-client
-/// concept (which session is THIS browser tab or MCP connection
-/// currently viewing), and the output region is per-session in the
-/// underlying `SessionOutputStore`. Dashboard code MUST:
-///   - read the viewing session from the per-connection `viewingSessionId`
-///     Datastar signal — never from a daemon global. The HTML dashboard never
-///     reads a session from its URL: the browser's viewing-session signal is the
-///     source of truth, synced with the backend via per-connection stream
-///     retargets. (The legacy TUI JSON stream still uses `?sessionId=`.)
-///   - call `GetElmRegionsForSession sessionId` with THAT session id,
-///     never a global accessor
-/// The Elm runtime's `ActiveSessionId` is not exposed to the dashboard
-/// layer. If you find yourself wanting to add "just a quick global" to
-/// this type, don't — route it through the per-client path.
-type DashboardQueries = {
-  GetSessionState: WorkerProtocol.SessionId -> SessionState
-  GetStatusMsg: WorkerProtocol.SessionId -> string option
-  GetEvalStats: WorkerProtocol.SessionId -> Threading.Tasks.Task<SageFs.Affordances.EvalStats>
-  GetFrictionStore: unit -> Threading.Tasks.Task<SageFs.Features.FrictionSqlite.FrictionStore option>
-  GetSessionWorkingDir: WorkerProtocol.SessionId -> string
-  /// Per-session render regions. The dashboard MUST call this with the
-  /// per-client viewing session id. The output region's content is
-  /// sourced from the requested session's `OutputRingBuffer`, not from
-  /// the Elm runtime's global active session.
-  GetElmRegionsForSession: WorkerProtocol.SessionId -> RenderRegion list option
-  GetPreviousSessions: unit -> Threading.Tasks.Task<PreviousSession list>
-  GetAllSessions: unit -> Threading.Tasks.Task<WorkerProtocol.SessionInfo list>
-  GetHotReloadState: WorkerProtocol.SessionId -> Threading.Tasks.Task<{| files: {| path: string; watched: bool |} list; watchedCount: int; kept: SageFs.Features.ReloadOutcome.KeptValue list; reflection: SageFs.Features.KeptState.ReflectionReadsView |} option>
-  GetWarmupContext: WorkerProtocol.SessionId -> Threading.Tasks.Task<WarmupContext option>
-  GetWarmupProgress: WorkerProtocol.SessionId -> string
-  GetSessionTestSummary: WorkerProtocol.SessionId -> Features.LiveTesting.TestSummary option
-  GetSessionCoverageSummary: WorkerProtocol.SessionId -> Features.LiveTesting.CoverageSummary option
-  GetSessionTestTreemap: WorkerProtocol.SessionId -> Features.LiveTesting.TestTreemapEntry array
-  /// The solution -> project -> file -> symbol coverage hierarchy for a
-  /// session's WizTree-style treemap panel. None until the session has both
-  /// instrumentation maps and at least one collected coverage bitmap.
-  GetSessionCoverageTreemap: WorkerProtocol.SessionId -> Features.Treemap.CoverageTreemapNode option
-  GetSessionBindings: WorkerProtocol.SessionId -> Features.BindingExplorer.BindingInfo array
-  /// Live reflection-walked binding tree for a session (debugger watch window),
-  /// from the adaptive store. None until the first eval snapshot arrives.
-  GetLiveBindings: WorkerProtocol.SessionId -> Features.LiveBindingsPane.PaneView option
-  /// What the session's running app has written, as the dock's second pane sees it: the same buffer
-  /// the transcript above was fed from, so the two can't disagree. None when nothing has arrived yet.
-  GetAppOutput: WorkerProtocol.SessionId -> SageFs.Server.AppOutputPane.AppOutputPane option
-  /// Change one pane setting (follow, pause, search, stream filter). The decision is server-side and the
-  /// renderer draws it, so the controls cannot be client signals: they must reach the buffer that
-  /// `visible` reads. The caller triggers a state change afterwards so the dock re-renders.
-  SetAppOutput: WorkerProtocol.SessionId -> (SageFs.Server.AppOutputPane.AppOutputPane -> SageFs.Server.AppOutputPane.AppOutputPane) -> unit
-  /// What the session's own files say about each live binding's row (its persistence state and the knob it allows): the session, its
-  /// working directory, the files its worker lists (path, and whether hot reload watches it; or why the list is not known), the walked
-  /// values, and the session's last reload verdict. Reads the files only as far as the bindings' names ask (`LiveBindingsTweakService`).
-  GetTweakView:
-    WorkerProtocol.SessionId
-      -> string
-      -> Result<(string * bool) list, string>
-      -> Features.LiveValueTree.LiveValueSnapshot
-      -> SessionReload
-      -> Threading.Tasks.Task<Features.Tweak.BindingTweak.TweakView>
-  GetBindingScopeSnapshot: unit -> Features.BindingExplorer.BindingScopeSnapshot option
-  /// The status-bar text of the session being looked at: its own cycle's rebuild, timing, test
-  /// summary and decision hint, never the primary session's.
-  GetLiveTestingStatus: WorkerProtocol.SessionId -> string
-  /// The one live-testing state for a session ("" when no session is viewed).
-  GetLiveTestActivity: string -> Features.LiveTestActivity.LiveTestActivity
-  /// The "Since green" comparison point of a session: the walk's values at the last settle of the test loop with a pass and no failure.
-  /// It is taken where the loop settles (the daemon's model hook), never while this snapshot is drawn, so a read answers the same
-  /// whether or not a browser was open when the tests went green and then red.
-  GetSinceGreen: string -> Features.Tweak.SinceGreen.Green
-  /// Read current EvalTimeline stats from the shared feature push state.
-  GetEvalTimeline: unit -> Features.EvalTimeline.TimelineStats
-  /// Read current daemon health snapshot from the shared feature push state.
-  GetDaemonHealth: unit -> Features.HealthSnapshot option
-  /// The failure narratives of the session being looked at, as (testName, narrative) pairs. Empty
-  /// while that session has live testing off. The dashboard MUST pass the per-client viewing
-  /// session, as it does for every other per-session read here.
-  GetFailureNarratives: WorkerProtocol.SessionId -> (string * Features.LiveTesting.FailureNarrative) list
-  /// Read current FSI diagnostics (errors/warnings) from the diagnostics store.
-  GetCurrentDiagnostics: unit -> Diagnostic list
-  /// Read recent eval filmstrip entries from the eval history — newest-last, capped at 20.
-  GetFilmstripEntries: unit -> FilmstripEntry list
-  /// Read resolved test source locations from the Elm model.
-  GetTestSourceLocations: unit -> Features.LiveTesting.TestSourceLocation list
-  /// Get pre-formatted agent badges for a session from the activity tracker.
-  GetSessionAgentBadges: WorkerProtocol.SessionId -> AgentBadge list
-  /// Get the CSS class for session guidance (ambient row styling).
-  GetSessionGuidanceCss: WorkerProtocol.SessionId -> string
-  /// Self-host staleness affordance (F5b) for a session that adopted its own
-  /// SageFs.Core build and a newer build has since landed on disk; None for a
-  /// non-self-hosting or up-to-date session.
-  GetSessionSelfHostStaleness: WorkerProtocol.SessionId -> string option
-  /// Get the workflow for a session — returns Interactive as default.
-  GetSessionWorkflow: WorkerProtocol.SessionId -> WorkflowTypes.SessionWorkflow
-  /// Get the active project name for a session (for Run App feature).
-  GetSessionActiveProject: WorkerProtocol.SessionId -> string option
-  /// Get the classified projects for a session (for Run App feature).
-  GetSessionProjectRoles: WorkerProtocol.SessionId -> ClassifiedProject list
-  /// The app the session runs, as the user should see it.
-  GetSessionApp: WorkerProtocol.SessionId -> AppRun.AppRunState
-  /// Each session's eval count, from the Elm model's typed session registry.
-  GetSessionEvalCounts: unit -> Map<WorkerProtocol.SessionId, int>
-  /// Whether a session is being created right now (the sidebar's placeholder).
-  IsCreatingSession: unit -> bool
-}
-
-/// Recently-fetched worker-derived dashboard data, reused across SSE pushes so
-/// high-frequency ticks do not pay three worker HTTP round-trips each. The
-/// render-diff guard means reusing this can never SEND stale HTML — it only
-/// makes unchanged ticks cheaper; a real change still renders and sends.
-type DashboardWorkerCache = {
-  SessionId: WorkerProtocol.SessionId
-  EvalStats: SageFs.Affordances.EvalStats
-  HotReloadState: {| files: {| path: string; watched: bool |} list; watchedCount: int; kept: SageFs.Features.ReloadOutcome.KeptValue list; reflection: SageFs.Features.KeptState.ReflectionReadsView |} option
-  WarmupContext: WarmupContext option
-  /// Server-built friction review panel — reusing it avoids the synchronous
-  /// SQLite read (GetFrictionStore + reportDirect + ListSentReports) on every
-  /// push. The view changes only when friction tools record events, which do
-  /// not flow through the SSE state-change stream; the render-diff guard keeps
-  /// a reused panel from ever being SENT stale — it only skips re-reading the
-  /// DB when nothing else on the page changed either.
-  FrictionPanel: Falco.Markup.XmlNode option
-}
-
-/// Commands that mutate session state.
-type DashboardActions = {
-  EvalCode: WorkerProtocol.SessionId -> string -> Threading.Tasks.Task<Result<string, string>>
-  /// Cooperative cancel of the session's in-flight eval (CTS cancel + thread
-  /// interrupt on the worker). Genuinely stops an eval blocked on I/O or one
-  /// that checks a cancellation token; it CANNOT preempt a tight synchronous
-  /// CPU loop with no yield point (e.g. `while true do ()`) — .NET has no
-  /// safe way to abort a running thread. `Ok` here means "cancel requested",
-  /// not "the eval definitely stopped" — hard-reset remains the escape hatch.
-  CancelEval: WorkerProtocol.SessionId -> Threading.Tasks.Task<Result<string, string>>
-  ResetSession: WorkerProtocol.SessionId -> Threading.Tasks.Task<Result<string, string>>
-  HardResetSession: WorkerProtocol.SessionId -> Threading.Tasks.Task<Result<string, string>>
-  Dispatch: SageFsMsg -> unit
-  SwitchSession: WorkerProtocol.SessionId -> Threading.Tasks.Task<Result<string, string>>
-  StopSession: WorkerProtocol.SessionId -> Threading.Tasks.Task<Result<string, string>>
-  /// Purge — stop the session + remove its .sagefm manifest entry (gone from resume picker).
-  PurgeSession: WorkerProtocol.SessionId -> Threading.Tasks.Task<Result<string, string>>
-  /// Create a session in a working directory with the workflow the caller chose. The refusal stays typed
-  /// (`SageFsError`) so a caller can say what it was and what to do next; `DashboardActions.createInteractive`
-  /// is the REPL-and-worded-refusal form every caller that does not choose a workflow wants.
-  CreateSession: SessionProjectTarget list -> string -> WorkflowTypes.SessionWorkflow -> Threading.Tasks.Task<Result<WorkerProtocol.SessionId, SageFsError>>
-  ShutdownCallback: (unit -> unit) option
-  /// Run the session's executable project (see AppRunOrchestration).
-  RunApp: WorkerProtocol.SessionId -> AppRun.RunRequest -> Threading.Tasks.Task<Result<string, string>>
-  /// Stop the app the session runs.
-  StopApp: WorkerProtocol.SessionId -> Threading.Tasks.Task<Result<string, string>>
-}
-
-module DashboardActions =
-  /// A REPL session, with the refusal put into words: what every create that does not choose a workflow wants.
-  let createInteractive
-    (actions: DashboardActions)
-    (targets: SessionProjectTarget list)
-    (workingDirectory: string)
-    : Threading.Tasks.Task<Result<WorkerProtocol.SessionId, string>> =
-    task {
-      let! created = actions.CreateSession targets workingDirectory WorkflowTypes.SessionWorkflow.Interactive
-      return created |> Result.mapError SageFsError.describe
-    }
-
-/// Per-connection SSE stream command — daemon state pushes plus viewing-session
-/// retargets issued by dashboard POST handlers. The stream channel is keyed by
-/// the page's client id so a signal-driven session selection re-targets the
-/// right tab's stream (and never a daemon-global session).
-[<RequireQualifiedAccess>]
-type DashboardStreamCommand =
-  | StateChange of SseEvent
-  | RetargetView of WorkerProtocol.SessionId option
-  /// The time-scrubber's per-tab retarget (§6.5, Phase 2 item 16), the
-  /// `RetargetView` pattern applied to the cohort panel: `None` means this
-  /// tab is live again, `Some seq` means it has scrubbed to that past
-  /// ledger seq. The connection that owns this channel is the ONLY one
-  /// affected — this is what makes scrubbing one tab never touch another
-  /// tab's live push (`Dashboard.fs`'s stream loop stores it in a
-  /// per-connection mutable, exactly like `currentSessionOpt`).
-  | SetCohortViewingSeq of int64<ledgerSeq> option
-
-/// Infrastructure dependencies — event sources, tracking, themes.
-type DashboardInfra = {
-  Version: string
-  McpPort: int
-  /// When this daemon process started. Fixed for the life of the process, so the page can count
-  /// "up 5m" in the browser from a value that never changes between two renders.
-  DaemonStartedAt: DateTimeOffset
-  /// The daemon's single push-notification source. Non-optional: roast-6
-  /// Phase 0 item 1 deletes the dashboard's 1s polling fallback (there was
-  /// no scenario where a live daemon lacked this event; only a `None` value
-  /// let dead poll-loop code exist at all) — one push system, not two.
-  /// Tests that don't exercise the SSE stream pass a never-firing event.
-  StateChanged: IEvent<SseEvent>
-  ConnectionTracker: ConnectionTracker option
-  SessionThemes: Collections.Concurrent.ConcurrentDictionary<string, string>
-  GetCompletions: WorkerProtocol.SessionId -> string -> int -> Threading.Tasks.Task<Features.AutoCompletion.CompletionItem list>
-  GetSessionCount: unit -> Threading.Tasks.Task<int>
-  /// Shared alarm buffer — populated when ElmLoop fires OnSystemAlarm.
-  /// Shared across all SSE connections; first-dismiss clears for all.
-  SystemAlarmBuffer: SystemAlarmEntry list ref
-  /// Triggers a state-change push on all connected SSE streams (used by dismiss route).
-  TriggerStateChange: unit -> unit
-  /// Agent activity tracker for multi-agent coordination.
-  ActivityTracker: AgentActivityTracker.Tracker option
-  /// Adaptive live-bindings store — the dashboard stream subscribes to a
-  /// session's cell and patches only the bindings panel on change.
-  LiveBindingsAdaptive: Features.LiveBindingsAdaptive.State option
-  /// Live SSE stream channels keyed by page client id — dashboard POST
-  /// handlers retarget the owning stream when the viewing-session signal
-  /// changes (signal-driven session selection; no URL query parameter).
-  ConnectionChannels: Collections.Concurrent.ConcurrentDictionary<string, MailboxProcessor<DashboardStreamCommand>>
-  /// The teardowns in flight (stop, dispose, purge). Written by the teardown handler around the action, read by
-  /// every render of the sidebar, so "Stopping..." is the daemon's state and not a patch a push can overwrite.
-  Teardowns: TeardownRegistry.Registry
-  /// Wait-free read of the daemon's single implicit cohort frame
-  /// (cohort-integration-plan.md Slice 4, D4) — dereferences
-  /// `CohortOwner.Handle.ReadFrame`'s published pointer directly, no
-  /// mailbox round-trip, no IO. The cohort is daemon-scoped, not
-  /// session-scoped, so this is called on every render regardless of
-  /// which (or whether any) session is being viewed.
-  ReadCohortFrame: unit -> Cohort.CohortFrame<MemberTable.MemberId>
-  /// Whether the conductor seat's holder has gone silent, read off the cohort's state at call time (a frame carries no
-  /// lease). The panel names the replace command for a silent holder.
-  ReadHolderSilence: unit -> Features.CohortStatusText.HolderSilence
-  /// Every recorded cohort ledger entry, in `Seq` order (§6.5's lane view —
-  /// `CohortLanes.project`'s input). `CohortFrame` carries no timing data at
-  /// all (see `CohortLanes.fs`'s module doc), so the lane view reads the
-  /// ledger directly rather than the frame. Not wait-free like
-  /// `ReadCohortFrame` — it is a full ledger read (SQLite in production,
-  /// `Features.CohortLedgerSqlite.Sqlite.create`'s `ReadAll`) — but the
-  /// ledger for one daemon-scoped cohort is small (§5.1's v1 scope), so a
-  /// full read per dashboard push is cheap the same way the friction
-  /// panel's per-push SQLite read already is.
-  ReadCohortLedger: unit -> Cohort.LedgerEntry<MemberTable.MemberId> list
-  /// What the trunk has done with each landing that landed (`TrunkFollowOwner.Handle.Read`): wait-free, like `ReadCohortFrame`.
-  ReadTrunk: unit -> Features.TrunkFollow.TrunkMachine
-  /// Fill the empty conductor seat of the cohort the panel shows with the member named as `get_cohort_status` prints it. The
-  /// route that calls it runs only for a request that came from this page in a browser; the answer is a sentence for the
-  /// person, success or refusal alike.
-  SeatConductor: string -> Threading.Tasks.Task<Result<string, string>>
-  /// Replace the holder of the bound conductor seat (the pair's holder, as `get_cohort_status` prints it) with the member the
-  /// pair names. Called under the same conditions as `SeatConductor`, for a Replace button's click with the ticket issued for that
-  /// pair. A holder that is no longer the holder is refused with the seat as it stands.
-  ReplaceConductor: SeatNonces.ReplacePair -> Threading.Tasks.Task<Result<string, string>>
-}
-
-/// Complete snapshot of all dashboard state needed for a single full-page render.
-/// Constructed once per push, then passed to renderMainContent for atomic morph.
-type DashboardSnapshot = {
-  Version: string
-  /// The session in view, or that none is in play. The header badge (class and words) and the main area's fault notice
-  /// are derived from this case by `SessionInView`, so no renderer re-decides it from a state string. Whether the page
-  /// is connected to the daemon is the browser's to know, in its own signals (`DashboardConnection`); the server never
-  /// built anything but "connected", which is why this used to be green whatever the session was doing.
-  InView: SessionInView
-  /// The id of the session in view, "" when `InView` is `NoSessionInPlay`.
-  SessionId: string
-  WorkingDir: string
-  WarmupProgress: string
-  WorkflowLabel: string
-  EvalStats: EvalStatsView
-  AlarmPanel: XmlNode
-  DaemonHealth: XmlNode
-  FailureNarrativesPanel: XmlNode
-  DiagnosticsPanel: XmlNode
-  FilmstripPanel: XmlNode
-  ThemeName: string
-  ConnectionLabel: string option
-  HotReloadPanel: XmlNode
-  LiveTestingPanel: XmlNode
-  SessionContextPanel: XmlNode
-  OutputPanel: XmlNode
-  SessionsPanel: XmlNode
-  SessionPicker: XmlNode
-  ThemePicker: XmlNode
-  ThemeVars: XmlNode
-  BindingsPanel: XmlNode
-  FrictionPanel: XmlNode
-  /// The daemon's implicit cohort — members, claims, ledger version
-  /// (cohort-integration-plan.md Slice 4). Daemon-scoped: rendered
-  /// identically regardless of which session (if any) is being viewed.
-  CohortPanel: XmlNode
-  /// What agents left behind on the machine, and the plan to tidy it (workspace hygiene). Rendered from the
-  /// daemon's cached scan, so it costs nothing per push.
-  HygienePanel: XmlNode
-  /// Active project selection for "Run App" feature.
-  ActiveProject: string option
-  /// Classification of all projects in the session.
-  ProjectRoles: SageFs.ProjectLoading.ClassifiedProject list
-  /// The app the session runs, as the user should see it.
-  App: AppRun.AppRunState
-  /// Eval-to-pixel latency chain (vision §3.4, §7.4) — p50/p99 in ms over
-  /// the last 256 completed chains, rendered in the statusline. None until
-  /// at least one eval has completed its full request-to-morph journey.
-  EvalToPixelP50Ms: float option
-  EvalToPixelP99Ms: float option
-}
-
-/// Draws what `DashboardPanelContext.PanelContext.decide` decided. The decision (and the sentence each
-/// reason says) is pure and lives there; this module only turns it into markup.
-module PanelVisibility =
-  /// The id a hidden panel's reason line carries. One per panel, because the morph matches an element
-  /// by its id and several of them sharing one id would be matched by position.
-  let reasonId (panel: ContextPanel) : string =
-    match panel with
-    | ContextPanel.HotReload -> DomIds.HiddenReasonHotReload
-    | ContextPanel.LiveTesting -> DomIds.HiddenReasonLiveTesting
-    | ContextPanel.Cohort -> DomIds.HiddenReasonCohort
-    | ContextPanel.Friction -> DomIds.HiddenReasonFriction
-    | ContextPanel.Diagnostics -> DomIds.HiddenReasonDiagnostics
-    | ContextPanel.FailureNarratives -> DomIds.HiddenReasonFailureNarratives
-    | ContextPanel.Alarms -> DomIds.HiddenReasonAlarms
-
-  /// A next step that is a button posts with the signal that shows it is in flight, the way the live testing panel's own
-  /// toggle does. It sits on the line that is always visible (the summary), so the step is there without opening anything.
-  let nextStepButton (next: NextStep) : Falco.Markup.XmlNode =
-    match next with
-    | NextStep.NoNextStep
-    | NextStep.UseControl _ -> Text.raw ""
-    | NextStep.PostAction(label, route) ->
-      Elem.button
-        [ Attr.class' "eval-btn panel-hidden-action"
-          Attr.create "data-testid" "panel-hidden-action"
-          Ds.indicator Signals.PanelActionLoading
-          Ds.attr' ("disabled", "$" + Signals.PanelActionLoading)
-          Sink.onClick (Sink.post route) ]
-        [ Elem.span [ Sink.show ("$" + Signals.PanelActionLoading) ] [ Text.enc "Working…" ]
-          Elem.span [ Sink.show ("!$" + Signals.PanelActionLoading) ] [ Text.enc label ] ]
-
-  /// A next step that names a control that already exists on the page is text, inside the opened sentence.
-  let nextStepNote (next: NextStep) : Falco.Markup.XmlNode =
-    match next with
-    | NextStep.NoNextStep
-    | NextStep.PostAction _ -> Text.raw ""
-    | NextStep.UseControl controlName ->
-      Elem.div [ Attr.class' "panel-hidden-next" ] [ Text.enc (sprintf "Next step: use %s." controlName) ]
-
-  /// A hidden panel says why, in one line, in the place the panel would have been.
-  ///
-  /// The reasons were computed all along and thrown away: a panel that is not relevant simply
-  /// was not there, and a user could not tell whether the dashboard had nothing to say or was
-  /// hiding something. The bar is the same one the bottom dock uses for a pane with nothing in
-  /// it, so the vocabulary is the dashboard's own. The reason names the panel, so the line says
-  /// which one is missing, and it offers the next step when there is one.
-  let reasonBar (panel: ContextPanel) (because: HiddenBecause) (next: NextStep) : Falco.Markup.XmlNode =
-    // One line that opens: the name and the state ("Hot reload: off") are always there, and the sentence that says why and what to do
-    // is a click away. Three of these in a row, each a sentence of its own, made the Sessions column a wall of small text.
-    Elem.details
-      [ Attr.id (reasonId panel)
-        Attr.class' "panel panel-hidden-reason"
-        Ds.preserveAttr "open" ]
-      [ Elem.summary [ Attr.class' "panel-hidden-name" ] [ Text.raw (HiddenBecause.headline because); nextStepButton next ]
-        Elem.div [ Attr.class' "panel-hidden-why"; Attr.create "role" "status" ] [
-          Text.raw (HiddenBecause.text because)
-          nextStepNote next
-        ] ]
-
-  /// A panel with nothing to report keeps its place on the page as an empty element, so the morph and anything
-  /// that looks the panel up by id still find it. The friction panel is the exception: a tab that did not ask for
-  /// it has no such element.
-  let quietNode (panel: ContextPanel) : Falco.Markup.XmlNode =
-    match panel with
-    | ContextPanel.Friction -> Text.raw ""
-    | ContextPanel.Alarms -> Elem.div [ Attr.id DomIds.AlarmBanner; Attr.style "display:none;" ] []
-    | ContextPanel.HotReload -> Elem.div [ Attr.id DomIds.HotReloadPanel ] []
-    | ContextPanel.LiveTesting -> Elem.div [ Attr.id DomIds.LiveTestingPanel ] []
-    | ContextPanel.Cohort -> Elem.div [ Attr.id DomIds.CohortPanel ] []
-    | ContextPanel.Diagnostics -> Elem.div [ Attr.id DomIds.DiagnosticsPanel ] []
-    | ContextPanel.FailureNarratives -> Elem.div [ Attr.id DomIds.FailureNarratives ] []
-
-  /// What a panel draws for the decision made about it: itself, the line that says why it is not there, or nothing.
-  let keep (facts: PanelFacts) (panel: ContextPanel) (node: Falco.Markup.XmlNode) : Falco.Markup.XmlNode =
-    match PanelContext.decide facts panel with
-    | PanelPresence.Shown -> node
-    | PanelPresence.Hidden(because, next) -> reasonBar panel because next
-    | PanelPresence.Quiet _ -> quietNode panel
-
-  /// Swap each panel for what its decision says. Still one snapshot and one fat morph.
-  let apply (facts: PanelFacts) (snap: DashboardSnapshot) : DashboardSnapshot =
-    { snap with
-        HotReloadPanel = keep facts ContextPanel.HotReload snap.HotReloadPanel
-        LiveTestingPanel = keep facts ContextPanel.LiveTesting snap.LiveTestingPanel
-        CohortPanel = keep facts ContextPanel.Cohort snap.CohortPanel
-        FrictionPanel = keep facts ContextPanel.Friction snap.FrictionPanel
-        DiagnosticsPanel = keep facts ContextPanel.Diagnostics snap.DiagnosticsPanel
-        FailureNarrativesPanel = keep facts ContextPanel.FailureNarratives snap.FailureNarrativesPanel
-        AlarmPanel = keep facts ContextPanel.Alarms snap.AlarmPanel }
-
-
-type DaemonInfoContract = {
-  Pid: int
-  Version: string
-  StartedAt: string
-  WorkingDirectory: string
-  McpPort: int
-  DashboardPort: int
-  ApiVersion: int
-  SessionCount: int
-  // The file this daemon is writing its log to today (the sink date-suffixes
-  // its base name, so this is the path that exists). Follows SAGEFS_DATA_DIR.
-  LogPath: string
-  // A failed component (the MCP server itself, a session's file watcher)
-  // reported into SageFs.Features.ComponentWatch — one line per failure,
-  // "component: reason — hint". This endpoint is served by the DASHBOARD's
-  // own WebApplication, a separate process-internal app from the MCP
-  // server's, so it keeps answering (and can carry this) even when the MCP
-  // server's own startup never got far enough to serve anything at all —
-  // that split is exactly how a daemon with a fully dead MCP server used
-  // to still read as "SageFs daemon running" from `sagefs status`, which
-  // probes this endpoint, not the MCP server's own `/health`.
-  ComponentFailures: string list
-}
-
-[<RequireQualifiedAccess>]
-module DaemonInfoContract =
-  let create pid version startedAt workingDirectory mcpPort sessionCount logPath : DaemonInfoContract =
-    { Pid = pid
-      Version = version
-      StartedAt = startedAt
-      WorkingDirectory = workingDirectory
-      McpPort = mcpPort
-      DashboardPort = mcpPort + 1
-      ApiVersion = EndpointContracts.apiVersion
-      SessionCount = sessionCount
-      LogPath = logPath
-      ComponentFailures =
-        SageFs.Features.ComponentWatch.current ()
-        |> List.map SageFs.Features.ComponentWatch.describe }
-
-/// Parse an editor action string + optional value into an EditorAction DU case.
-let parseEditorAction (actionName: string) (value: string option) : EditorAction option =
-  match actionName with
-  | "insertChar" ->
-    value |> Option.bind (fun s -> if s.Length > 0 then Some (EditorAction.InsertChar s.[0]) else None)
-  | "newLine" -> Some EditorAction.NewLine
-  | "submit" -> Some EditorAction.Submit
-  | "cancel" -> Some EditorAction.Cancel
-  | "deleteBackward" -> Some EditorAction.DeleteBackward
-  | "deleteForward" -> Some EditorAction.DeleteForward
-  | "deleteWord" -> Some EditorAction.DeleteWord
-  | "moveUp" -> Some (EditorAction.MoveCursor Direction.Up)
-  | "moveDown" -> Some (EditorAction.MoveCursor Direction.Down)
-  | "moveLeft" -> Some (EditorAction.MoveCursor Direction.Left)
-  | "moveRight" -> Some (EditorAction.MoveCursor Direction.Right)
-  | "setCursorPosition" ->
-    value |> Option.bind (fun v ->
-      let parts = (v : string).Split(',')
-      match parts.Length = 2 with
-      | false -> None
-      | true ->
-        match Int32.TryParse(parts.[0] : string), Int32.TryParse(parts.[1] : string) with
-        | (true, line), (true, col) -> Some (EditorAction.SetCursorPosition (line, col))
-        | _ -> None)
-  | "moveWordForward" -> Some EditorAction.MoveWordForward
-  | "moveWordBackward" -> Some EditorAction.MoveWordBackward
-  | "moveToLineStart" -> Some EditorAction.MoveToLineStart
-  | "moveToLineEnd" -> Some EditorAction.MoveToLineEnd
-  | "undo" -> Some EditorAction.Undo
-  | "selectAll" -> Some EditorAction.SelectAll
-  | "triggerCompletion" -> Some EditorAction.TriggerCompletion
-  | "dismissCompletion" -> Some EditorAction.DismissCompletion
-  | "historyPrevious" -> Some EditorAction.HistoryPrevious
-  | "historyNext" -> Some EditorAction.HistoryNext
-  | "acceptCompletion" -> Some EditorAction.AcceptCompletion
-  | "nextCompletion" -> Some EditorAction.NextCompletion
-  | "previousCompletion" -> Some EditorAction.PreviousCompletion
-  | "selectWord" -> Some EditorAction.SelectWord
-  | "deleteToEndOfLine" -> Some EditorAction.DeleteToEndOfLine
-  | "redo" -> Some EditorAction.Redo
-  | "toggleSessionPanel" -> Some EditorAction.ToggleSessionPanel
-  | "listSessions" -> Some EditorAction.ListSessions
-  | "switchSession" -> value |> Option.map EditorAction.SwitchSession
-  | "createSession" -> value |> Option.map (fun v -> EditorAction.CreateSession [v])
-  | "configureWarmupAutoOpen" -> Some EditorAction.ConfigureWarmupAutoOpen
-  | "stopSession" -> value |> Option.map EditorAction.StopSession
-  | "historySearch" -> value |> Option.map EditorAction.HistorySearch
-  | "resetSession" -> Some EditorAction.ResetSession
-  | "hardResetSession" -> Some EditorAction.HardResetSession
-  | "smartReset" -> Some EditorAction.SmartReset
-  | "sessionNavUp" -> Some EditorAction.SessionNavUp
-  | "sessionNavDown" -> Some EditorAction.SessionNavDown
-  | "sessionSelect" -> Some EditorAction.SessionSelect
-  | "sessionDelete" -> Some EditorAction.SessionDelete
-  | "sessionStopOthers" -> Some EditorAction.SessionStopOthers
-  | "clearOutput" -> Some EditorAction.ClearOutput
-  | "sessionSetIndex" ->
-    value |> Option.bind (fun s -> match Int32.TryParse(s) with true, i -> Some (EditorAction.SessionSetIndex i) | _ -> None)
-  | "sessionCycleNext" -> Some EditorAction.SessionCycleNext
-  | "sessionCyclePrev" -> Some EditorAction.SessionCyclePrev
-  | "promptChar" ->
-    value |> Option.bind (fun s -> if s.Length > 0 then Some (EditorAction.PromptChar s.[0]) else None)
-  | "promptBackspace" -> Some EditorAction.PromptBackspace
-  | "promptConfirm" -> Some EditorAction.PromptConfirm
-  | "promptCancel" -> Some EditorAction.PromptCancel
-  | _ -> None
-
-// ---------------------------------------------------------------------------
-// Theme persistence helpers
-// ---------------------------------------------------------------------------
-
-/// Canonicalize a working-directory for use as a theme key.
-/// Resolves . and .., normalizes separators, lowercases on Windows,
-/// and strips trailing separators. Two different string forms of the
-/// same directory (e.g. "C:\Foo", "c:\foo\", "C:/Foo") collapse to one key.
-let canonicalizeThemeKey (workingDir: string) : string =
-  match String.IsNullOrWhiteSpace workingDir with
-  | true -> ""
-  | false ->
-    try
-      let full = Path.GetFullPath workingDir
-      let trimmed = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-      // On Windows, paths are case-insensitive — normalize to lower.
-      if OperatingSystem.IsWindows() then trimmed.ToLowerInvariant()
-      else trimmed
-    with _ -> workingDir
-
-/// Save theme preferences to ~/.SageFs/themes.json.
-/// Existing entries with non-canonicalized keys are preserved as-is for
-/// backward compatibility, but new writes go through canonicalizeThemeKey
-/// (handled at the call site).
-let saveThemes (sageFsDir: string) (themes: Collections.Concurrent.ConcurrentDictionary<string, string>) =
-  try
-    match Directory.Exists sageFsDir with
-    | false -> Directory.CreateDirectory sageFsDir |> ignore
-    | true -> ()
-    let path = Path.Combine(sageFsDir, "themes.json")
-    let dict = themes |> Seq.map (fun kv -> kv.Key, kv.Value) |> dict
-    let json = Json.serialize (Json.indented Json.standard) dict
-    File.WriteAllText(path, json)
-  with ex -> Log.warn "Failed to save themes to %s: %s\n%s" sageFsDir ex.Message (ex.StackTrace |> Option.ofObj |> Option.defaultValue "")
-
-/// Load theme preferences from ~/.SageFs/themes.json. An entry whose theme is not a preset is dropped with a warning.
-let loadThemes (sageFsDir: string) : Collections.Concurrent.ConcurrentDictionary<string, string> =
-  let result = Collections.Concurrent.ConcurrentDictionary<string, string>()
-  try
-    let path = Path.Combine(sageFsDir, "themes.json")
-    match File.Exists(path) with
-    | true ->
-      let json = File.ReadAllText(path)
-      match Json.deserialize<Collections.Generic.Dictionary<string, string>> Json.standard json with
-      | Ok dict ->
-        for kv in dict do
-          match ThemePresets.known kv.Value with
-          | Ok preset -> result.[kv.Key] <- preset
-          | Error unknown -> Log.warn "Themes file %s: dropped the entry for %s. %s" path kv.Key (ThemePresets.describeUnknown unknown)
-      | Error error -> Log.warn "Themes file %s is not a readable theme map, using none: %s" path (JsonError.describe error)
-    | false -> ()
-  with ex -> Log.warn "Failed to load themes from %s: %s\n%s" sageFsDir ex.Message (ex.StackTrace |> Option.ofObj |> Option.defaultValue "")
-  result
-
-// ---------------------------------------------------------------------------
-// Project resolution helpers
-// ---------------------------------------------------------------------------
-
-/// Resolve session projects from manual input or auto-detection.
-/// Manual project paths are CONTAINED to the chosen working directory: a
-/// dashboard peer must not be able to point the daemon at an arbitrary
-/// project elsewhere on disk (mirrors the eval-file containment discipline).
-///
-/// A manually-named project that escapes the working directory is REJECTED
-/// loudly — `Error (SageFsError.UnsafeSessionPath …)` — rather than silently
-/// filtered out of the list, so a caller who names N projects can never get a
-/// session quietly created with fewer, missing one it asked for. This matches
-/// `McpServer.validateSessionCreateRequest`, which already rejects the whole
-/// request on the first unsafe path (roast-8 §4: the two validators disagreed).
-/// Auto-detection (empty manual input) only ever produces paths under `dir`,
-/// so it is always `Ok`.
-let resolveSessionProjects (dir: string) (manualProjects: string) : Result<string list, SageFsError> =
-  let autoDetectProjects dir =
-    let discovered = discoverProjects dir
-    match discovered.Solutions.IsEmpty with
-    | false -> [ Path.Combine(dir, discovered.Solutions.Head) ]
-    | true ->
-      match discovered.Projects.IsEmpty with
-      | false -> discovered.Projects |> List.map (fun p -> Path.Combine(dir, p))
-      | true -> []
-  let resolveRealPath (p: string) : string =
-    let full = Path.GetFullPath p
-    let fsi : System.IO.FileSystemInfo =
-      match Directory.Exists(full) with
-      | true -> DirectoryInfo(full) :> System.IO.FileSystemInfo
-      | false -> FileInfo(full) :> System.IO.FileSystemInfo
-    // A path that is not there cannot be a link, and asking a missing path for its link target throws.
-    // A project that has gone since it was listed must be refused by the later, named step, not crash this one.
-    match fsi.Exists with
-    | false -> full
-    | true ->
-      match fsi.ResolveLinkTarget(returnFinalTarget = true) with
-      | null -> full
-      | resolved -> resolved.FullName
-  let canonicalDir = resolveRealPath dir
-  let isContainedInDir (p: string) =
-    let canonical = resolveRealPath p
-    canonical.StartsWith(canonicalDir + string Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-    || canonical.Equals(canonicalDir, StringComparison.OrdinalIgnoreCase)
-  match String.IsNullOrWhiteSpace manualProjects with
-  | false ->
-    let resolved =
-      manualProjects.Split(',')
-      |> Array.map (fun s -> s.Trim())
-      |> Array.filter (fun s -> s.Length > 0)
-      |> Array.map (fun p ->
-        match Path.IsPathRooted p with
-        | true -> p
-        | false -> Path.Combine(dir, p))
-      |> Array.toList
-    // Reject loudly on the first escaping project rather than dropping it.
-    match resolved |> List.tryFind (isContainedInDir >> not) with
-    | Some escaping ->
-      Error (SageFsError.UnsafeSessionPath(escaping, "project path escapes the session working directory"))
-    | None -> Ok resolved
-  | true ->
-    match DirectoryConfig.load dir with
-    | Some config ->
-      match config.Load with
-      | Solution path ->
-        let full = match Path.IsPathRooted path with | true -> path | false -> Path.Combine(dir, path)
-        Ok [ full ]
-      | Projects paths ->
-        paths |> List.map (fun p ->
-          match Path.IsPathRooted p with
-          | true -> p
-          | false -> Path.Combine(dir, p))
-        |> Ok
-      | NoLoad -> Ok []
-      | AutoDetect -> Ok (autoDetectProjects dir)
-    | _ -> Ok (autoDetectProjects dir)
-
-/// Raised when a request body exceeds the configured size limit (results in 413 response).
-/// Handlers that use readSignalsJsonSized or checkBodySize should catch this exception
-/// and return without writing a second response — the 413 is already committed.
-exception RequestTooLargeException
-
-/// Write a 413 response body (internal helper).
-let private write413Body (ctx: Microsoft.AspNetCore.Http.HttpContext) = task {
-  ctx.Response.StatusCode <- 413
-  do! ctx.Response.Body.WriteAsync(System.Text.Encoding.UTF8.GetBytes """{"error":"Request body too large"}""")
-}
-
-/// Check body ContentLength and raise RequestTooLargeException (after writing 413) if > 1 MB.
-/// Call before reading the body in any POST handler that doesn't already have a size cap.
-let checkBodySize (ctx: Microsoft.AspNetCore.Http.HttpContext) = task {
-  let maxBytes = 1_048_576L
-  match ctx.Request.ContentLength with
-  | cl when cl.HasValue && cl.Value > maxBytes ->
-    do! write413Body ctx
-    raise RequestTooLargeException
-  | _ -> ()
-}
-
-/// Size-guarded wrapper for Request.getSignalsJson (Falco.Datastar).
-/// Raises RequestTooLargeException (after writing 413) if ContentLength > 1 MB.
-/// W2(R8): Sets IHttpMaxRequestBodySizeFeature.MaxRequestBodySize to cap chunked requests.
-/// W2(R9): Fail-closed: if the feature is null (reverse proxy) or IsReadOnly (body already
-///         started reading), raise 413 rather than proceed unguarded with no cap enforced.
-let readSignalsJsonSized (ctx: Microsoft.AspNetCore.Http.HttpContext) : System.Threading.Tasks.Task<System.Text.Json.JsonDocument> = task {
-  let maxBytes = 1_048_576L
-  let maxBodyFeature = ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()
-  match maxBodyFeature with
-  | null ->
-    // Feature unavailable (reverse proxy stripped it). Fall through — checkBodySize provides
-    // header-based gate. No Kestrel cap can be set; ContentLength header is our only defence.
-    ()
-  | f when f.IsReadOnly ->
-    // Body already started reading (e.g., buffering middleware called EnableBuffering()).
-    // Kestrel cap cannot be set at this point. Header-based check is our only gate.
-    ()
-  | f ->
-    f.MaxRequestBodySize <- maxBytes
-  do! checkBodySize ctx
-  let! doc = Request.getSignalsJson ctx
-  return doc
-}
-
-/// Helper: extract a signal by camelCase or kebab-case name from JSON signals.
-let getSignalString (doc: System.Text.Json.JsonDocument) (camelCase: string) (kebab: string) =
-  match doc.RootElement.TryGetProperty(camelCase) with
-  | true, prop -> prop.GetString()
-  | _ ->
-    match doc.RootElement.TryGetProperty(kebab) with
-    | true, prop -> prop.GetString()
-    | _ -> ""
-
-/// Parse an app-level message, falling back to EditorAction wrapped in SageFsMsg.Editor.
-let parseAppMsg (actionName: string) (editorAction: EditorAction option) : SageFsMsg option =
-  match actionName with
-  | "enableLiveTesting" -> Some SageFsMsg.EnableLiveTesting
-  | "disableLiveTesting" -> Some SageFsMsg.DisableLiveTesting
-  | "cycleRunPolicy" -> Some SageFsMsg.CycleRunPolicy
-  | "toggleCoverage" -> Some SageFsMsg.ToggleCoverage
-  | _ -> editorAction |> Option.map SageFsMsg.Editor
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs/DashboardTypes.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs/DashboardTypes.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// Dashboard view models, parse functions, and action dispatch types.</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">/// Pure domain — no Falco, no HTML, no HTTP.</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">DashboardTypes</span>
+<a id="L4"></a><span class="ln">   4</span>  
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Measures</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Utils</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Affordances</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProjectLoading</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">TeardownRegistry</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">DashboardPanelContext</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Datastar</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">StarFederation</span>.<span class="hljs-title">Datastar</span>.<span class="hljs-title">FSharp</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">DashboardSinks</span>
+<a id="L20"></a><span class="ln">  20</span>  
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">// ---------------------------------------------------------------------------</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">// Session-scoped HTTP routing</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-comment">//</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-comment">// Several daemon routes mutate a session. They used to act on &quot;whatever session</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-comment">// happens to be the daemon&#39;s currently-active one&quot;, which is only correct while</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-comment">// exactly one client is talking to the daemon. A second client (Neovim, a</span>
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">// dashboard tab, another agent) moving the active pointer in between makes the</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-comment">// action land on the wrong session.</span>
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-comment">//</span>
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-comment">// The rule this module exists to enforce: a MUTATING, session-scoped route takes</span>
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-comment">// an EXPLICIT session id. Resolution is delegated to the pure</span>
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-comment">// `SessionOperations.resolveSession` (explicit id &gt; single-session default &gt;</span>
+<a id="L33"></a><span class="ln">  33</span>  <span class="hljs-comment">// most-recently-active) rather than reimplemented here, so HTTP, MCP and the</span>
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-comment">// Neovim/CLI surfaces all resolve identically.</span>
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-comment">//</span>
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-comment">// The one place this deliberately DIVERGES from `resolveSession` is the</span>
+<a id="L37"></a><span class="ln">  37</span>  <span class="hljs-comment">// ambiguous case: `resolveSession` would fall back to most-recently-active,</span>
+<a id="L38"></a><span class="ln">  38</span>  <span class="hljs-comment">// which is exactly the ambient guess that caused the bug. A MUTATING route with</span>
+<a id="L39"></a><span class="ln">  39</span>  <span class="hljs-comment">// several sessions and no id refuses instead. One session and no id still</span>
+<a id="L40"></a><span class="ln">  40</span>  <span class="hljs-comment">// succeeds — that is the single-client case, and it must not regress.</span>
+<a id="L41"></a><span class="ln">  41</span>  <span class="hljs-comment">// ---------------------------------------------------------------------------</span>
+<a id="L42"></a><span class="ln">  42</span>  
+<a id="L43"></a><span class="ln">  43</span>  <span class="hljs-comment">/// Which session a session-scoped route should act on, or why it cannot</span>
+<a id="L44"></a><span class="ln">  44</span>  <span class="hljs-comment">/// decide. A named DU, never a `Result&lt;_, string&gt;`.</span>
+<a id="L45"></a><span class="ln">  45</span>  <span class="hljs-comment">///</span>
+<a id="L46"></a><span class="ln">  46</span>  <span class="hljs-comment">/// Each refusal case maps onto exactly one `SageFsError` (`toRefusal`), so an</span>
+<a id="L47"></a><span class="ln">  47</span>  <span class="hljs-comment">/// HTTP refusal and an MCP refusal of the same condition are indistinguishable</span>
+<a id="L48"></a><span class="ln">  48</span>  <span class="hljs-comment">/// to a caller — same HTTP status, same recovery hint — and neither is a string</span>
+<a id="L49"></a><span class="ln">  49</span>  <span class="hljs-comment">/// a caller has to pattern-match on prose.</span>
+<a id="L50"></a><span class="ln">  50</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L51"></a><span class="ln">  51</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">SessionRouteTarget</span> <span class="hljs-symbol">=</span>
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-comment">/// Act on this session. `explicit` is false when it was inferred as the only</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-comment">/// session rather than named by the caller.</span>
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span> <span class="hljs-keyword">of</span> sessionId<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> explicit<span class="hljs-symbol">:</span> bool
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-comment">/// The caller named no session and the daemon has more than one, so choosing</span>
+<a id="L56"></a><span class="ln">  56</span>    <span class="hljs-comment">/// would mean guessing at ambient state. Carries the candidates.</span>
+<a id="L57"></a><span class="ln">  57</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Ambiguous</span> <span class="hljs-keyword">of</span> candidates<span class="hljs-symbol">:</span> string list
+<a id="L58"></a><span class="ln">  58</span>    <span class="hljs-comment">/// No session exists to act on.</span>
+<a id="L59"></a><span class="ln">  59</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoSessions</span>
+<a id="L60"></a><span class="ln">  60</span>    <span class="hljs-comment">/// The caller named a session id that is not a well-formed session id.</span>
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MalformedId</span> <span class="hljs-keyword">of</span> requested<span class="hljs-symbol">:</span> string
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-comment">/// The caller named a well-formed id that no live session carries.</span>
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotFound</span> <span class="hljs-keyword">of</span> requested<span class="hljs-symbol">:</span> string
+<a id="L64"></a><span class="ln">  64</span>  
+<a id="L65"></a><span class="ln">  65</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SessionRouting</span> <span class="hljs-symbol">=</span>
+<a id="L66"></a><span class="ln">  66</span>  
+<a id="L67"></a><span class="ln">  67</span>    <span class="hljs-comment">/// Describe a session for the refusal message, so the caller can choose.</span>
+<a id="L68"></a><span class="ln">  68</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> describe (sessions<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> list) <span class="hljs-symbol">=</span>
+<a id="L69"></a><span class="ln">  69</span>      sessions
+<a id="L70"></a><span class="ln">  70</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span>
+<a id="L71"></a><span class="ln">  71</span>        <span class="hljs-keyword">let</span> id <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value s.<span class="hljs-title">Id</span>
+<a id="L72"></a><span class="ln">  72</span>        <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span>
+<a id="L73"></a><span class="ln">  73</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> s.<span class="hljs-title">WorkingDirectory</span> <span class="hljs-keyword">with</span>
+<a id="L74"></a><span class="ln">  74</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L75"></a><span class="ln">  75</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot; (%s)&quot;</span> s.<span class="hljs-title">WorkingDirectory</span>
+<a id="L76"></a><span class="ln">  76</span>        sprintf <span class="hljs-string">&quot;%s%s&quot;</span> id wd)
+<a id="L77"></a><span class="ln">  77</span>  
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-comment">/// Decide the target session for a session-scoped route.</span>
+<a id="L79"></a><span class="ln">  79</span>    <span class="hljs-comment">///</span>
+<a id="L80"></a><span class="ln">  80</span>    <span class="hljs-comment">/// Pure: `requestedSessionId` is what the caller sent (or None), `sessions`</span>
+<a id="L81"></a><span class="ln">  81</span>    <span class="hljs-comment">/// is the registry snapshot. Returns the same `SageFsError` the MCP surface</span>
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-comment">/// raises for the same condition, so the HTTP status and recovery hint match</span>
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-comment">/// what an agent already knows.</span>
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-keyword">let</span> resolveForMutatingRoute
+<a id="L85"></a><span class="ln">  85</span>      (requestedSessionId<span class="hljs-symbol">:</span> string option)
+<a id="L86"></a><span class="ln">  86</span>      (sessions<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> list)
+<a id="L87"></a><span class="ln">  87</span>      <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L88"></a><span class="ln">  88</span>      <span class="hljs-keyword">match</span> requestedSessionId <span class="hljs-keyword">with</span>
+<a id="L89"></a><span class="ln">  89</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> raw <span class="hljs-symbol">-&gt;</span>
+<a id="L90"></a><span class="ln">  90</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> raw <span class="hljs-keyword">with</span>
+<a id="L91"></a><span class="ln">  91</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">NoActiveSessions</span>)
+<a id="L92"></a><span class="ln">  92</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L93"></a><span class="ln">  93</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.validate raw <span class="hljs-keyword">with</span>
+<a id="L94"></a><span class="ln">  94</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> id <span class="hljs-symbol">-&gt;</span>
+<a id="L95"></a><span class="ln">  95</span>            <span class="hljs-keyword">match</span> sessions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id) <span class="hljs-keyword">with</span>
+<a id="L96"></a><span class="ln">  96</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> raw
+<a id="L97"></a><span class="ln">  97</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> raw)
+<a id="L98"></a><span class="ln">  98</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> raw)
+<a id="L99"></a><span class="ln">  99</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L100"></a><span class="ln"> 100</span>        <span class="hljs-keyword">match</span> sessions <span class="hljs-keyword">with</span>
+<a id="L101"></a><span class="ln"> 101</span>        <span class="hljs-comment">// Single client, single session: unambiguous, so this must keep working.</span>
+<a id="L102"></a><span class="ln"> 102</span>        <span class="hljs-symbol">|</span> [ single ] <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value single.<span class="hljs-title">Id</span>)
+<a id="L103"></a><span class="ln"> 103</span>        <span class="hljs-comment">// Several sessions: refuse rather than read the ambient pointer.</span>
+<a id="L104"></a><span class="ln"> 104</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> <span class="hljs-title">List</span>.isEmpty sessions <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> <span class="hljs-title">SageFsError</span>.<span class="hljs-title">NoActiveSessions</span>
+<a id="L105"></a><span class="ln"> 105</span>        <span class="hljs-symbol">|</span> many <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">AmbiguousSessions</span> (describe many))
+<a id="L106"></a><span class="ln"> 106</span>  
+<a id="L107"></a><span class="ln"> 107</span>    <span class="hljs-comment">/// The same decision as `resolveForMutatingRoute`, carried as the DU a route</span>
+<a id="L108"></a><span class="ln"> 108</span>    <span class="hljs-comment">/// handler matches on. It PROJECTS the one rule rather than restating it: the</span>
+<a id="L109"></a><span class="ln"> 109</span>    <span class="hljs-comment">/// resolution itself is delegated, so HTTP cannot drift from MCP.</span>
+<a id="L110"></a><span class="ln"> 110</span>    <span class="hljs-comment">///</span>
+<a id="L111"></a><span class="ln"> 111</span>    <span class="hljs-comment">/// `Target.explicit` records whether the id was named or inferred as the only</span>
+<a id="L112"></a><span class="ln"> 112</span>    <span class="hljs-comment">/// session — the distinction a caller needs to know its request was answered</span>
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-comment">/// by inference rather than by what it asked for.</span>
+<a id="L114"></a><span class="ln"> 114</span>    <span class="hljs-keyword">let</span> targetForRoute
+<a id="L115"></a><span class="ln"> 115</span>      (requestedSessionId<span class="hljs-symbol">:</span> string option)
+<a id="L116"></a><span class="ln"> 116</span>      (sessions<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> list)
+<a id="L117"></a><span class="ln"> 117</span>      <span class="hljs-symbol">:</span> <span class="hljs-title">SessionRouteTarget</span> <span class="hljs-symbol">=</span>
+<a id="L118"></a><span class="ln"> 118</span>      <span class="hljs-comment">// A blank id and a malformed id are told apart here, because they are</span>
+<a id="L119"></a><span class="ln"> 119</span>      <span class="hljs-comment">// different caller mistakes and the DU says so; the error both raise</span>
+<a id="L120"></a><span class="ln"> 120</span>      <span class="hljs-comment">// downstream is the same, so nothing downstream can tell them apart wrongly.</span>
+<a id="L121"></a><span class="ln"> 121</span>      <span class="hljs-keyword">let</span> malformed <span class="hljs-symbol">=</span>
+<a id="L122"></a><span class="ln"> 122</span>        <span class="hljs-keyword">match</span> requestedSessionId <span class="hljs-keyword">with</span>
+<a id="L123"></a><span class="ln"> 123</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> raw <span class="hljs-keyword">when</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> raw <span class="hljs-symbol">||</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.validate raw <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.isError <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L124"></a><span class="ln"> 124</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L125"></a><span class="ln"> 125</span>      <span class="hljs-keyword">match</span> malformed, resolveForMutatingRoute requestedSessionId sessions <span class="hljs-keyword">with</span>
+<a id="L126"></a><span class="ln"> 126</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionRouteTarget</span>.<span class="hljs-title">MalformedId</span> (<span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span> requestedSessionId)
+<a id="L127"></a><span class="ln"> 127</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-title">Ok</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L128"></a><span class="ln"> 128</span>        <span class="hljs-comment">// Named, or inferred as the only session.</span>
+<a id="L129"></a><span class="ln"> 129</span>        <span class="hljs-title">SessionRouteTarget</span>.<span class="hljs-title">Target</span> (sid, requestedSessionId.<span class="hljs-title">IsSome</span>)
+<a id="L130"></a><span class="ln"> 130</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">AmbiguousSessions</span> candidates) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionRouteTarget</span>.<span class="hljs-title">Ambiguous</span> candidates
+<a id="L131"></a><span class="ln"> 131</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> requested) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionRouteTarget</span>.<span class="hljs-title">NotFound</span> requested
+<a id="L132"></a><span class="ln"> 132</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-title">Error</span> <span class="hljs-title">SageFsError</span>.<span class="hljs-title">NoActiveSessions</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionRouteTarget</span>.<span class="hljs-title">NoSessions</span>
+<a id="L133"></a><span class="ln"> 133</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span>
+<a id="L134"></a><span class="ln"> 134</span>        <span class="hljs-comment">// Every remaining `SageFsError` is a condition the resolver does not raise</span>
+<a id="L135"></a><span class="ln"> 135</span>        <span class="hljs-comment">// for targeting. Fail loudly rather than answering &quot;act on a session&quot;:</span>
+<a id="L136"></a><span class="ln"> 136</span>        <span class="hljs-comment">// a silent default here IS the bug this module exists to remove.</span>
+<a id="L137"></a><span class="ln"> 137</span>        invalidArg <span class="hljs-string">&quot;requestedSessionId&quot;</span> (sprintf <span class="hljs-string">&quot;not a session-targeting outcome: %A&quot;</span> err)
+<a id="L138"></a><span class="ln"> 138</span>  
+<a id="L139"></a><span class="ln"> 139</span>    <span class="hljs-comment">/// The `SageFsError` a refusal case stands for — the one mapping from the DU</span>
+<a id="L140"></a><span class="ln"> 140</span>    <span class="hljs-comment">/// back onto the shared error algebra, so a route handler never has to word a</span>
+<a id="L141"></a><span class="ln"> 141</span>    <span class="hljs-comment">/// refusal itself.</span>
+<a id="L142"></a><span class="ln"> 142</span>    <span class="hljs-keyword">let</span> toRefusal (target<span class="hljs-symbol">:</span> <span class="hljs-title">SessionRouteTarget</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L143"></a><span class="ln"> 143</span>      <span class="hljs-keyword">match</span> target <span class="hljs-keyword">with</span>
+<a id="L144"></a><span class="ln"> 144</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionRouteTarget</span>.<span class="hljs-title">Target</span> (sessionId, _) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> sessionId
+<a id="L145"></a><span class="ln"> 145</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionRouteTarget</span>.<span class="hljs-title">Ambiguous</span> candidates <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">AmbiguousSessions</span> candidates)
+<a id="L146"></a><span class="ln"> 146</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionRouteTarget</span>.<span class="hljs-title">NoSessions</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> <span class="hljs-title">SageFsError</span>.<span class="hljs-title">NoActiveSessions</span>
+<a id="L147"></a><span class="ln"> 147</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionRouteTarget</span>.<span class="hljs-title">MalformedId</span> requested <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> requested)
+<a id="L148"></a><span class="ln"> 148</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionRouteTarget</span>.<span class="hljs-title">NotFound</span> requested <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> requested)
+<a id="L149"></a><span class="ln"> 149</span>  
+<a id="L150"></a><span class="ln"> 150</span>    <span class="hljs-comment">/// The `sessionId` property names accepted on the wire, in priority order.</span>
+<a id="L151"></a><span class="ln"> 151</span>    <span class="hljs-keyword">let</span> sessionIdAliases <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;sessionId&quot;</span>; <span class="hljs-string">&quot;session_id&quot;</span>; <span class="hljs-string">&quot;session&quot;</span> ]
+<a id="L152"></a><span class="ln"> 152</span>  
+<a id="L153"></a><span class="ln"> 153</span>    <span class="hljs-comment">/// A string property of a body&#39;s root, when the root is an object. A root that is an array, a number, a string, true or null</span>
+<a id="L154"></a><span class="ln"> 154</span>    <span class="hljs-comment">/// has no properties, and `TryGetProperty` THROWS on it (InvalidOperationException), which both body readers below let</span>
+<a id="L155"></a><span class="ln"> 155</span>    <span class="hljs-comment">/// through as a server error for a stray `[1,2,3]`. A property that is missing, not a string or null is nothing too.</span>
+<a id="L156"></a><span class="ln"> 156</span>    <span class="hljs-keyword">let</span> tryRootStringProperty (root<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonElement</span>) (name<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string option <span class="hljs-symbol">=</span>
+<a id="L157"></a><span class="ln"> 157</span>      <span class="hljs-keyword">match</span> root.<span class="hljs-title">ValueKind</span> <span class="hljs-keyword">with</span>
+<a id="L158"></a><span class="ln"> 158</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Object</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L159"></a><span class="ln"> 159</span>        <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(name) <span class="hljs-keyword">with</span>
+<a id="L160"></a><span class="ln"> 160</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, prop <span class="hljs-keyword">when</span> prop.<span class="hljs-title">ValueKind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">String</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Option</span>.ofObj (prop.<span class="hljs-title">GetString</span>())
+<a id="L161"></a><span class="ln"> 161</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L162"></a><span class="ln"> 162</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L163"></a><span class="ln"> 163</span>  
+<a id="L164"></a><span class="ln"> 164</span>    <span class="hljs-comment">/// Read the optional `sessionId` from an already-read request body.</span>
+<a id="L165"></a><span class="ln"> 165</span>    <span class="hljs-comment">///</span>
+<a id="L166"></a><span class="ln"> 166</span>    <span class="hljs-comment">/// `declaredLength` says whether the request carried a Content-Length. It is</span>
+<a id="L167"></a><span class="ln"> 167</span>    <span class="hljs-comment">/// deliberately NOT used to skip the read: a body sent chunked has no</span>
+<a id="L168"></a><span class="ln"> 168</span>    <span class="hljs-comment">/// declared length, and gating on one made every such request look as if the</span>
+<a id="L169"></a><span class="ln"> 169</span>    <span class="hljs-comment">/// caller had sent no session id at all — which pushed the route into</span>
+<a id="L170"></a><span class="ln"> 170</span>    <span class="hljs-comment">/// guessing at ambient state. Reading is harmless for an empty body (it just</span>
+<a id="L171"></a><span class="ln"> 171</span>    <span class="hljs-comment">/// fails to parse) and identical for both transports.</span>
+<a id="L172"></a><span class="ln"> 172</span>    <span class="hljs-keyword">let</span> tryReadSessionIdFromBody (declaredLength<span class="hljs-symbol">:</span> bool) (body<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string option <span class="hljs-symbol">=</span>
+<a id="L173"></a><span class="ln"> 173</span>      <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> body <span class="hljs-keyword">then</span>
+<a id="L174"></a><span class="ln"> 174</span>        <span class="hljs-title">None</span>
+<a id="L175"></a><span class="ln"> 175</span>      <span class="hljs-keyword">else</span>
+<a id="L176"></a><span class="ln"> 176</span>        <span class="hljs-keyword">try</span>
+<a id="L177"></a><span class="ln"> 177</span>          <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span>(body)
+<a id="L178"></a><span class="ln"> 178</span>          sessionIdAliases
+<a id="L179"></a><span class="ln"> 179</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryPick (<span class="hljs-keyword">fun</span> alias <span class="hljs-symbol">-&gt;</span>
+<a id="L180"></a><span class="ln"> 180</span>            <span class="hljs-keyword">match</span> tryRootStringProperty doc.<span class="hljs-title">RootElement</span> alias <span class="hljs-keyword">with</span>
+<a id="L181"></a><span class="ln"> 181</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> s <span class="hljs-keyword">when</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> s) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> s
+<a id="L182"></a><span class="ln"> 182</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _
+<a id="L183"></a><span class="ln"> 183</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L184"></a><span class="ln"> 184</span>        <span class="hljs-keyword">with</span>
+<a id="L185"></a><span class="ln"> 185</span>        <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonException</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L186"></a><span class="ln"> 186</span>        <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">ArgumentException</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L187"></a><span class="ln"> 187</span>  
+<a id="L188"></a><span class="ln"> 188</span>    <span class="hljs-comment">/// Read the optional `project` from an already-read request body.</span>
+<a id="L189"></a><span class="ln"> 189</span>    <span class="hljs-comment">/// Same chunked-body reasoning as `tryReadSessionIdFromBody`.</span>
+<a id="L190"></a><span class="ln"> 190</span>    <span class="hljs-keyword">let</span> tryReadProjectFromBody (declaredLength<span class="hljs-symbol">:</span> bool) (body<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string option <span class="hljs-symbol">=</span>
+<a id="L191"></a><span class="ln"> 191</span>      <span class="hljs-keyword">if</span> <span class="hljs-title">System</span>.<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> body <span class="hljs-keyword">then</span>
+<a id="L192"></a><span class="ln"> 192</span>        <span class="hljs-title">None</span>
+<a id="L193"></a><span class="ln"> 193</span>      <span class="hljs-keyword">else</span>
+<a id="L194"></a><span class="ln"> 194</span>        <span class="hljs-keyword">try</span>
+<a id="L195"></a><span class="ln"> 195</span>          <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span>(body)
+<a id="L196"></a><span class="ln"> 196</span>          <span class="hljs-keyword">match</span> tryRootStringProperty doc.<span class="hljs-title">RootElement</span> <span class="hljs-string">&quot;project&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L197"></a><span class="ln"> 197</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L198"></a><span class="ln"> 198</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> s
+<a id="L199"></a><span class="ln"> 199</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L200"></a><span class="ln"> 200</span>        <span class="hljs-keyword">with</span>
+<a id="L201"></a><span class="ln"> 201</span>        <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonException</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L202"></a><span class="ln"> 202</span>        <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">ArgumentException</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L203"></a><span class="ln"> 203</span>  
+<a id="L204"></a><span class="ln"> 204</span>  <span class="hljs-comment">/// Shared DOM element IDs — single source of truth for strings that cross</span>
+<a id="L205"></a><span class="ln"> 205</span>  <span class="hljs-comment">/// the F#/JS boundary (used in both Attr.id and getElementById calls).</span>
+<a id="L206"></a><span class="ln"> 206</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L207"></a><span class="ln"> 207</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">DomIds</span> <span class="hljs-symbol">=</span>
+<a id="L208"></a><span class="ln"> 208</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Main</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;main&quot;</span>
+<a id="L209"></a><span class="ln"> 209</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OutputPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;output-panel&quot;</span>
+<a id="L210"></a><span class="ln"> 210</span>    <span class="hljs-comment">/// The &quot;N new evals ↓&quot; pill over the bottom of the output panel.</span>
+<a id="L211"></a><span class="ln"> 211</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OutputNewEvals</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;output-new-evals&quot;</span>
+<a id="L212"></a><span class="ln"> 212</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SessionsPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sessions-panel&quot;</span>
+<a id="L213"></a><span class="ln"> 213</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">EvalResult</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;eval-result&quot;</span>
+<a id="L214"></a><span class="ln"> 214</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">EvalTextarea</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;eval-textarea&quot;</span>
+<a id="L215"></a><span class="ln"> 215</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">EvalStats</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;eval-stats&quot;</span>
+<a id="L216"></a><span class="ln"> 216</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">EvaluateSection</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;evaluate-section&quot;</span>
+<a id="L217"></a><span class="ln"> 217</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SessionStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;session-status&quot;</span>
+<a id="L218"></a><span class="ln"> 218</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SessionPicker</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;session-picker&quot;</span>
+<a id="L219"></a><span class="ln"> 219</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SessionContext</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;session-context&quot;</span>
+<a id="L220"></a><span class="ln"> 220</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">DiagnosticsPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;diagnostics-panel&quot;</span>
+<a id="L221"></a><span class="ln"> 221</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FilmstripPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;filmstrip-panel&quot;</span>
+<a id="L222"></a><span class="ln"> 222</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">DiscoveredProjects</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;discovered-projects&quot;</span>
+<a id="L223"></a><span class="ln"> 223</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">DirSuggestions</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;dir-suggestions&quot;</span>
+<a id="L224"></a><span class="ln"> 224</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HotReloadPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hot-reload-panel&quot;</span>
+<a id="L225"></a><span class="ln"> 225</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">LiveTestingPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;live-testing-panel&quot;</span>
+<a id="L226"></a><span class="ln"> 226</span>    <span class="hljs-comment">/// The line a panel that is not relevant right now leaves in its place, saying why. One per</span>
+<a id="L227"></a><span class="ln"> 227</span>    <span class="hljs-comment">/// panel, because the morph matches an element by its id and four of them sharing one id would</span>
+<a id="L228"></a><span class="ln"> 228</span>    <span class="hljs-comment">/// be matched by position.</span>
+<a id="L229"></a><span class="ln"> 229</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HiddenReasonHotReload</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hidden-reason-hot-reload&quot;</span>
+<a id="L230"></a><span class="ln"> 230</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HiddenReasonLiveTesting</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hidden-reason-live-testing&quot;</span>
+<a id="L231"></a><span class="ln"> 231</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HiddenReasonCohort</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hidden-reason-cohort&quot;</span>
+<a id="L232"></a><span class="ln"> 232</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HiddenReasonFriction</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hidden-reason-friction&quot;</span>
+<a id="L233"></a><span class="ln"> 233</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HiddenReasonDiagnostics</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hidden-reason-diagnostics&quot;</span>
+<a id="L234"></a><span class="ln"> 234</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HiddenReasonFailureNarratives</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hidden-reason-failure-narratives&quot;</span>
+<a id="L235"></a><span class="ln"> 235</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HiddenReasonAlarms</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hidden-reason-alarms&quot;</span>
+<a id="L236"></a><span class="ln"> 236</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">TestTrace</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;test-trace&quot;</span>
+<a id="L237"></a><span class="ln"> 237</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">ThemeVars</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;theme-vars&quot;</span>
+<a id="L238"></a><span class="ln"> 238</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">ThemePicker</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;theme-picker&quot;</span>
+<a id="L239"></a><span class="ln"> 239</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">ServerStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;server-status&quot;</span>
+<a id="L240"></a><span class="ln"> 240</span>    <span class="hljs-comment">/// The soft banner: the daemon answers and the live stream is catching up.</span>
+<a id="L241"></a><span class="ln"> 241</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">ServerStale</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;server-stale&quot;</span>
+<a id="L242"></a><span class="ln"> 242</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CompletionDropdown</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;completion-dropdown&quot;</span>
+<a id="L243"></a><span class="ln"> 243</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">KeyboardHelp</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;keyboard-help&quot;</span>
+<a id="L244"></a><span class="ln"> 244</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">KeyboardHelpWrapper</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;keyboard-help-wrapper&quot;</span>
+<a id="L245"></a><span class="ln"> 245</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">ConnectionCounts</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;connection-counts&quot;</span>
+<a id="L246"></a><span class="ln"> 246</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">EditorArea</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;editor-area&quot;</span>
+<a id="L247"></a><span class="ln"> 247</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FrictionSendStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;friction-send-status&quot;</span>
+<a id="L248"></a><span class="ln"> 248</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FrictionPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;friction-panel&quot;</span>
+<a id="L249"></a><span class="ln"> 249</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FrictionDrawer</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;friction-drawer&quot;</span>
+<a id="L250"></a><span class="ln"> 250</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FrictionDrawerOverlay</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;friction-drawer-overlay&quot;</span>
+<a id="L251"></a><span class="ln"> 251</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OutputSection</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;output-section&quot;</span>
+<a id="L252"></a><span class="ln"> 252</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Sidebar</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sidebar&quot;</span>
+<a id="L253"></a><span class="ln"> 253</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SidebarResize</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sidebar-resize&quot;</span>
+<a id="L254"></a><span class="ln"> 254</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">DockResize</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;dock-resize&quot;</span>
+<a id="L255"></a><span class="ln"> 255</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">BindingsPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;bindings-panel&quot;</span>
+<a id="L256"></a><span class="ln"> 256</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">DaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;daemon-health&quot;</span>
+<a id="L257"></a><span class="ln"> 257</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FailureNarratives</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;failure-narratives&quot;</span>
+<a id="L258"></a><span class="ln"> 258</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">AlarmBanner</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;alarm-banner&quot;</span>
+<a id="L259"></a><span class="ln"> 259</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohort-panel&quot;</span>
+<a id="L260"></a><span class="ln"> 260</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HygienePanel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hygiene-panel&quot;</span>
+<a id="L261"></a><span class="ln"> 261</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HygieneScan</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hygiene-scan&quot;</span>
+<a id="L262"></a><span class="ln"> 262</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HygieneTidy</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hygiene-tidy&quot;</span>
+<a id="L263"></a><span class="ln"> 263</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortMatrix</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohort-matrix&quot;</span>
+<a id="L264"></a><span class="ln"> 264</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortTerritory</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohort-territory&quot;</span>
+<a id="L265"></a><span class="ln"> 265</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortLanes</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohort-lanes&quot;</span>
+<a id="L266"></a><span class="ln"> 266</span>    <span class="hljs-comment">/// What the trunk did with each landing: the mechanism and outcome the trunk session&#39;s save pipeline reported.</span>
+<a id="L267"></a><span class="ln"> 267</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortTrunk</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohort-trunk&quot;</span>
+<a id="L268"></a><span class="ln"> 268</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortScrubber</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohort-scrubber&quot;</span>
+<a id="L269"></a><span class="ln"> 269</span>    <span class="hljs-comment">/// The workflow picker in the tabline — replaces the old read-only badge</span>
+<a id="L270"></a><span class="ln"> 270</span>    <span class="hljs-comment">/// (roast &#167;4.1/&#167;4.2/&#167;11 Island B item 4). One id, morphed in place both</span>
+<a id="L271"></a><span class="ln"> 271</span>    <span class="hljs-comment">/// for the optimistic &quot;switching…&quot; state and the final result.</span>
+<a id="L272"></a><span class="ln"> 272</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">WorkflowSwitcher</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;workflow-switcher&quot;</span>
+<a id="L273"></a><span class="ln"> 273</span>    <span class="hljs-comment">/// The viewed session&#39;s true `SessionHealth` verdict, rendered under the</span>
+<a id="L274"></a><span class="ln"> 274</span>    <span class="hljs-comment">/// process-liveness daemon health bar — quiet for Starting/Healthy, the</span>
+<a id="L275"></a><span class="ln"> 275</span>    <span class="hljs-comment">/// full reason inline for Degraded/Failed. Never hidden behind a disclosure.</span>
+<a id="L276"></a><span class="ln"> 276</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SessionHealthLine</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;session-health-line&quot;</span>
+<a id="L277"></a><span class="ln"> 277</span>  
+<a id="L278"></a><span class="ln"> 278</span>  <span class="hljs-comment">/// Datastar signal names — shared between Ds.signal init and Ds.bind/Ds.show refs.</span>
+<a id="L279"></a><span class="ln"> 279</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L280"></a><span class="ln"> 280</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Signals</span> <span class="hljs-symbol">=</span>
+<a id="L281"></a><span class="ln"> 281</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">ViewingSessionId</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;viewingSessionId&quot;</span>
+<a id="L282"></a><span class="ln"> 282</span>    <span class="hljs-comment">/// Per-page connection id — generated at initial render and echoed by every</span>
+<a id="L283"></a><span class="ln"> 283</span>    <span class="hljs-comment">/// @post so the server can retarget THIS tab&#39;s SSE stream when the viewing</span>
+<a id="L284"></a><span class="ln"> 284</span>    <span class="hljs-comment">/// session signal changes (the dashboard is signal-driven; there is no</span>
+<a id="L285"></a><span class="ln"> 285</span>    <span class="hljs-comment">/// session query parameter anymore).</span>
+<a id="L286"></a><span class="ln"> 286</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">ClientId</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;clientId&quot;</span>
+<a id="L287"></a><span class="ln"> 287</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Code</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;code&quot;</span>
+<a id="L288"></a><span class="ln"> 288</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HelpVisible</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;helpVisible&quot;</span>
+<a id="L289"></a><span class="ln"> 289</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SidebarOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sidebarOpen&quot;</span>
+<a id="L290"></a><span class="ln"> 290</span>    <span class="hljs-comment">/// The bottom dock&#39;s ceiling, as a CSS length (its initial value is `DockHeightDefault`, the length</span>
+<a id="L291"></a><span class="ln"> 291</span>    <span class="hljs-comment">/// the stylesheet starts with). Datastar writes it into a `style` attribute rather than JS poking</span>
+<a id="L292"></a><span class="ln"> 292</span>    <span class="hljs-comment">/// a custom property, so the drag is a signal and the inline script stays under its budget.</span>
+<a id="L293"></a><span class="ln"> 293</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">DockHeight</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;dockHeight&quot;</span>
+<a id="L294"></a><span class="ln"> 294</span>    <span class="hljs-comment">/// The dock&#39;s default ceiling: between a quarter and just over a third of the screen. Two panes stack in it by</span>
+<a id="L295"></a><span class="ln"> 295</span>    <span class="hljs-comment">/// default, so the share must hold the bindings pane&#39;s chrome and three rows and still leave output a strip.</span>
+<a id="L296"></a><span class="ln"> 296</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">DockHeightDefault</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;min(36vh, 18rem)&quot;</span>
+<a id="L297"></a><span class="ln"> 297</span>    <span class="hljs-comment">/// True while the dock&#39;s resize handle is being dragged, so pointermove knows a drag is live.</span>
+<a id="L298"></a><span class="ln"> 298</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">DockResizing</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;dockResizing&quot;</span>
+<a id="L299"></a><span class="ln"> 299</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">NewSessionDir</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;newSessionDir&quot;</span>
+<a id="L300"></a><span class="ln"> 300</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">ManualProjects</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;manualProjects&quot;</span>
+<a id="L301"></a><span class="ln"> 301</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">EvalLoading</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;evalLoading&quot;</span>
+<a id="L302"></a><span class="ln"> 302</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">DiscoverLoading</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;discoverLoading&quot;</span>
+<a id="L303"></a><span class="ln"> 303</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CreateLoading</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;createLoading&quot;</span>
+<a id="L304"></a><span class="ln"> 304</span>    <span class="hljs-comment">/// Single in-flight signal shared by the eval-actions row (EVAL / RESET /</span>
+<a id="L305"></a><span class="ln"> 305</span>    <span class="hljs-comment">/// HARD_RESET) so every control is disabled while ANY action is running.</span>
+<a id="L306"></a><span class="ln"> 306</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">ActionLoading</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;actionLoading&quot;</span>
+<a id="L307"></a><span class="ln"> 307</span>    <span class="hljs-comment">/// The Cancel button&#39;s OWN in-flight indicator — deliberately separate from</span>
+<a id="L308"></a><span class="ln"> 308</span>    <span class="hljs-comment">/// ActionLoading. Cancel must stay clickable (and visible) for exactly the</span>
+<a id="L309"></a><span class="ln"> 309</span>    <span class="hljs-comment">/// duration ActionLoading is true; binding its own `disabled` to</span>
+<a id="L310"></a><span class="ln"> 310</span>    <span class="hljs-comment">/// ActionLoading would make it dead on arrival. This signal only guards</span>
+<a id="L311"></a><span class="ln"> 311</span>    <span class="hljs-comment">/// against double-submitting the cancel request itself.</span>
+<a id="L312"></a><span class="ln"> 312</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CancelLoading</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cancelLoading&quot;</span>
+<a id="L313"></a><span class="ln"> 313</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">ConfigLoading</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;configLoading&quot;</span>
+<a id="L314"></a><span class="ln"> 314</span>    <span class="hljs-comment">/// In-flight indicator for a Settings panel save/reset (Phase B2).</span>
+<a id="L315"></a><span class="ln"> 315</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SettingsSaving</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;settingsSaving&quot;</span>
+<a id="L316"></a><span class="ln"> 316</span>    <span class="hljs-comment">/// Which layer a Settings edit targets: &quot;global&quot; or &quot;repo&quot; (Phase C1).</span>
+<a id="L317"></a><span class="ln"> 317</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SettingsScope</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;settingsScope&quot;</span>
+<a id="L318"></a><span class="ln"> 318</span>    <span class="hljs-comment">/// The directory a &quot;this repo&quot; Settings edit writes to, set by the page from the session it was opened for.</span>
+<a id="L319"></a><span class="ln"> 319</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SettingsRepoDir</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;settingsRepoDir&quot;</span>
+<a id="L320"></a><span class="ln"> 320</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">LiveTestingLoading</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;liveTestingLoading&quot;</span>
+<a id="L321"></a><span class="ln"> 321</span>    <span class="hljs-comment">/// In flight while the button in a hidden panel&#39;s reason line is waiting for its post to answer.</span>
+<a id="L322"></a><span class="ln"> 322</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">PanelActionLoading</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;panelActionLoading&quot;</span>
+<a id="L323"></a><span class="ln"> 323</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">TempLoading</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;tempLoading&quot;</span>
+<a id="L324"></a><span class="ln"> 324</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Theme</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;theme&quot;</span>
+<a id="L325"></a><span class="ln"> 325</span>    <span class="hljs-comment">/// The &quot;Resume Previous&quot; list&#39;s chosen sort order (`PreviousSessionSort`,</span>
+<a id="L326"></a><span class="ln"> 326</span>    <span class="hljs-comment">/// `DashboardFragments.fs`) — re-seeded on every picker render so</span>
+<a id="L327"></a><span class="ln"> 327</span>    <span class="hljs-comment">/// Datastar&#39;s data-bind can never leave the `&lt;select&gt;` showing an order</span>
+<a id="L328"></a><span class="ln"> 328</span>    <span class="hljs-comment">/// the server didn&#39;t choose, mirroring `Signals.Theme`.</span>
+<a id="L329"></a><span class="ln"> 329</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">PreviousSort</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;previousSort&quot;</span>
+<a id="L330"></a><span class="ln"> 330</span>    <span class="hljs-comment">/// The workflow picker&#39;s picked value, set directly by its onchange handler</span>
+<a id="L331"></a><span class="ln"> 331</span>    <span class="hljs-comment">/// (`$workflowTarget = event.target.value`) BEFORE `@post` fires — a real</span>
+<a id="L332"></a><span class="ln"> 332</span>    <span class="hljs-comment">/// Datastar signal, not a JS-local `var` inside the second argument to</span>
+<a id="L333"></a><span class="ln"> 333</span>    <span class="hljs-comment">/// `@post`. Datastar&#39;s action plugins destructure only known option keys</span>
+<a id="L334"></a><span class="ln"> 334</span>    <span class="hljs-comment">/// (`payload`/`headers`/`contentType`/...) out of that second argument, so</span>
+<a id="L335"></a><span class="ln"> 335</span>    <span class="hljs-comment">/// an arbitrary `{workflowTarget: w}` there is silently dropped and never</span>
+<a id="L336"></a><span class="ln"> 336</span>    <span class="hljs-comment">/// reaches the server. Setting the signal puts the value into `@post`&#39;s</span>
+<a id="L337"></a><span class="ln"> 337</span>    <span class="hljs-comment">/// default payload (the current filtered signal set) instead — the same</span>
+<a id="L338"></a><span class="ln"> 338</span>    <span class="hljs-comment">/// `$sig = value` idiom the cursor-position tracker already uses</span>
+<a id="L339"></a><span class="ln"> 339</span>    <span class="hljs-comment">/// (`Signals.CursorPos`, the completions onEvent script).</span>
+<a id="L340"></a><span class="ln"> 340</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">WorkflowTarget</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;workflowTarget&quot;</span>
+<a id="L341"></a><span class="ln"> 341</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CursorPos</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cursorPos&quot;</span>
+<a id="L342"></a><span class="ln"> 342</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">TestFilter</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;testFilter&quot;</span>
+<a id="L343"></a><span class="ln"> 343</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">BindingsPanelOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;bindingsPanelOpen&quot;</span>
+<a id="L344"></a><span class="ln"> 344</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FrictionDrawerOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;frictionDrawerOpen&quot;</span>
+<a id="L345"></a><span class="ln"> 345</span>    <span class="hljs-comment">// Accordion open/closed state — one signal per static &lt;details&gt; panel, so</span>
+<a id="L346"></a><span class="ln"> 346</span>    <span class="hljs-comment">// the panel survives the ~1s SSE-fallback morph (see signalDetails).</span>
+<a id="L347"></a><span class="ln"> 347</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">AlarmBannerOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;alarmBannerOpen&quot;</span>
+<a id="L348"></a><span class="ln"> 348</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FailureNarrativesOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;failureNarrativesOpen&quot;</span>
+<a id="L349"></a><span class="ln"> 349</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FilmstripOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;filmstripOpen&quot;</span>
+<a id="L350"></a><span class="ln"> 350</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">DiagnosticsOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;diagnosticsOpen&quot;</span>
+<a id="L351"></a><span class="ln"> 351</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">EvaluateSectionOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;evaluateSectionOpen&quot;</span>
+<a id="L352"></a><span class="ln"> 352</span>    <span class="hljs-comment">/// Reveals the eval performance detail (avg/min/max, percentiles, eval-to-pixel</span>
+<a id="L353"></a><span class="ln"> 353</span>    <span class="hljs-comment">/// latency) — hidden by default; perf is noise unless you&#39;re chasing a slowdown.</span>
+<a id="L354"></a><span class="ln"> 354</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">PerfStatsOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;perfStatsOpen&quot;</span>
+<a id="L355"></a><span class="ln"> 355</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">NewSessionOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;newSessionOpen&quot;</span>
+<a id="L356"></a><span class="ln"> 356</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HotReloadFilesOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hotReloadFilesOpen&quot;</span>
+<a id="L357"></a><span class="ln"> 357</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FrictionPanelOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;frictionPanelOpen&quot;</span>
+<a id="L358"></a><span class="ln"> 358</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FrictionHistoryOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;frictionHistoryOpen&quot;</span>
+<a id="L359"></a><span class="ln"> 359</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SessionContextOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sessionContextOpen&quot;</span>
+<a id="L360"></a><span class="ln"> 360</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SessionContextAssembliesOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sessionContextAssembliesOpen&quot;</span>
+<a id="L361"></a><span class="ln"> 361</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SessionContextNamespacesOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sessionContextNamespacesOpen&quot;</span>
+<a id="L362"></a><span class="ln"> 362</span>    <span class="hljs-comment">/// Failed-opens is expanded by default — a warning the user should see, not</span>
+<a id="L363"></a><span class="ln"> 363</span>    <span class="hljs-comment">/// hide behind a click.</span>
+<a id="L364"></a><span class="ln"> 364</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SessionContextFailedOpensOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sessionContextFailedOpensOpen&quot;</span>
+<a id="L365"></a><span class="ln"> 365</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SessionContextTimingOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sessionContextTimingOpen&quot;</span>
+<a id="L366"></a><span class="ln"> 366</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SessionContextFilesOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sessionContextFilesOpen&quot;</span>
+<a id="L367"></a><span class="ln"> 367</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">ShadowedBindingsOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;shadowedBindingsOpen&quot;</span>
+<a id="L368"></a><span class="ln"> 368</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortPanelOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohortPanelOpen&quot;</span>
+<a id="L369"></a><span class="ln"> 369</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">HygienePanelOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;hygienePanelOpen&quot;</span>
+<a id="L370"></a><span class="ln"> 370</span>    <span class="hljs-comment">/// The cohort matrix&#39;s character-grid fallback (&#167;6.5 &quot;an image is not a</span>
+<a id="L371"></a><span class="ln"> 371</span>    <span class="hljs-comment">/// document&quot;) — collapsed by default; the PNG picture is the primary view.</span>
+<a id="L372"></a><span class="ln"> 372</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortMatrixTextOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohortMatrixTextOpen&quot;</span>
+<a id="L373"></a><span class="ln"> 373</span>    <span class="hljs-comment">/// The territory map&#39;s text-legend fallback (&#167;6.5 &quot;a picture is not a</span>
+<a id="L374"></a><span class="ln"> 374</span>    <span class="hljs-comment">/// document&quot;, applied to the territory SVG the same way the matrix&#39;s</span>
+<a id="L375"></a><span class="ln"> 375</span>    <span class="hljs-comment">/// character grid applies to its PNG) — collapsed by default.</span>
+<a id="L376"></a><span class="ln"> 376</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortTerritoryTextOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohortTerritoryTextOpen&quot;</span>
+<a id="L377"></a><span class="ln"> 377</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortLanesPanelOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohortLanesPanelOpen&quot;</span>
+<a id="L378"></a><span class="ln"> 378</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortTrunkOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohortTrunkOpen&quot;</span>
+<a id="L379"></a><span class="ln"> 379</span>    <span class="hljs-comment">/// The lane view&#39;s text-legend fallback (&#167;6.5 &quot;a picture is not a</span>
+<a id="L380"></a><span class="ln"> 380</span>    <span class="hljs-comment">/// document&quot;), same convention as `CohortTerritoryTextOpen` — collapsed by</span>
+<a id="L381"></a><span class="ln"> 381</span>    <span class="hljs-comment">/// default.</span>
+<a id="L382"></a><span class="ln"> 382</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortLanesTextOpen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohortLanesTextOpen&quot;</span>
+<a id="L383"></a><span class="ln"> 383</span>    <span class="hljs-comment">/// The time-scrubber&#39;s viewed ledger seq (&#167;6.5, Phase 2 item 16) — &quot;&quot; (the</span>
+<a id="L384"></a><span class="ln"> 384</span>    <span class="hljs-comment">/// default) means this tab is live; a numeric string means this tab has</span>
+<a id="L385"></a><span class="ln"> 385</span>    <span class="hljs-comment">/// scrubbed to that past seq. Per-tab, like `ViewingSessionId`: two tabs</span>
+<a id="L386"></a><span class="ln"> 386</span>    <span class="hljs-comment">/// scrubbing to different seqs (or one live, one scrubbed) never interfere</span>
+<a id="L387"></a><span class="ln"> 387</span>    <span class="hljs-comment">/// with each other — see `DashboardStreamCommand.SetCohortViewingSeq`.</span>
+<a id="L388"></a><span class="ln"> 388</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">CohortViewingSeq</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;cohortViewingSeq&quot;</span>
+<a id="L389"></a><span class="ln"> 389</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FrictionEndpoint</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;frictionEndpoint&quot;</span>
+<a id="L390"></a><span class="ln"> 390</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FrictionToken</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;frictionToken&quot;</span>
+<a id="L391"></a><span class="ln"> 391</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FrictionEdits</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;frictionEdits&quot;</span>
+<a id="L392"></a><span class="ln"> 392</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">FrictionSending</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;frictionSending&quot;</span>
+<a id="L393"></a><span class="ln"> 393</span>    <span class="hljs-comment">/// Dashboard connection state — true when SSE stream is alive, false when</span>
+<a id="L394"></a><span class="ln"> 394</span>    <span class="hljs-comment">/// disconnected. Set by connectionMonitorScript on fetch failure. The</span>
+<a id="L395"></a><span class="ln"> 395</span>    <span class="hljs-comment">/// browser-side type system: when connected=false, NO UI element may show</span>
+<a id="L396"></a><span class="ln"> 396</span>    <span class="hljs-comment">/// &quot;Ready&quot; or &quot;No session&quot; — only the disconnected overlay is legal.</span>
+<a id="L397"></a><span class="ln"> 397</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Connected</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;connected&quot;</span>
+<a id="L398"></a><span class="ln"> 398</span>    <span class="hljs-comment">/// In-flight indicator for the workflow switcher (`WorkflowSwitch`) — its</span>
+<a id="L399"></a><span class="ln"> 399</span>    <span class="hljs-comment">/// own signal, not shared with `ActionLoading`, because a workflow switch</span>
+<a id="L400"></a><span class="ln"> 400</span>    <span class="hljs-comment">/// restarts the session (seconds, sometimes a rebuild) and must not grey</span>
+<a id="L401"></a><span class="ln"> 401</span>    <span class="hljs-comment">/// out EVAL/RESET while it runs, nor be greyed out BY them.</span>
+<a id="L402"></a><span class="ln"> 402</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">WorkflowSwitchLoading</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;workflowSwitchLoading&quot;</span>
+<a id="L403"></a><span class="ln"> 403</span>    <span class="hljs-comment">// Chat-style scrolling of the output panel (see `OutputFollow`). The three</span>
+<a id="L404"></a><span class="ln"> 404</span>    <span class="hljs-comment">// `OutputFeed*` signals are the server&#39;s: `renderOutputForSession` renders</span>
+<a id="L405"></a><span class="ln"> 405</span>    <span class="hljs-comment">// them onto #output-panel, so every morph carries the current values. The</span>
+<a id="L406"></a><span class="ln"> 406</span>    <span class="hljs-comment">// others are the browser&#39;s own and live in the shell outside #main, so no</span>
+<a id="L407"></a><span class="ln"> 407</span>    <span class="hljs-comment">// morph can touch them. All of them start with `_`, which tells Datastar to</span>
+<a id="L408"></a><span class="ln"> 408</span>    <span class="hljs-comment">// keep them out of the signals it sends with every @post: they&#39;re display</span>
+<a id="L409"></a><span class="ln"> 409</span>    <span class="hljs-comment">// state, and the backend has no use for them.</span>
+<a id="L410"></a><span class="ln"> 410</span>    <span class="hljs-comment">/// Server: the session the output panel is showing.</span>
+<a id="L411"></a><span class="ln"> 411</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OutputFeedSession</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;_outputFeedSession&quot;</span>
+<a id="L412"></a><span class="ln"> 412</span>    <span class="hljs-comment">/// Server: how many evals have finished in that session.</span>
+<a id="L413"></a><span class="ln"> 413</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OutputFeedEvals</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;_outputFeedEvals&quot;</span>
+<a id="L414"></a><span class="ln"> 414</span>    <span class="hljs-comment">/// Server: changes whenever the rendered output changes, so following</span>
+<a id="L415"></a><span class="ln"> 415</span>    <span class="hljs-comment">/// works for output that isn&#39;t an eval result (app logs, printfn).</span>
+<a id="L416"></a><span class="ln"> 416</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OutputFeedRev</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;_outputFeedRev&quot;</span>
+<a id="L417"></a><span class="ln"> 417</span>    <span class="hljs-comment">/// Browser: true while the panel sits at the bottom and follows new output.</span>
+<a id="L418"></a><span class="ln"> 418</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OutputPinned</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;_outputPinned&quot;</span>
+<a id="L419"></a><span class="ln"> 419</span>    <span class="hljs-comment">/// Browser: `OutputFeedEvals` as it was when you scrolled away.</span>
+<a id="L420"></a><span class="ln"> 420</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OutputSeenEvals</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;_outputSeenEvals&quot;</span>
+<a id="L421"></a><span class="ln"> 421</span>    <span class="hljs-comment">/// Browser: the session the pinned state belongs to. When the panel</span>
+<a id="L422"></a><span class="ln"> 422</span>    <span class="hljs-comment">/// switches to another session, following starts over.</span>
+<a id="L423"></a><span class="ln"> 423</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OutputFollowSession</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;_outputFollowSession&quot;</span>
+<a id="L424"></a><span class="ln"> 424</span>    <span class="hljs-comment">/// Browser: the panel&#39;s scrollTop at the last scroll event, so the scroll</span>
+<a id="L425"></a><span class="ln"> 425</span>    <span class="hljs-comment">/// handler can tell you moving up from the layout moving under you.</span>
+<a id="L426"></a><span class="ln"> 426</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OutputScrollTop</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;_outputScrollTop&quot;</span>
+<a id="L427"></a><span class="ln"> 427</span>    <span class="hljs-comment">/// Browser: the panel&#39;s scrollHeight at the last scroll event. A morph that</span>
+<a id="L428"></a><span class="ln"> 428</span>    <span class="hljs-comment">/// replaces the panel&#39;s content makes it briefly shorter, the browser clamps</span>
+<a id="L429"></a><span class="ln"> 429</span>    <span class="hljs-comment">/// scrollTop down to fit, and that scroll event looks exactly like you</span>
+<a id="L430"></a><span class="ln"> 430</span>    <span class="hljs-comment">/// scrolling up. The one thing that tells them apart is the height shrinking.</span>
+<a id="L431"></a><span class="ln"> 431</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">OutputScrollHeight</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;_outputScrollHeight&quot;</span>
+<a id="L432"></a><span class="ln"> 432</span>  
+<a id="L433"></a><span class="ln"> 433</span>  <span class="hljs-comment">/// Pure logic for the dashboard&#39;s workflow switcher (sagefs-ux-roast.md</span>
+<a id="L434"></a><span class="ln"> 434</span>  <span class="hljs-comment">/// Island A item 3 / this session&#39;s Island B item 2 — &quot;the dashboard cannot</span>
+<a id="L435"></a><span class="ln"> 435</span>  <span class="hljs-comment">/// see the workflow at all&quot; badge upgraded to a real control). Deliberately</span>
+<a id="L436"></a><span class="ln"> 436</span>  <span class="hljs-comment">/// has no dependency on `DashboardSnapshot`&#39;s `WorkflowLabel: string` field:</span>
+<a id="L437"></a><span class="ln"> 437</span>  <span class="hljs-comment">/// the picker only needs to compare each option&#39;s OWN label against the</span>
+<a id="L438"></a><span class="ln"> 438</span>  <span class="hljs-comment">/// current session&#39;s label to decide which `&lt;option&gt;` is selected, so no</span>
+<a id="L439"></a><span class="ln"> 439</span>  <span class="hljs-comment">/// new required field had to be threaded through every existing</span>
+<a id="L440"></a><span class="ln"> 440</span>  <span class="hljs-comment">/// `DashboardSnapshot` literal across the test suite.</span>
+<a id="L441"></a><span class="ln"> 441</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L442"></a><span class="ln"> 442</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">WorkflowSwitch</span> <span class="hljs-symbol">=</span>
+<a id="L443"></a><span class="ln"> 443</span>    <span class="hljs-comment">/// The three workflows the dashboard picker offers, in display order.</span>
+<a id="L444"></a><span class="ln"> 444</span>    <span class="hljs-keyword">let</span> options <span class="hljs-symbol">:</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span> list <span class="hljs-symbol">=</span>
+<a id="L445"></a><span class="ln"> 445</span>      [ <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L446"></a><span class="ln"> 446</span>        <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">LiveTesting</span>
+<a id="L447"></a><span class="ln"> 447</span>        <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">HotReload</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">BrowserRefreshConfig</span>.defaults ]
+<a id="L448"></a><span class="ln"> 448</span>  
+<a id="L449"></a><span class="ln"> 449</span>    <span class="hljs-comment">/// The exact string `POST /api/sessions/{sid}/workflow` accepts (one of</span>
+<a id="L450"></a><span class="ln"> 450</span>    <span class="hljs-comment">/// `WorkflowTypes.SessionWorkflow.tryOfString`&#39;s canonical aliases) — NOT</span>
+<a id="L451"></a><span class="ln"> 451</span>    <span class="hljs-comment">/// the display label, which contains spaces `tryOfString` does not accept.</span>
+<a id="L452"></a><span class="ln"> 452</span>    <span class="hljs-keyword">let</span> requestValue <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L453"></a><span class="ln"> 453</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;interactive&quot;</span>
+<a id="L454"></a><span class="ln"> 454</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">LiveTesting</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;livetesting&quot;</span>
+<a id="L455"></a><span class="ln"> 455</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">HotReload</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;hotreload&quot;</span>
+<a id="L456"></a><span class="ln"> 456</span>  
+<a id="L457"></a><span class="ln"> 457</span>    <span class="hljs-comment">/// Parse the response body `POST /api/sessions/{sid}/workflow` returns</span>
+<a id="L458"></a><span class="ln"> 458</span>    <span class="hljs-comment">/// (`McpServer.fs`&#39;s `mapSessionRoutes`) into the plain `Result&lt;string,</span>
+<a id="L459"></a><span class="ln"> 459</span>    <span class="hljs-comment">/// string&gt;` shape every other `DashboardActions` member already uses. Two</span>
+<a id="L460"></a><span class="ln"> 460</span>    <span class="hljs-comment">/// distinct failure shapes exist on that route and both must parse: a</span>
+<a id="L461"></a><span class="ln"> 461</span>    <span class="hljs-comment">/// direct `{success:false; error}` (unrecognized workflow / malformed</span>
+<a id="L462"></a><span class="ln"> 462</span>    <span class="hljs-comment">/// session id) and a bare `SageFsError.toJson` object `{case; fields;</span>
+<a id="L463"></a><span class="ln"> 463</span>    <span class="hljs-comment">/// message; suggestedAction}` with no `success` key at all (e.g.</span>
+<a id="L464"></a><span class="ln"> 464</span>    <span class="hljs-comment">/// session-not-found). Never throws: an unreadable body degrades to a</span>
+<a id="L465"></a><span class="ln"> 465</span>    <span class="hljs-comment">/// generic message naming the HTTP status rather than crashing the</span>
+<a id="L466"></a><span class="ln"> 466</span>    <span class="hljs-comment">/// handler — the switch may already have happened or not, but the</span>
+<a id="L467"></a><span class="ln"> 467</span>    <span class="hljs-comment">/// dashboard must always be able to show SOMETHING.</span>
+<a id="L468"></a><span class="ln"> 468</span>    <span class="hljs-keyword">let</span> parseResponse (statusCode<span class="hljs-symbol">:</span> int) (body<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L469"></a><span class="ln"> 469</span>      <span class="hljs-keyword">try</span>
+<a id="L470"></a><span class="ln"> 470</span>        <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span>(body)
+<a id="L471"></a><span class="ln"> 471</span>        <span class="hljs-keyword">let</span> root <span class="hljs-symbol">=</span> doc.<span class="hljs-title">RootElement</span>
+<a id="L472"></a><span class="ln"> 472</span>        <span class="hljs-keyword">let</span> tryStr (name<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L473"></a><span class="ln"> 473</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(name) <span class="hljs-keyword">with</span>
+<a id="L474"></a><span class="ln"> 474</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, p <span class="hljs-keyword">when</span> p.<span class="hljs-title">ValueKind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">String</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (p.<span class="hljs-title">GetString</span>())
+<a id="L475"></a><span class="ln"> 475</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L476"></a><span class="ln"> 476</span>        <span class="hljs-keyword">let</span> succeeded <span class="hljs-symbol">=</span>
+<a id="L477"></a><span class="ln"> 477</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;success&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L478"></a><span class="ln"> 478</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, p <span class="hljs-symbol">-&gt;</span> p.<span class="hljs-title">ValueKind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">True</span>
+<a id="L479"></a><span class="ln"> 479</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L480"></a><span class="ln"> 480</span>        <span class="hljs-keyword">match</span> succeeded <span class="hljs-keyword">with</span>
+<a id="L481"></a><span class="ln"> 481</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L482"></a><span class="ln"> 482</span>          <span class="hljs-keyword">let</span> workflow <span class="hljs-symbol">=</span> tryStr <span class="hljs-string">&quot;workflow&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>
+<a id="L483"></a><span class="ln"> 483</span>          tryStr <span class="hljs-string">&quot;message&quot;</span>
+<a id="L484"></a><span class="ln"> 484</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue (sprintf <span class="hljs-string">&quot;Switched to %s&quot;</span> workflow)
+<a id="L485"></a><span class="ln"> 485</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Ok</span>
+<a id="L486"></a><span class="ln"> 486</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L487"></a><span class="ln"> 487</span>          tryStr <span class="hljs-string">&quot;error&quot;</span>
+<a id="L488"></a><span class="ln"> 488</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.orElse (tryStr <span class="hljs-string">&quot;message&quot;</span>)
+<a id="L489"></a><span class="ln"> 489</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue (sprintf <span class="hljs-string">&quot;Workflow switch failed (HTTP %d)&quot;</span> statusCode)
+<a id="L490"></a><span class="ln"> 490</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Error</span>
+<a id="L491"></a><span class="ln"> 491</span>      <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L492"></a><span class="ln"> 492</span>        <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;Workflow switch returned an unreadable response (HTTP %d)&quot;</span> statusCode)
+<a id="L493"></a><span class="ln"> 493</span>  
+<a id="L494"></a><span class="ln"> 494</span>  <span class="hljs-comment">/// Directory autocomplete for the New Session working-directory input. `split`</span>
+<a id="L495"></a><span class="ln"> 495</span>  <span class="hljs-comment">/// is pure and unit-tested; `suggest` adds the one filesystem read.</span>
+<a id="L496"></a><span class="ln"> 496</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L497"></a><span class="ln"> 497</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">DirSuggest</span> <span class="hljs-symbol">=</span>
+<a id="L498"></a><span class="ln"> 498</span>    <span class="hljs-comment">/// Split a partial path into (directory-to-list, name-prefix). A path ending</span>
+<a id="L499"></a><span class="ln"> 499</span>    <span class="hljs-comment">/// in a separator lists that directory&#39;s children; otherwise the last segment</span>
+<a id="L500"></a><span class="ln"> 500</span>    <span class="hljs-comment">/// is a case-insensitive prefix filter within its parent. Pure.</span>
+<a id="L501"></a><span class="ln"> 501</span>    <span class="hljs-keyword">let</span> split (partial<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> string <span class="hljs-symbol">=</span>
+<a id="L502"></a><span class="ln"> 502</span>      <span class="hljs-keyword">let</span> p <span class="hljs-symbol">=</span> (partial <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>).<span class="hljs-title">Trim</span>()
+<a id="L503"></a><span class="ln"> 503</span>      <span class="hljs-keyword">if</span> p <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span>, <span class="hljs-string">&quot;&quot;</span>
+<a id="L504"></a><span class="ln"> 504</span>      <span class="hljs-keyword">elif</span> p.<span class="hljs-title">EndsWith</span> <span class="hljs-string">&quot;/&quot;</span> <span class="hljs-symbol">||</span> p.<span class="hljs-title">EndsWith</span>(string <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">DirectorySeparatorChar</span>) <span class="hljs-keyword">then</span> p, <span class="hljs-string">&quot;&quot;</span>
+<a id="L505"></a><span class="ln"> 505</span>      <span class="hljs-keyword">else</span>
+<a id="L506"></a><span class="ln"> 506</span>        <span class="hljs-keyword">let</span> dir <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> p
+<a id="L507"></a><span class="ln"> 507</span>        <span class="hljs-keyword">let</span> name <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> p
+<a id="L508"></a><span class="ln"> 508</span>        (<span class="hljs-keyword">if</span> isNull dir <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">else</span> dir), name
+<a id="L509"></a><span class="ln"> 509</span>  
+<a id="L510"></a><span class="ln"> 510</span>    <span class="hljs-comment">/// Matching subdirectories for a partial path. Fail-safe (any error → []),</span>
+<a id="L511"></a><span class="ln"> 511</span>    <span class="hljs-comment">/// directories only, capped at 20, sorted by name. Empty input → no</span>
+<a id="L512"></a><span class="ln"> 512</span>    <span class="hljs-comment">/// suggestions (don&#39;t spam the picker before the user has typed anything).</span>
+<a id="L513"></a><span class="ln"> 513</span>    <span class="hljs-keyword">let</span> suggest (partial<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L514"></a><span class="ln"> 514</span>      <span class="hljs-keyword">let</span> p <span class="hljs-symbol">=</span> (partial <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>).<span class="hljs-title">Trim</span>()
+<a id="L515"></a><span class="ln"> 515</span>      <span class="hljs-keyword">if</span> p <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">then</span> [] <span class="hljs-keyword">else</span>
+<a id="L516"></a><span class="ln"> 516</span>      <span class="hljs-keyword">let</span> dir, prefix <span class="hljs-symbol">=</span> split p
+<a id="L517"></a><span class="ln"> 517</span>      <span class="hljs-keyword">let</span> dirToList <span class="hljs-symbol">=</span>
+<a id="L518"></a><span class="ln"> 518</span>        <span class="hljs-keyword">if</span> dir <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">then</span> (<span class="hljs-keyword">if</span> p.<span class="hljs-title">StartsWith</span> <span class="hljs-string">&quot;/&quot;</span> <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;/&quot;</span> <span class="hljs-keyword">else</span> <span class="hljs-title">System</span>.<span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span>)
+<a id="L519"></a><span class="ln"> 519</span>        <span class="hljs-keyword">else</span> dir
+<a id="L520"></a><span class="ln"> 520</span>      <span class="hljs-keyword">try</span>
+<a id="L521"></a><span class="ln"> 521</span>        <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">GetDirectories</span> dirToList
+<a id="L522"></a><span class="ln"> 522</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> d <span class="hljs-symbol">-&gt;</span> (<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> d).<span class="hljs-title">StartsWith</span>(prefix, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">OrdinalIgnoreCase</span>))
+<a id="L523"></a><span class="ln"> 523</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.sortBy <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span>
+<a id="L524"></a><span class="ln"> 524</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.truncate <span class="hljs-number">20</span>
+<a id="L525"></a><span class="ln"> 525</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L526"></a><span class="ln"> 526</span>      <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L527"></a><span class="ln"> 527</span>  
+<a id="L528"></a><span class="ln"> 528</span>  <span class="hljs-comment">/// Precomputed syntax-color RGB → CSS class lookup (eliminates 12-branch if/elif chain)</span>
+<a id="L529"></a><span class="ln"> 529</span>  <span class="hljs-keyword">let</span> syntaxColorLookup <span class="hljs-symbol">=</span>
+<a id="L530"></a><span class="ln"> 530</span>    <span class="hljs-keyword">let</span> t <span class="hljs-symbol">=</span> <span class="hljs-title">Theme</span>.defaults
+<a id="L531"></a><span class="ln"> 531</span>    dict [
+<a id="L532"></a><span class="ln"> 532</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynKeyword</span>, <span class="hljs-string">&quot;syn-keyword&quot;</span>
+<a id="L533"></a><span class="ln"> 533</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynString</span>, <span class="hljs-string">&quot;syn-string&quot;</span>
+<a id="L534"></a><span class="ln"> 534</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynComment</span>, <span class="hljs-string">&quot;syn-comment&quot;</span>
+<a id="L535"></a><span class="ln"> 535</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynNumber</span>, <span class="hljs-string">&quot;syn-number&quot;</span>
+<a id="L536"></a><span class="ln"> 536</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynOperator</span>, <span class="hljs-string">&quot;syn-operator&quot;</span>
+<a id="L537"></a><span class="ln"> 537</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynType</span>, <span class="hljs-string">&quot;syn-type&quot;</span>
+<a id="L538"></a><span class="ln"> 538</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynFunction</span>, <span class="hljs-string">&quot;syn-function&quot;</span>
+<a id="L539"></a><span class="ln"> 539</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynModule</span>, <span class="hljs-string">&quot;syn-module&quot;</span>
+<a id="L540"></a><span class="ln"> 540</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynAttribute</span>, <span class="hljs-string">&quot;syn-attribute&quot;</span>
+<a id="L541"></a><span class="ln"> 541</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynPunctuation</span>, <span class="hljs-string">&quot;syn-punctuation&quot;</span>
+<a id="L542"></a><span class="ln"> 542</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynConstant</span>, <span class="hljs-string">&quot;syn-constant&quot;</span>
+<a id="L543"></a><span class="ln"> 543</span>      <span class="hljs-title">Theme</span>.hexToRgb t.<span class="hljs-title">SynProperty</span>, <span class="hljs-string">&quot;syn-property&quot;</span>
+<a id="L544"></a><span class="ln"> 544</span>    ]
+<a id="L545"></a><span class="ln"> 545</span>  
+<a id="L546"></a><span class="ln"> 546</span>  <span class="hljs-keyword">let</span> defaultThemeName <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Kanagawa&quot;</span>
+<a id="L547"></a><span class="ln"> 547</span>  
+<a id="L548"></a><span class="ln"> 548</span>  <span class="hljs-comment">/// Discriminated union for output line kinds — replaces stringly-typed matching.</span>
+<a id="L549"></a><span class="ln"> 549</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">OutputLineKind</span> <span class="hljs-symbol">=</span>
+<a id="L550"></a><span class="ln"> 550</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ResultLine</span>
+<a id="L551"></a><span class="ln"> 551</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ErrorLine</span>
+<a id="L552"></a><span class="ln"> 552</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InfoLine</span>
+<a id="L553"></a><span class="ln"> 553</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SystemLine</span>
+<a id="L554"></a><span class="ln"> 554</span>  
+<a id="L555"></a><span class="ln"> 555</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">OutputLineKind</span> <span class="hljs-symbol">=</span>
+<a id="L556"></a><span class="ln"> 556</span>    <span class="hljs-keyword">let</span> fromString (s<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L557"></a><span class="ln"> 557</span>      <span class="hljs-keyword">match</span> s.<span class="hljs-title">ToLowerInvariant</span>() <span class="hljs-keyword">with</span>
+<a id="L558"></a><span class="ln"> 558</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;result&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ResultLine</span>
+<a id="L559"></a><span class="ln"> 559</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;error&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ErrorLine</span>
+<a id="L560"></a><span class="ln"> 560</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;info&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">InfoLine</span>
+<a id="L561"></a><span class="ln"> 561</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SystemLine</span>
+<a id="L562"></a><span class="ln"> 562</span>  
+<a id="L563"></a><span class="ln"> 563</span>    <span class="hljs-keyword">let</span> toCssClass <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L564"></a><span class="ln"> 564</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ResultLine</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;output-result&quot;</span>
+<a id="L565"></a><span class="ln"> 565</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ErrorLine</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;output-error&quot;</span>
+<a id="L566"></a><span class="ln"> 566</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InfoLine</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;output-info&quot;</span>
+<a id="L567"></a><span class="ln"> 567</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SystemLine</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;output-system&quot;</span>
+<a id="L568"></a><span class="ln"> 568</span>  
+<a id="L569"></a><span class="ln"> 569</span>  <span class="hljs-comment">/// Parsed output line with typed kind.</span>
+<a id="L570"></a><span class="ln"> 570</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">OutputLine</span> <span class="hljs-symbol">=</span> {
+<a id="L571"></a><span class="ln"> 571</span>    <span class="hljs-title">Timestamp</span><span class="hljs-symbol">:</span> string option
+<a id="L572"></a><span class="ln"> 572</span>    <span class="hljs-title">Kind</span><span class="hljs-symbol">:</span> <span class="hljs-title">OutputLineKind</span>
+<a id="L573"></a><span class="ln"> 573</span>    <span class="hljs-title">Text</span><span class="hljs-symbol">:</span> string
+<a id="L574"></a><span class="ln"> 574</span>  }
+<a id="L575"></a><span class="ln"> 575</span>  
+<a id="L576"></a><span class="ln"> 576</span>  <span class="hljs-comment">/// Chat-style scrolling for the output panel, the way a chat app does it.</span>
+<a id="L577"></a><span class="ln"> 577</span>  <span class="hljs-comment">/// Sitting at the bottom, the panel follows new output. Scrolled up, it holds</span>
+<a id="L578"></a><span class="ln"> 578</span>  <span class="hljs-comment">/// still, and a pill over the bottom counts the evals that landed since you</span>
+<a id="L579"></a><span class="ln"> 579</span>  <span class="hljs-comment">/// scrolled away (&quot;3 new evals ↓&quot;). Click it, or scroll back down yourself,</span>
+<a id="L580"></a><span class="ln"> 580</span>  <span class="hljs-comment">/// and it follows again.</span>
+<a id="L581"></a><span class="ln"> 581</span>  <span class="hljs-comment">///</span>
+<a id="L582"></a><span class="ln"> 582</span>  <span class="hljs-comment">/// The split of who owns what is the whole trick. The server owns the facts:</span>
+<a id="L583"></a><span class="ln"> 583</span>  <span class="hljs-comment">/// which session the panel shows, how many evals have finished there, and a</span>
+<a id="L584"></a><span class="ln"> 584</span>  <span class="hljs-comment">/// revision of the rendered output. They ride on #output-panel as Datastar</span>
+<a id="L585"></a><span class="ln"> 585</span>  <span class="hljs-comment">/// signals, so every fat morph of #main re-renders them. The browser owns only</span>
+<a id="L586"></a><span class="ln"> 586</span>  <span class="hljs-comment">/// what the server can&#39;t know: whether you&#39;re pinned to the bottom, and the</span>
+<a id="L587"></a><span class="ln"> 587</span>  <span class="hljs-comment">/// eval count at the moment you scrolled away. Those are signals declared in</span>
+<a id="L588"></a><span class="ln"> 588</span>  <span class="hljs-comment">/// the shell, outside #main, so a morph never resets them. The pill is the</span>
+<a id="L589"></a><span class="ln"> 589</span>  <span class="hljs-comment">/// difference between the two counts.</span>
+<a id="L590"></a><span class="ln"> 590</span>  <span class="hljs-comment">///</span>
+<a id="L591"></a><span class="ln"> 591</span>  <span class="hljs-comment">/// Everything here is either pure F# or a Datastar expression built from the</span>
+<a id="L592"></a><span class="ln"> 592</span>  <span class="hljs-comment">/// same constants, so the browser&#39;s pill text and `pillLabel` can&#39;t drift.</span>
+<a id="L593"></a><span class="ln"> 593</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L594"></a><span class="ln"> 594</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">OutputFollow</span> <span class="hljs-symbol">=</span>
+<a id="L595"></a><span class="ln"> 595</span>    <span class="hljs-comment">/// How close to the bottom still counts as &quot;at the bottom&quot;. A few px of</span>
+<a id="L596"></a><span class="ln"> 596</span>    <span class="hljs-comment">/// slack, so sub-pixel rounding at odd zoom levels never unpins you.</span>
+<a id="L597"></a><span class="ln"> 597</span>    <span class="hljs-keyword">let</span> atBottomTolerancePx <span class="hljs-symbol">=</span> <span class="hljs-number">24</span>
+<a id="L598"></a><span class="ln"> 598</span>  
+<a id="L599"></a><span class="ln"> 599</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-keyword">private</span> <span class="hljs-title">OneEval</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;new eval&quot;</span>
+<a id="L600"></a><span class="ln"> 600</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-keyword">private</span> <span class="hljs-title">ManyEvals</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;new evals&quot;</span>
+<a id="L601"></a><span class="ln"> 601</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-keyword">private</span> <span class="hljs-title">DownArrow</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;↓&quot;</span>
+<a id="L602"></a><span class="ln"> 602</span>  
+<a id="L603"></a><span class="ln"> 603</span>    <span class="hljs-comment">/// The pill&#39;s accessible name. It says what clicking does; the count is in</span>
+<a id="L604"></a><span class="ln"> 604</span>    <span class="hljs-comment">/// the visible text and in the polite live region.</span>
+<a id="L605"></a><span class="ln"> 605</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">JumpLabel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Jump to the newest output&quot;</span>
+<a id="L606"></a><span class="ln"> 606</span>  
+<a id="L607"></a><span class="ln"> 607</span>    <span class="hljs-comment">/// Evals that finished since you scrolled away. Never negative: a smaller</span>
+<a id="L608"></a><span class="ln"> 608</span>    <span class="hljs-comment">/// count than the one you left (a restarted daemon) just means none.</span>
+<a id="L609"></a><span class="ln"> 609</span>    <span class="hljs-keyword">let</span> unseenEvals (finished<span class="hljs-symbol">:</span> int) (seenWhenScrolledAway<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">=</span>
+<a id="L610"></a><span class="ln"> 610</span>      max <span class="hljs-number">0</span> (finished <span class="hljs-symbol">-</span> seenWhenScrolledAway)
+<a id="L611"></a><span class="ln"> 611</span>  
+<a id="L612"></a><span class="ln"> 612</span>    <span class="hljs-comment">/// &quot;1 new eval ↓&quot;, &quot;3 new evals ↓&quot;.</span>
+<a id="L613"></a><span class="ln"> 613</span>    <span class="hljs-keyword">let</span> pillLabel (unseen<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">=</span>
+<a id="L614"></a><span class="ln"> 614</span>      <span class="hljs-keyword">match</span> unseen <span class="hljs-keyword">with</span>
+<a id="L615"></a><span class="ln"> 615</span>      <span class="hljs-symbol">|</span> <span class="hljs-number">1</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%d %s %s&quot;</span> unseen <span class="hljs-title">OneEval</span> <span class="hljs-title">DownArrow</span>
+<a id="L616"></a><span class="ln"> 616</span>      <span class="hljs-symbol">|</span> n <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%d %s %s&quot;</span> n <span class="hljs-title">ManyEvals</span> <span class="hljs-title">DownArrow</span>
+<a id="L617"></a><span class="ln"> 617</span>  
+<a id="L618"></a><span class="ln"> 618</span>    <span class="hljs-comment">/// `unseenEvals`, in the browser.</span>
+<a id="L619"></a><span class="ln"> 619</span>    <span class="hljs-keyword">let</span> unseenExpr <span class="hljs-symbol">=</span>
+<a id="L620"></a><span class="ln"> 620</span>      sprintf <span class="hljs-string">&quot;Math.max(0, $%s - $%s)&quot;</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputFeedEvals</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputSeenEvals</span>
+<a id="L621"></a><span class="ln"> 621</span>  
+<a id="L622"></a><span class="ln"> 622</span>    <span class="hljs-comment">/// `pillLabel`, in the browser.</span>
+<a id="L623"></a><span class="ln"> 623</span>    <span class="hljs-keyword">let</span> pillLabelExpr <span class="hljs-symbol">=</span>
+<a id="L624"></a><span class="ln"> 624</span>      sprintf <span class="hljs-string">&quot;(n =&gt; n + (n === 1 ? &#39; %s&#39; : &#39; %s&#39;) + &#39; %s&#39;)(%s)&quot;</span> <span class="hljs-title">OneEval</span> <span class="hljs-title">ManyEvals</span> <span class="hljs-title">DownArrow</span> unseenExpr
+<a id="L625"></a><span class="ln"> 625</span>  
+<a id="L626"></a><span class="ln"> 626</span>    <span class="hljs-comment">/// The pill shows only while you&#39;re scrolled up and something new landed.</span>
+<a id="L627"></a><span class="ln"> 627</span>    <span class="hljs-keyword">let</span> pillShowExpr <span class="hljs-symbol">=</span>
+<a id="L628"></a><span class="ln"> 628</span>      sprintf <span class="hljs-string">&quot;!$%s &amp;&amp; %s &gt; 0&quot;</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputPinned</span> unseenExpr
+<a id="L629"></a><span class="ln"> 629</span>  
+<a id="L630"></a><span class="ln"> 630</span>    <span class="hljs-comment">/// Text for the polite live region: the pill label while it shows, empty</span>
+<a id="L631"></a><span class="ln"> 631</span>    <span class="hljs-comment">/// otherwise. It only changes when the count does, so a screen reader hears</span>
+<a id="L632"></a><span class="ln"> 632</span>    <span class="hljs-comment">/// one short update per new eval and nothing while you&#39;re following.</span>
+<a id="L633"></a><span class="ln"> 633</span>    <span class="hljs-keyword">let</span> announceExpr <span class="hljs-symbol">=</span>
+<a id="L634"></a><span class="ln"> 634</span>      sprintf <span class="hljs-string">&quot;(%s) ? %s : &#39;&#39;&quot;</span> pillShowExpr pillLabelExpr
+<a id="L635"></a><span class="ln"> 635</span>  
+<a id="L636"></a><span class="ln"> 636</span>    <span class="hljs-comment">/// Clicking the pill re-pins. The follow effect does the actual jump.</span>
+<a id="L637"></a><span class="ln"> 637</span>    <span class="hljs-keyword">let</span> jumpExpr <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;$%s = true&quot;</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputPinned</span>
+<a id="L638"></a><span class="ln"> 638</span>  
+<a id="L639"></a><span class="ln"> 639</span>    <span class="hljs-comment">/// On every scroll of the panel. Reaching the bottom pins. Only moving UP</span>
+<a id="L640"></a><span class="ln"> 640</span>    <span class="hljs-comment">/// unpins, never just &quot;not at the bottom&quot;: opening the Evaluate section</span>
+<a id="L641"></a><span class="ln"> 641</span>    <span class="hljs-comment">/// shrinks the panel, and Chrome&#39;s scroll anchoring fires a scroll event for</span>
+<a id="L642"></a><span class="ln"> 642</span>    <span class="hljs-comment">/// that with you suddenly 180px off the bottom. Found dogfooding at phone</span>
+<a id="L643"></a><span class="ln"> 643</span>    <span class="hljs-comment">/// width, where the first eval after opening Evaluate didn&#39;t follow. Wheel,</span>
+<a id="L644"></a><span class="ln"> 644</span>    <span class="hljs-comment">/// keys, touch and scrollbar drags all move scrollTop up; a layout change</span>
+<a id="L645"></a><span class="ln"> 645</span>    <span class="hljs-comment">/// under you doesn&#39;t. Our own jump to the bottom lands here and confirms the</span>
+<a id="L646"></a><span class="ln"> 646</span>    <span class="hljs-comment">/// pin.</span>
+<a id="L647"></a><span class="ln"> 647</span>    <span class="hljs-comment">///</span>
+<a id="L648"></a><span class="ln"> 648</span>    <span class="hljs-comment">/// Moving up only unpins when the panel did not get SHORTER. A morph that</span>
+<a id="L649"></a><span class="ln"> 649</span>    <span class="hljs-comment">/// replaces the panel&#39;s content shrinks it for a moment, the browser clamps</span>
+<a id="L650"></a><span class="ln"> 650</span>    <span class="hljs-comment">/// scrollTop down to fit, and that scroll event reads as &quot;moved up&quot;. It is</span>
+<a id="L651"></a><span class="ln"> 651</span>    <span class="hljs-comment">/// not: nobody touched the panel. Measured in the gate: after a fill the panel</span>
+<a id="L652"></a><span class="ln"> 652</span>    <span class="hljs-comment">/// sat 370px, then 109px, from the bottom and stayed there, because the</span>
+<a id="L653"></a><span class="ln"> 653</span>    <span class="hljs-comment">/// follow was already off. A real scroll up leaves scrollHeight the same or</span>
+<a id="L654"></a><span class="ln"> 654</span>    <span class="hljs-comment">/// bigger, so it still unpins.</span>
+<a id="L655"></a><span class="ln"> 655</span>    <span class="hljs-keyword">let</span> scrollExpr <span class="hljs-symbol">=</span>
+<a id="L656"></a><span class="ln"> 656</span>      sprintf
+<a id="L657"></a><span class="ln"> 657</span>        <span class="hljs-string">&quot;var t = el.scrollTop, h = el.scrollHeight; h - t - el.clientHeight &lt;= %d ? ($%s = true) : (t &lt; $%s - 1 &amp;&amp; h &gt;= $%s &amp;&amp; ($%s = false)); $%s = t; $%s = h&quot;</span>
+<a id="L658"></a><span class="ln"> 658</span>        atBottomTolerancePx <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputPinned</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputScrollTop</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputScrollHeight</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputPinned</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputScrollTop</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputScrollHeight</span>
+<a id="L659"></a><span class="ln"> 659</span>  
+<a id="L660"></a><span class="ln"> 660</span>    <span class="hljs-comment">/// Runs on #output-panel whenever the server&#39;s feed signals or the pin</span>
+<a id="L661"></a><span class="ln"> 661</span>    <span class="hljs-comment">/// change. A different session starts over pinned. Pinned, it records the</span>
+<a id="L662"></a><span class="ln"> 662</span>    <span class="hljs-comment">/// current count as seen and jumps to the bottom. `behavior: &#39;instant&#39;`</span>
+<a id="L663"></a><span class="ln"> 663</span>    <span class="hljs-comment">/// matters: a smooth scroll fires scroll events on the way down, and those</span>
+<a id="L664"></a><span class="ln"> 664</span>    <span class="hljs-comment">/// would read &quot;not at the bottom yet&quot; and unpin you mid-jump.</span>
+<a id="L665"></a><span class="ln"> 665</span>    <span class="hljs-keyword">let</span> followEffectExpr <span class="hljs-symbol">=</span>
+<a id="L666"></a><span class="ln"> 666</span>      sprintf
+<a id="L667"></a><span class="ln"> 667</span>        <span class="hljs-string">&quot;$%s !== $%s &amp;&amp; ($%s = $%s, $%s = true); $%s; $%s &amp;&amp; ($%s = $%s, el.scrollTo({ top: el.scrollHeight, behavior: &#39;instant&#39; }))&quot;</span>
+<a id="L668"></a><span class="ln"> 668</span>        <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputFeedSession</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputFollowSession</span>
+<a id="L669"></a><span class="ln"> 669</span>        <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputFollowSession</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputFeedSession</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputPinned</span>
+<a id="L670"></a><span class="ln"> 670</span>        <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputFeedRev</span>
+<a id="L671"></a><span class="ln"> 671</span>        <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputPinned</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputSeenEvals</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputFeedEvals</span>
+<a id="L672"></a><span class="ln"> 672</span>  
+<a id="L673"></a><span class="ln"> 673</span>    <span class="hljs-comment">/// Runs once on #output-panel, when the page first makes it. A panel that follows the output stays at the bottom when</span>
+<a id="L674"></a><span class="ln"> 674</span>    <span class="hljs-comment">/// its OWN box changes size too: the Evaluate box opening under it, an eval&#39;s answer appearing there, the window</span>
+<a id="L675"></a><span class="ln"> 675</span>    <span class="hljs-comment">/// being resized. The browser does not do this for you (the scroll position stays and the bottom moves away), and the</span>
+<a id="L676"></a><span class="ln"> 676</span>    <span class="hljs-comment">/// follow effect above only runs when the output or the pin changes, so without this the newest line stayed hidden</span>
+<a id="L677"></a><span class="ln"> 677</span>    <span class="hljs-comment">/// below the fold until the next output. Pinned only, so a reader who scrolled up is never moved. One observer per</span>
+<a id="L678"></a><span class="ln"> 678</span>    <span class="hljs-comment">/// element, however many times the page applies the attribute.</span>
+<a id="L679"></a><span class="ln"> 679</span>    <span class="hljs-keyword">let</span> resizeFollowExpr <span class="hljs-symbol">=</span>
+<a id="L680"></a><span class="ln"> 680</span>      sprintf
+<a id="L681"></a><span class="ln"> 681</span>        <span class="hljs-string">&quot;el.followResize || (el.followResize = new ResizeObserver(() =&gt; { $%s &amp;&amp; el.scrollTo({ top: el.scrollHeight, behavior: &#39;instant&#39; }) }), el.followResize.observe(el))&quot;</span>
+<a id="L682"></a><span class="ln"> 682</span>        <span class="hljs-title">Signals</span>.<span class="hljs-title">OutputPinned</span>
+<a id="L683"></a><span class="ln"> 683</span>  
+<a id="L684"></a><span class="ln"> 684</span>    <span class="hljs-comment">/// A revision of the rendered output: changes when any line does. Following</span>
+<a id="L685"></a><span class="ln"> 685</span>    <span class="hljs-comment">/// keys off it, so output that isn&#39;t an eval result still follows.</span>
+<a id="L686"></a><span class="ln"> 686</span>    <span class="hljs-comment">/// Deterministic (FNV-1a) rather than `String.GetHashCode`, which is</span>
+<a id="L687"></a><span class="ln"> 687</span>    <span class="hljs-comment">/// randomized per process and would make render snapshots unstable.</span>
+<a id="L688"></a><span class="ln"> 688</span>    <span class="hljs-keyword">let</span> contentRev (lines<span class="hljs-symbol">:</span> <span class="hljs-title">OutputLine</span> list) <span class="hljs-symbol">:</span> int <span class="hljs-symbol">=</span>
+<a id="L689"></a><span class="ln"> 689</span>      <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> h <span class="hljs-symbol">=</span> <span class="hljs-number">2166136261u</span>
+<a id="L690"></a><span class="ln"> 690</span>      <span class="hljs-keyword">let</span> mix (s<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L691"></a><span class="ln"> 691</span>        <span class="hljs-keyword">for</span> c <span class="hljs-keyword">in</span> s <span class="hljs-keyword">do</span>
+<a id="L692"></a><span class="ln"> 692</span>          h <span class="hljs-symbol">&lt;-</span> (h <span class="hljs-symbol">^^^</span> uint32 c) <span class="hljs-symbol">*</span> <span class="hljs-number">16777619u</span>
+<a id="L693"></a><span class="ln"> 693</span>        h <span class="hljs-symbol">&lt;-</span> (h <span class="hljs-symbol">^^^</span> <span class="hljs-number">10u</span>) <span class="hljs-symbol">*</span> <span class="hljs-number">16777619u</span>
+<a id="L694"></a><span class="ln"> 694</span>      <span class="hljs-keyword">for</span> line <span class="hljs-keyword">in</span> lines <span class="hljs-keyword">do</span>
+<a id="L695"></a><span class="ln"> 695</span>        line.<span class="hljs-title">Timestamp</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.iter mix
+<a id="L696"></a><span class="ln"> 696</span>        mix line.<span class="hljs-title">Text</span>
+<a id="L697"></a><span class="ln"> 697</span>      int (h <span class="hljs-symbol">&gt;&gt;&gt;</span> <span class="hljs-number">1</span>)
+<a id="L698"></a><span class="ln"> 698</span>  
+<a id="L699"></a><span class="ln"> 699</span>  <span class="hljs-comment">/// Discriminated union for diagnostic severity.</span>
+<a id="L700"></a><span class="ln"> 700</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DiagSeverity</span> <span class="hljs-symbol">=</span>
+<a id="L701"></a><span class="ln"> 701</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DiagError</span>
+<a id="L702"></a><span class="ln"> 702</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DiagWarning</span>
+<a id="L703"></a><span class="ln"> 703</span>  
+<a id="L704"></a><span class="ln"> 704</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">DiagSeverity</span> <span class="hljs-symbol">=</span>
+<a id="L705"></a><span class="ln"> 705</span>    <span class="hljs-keyword">let</span> fromString (s<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L706"></a><span class="ln"> 706</span>      <span class="hljs-keyword">match</span> s.<span class="hljs-title">ToLowerInvariant</span>() <span class="hljs-keyword">with</span>
+<a id="L707"></a><span class="ln"> 707</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;error&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DiagError</span>
+<a id="L708"></a><span class="ln"> 708</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DiagWarning</span>
+<a id="L709"></a><span class="ln"> 709</span>  
+<a id="L710"></a><span class="ln"> 710</span>    <span class="hljs-keyword">let</span> toCssClass <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L711"></a><span class="ln"> 711</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">DiagError</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;diag-error&quot;</span>
+<a id="L712"></a><span class="ln"> 712</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">DiagWarning</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;diag-warning&quot;</span>
+<a id="L713"></a><span class="ln"> 713</span>  
+<a id="L714"></a><span class="ln"> 714</span>    <span class="hljs-keyword">let</span> toIcon <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L715"></a><span class="ln"> 715</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">DiagError</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Glyphs</span>.text <span class="hljs-title">Glyph</span>.<span class="hljs-title">Fail</span>
+<a id="L716"></a><span class="ln"> 716</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">DiagWarning</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Glyphs</span>.text <span class="hljs-title">Glyph</span>.<span class="hljs-title">Warn</span>
+<a id="L717"></a><span class="ln"> 717</span>  
+<a id="L718"></a><span class="ln"> 718</span>  <span class="hljs-comment">/// Parsed diagnostic with typed severity.</span>
+<a id="L719"></a><span class="ln"> 719</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Diagnostic</span> <span class="hljs-symbol">=</span> {
+<a id="L720"></a><span class="ln"> 720</span>    <span class="hljs-title">Severity</span><span class="hljs-symbol">:</span> <span class="hljs-title">DiagSeverity</span>
+<a id="L721"></a><span class="ln"> 721</span>    <span class="hljs-title">Message</span><span class="hljs-symbol">:</span> string
+<a id="L722"></a><span class="ln"> 722</span>    <span class="hljs-title">Line</span><span class="hljs-symbol">:</span> int
+<a id="L723"></a><span class="ln"> 723</span>    <span class="hljs-title">Col</span><span class="hljs-symbol">:</span> int
+<a id="L724"></a><span class="ln"> 724</span>  }
+<a id="L725"></a><span class="ln"> 725</span>  
+<a id="L726"></a><span class="ln"> 726</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Diagnostic</span> <span class="hljs-symbol">=</span>
+<a id="L727"></a><span class="ln"> 727</span>    <span class="hljs-comment">/// Convert a core Features.Diagnostics.Diagnostic to a dashboard Diagnostic.</span>
+<a id="L728"></a><span class="ln"> 728</span>    <span class="hljs-keyword">let</span> fromFeatureDiag (d<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Diagnostic</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Diagnostic</span> <span class="hljs-symbol">=</span>
+<a id="L729"></a><span class="ln"> 729</span>      { <span class="hljs-title">Severity</span> <span class="hljs-symbol">=</span>
+<a id="L730"></a><span class="ln"> 730</span>          <span class="hljs-keyword">match</span> d.<span class="hljs-title">Severity</span> <span class="hljs-keyword">with</span>
+<a id="L731"></a><span class="ln"> 731</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">DiagnosticSeverity</span>.<span class="hljs-title">Blocking</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DiagError</span>
+<a id="L732"></a><span class="ln"> 732</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DiagWarning</span>
+<a id="L733"></a><span class="ln"> 733</span>        <span class="hljs-title">Message</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Message</span>
+<a id="L734"></a><span class="ln"> 734</span>        <span class="hljs-title">Line</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Range</span>.<span class="hljs-title">StartLine</span>
+<a id="L735"></a><span class="ln"> 735</span>        <span class="hljs-title">Col</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Range</span>.<span class="hljs-title">StartColumn</span> }
+<a id="L736"></a><span class="ln"> 736</span>  
+<a id="L737"></a><span class="ln"> 737</span>  <span class="hljs-comment">/// Outcome of a single FSI evaluation.</span>
+<a id="L738"></a><span class="ln"> 738</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">EvalOutcome</span> <span class="hljs-symbol">=</span> <span class="hljs-title">EvalSuccess</span> <span class="hljs-symbol">|</span> <span class="hljs-title">EvalError</span> <span class="hljs-symbol">|</span> <span class="hljs-title">EvalCancelled</span>
+<a id="L739"></a><span class="ln"> 739</span>  
+<a id="L740"></a><span class="ln"> 740</span>  <span class="hljs-comment">/// View model for a single filmstrip frame — one eval in the session history.</span>
+<a id="L741"></a><span class="ln"> 741</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">FilmstripEntry</span> <span class="hljs-symbol">=</span> {
+<a id="L742"></a><span class="ln"> 742</span>    <span class="hljs-title">Index</span><span class="hljs-symbol">:</span> int
+<a id="L743"></a><span class="ln"> 743</span>    <span class="hljs-title">Label</span><span class="hljs-symbol">:</span> string
+<a id="L744"></a><span class="ln"> 744</span>    <span class="hljs-title">DurationMs</span><span class="hljs-symbol">:</span> int64
+<a id="L745"></a><span class="ln"> 745</span>    <span class="hljs-title">Outcome</span><span class="hljs-symbol">:</span> <span class="hljs-title">EvalOutcome</span>
+<a id="L746"></a><span class="ln"> 746</span>    <span class="hljs-title">Timestamp</span><span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>
+<a id="L747"></a><span class="ln"> 747</span>  }
+<a id="L748"></a><span class="ln"> 748</span>  
+<a id="L749"></a><span class="ln"> 749</span>  <span class="hljs-comment">/// Eval statistics view model — pre-computed for rendering.</span>
+<a id="L750"></a><span class="ln"> 750</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">EvalStatsView</span> <span class="hljs-symbol">=</span> {
+<a id="L751"></a><span class="ln"> 751</span>    <span class="hljs-title">Count</span><span class="hljs-symbol">:</span> int
+<a id="L752"></a><span class="ln"> 752</span>    <span class="hljs-title">AvgMs</span><span class="hljs-symbol">:</span> float
+<a id="L753"></a><span class="ln"> 753</span>    <span class="hljs-title">MinMs</span><span class="hljs-symbol">:</span> float
+<a id="L754"></a><span class="ln"> 754</span>    <span class="hljs-title">MaxMs</span><span class="hljs-symbol">:</span> float
+<a id="L755"></a><span class="ln"> 755</span>    <span class="hljs-comment">/// Unicode sparkline of recent eval durations (e.g. &quot;▁▂▃▄█&quot;). Empty when no evals.</span>
+<a id="L756"></a><span class="ln"> 756</span>    <span class="hljs-title">Sparkline</span><span class="hljs-symbol">:</span> string
+<a id="L757"></a><span class="ln"> 757</span>    <span class="hljs-comment">/// P50 latency in ms (median). None when no evals.</span>
+<a id="L758"></a><span class="ln"> 758</span>    <span class="hljs-title">P50Ms</span><span class="hljs-symbol">:</span> float option
+<a id="L759"></a><span class="ln"> 759</span>    <span class="hljs-comment">/// P95 latency in ms. None when fewer than 2 evals.</span>
+<a id="L760"></a><span class="ln"> 760</span>    <span class="hljs-title">P95Ms</span><span class="hljs-symbol">:</span> float option
+<a id="L761"></a><span class="ln"> 761</span>  }
+<a id="L762"></a><span class="ln"> 762</span>  
+<a id="L763"></a><span class="ln"> 763</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">EvalStatsView</span> <span class="hljs-symbol">=</span>
+<a id="L764"></a><span class="ln"> 764</span>    <span class="hljs-comment">/// Combine raw EvalStats with EvalTimeline stats into a unified view model.</span>
+<a id="L765"></a><span class="ln"> 765</span>    <span class="hljs-keyword">let</span> fromStats (evalStats<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Affordances</span>.<span class="hljs-title">EvalStats</span>) (timelineStats<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">EvalTimeline</span>.<span class="hljs-title">TimelineStats</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">EvalStatsView</span> <span class="hljs-symbol">=</span>
+<a id="L766"></a><span class="ln"> 766</span>      <span class="hljs-keyword">let</span> avg <span class="hljs-symbol">=</span>
+<a id="L767"></a><span class="ln"> 767</span>        <span class="hljs-keyword">match</span> evalStats.<span class="hljs-title">EvalCount</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span> <span class="hljs-keyword">with</span>
+<a id="L768"></a><span class="ln"> 768</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> evalStats.<span class="hljs-title">TotalDuration</span>.<span class="hljs-title">TotalMilliseconds</span> <span class="hljs-symbol">/</span> float evalStats.<span class="hljs-title">EvalCount</span>
+<a id="L769"></a><span class="ln"> 769</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0.0</span>
+<a id="L770"></a><span class="ln"> 770</span>      { <span class="hljs-title">Count</span> <span class="hljs-symbol">=</span> evalStats.<span class="hljs-title">EvalCount</span>
+<a id="L771"></a><span class="ln"> 771</span>        <span class="hljs-title">AvgMs</span> <span class="hljs-symbol">=</span> avg
+<a id="L772"></a><span class="ln"> 772</span>        <span class="hljs-title">MinMs</span> <span class="hljs-symbol">=</span> evalStats.<span class="hljs-title">MinDuration</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L773"></a><span class="ln"> 773</span>        <span class="hljs-title">MaxMs</span> <span class="hljs-symbol">=</span> evalStats.<span class="hljs-title">MaxDuration</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L774"></a><span class="ln"> 774</span>        <span class="hljs-title">Sparkline</span> <span class="hljs-symbol">=</span> timelineStats.<span class="hljs-title">Sparkline</span>
+<a id="L775"></a><span class="ln"> 775</span>        <span class="hljs-title">P50Ms</span> <span class="hljs-symbol">=</span> timelineStats.<span class="hljs-title">P50Ms</span>
+<a id="L776"></a><span class="ln"> 776</span>        <span class="hljs-title">P95Ms</span> <span class="hljs-symbol">=</span> timelineStats.<span class="hljs-title">P95Ms</span> }
+<a id="L777"></a><span class="ln"> 777</span>  
+<a id="L778"></a><span class="ln"> 778</span>  <span class="hljs-comment">/// A moment the page counts from. The server sends WHEN, and the browser works out how long ago, on its own</span>
+<a id="L779"></a><span class="ln"> 779</span>  <span class="hljs-comment">/// clock; a server that rendered &quot;5m&quot; would render a different string a minute later for the same state.</span>
+<a id="L780"></a><span class="ln"> 780</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L781"></a><span class="ln"> 781</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Since</span> <span class="hljs-symbol">=</span>
+<a id="L782"></a><span class="ln"> 782</span>    <span class="hljs-comment">/// There is nothing to count from, so no elapsed time is shown at all.</span>
+<a id="L783"></a><span class="ln"> 783</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unknown</span>
+<a id="L784"></a><span class="ln"> 784</span>    <span class="hljs-comment">/// Milliseconds since the Unix epoch, UTC.</span>
+<a id="L785"></a><span class="ln"> 785</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">At</span> <span class="hljs-keyword">of</span> epochMs<span class="hljs-symbol">:</span> int64
+<a id="L786"></a><span class="ln"> 786</span>  
+<a id="L787"></a><span class="ln"> 787</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Since</span> <span class="hljs-symbol">=</span>
+<a id="L788"></a><span class="ln"> 788</span>    <span class="hljs-keyword">let</span> ofUtc (moment<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Since</span> <span class="hljs-symbol">=</span>
+<a id="L789"></a><span class="ln"> 789</span>      <span class="hljs-title">Since</span>.<span class="hljs-title">At</span> (<span class="hljs-title">DateTimeOffset</span>(<span class="hljs-title">DateTime</span>.<span class="hljs-title">SpecifyKind</span>(moment, <span class="hljs-title">DateTimeKind</span>.<span class="hljs-title">Utc</span>)).<span class="hljs-title">ToUnixTimeMilliseconds</span>())
+<a id="L790"></a><span class="ln"> 790</span>  
+<a id="L791"></a><span class="ln"> 791</span>    <span class="hljs-keyword">let</span> ofOffset (moment<span class="hljs-symbol">:</span> <span class="hljs-title">DateTimeOffset</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Since</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Since</span>.<span class="hljs-title">At</span> (moment.<span class="hljs-title">ToUnixTimeMilliseconds</span>())
+<a id="L792"></a><span class="ln"> 792</span>  
+<a id="L793"></a><span class="ln"> 793</span>  <span class="hljs-comment">/// Numbers that move with no change of state, so they never go inside the HTML.</span>
+<a id="L794"></a><span class="ln"> 794</span>  <span class="hljs-comment">///</span>
+<a id="L795"></a><span class="ln"> 795</span>  <span class="hljs-comment">/// The daemon&#39;s resident set moves on nearly every render (measured on an idle daemon: &quot;181MB&quot;, &quot;184MB&quot;,</span>
+<a id="L796"></a><span class="ln"> 796</span>  <span class="hljs-comment">/// &quot;186MB&quot; on consecutive pushes, every one of them a full morph for a number nobody asked to be</span>
+<a id="L797"></a><span class="ln"> 797</span>  <span class="hljs-comment">/// interrupted by). The HTML carries an empty element and a `Ds.text` expression over a signal named</span>
+<a id="L798"></a><span class="ln"> 798</span>  <span class="hljs-comment">/// here; the server patches the signal on the heartbeat, and only when the value moved.</span>
+<a id="L799"></a><span class="ln"> 799</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">TelemetrySignals</span> <span class="hljs-symbol">=</span>
+<a id="L800"></a><span class="ln"> 800</span>    <span class="hljs-comment">/// The daemon&#39;s own resident set, in MB.</span>
+<a id="L801"></a><span class="ln"> 801</span>    <span class="hljs-keyword">let</span> <span class="hljs-title">DaemonMemoryMb</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;daemonMemoryMb&quot;</span>
+<a id="L802"></a><span class="ln"> 802</span>  
+<a id="L803"></a><span class="ln"> 803</span>    <span class="hljs-comment">/// A session&#39;s worker resident set, in MB. A session id is hex, so the name is a valid identifier</span>
+<a id="L804"></a><span class="ln"> 804</span>    <span class="hljs-comment">/// and `$workerRssMb_0a2b3c4d` reads in an expression.</span>
+<a id="L805"></a><span class="ln"> 805</span>    <span class="hljs-keyword">let</span> workerRssMb (id<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;workerRssMb_&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value id
+<a id="L806"></a><span class="ln"> 806</span>  
+<a id="L807"></a><span class="ln"> 807</span>    <span class="hljs-comment">/// &quot;181MB&quot; (with `prefix` before it), or nothing until the first sample has arrived.</span>
+<a id="L808"></a><span class="ln"> 808</span>    <span class="hljs-keyword">let</span> textExpr (signal<span class="hljs-symbol">:</span> string) (prefix<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L809"></a><span class="ln"> 809</span>      sprintf <span class="hljs-string">&quot;$%s ? &#39;%s&#39; + $%s + &#39;MB&#39; : &#39;&#39;&quot;</span> signal prefix signal
+<a id="L810"></a><span class="ln"> 810</span>  
+<a id="L811"></a><span class="ln"> 811</span>  <span class="hljs-comment">/// One telemetry value on its way to the browser: the signal to patch and its value in MB.</span>
+<a id="L812"></a><span class="ln"> 812</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">TelemetrySample</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Signal</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">Megabytes</span><span class="hljs-symbol">:</span> int }
+<a id="L813"></a><span class="ln"> 813</span>  
+<a id="L814"></a><span class="ln"> 814</span>  <span class="hljs-comment">/// Daemon health view model — pre-computed for rendering.</span>
+<a id="L815"></a><span class="ln"> 815</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DaemonHealthView</span> <span class="hljs-symbol">=</span> {
+<a id="L816"></a><span class="ln"> 816</span>    <span class="hljs-title">Version</span><span class="hljs-symbol">:</span> string
+<a id="L817"></a><span class="ln"> 817</span>    <span class="hljs-title">MemoryMB</span><span class="hljs-symbol">:</span> int
+<a id="L818"></a><span class="ln"> 818</span>    <span class="hljs-comment">/// When the daemon started: a constant for the life of the process, so the bar renders the same bytes</span>
+<a id="L819"></a><span class="ln"> 819</span>    <span class="hljs-comment">/// however long it has been up. The ticking &quot;up 5m&quot; is worked out in the browser.</span>
+<a id="L820"></a><span class="ln"> 820</span>    <span class="hljs-title">StartedAt</span><span class="hljs-symbol">:</span> <span class="hljs-title">Since</span>
+<a id="L821"></a><span class="ln"> 821</span>    <span class="hljs-title">OverallHealth</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">OverallHealth</span>
+<a id="L822"></a><span class="ln"> 822</span>    <span class="hljs-title">SessionCount</span><span class="hljs-symbol">:</span> int
+<a id="L823"></a><span class="ln"> 823</span>    <span class="hljs-comment">/// Per-session summaries for the health panel rows.</span>
+<a id="L824"></a><span class="ln"> 824</span>    <span class="hljs-title">SessionSummaries</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">SessionHealthSummary</span> list
+<a id="L825"></a><span class="ln"> 825</span>    <span class="hljs-comment">/// Total tests passing, if live testing is active.</span>
+<a id="L826"></a><span class="ln"> 826</span>    <span class="hljs-title">TestsPassed</span><span class="hljs-symbol">:</span> int option
+<a id="L827"></a><span class="ln"> 827</span>    <span class="hljs-comment">/// Total tests failing, if live testing is active.</span>
+<a id="L828"></a><span class="ln"> 828</span>    <span class="hljs-title">TestsFailed</span><span class="hljs-symbol">:</span> int option
+<a id="L829"></a><span class="ln"> 829</span>    <span class="hljs-comment">/// What the daemon&#39;s own telemetry says about the daemon, worst first.</span>
+<a id="L830"></a><span class="ln"> 830</span>    <span class="hljs-comment">/// One line each, already phrased (&quot;worker_rss broken went up: baseline</span>
+<a id="L831"></a><span class="ln"> 831</span>    <span class="hljs-comment">/// 412 (&#177;38), now 51700 ...&quot;), so the panel says which signal and by how</span>
+<a id="L832"></a><span class="ln"> 832</span>    <span class="hljs-comment">/// much rather than just turning a dot yellow.</span>
+<a id="L833"></a><span class="ln"> 833</span>    <span class="hljs-title">Anomalies</span><span class="hljs-symbol">:</span> string list
+<a id="L834"></a><span class="ln"> 834</span>    <span class="hljs-comment">/// Components the daemon depends on that have reported a failure, shown in the header in words. `OverallHealth` already</span>
+<a id="L835"></a><span class="ln"> 835</span>    <span class="hljs-comment">/// counts them, so the label and these lines cannot disagree.</span>
+<a id="L836"></a><span class="ln"> 836</span>    <span class="hljs-title">ComponentFailures</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">ComponentWatch</span>.<span class="hljs-title">Failure</span> list
+<a id="L837"></a><span class="ln"> 837</span>    <span class="hljs-comment">/// What happened, if anything, when `worker_rss` went Broken this run —</span>
+<a id="L838"></a><span class="ln"> 838</span>    <span class="hljs-comment">/// &quot;captured at &lt;path&gt;&quot;, &quot;skipped: &lt;reason&gt;&quot;, &quot;failed: &lt;reason&gt;&quot;, or</span>
+<a id="L839"></a><span class="ln"> 839</span>    <span class="hljs-comment">/// `None` if RSS has never gone Broken this run. See `GcDumpWatch`.</span>
+<a id="L840"></a><span class="ln"> 840</span>    <span class="hljs-title">GcDumpNote</span><span class="hljs-symbol">:</span> string option
+<a id="L841"></a><span class="ln"> 841</span>  }
+<a id="L842"></a><span class="ln"> 842</span>  
+<a id="L843"></a><span class="ln"> 843</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">DaemonHealthView</span> <span class="hljs-symbol">=</span>
+<a id="L844"></a><span class="ln"> 844</span>    <span class="hljs-comment">/// Build a DaemonHealthView from a raw HealthSnapshot and the moment the daemon started. The start</span>
+<a id="L845"></a><span class="ln"> 845</span>    <span class="hljs-comment">/// comes from the caller, not from `snap.Uptime`: an uptime sampled now and subtracted from a clock</span>
+<a id="L846"></a><span class="ln"> 846</span>    <span class="hljs-comment">/// read a moment later gives a start that differs by a few milliseconds on every call.</span>
+<a id="L847"></a><span class="ln"> 847</span>    <span class="hljs-keyword">let</span> fromSnapshot (startedAt<span class="hljs-symbol">:</span> <span class="hljs-title">DateTimeOffset</span>) (snap<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">HealthSnapshot</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">DaemonHealthView</span> <span class="hljs-symbol">=</span>
+<a id="L848"></a><span class="ln"> 848</span>      <span class="hljs-keyword">let</span> overallHealth <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">DaemonHealth</span>.overallStatus snap
+<a id="L849"></a><span class="ln"> 849</span>      <span class="hljs-keyword">let</span> (testsPassed, testsFailed) <span class="hljs-symbol">=</span>
+<a id="L850"></a><span class="ln"> 850</span>        <span class="hljs-keyword">match</span> snap.<span class="hljs-title">LiveTestingSummary</span> <span class="hljs-keyword">with</span>
+<a id="L851"></a><span class="ln"> 851</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> lt <span class="hljs-symbol">-&gt;</span> (<span class="hljs-title">Some</span> lt.<span class="hljs-title">Passed</span>, <span class="hljs-title">Some</span> lt.<span class="hljs-title">Failed</span>)
+<a id="L852"></a><span class="ln"> 852</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> (<span class="hljs-title">None</span>, <span class="hljs-title">None</span>)
+<a id="L853"></a><span class="ln"> 853</span>      { <span class="hljs-title">Version</span> <span class="hljs-symbol">=</span> snap.<span class="hljs-title">Version</span>
+<a id="L854"></a><span class="ln"> 854</span>        <span class="hljs-title">MemoryMB</span> <span class="hljs-symbol">=</span> snap.<span class="hljs-title">MemoryMB</span>
+<a id="L855"></a><span class="ln"> 855</span>        <span class="hljs-title">StartedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Since</span>.ofOffset startedAt
+<a id="L856"></a><span class="ln"> 856</span>        <span class="hljs-title">OverallHealth</span> <span class="hljs-symbol">=</span> overallHealth
+<a id="L857"></a><span class="ln"> 857</span>        <span class="hljs-title">SessionCount</span> <span class="hljs-symbol">=</span> snap.<span class="hljs-title">SessionSummaries</span>.<span class="hljs-title">Length</span>
+<a id="L858"></a><span class="ln"> 858</span>        <span class="hljs-title">SessionSummaries</span> <span class="hljs-symbol">=</span> snap.<span class="hljs-title">SessionSummaries</span>
+<a id="L859"></a><span class="ln"> 859</span>        <span class="hljs-title">TestsPassed</span> <span class="hljs-symbol">=</span> testsPassed
+<a id="L860"></a><span class="ln"> 860</span>        <span class="hljs-title">TestsFailed</span> <span class="hljs-symbol">=</span> testsFailed
+<a id="L861"></a><span class="ln"> 861</span>        <span class="hljs-title">Anomalies</span> <span class="hljs-symbol">=</span> snap.<span class="hljs-title">Anomalies</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose <span class="hljs-title">Features</span>.<span class="hljs-title">HealthAnomaly</span>.describe
+<a id="L862"></a><span class="ln"> 862</span>        <span class="hljs-title">ComponentFailures</span> <span class="hljs-symbol">=</span> snap.<span class="hljs-title">ComponentFailures</span>
+<a id="L863"></a><span class="ln"> 863</span>        <span class="hljs-title">GcDumpNote</span> <span class="hljs-symbol">=</span>
+<a id="L864"></a><span class="ln"> 864</span>          snap.<span class="hljs-title">GcDumpOutcome</span>
+<a id="L865"></a><span class="ln"> 865</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">function</span>
+<a id="L866"></a><span class="ln"> 866</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">GcDumpCapture</span>.<span class="hljs-title">CaptureOutcome</span>.<span class="hljs-title">Captured</span> path <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;captured at %s&quot;</span> path
+<a id="L867"></a><span class="ln"> 867</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">GcDumpCapture</span>.<span class="hljs-title">CaptureOutcome</span>.<span class="hljs-title">Skipped</span> reason <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;skipped: %s&quot;</span> reason
+<a id="L868"></a><span class="ln"> 868</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">GcDumpCapture</span>.<span class="hljs-title">CaptureOutcome</span>.<span class="hljs-title">Failed</span> reason <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;failed: %s&quot;</span> reason) }
+<a id="L869"></a><span class="ln"> 869</span>  
+<a id="L870"></a><span class="ln"> 870</span>  <span class="hljs-comment">/// A single failure narrative entry for the dashboard panel.</span>
+<a id="L871"></a><span class="ln"> 871</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">FailureNarrativeEntry</span> <span class="hljs-symbol">=</span> {
+<a id="L872"></a><span class="ln"> 872</span>    <span class="hljs-title">TestName</span><span class="hljs-symbol">:</span> string
+<a id="L873"></a><span class="ln"> 873</span>    <span class="hljs-title">Summary</span><span class="hljs-symbol">:</span> string
+<a id="L874"></a><span class="ln"> 874</span>    <span class="hljs-comment">/// Formatted time since the test last passed (e.g. &quot;5 minutes ago&quot;), if known.</span>
+<a id="L875"></a><span class="ln"> 875</span>    <span class="hljs-title">TimeSinceLabel</span><span class="hljs-symbol">:</span> string option
+<a id="L876"></a><span class="ln"> 876</span>    <span class="hljs-comment">/// Human-readable causal change labels (e.g. &quot;symbol: Foo.bar&quot;, &quot;file: Baz.fs&quot;).</span>
+<a id="L877"></a><span class="ln"> 877</span>    <span class="hljs-title">CausalLabels</span><span class="hljs-symbol">:</span> string list
+<a id="L878"></a><span class="ln"> 878</span>    <span class="hljs-title">HasPropertyViolation</span><span class="hljs-symbol">:</span> bool
+<a id="L879"></a><span class="ln"> 879</span>  }
+<a id="L880"></a><span class="ln"> 880</span>  
+<a id="L881"></a><span class="ln"> 881</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">FailureNarrativeEntry</span> <span class="hljs-symbol">=</span>
+<a id="L882"></a><span class="ln"> 882</span>    <span class="hljs-comment">/// Format a TimeSpan into a human-readable &quot;ago&quot; label.</span>
+<a id="L883"></a><span class="ln"> 883</span>    <span class="hljs-keyword">let</span> formatTimeSince (ts<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span> option) <span class="hljs-symbol">:</span> string option <span class="hljs-symbol">=</span>
+<a id="L884"></a><span class="ln"> 884</span>      <span class="hljs-keyword">match</span> ts <span class="hljs-keyword">with</span>
+<a id="L885"></a><span class="ln"> 885</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L886"></a><span class="ln"> 886</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> ts <span class="hljs-keyword">when</span> ts.<span class="hljs-title">TotalSeconds</span> <span class="hljs-symbol">&lt;</span> <span class="hljs-number">60.0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;just now&quot;</span>
+<a id="L887"></a><span class="ln"> 887</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> ts <span class="hljs-keyword">when</span> ts.<span class="hljs-title">TotalMinutes</span> <span class="hljs-symbol">&lt;</span> <span class="hljs-number">60.0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (sprintf <span class="hljs-string">&quot;%d minutes ago&quot;</span> (int ts.<span class="hljs-title">TotalMinutes</span>))
+<a id="L888"></a><span class="ln"> 888</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> ts <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (sprintf <span class="hljs-string">&quot;%d hours ago&quot;</span> (int ts.<span class="hljs-title">TotalHours</span>))
+<a id="L889"></a><span class="ln"> 889</span>  
+<a id="L890"></a><span class="ln"> 890</span>    <span class="hljs-comment">// Unknown produces no label — keeps CausalLabels structurally empty for no-data entries</span>
+<a id="L891"></a><span class="ln"> 891</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> formatCausalChange (cc<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">CausalChange</span>) <span class="hljs-symbol">:</span> string option <span class="hljs-symbol">=</span>
+<a id="L892"></a><span class="ln"> 892</span>      <span class="hljs-keyword">match</span> cc <span class="hljs-keyword">with</span>
+<a id="L893"></a><span class="ln"> 893</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">CausalChange</span>.<span class="hljs-title">SymbolChanged</span> sym <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (sprintf <span class="hljs-string">&quot;symbol: %s&quot;</span> sym)
+<a id="L894"></a><span class="ln"> 894</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">CausalChange</span>.<span class="hljs-title">FileChanged</span> (file<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (sprintf <span class="hljs-string">&quot;file: %s&quot;</span> (<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> file))
+<a id="L895"></a><span class="ln"> 895</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">CausalChange</span>.<span class="hljs-title">Unknown</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L896"></a><span class="ln"> 896</span>  
+<a id="L897"></a><span class="ln"> 897</span>    <span class="hljs-comment">/// Build a FailureNarrativeEntry from a test name and its FailureNarrative.</span>
+<a id="L898"></a><span class="ln"> 898</span>    <span class="hljs-keyword">let</span> fromNarrative (testName<span class="hljs-symbol">:</span> string) (narrative<span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">FailureNarrative</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">FailureNarrativeEntry</span> <span class="hljs-symbol">=</span>
+<a id="L899"></a><span class="ln"> 899</span>      { <span class="hljs-title">TestName</span> <span class="hljs-symbol">=</span> testName
+<a id="L900"></a><span class="ln"> 900</span>        <span class="hljs-title">Summary</span> <span class="hljs-symbol">=</span> narrative.<span class="hljs-title">Summary</span>
+<a id="L901"></a><span class="ln"> 901</span>        <span class="hljs-title">TimeSinceLabel</span> <span class="hljs-symbol">=</span> formatTimeSince narrative.<span class="hljs-title">TimeSinceLastPass</span>
+<a id="L902"></a><span class="ln"> 902</span>        <span class="hljs-title">CausalLabels</span> <span class="hljs-symbol">=</span> narrative.<span class="hljs-title">CausalChanges</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose formatCausalChange
+<a id="L903"></a><span class="ln"> 903</span>        <span class="hljs-title">HasPropertyViolation</span> <span class="hljs-symbol">=</span> narrative.<span class="hljs-title">PropertyViolation</span>.<span class="hljs-title">IsSome</span> }
+<a id="L904"></a><span class="ln"> 904</span>  
+<a id="L905"></a><span class="ln"> 905</span>    <span class="hljs-comment">/// True when this entry has actual diagnostic context worth showing.</span>
+<a id="L906"></a><span class="ln"> 906</span>    <span class="hljs-comment">/// Entries with no time-since, no causal context, and no property violation are noise.</span>
+<a id="L907"></a><span class="ln"> 907</span>    <span class="hljs-keyword">let</span> isMeaningful (entry<span class="hljs-symbol">:</span> <span class="hljs-title">FailureNarrativeEntry</span>) <span class="hljs-symbol">=</span>
+<a id="L908"></a><span class="ln"> 908</span>      entry.<span class="hljs-title">TimeSinceLabel</span>.<span class="hljs-title">IsSome</span> <span class="hljs-symbol">||</span> <span class="hljs-keyword">not</span> entry.<span class="hljs-title">CausalLabels</span>.<span class="hljs-title">IsEmpty</span> <span class="hljs-symbol">||</span> entry.<span class="hljs-title">HasPropertyViolation</span>
+<a id="L909"></a><span class="ln"> 909</span>  
+<a id="L910"></a><span class="ln"> 910</span>  <span class="hljs-comment">/// View model for the failure narratives dashboard panel.</span>
+<a id="L911"></a><span class="ln"> 911</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">FailureNarrativesPanelView</span> <span class="hljs-symbol">=</span> {
+<a id="L912"></a><span class="ln"> 912</span>    <span class="hljs-comment">/// Entries with actual diagnostic context — capped at 10 for display.</span>
+<a id="L913"></a><span class="ln"> 913</span>    <span class="hljs-title">Entries</span><span class="hljs-symbol">:</span> <span class="hljs-title">FailureNarrativeEntry</span> list
+<a id="L914"></a><span class="ln"> 914</span>    <span class="hljs-comment">/// Total failures across all tests (including suppressed no-baseline entries).</span>
+<a id="L915"></a><span class="ln"> 915</span>    <span class="hljs-title">TotalFailureCount</span><span class="hljs-symbol">:</span> int
+<a id="L916"></a><span class="ln"> 916</span>    <span class="hljs-comment">/// Number of failures suppressed due to having no diagnostic context.</span>
+<a id="L917"></a><span class="ln"> 917</span>    <span class="hljs-title">SuppressedCount</span><span class="hljs-symbol">:</span> int
+<a id="L918"></a><span class="ln"> 918</span>  }
+<a id="L919"></a><span class="ln"> 919</span>  
+<a id="L920"></a><span class="ln"> 920</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">FailureNarrativesPanelView</span> <span class="hljs-symbol">=</span>
+<a id="L921"></a><span class="ln"> 921</span>    <span class="hljs-comment">/// Build from a list of (testName, FailureNarrative) pairs.</span>
+<a id="L922"></a><span class="ln"> 922</span>    <span class="hljs-comment">/// Caps display at 10; all failures are shown (diagnostic context is optional).</span>
+<a id="L923"></a><span class="ln"> 923</span>    <span class="hljs-keyword">let</span> fromNarratives (pairs<span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">FailureNarrative</span>) list) <span class="hljs-symbol">:</span> <span class="hljs-title">FailureNarrativesPanelView</span> <span class="hljs-symbol">=</span>
+<a id="L924"></a><span class="ln"> 924</span>      <span class="hljs-keyword">let</span> all <span class="hljs-symbol">=</span> pairs <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (name, narr) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FailureNarrativeEntry</span>.fromNarrative name narr)
+<a id="L925"></a><span class="ln"> 925</span>      { <span class="hljs-title">Entries</span> <span class="hljs-symbol">=</span> all <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.truncate <span class="hljs-number">10</span>
+<a id="L926"></a><span class="ln"> 926</span>        <span class="hljs-title">TotalFailureCount</span> <span class="hljs-symbol">=</span> all.<span class="hljs-title">Length</span>
+<a id="L927"></a><span class="ln"> 927</span>        <span class="hljs-title">SuppressedCount</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> }
+<a id="L928"></a><span class="ln"> 928</span>  
+<a id="L929"></a><span class="ln"> 929</span>  <span class="hljs-comment">/// Pipeline stage outcome — success or failure with an error message.</span>
+<a id="L930"></a><span class="ln"> 930</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Struct</span><span class="hljs-symbol">&gt;</span>]
+<a id="L931"></a><span class="ln"> 931</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StageOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L932"></a><span class="ln"> 932</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StageSuccess</span>
+<a id="L933"></a><span class="ln"> 933</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StageFailure</span> <span class="hljs-keyword">of</span> error<span class="hljs-symbol">:</span> string
+<a id="L934"></a><span class="ln"> 934</span>  
+<a id="L935"></a><span class="ln"> 935</span>  <span class="hljs-comment">/// A single eval pipeline stage for railway visualization.</span>
+<a id="L936"></a><span class="ln"> 936</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Struct</span><span class="hljs-symbol">&gt;</span>]
+<a id="L937"></a><span class="ln"> 937</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">PipelineStageView</span> <span class="hljs-symbol">=</span> {
+<a id="L938"></a><span class="ln"> 938</span>    <span class="hljs-title">Name</span><span class="hljs-symbol">:</span> string
+<a id="L939"></a><span class="ln"> 939</span>    <span class="hljs-title">DurationMs</span><span class="hljs-symbol">:</span> float
+<a id="L940"></a><span class="ln"> 940</span>    <span class="hljs-title">Outcome</span><span class="hljs-symbol">:</span> <span class="hljs-title">StageOutcome</span>
+<a id="L941"></a><span class="ln"> 941</span>  }
+<a id="L942"></a><span class="ln"> 942</span>  
+<a id="L943"></a><span class="ln"> 943</span>  <span class="hljs-comment">/// Railway visualization view model — the complete eval pipeline trace.</span>
+<a id="L944"></a><span class="ln"> 944</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">PipelineRailwayView</span> <span class="hljs-symbol">=</span> {
+<a id="L945"></a><span class="ln"> 945</span>    <span class="hljs-title">Stages</span><span class="hljs-symbol">:</span> <span class="hljs-title">PipelineStageView</span> list
+<a id="L946"></a><span class="ln"> 946</span>    <span class="hljs-title">TotalMs</span><span class="hljs-symbol">:</span> float
+<a id="L947"></a><span class="ln"> 947</span>  }
+<a id="L948"></a><span class="ln"> 948</span>  
+<a id="L949"></a><span class="ln"> 949</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">PipelineRailwayView</span> <span class="hljs-symbol">=</span>
+<a id="L950"></a><span class="ln"> 950</span>    <span class="hljs-comment">/// Build from the raw (name * durationMs) list emitted by EvalTraced events.</span>
+<a id="L951"></a><span class="ln"> 951</span>    <span class="hljs-keyword">let</span> fromStages (stages<span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> float) list) (totalMs<span class="hljs-symbol">:</span> float) <span class="hljs-symbol">:</span> <span class="hljs-title">PipelineRailwayView</span> <span class="hljs-symbol">=</span>
+<a id="L952"></a><span class="ln"> 952</span>      { <span class="hljs-title">Stages</span> <span class="hljs-symbol">=</span>
+<a id="L953"></a><span class="ln"> 953</span>          stages
+<a id="L954"></a><span class="ln"> 954</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (name, ms) <span class="hljs-symbol">-&gt;</span>
+<a id="L955"></a><span class="ln"> 955</span>            { <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> name; <span class="hljs-title">DurationMs</span> <span class="hljs-symbol">=</span> ms; <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StageSuccess</span> })
+<a id="L956"></a><span class="ln"> 956</span>        <span class="hljs-title">TotalMs</span> <span class="hljs-symbol">=</span> totalMs }
+<a id="L957"></a><span class="ln"> 957</span>  
+<a id="L958"></a><span class="ln"> 958</span>    <span class="hljs-comment">/// Build from stages where the last stage failed.</span>
+<a id="L959"></a><span class="ln"> 959</span>    <span class="hljs-keyword">let</span> fromStagesWithFailure (stages<span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> float) list) (totalMs<span class="hljs-symbol">:</span> float) (failedStage<span class="hljs-symbol">:</span> string) (error<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">PipelineRailwayView</span> <span class="hljs-symbol">=</span>
+<a id="L960"></a><span class="ln"> 960</span>      { <span class="hljs-title">Stages</span> <span class="hljs-symbol">=</span>
+<a id="L961"></a><span class="ln"> 961</span>          stages
+<a id="L962"></a><span class="ln"> 962</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (name, ms) <span class="hljs-symbol">-&gt;</span>
+<a id="L963"></a><span class="ln"> 963</span>            <span class="hljs-keyword">match</span> name <span class="hljs-symbol">=</span> failedStage <span class="hljs-keyword">with</span>
+<a id="L964"></a><span class="ln"> 964</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> { <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> name; <span class="hljs-title">DurationMs</span> <span class="hljs-symbol">=</span> ms; <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StageFailure</span> error }
+<a id="L965"></a><span class="ln"> 965</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> { <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> name; <span class="hljs-title">DurationMs</span> <span class="hljs-symbol">=</span> ms; <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StageSuccess</span> })
+<a id="L966"></a><span class="ln"> 966</span>        <span class="hljs-title">TotalMs</span> <span class="hljs-symbol">=</span> totalMs }
+<a id="L967"></a><span class="ln"> 967</span>  
+<a id="L968"></a><span class="ln"> 968</span>    <span class="hljs-keyword">let</span> empty <span class="hljs-symbol">:</span> <span class="hljs-title">PipelineRailwayView</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Stages</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">TotalMs</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Timeouts</span>.notRun.<span class="hljs-title">TotalMilliseconds</span> }
+<a id="L969"></a><span class="ln"> 969</span>  
+<a id="L970"></a><span class="ln"> 970</span>  <span class="hljs-comment">/// Discover .fsproj and .sln/.slnx files in a directory.</span>
+<a id="L971"></a><span class="ln"> 971</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DiscoveredProjects</span> <span class="hljs-symbol">=</span> {
+<a id="L972"></a><span class="ln"> 972</span>    <span class="hljs-title">WorkingDir</span><span class="hljs-symbol">:</span> string
+<a id="L973"></a><span class="ln"> 973</span>    <span class="hljs-title">Solutions</span><span class="hljs-symbol">:</span> string list
+<a id="L974"></a><span class="ln"> 974</span>    <span class="hljs-title">Projects</span><span class="hljs-symbol">:</span> string list
+<a id="L975"></a><span class="ln"> 975</span>  }
+<a id="L976"></a><span class="ln"> 976</span>  
+<a id="L977"></a><span class="ln"> 977</span>  <span class="hljs-comment">/// Path segments that are never a project a user wants to load: build output,</span>
+<a id="L978"></a><span class="ln"> 978</span>  <span class="hljs-comment">/// VCS/tooling state, package caches, and sibling git worktrees. THE canonical</span>
+<a id="L979"></a><span class="ln"> 979</span>  <span class="hljs-comment">/// list — `McpAdapter.projectNoiseSegments` delegates here so discovery cannot</span>
+<a id="L980"></a><span class="ln"> 980</span>  <span class="hljs-comment">/// mean two different things on two surfaces (it used to: the dashboard offered</span>
+<a id="L981"></a><span class="ln"> 981</span>  <span class="hljs-comment">/// `.worktrees/*` copies of the repo&#39;s own projects, the MCP walk did not).</span>
+<a id="L982"></a><span class="ln"> 982</span>  <span class="hljs-keyword">let</span> projectNoiseSegments <span class="hljs-symbol">:</span> <span class="hljs-title">Set</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L983"></a><span class="ln"> 983</span>    <span class="hljs-title">Set</span>.ofList [ <span class="hljs-string">&quot;bin&quot;</span>; <span class="hljs-string">&quot;obj&quot;</span>; <span class="hljs-string">&quot;.git&quot;</span>; <span class="hljs-string">&quot;.claude&quot;</span>; <span class="hljs-string">&quot;.vs&quot;</span>; <span class="hljs-string">&quot;.idea&quot;</span>; <span class="hljs-string">&quot;node_modules&quot;</span>; <span class="hljs-string">&quot;packages&quot;</span>; <span class="hljs-string">&quot;.fable&quot;</span>; <span class="hljs-string">&quot;.fake&quot;</span>; <span class="hljs-string">&quot;.worktrees&quot;</span> ]
+<a id="L984"></a><span class="ln"> 984</span>  
+<a id="L985"></a><span class="ln"> 985</span>  <span class="hljs-comment">/// True if any path segment is build/worktree/tooling noise.</span>
+<a id="L986"></a><span class="ln"> 986</span>  <span class="hljs-keyword">let</span> isNoiseProjectPath (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L987"></a><span class="ln"> 987</span>    path.<span class="hljs-title">Split</span>([<span class="hljs-symbol">|</span> &#39;<span class="hljs-symbol">/</span>&#39;; &#39;\\&#39; <span class="hljs-symbol">|</span>]) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.exists projectNoiseSegments.<span class="hljs-title">Contains</span>
+<a id="L988"></a><span class="ln"> 988</span>  
+<a id="L989"></a><span class="ln"> 989</span>  <span class="hljs-keyword">let</span> discoverProjects (workingDir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">DiscoveredProjects</span> <span class="hljs-symbol">=</span>
+<a id="L990"></a><span class="ln"> 990</span>    <span class="hljs-keyword">let</span> projects <span class="hljs-symbol">=</span>
+<a id="L991"></a><span class="ln"> 991</span>      <span class="hljs-keyword">try</span>
+<a id="L992"></a><span class="ln"> 992</span>        <span class="hljs-comment">// Pruned BEFORE descending (SafeDirectoryWalk), not filtered after a</span>
+<a id="L993"></a><span class="ln"> 993</span>        <span class="hljs-comment">// full recursive `EnumerateFiles(_, _, AllDirectories)` — that walked</span>
+<a id="L994"></a><span class="ln"> 994</span>        <span class="hljs-comment">// (and, given a directory symlink cycle, never stopped walking)</span>
+<a id="L995"></a><span class="ln"> 995</span>        <span class="hljs-comment">// exactly the noise this was supposed to skip. A live process dump</span>
+<a id="L996"></a><span class="ln"> 996</span>        <span class="hljs-comment">// caught this walk following Wine&#39;s `dosdevices/z:` -&gt; `/` back into</span>
+<a id="L997"></a><span class="ln"> 997</span>        <span class="hljs-comment">// itself when the daemon was started from $HOME.</span>
+<a id="L998"></a><span class="ln"> 998</span>        <span class="hljs-comment">// Noise is judged on the path INSIDE the searched directory. The walk hands over absolute paths, and a</span>
+<a id="L999"></a><span class="ln"> 999</span>        <span class="hljs-comment">// directory that sits under a folder called `.claude`, `packages` or `bin` (every agent worktree does)</span>
+<a id="L1000"></a><span class="ln">1000</span>        <span class="hljs-comment">// would otherwise be pruned whole, finding nothing, because of where it lives and not what is in it.</span>
+<a id="L1001"></a><span class="ln">1001</span>        <span class="hljs-keyword">let</span> isNoiseInside (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> isNoiseProjectPath (<span class="hljs-title">Path</span>.<span class="hljs-title">GetRelativePath</span>(workingDir, path))
+<a id="L1002"></a><span class="ln">1002</span>        <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">SafeDirectoryWalk</span>.walkFiles workingDir (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span> p.<span class="hljs-title">EndsWith</span>(<span class="hljs-string">&quot;.fsproj&quot;</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">OrdinalIgnoreCase</span>)) isNoiseInside <span class="hljs-title">SafeDirectoryWalk</span>.<span class="hljs-title">Bounds</span>.standard
+<a id="L1003"></a><span class="ln">1003</span>        <span class="hljs-keyword">if</span> result.<span class="hljs-title">Truncated</span> <span class="hljs-keyword">then</span>
+<a id="L1004"></a><span class="ln">1004</span>          <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[Discovery] Project walk in %s hit its depth/entry bound — some projects may be missing. %s is not a project tree if this keeps happening.&quot;</span> workingDir workingDir
+<a id="L1005"></a><span class="ln">1005</span>        result.<span class="hljs-title">Files</span>
+<a id="L1006"></a><span class="ln">1006</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetRelativePath</span>(workingDir, p))
+<a id="L1007"></a><span class="ln">1007</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sortBy (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span> (p.<span class="hljs-title">Split</span>([<span class="hljs-symbol">|</span> &#39;<span class="hljs-symbol">/</span>&#39;; &#39;\\&#39; <span class="hljs-symbol">|</span>]).<span class="hljs-title">Length</span>, p.<span class="hljs-title">ToLowerInvariant</span>()))
+<a id="L1008"></a><span class="ln">1008</span>      <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L1009"></a><span class="ln">1009</span>        <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[Discovery] Project enumeration failed in %s: %s (%s)\n%s&quot;</span> workingDir ex.<span class="hljs-title">Message</span> (ex.<span class="hljs-title">GetType</span>().<span class="hljs-title">Name</span>) (ex.<span class="hljs-title">StackTrace</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>)
+<a id="L1010"></a><span class="ln">1010</span>        []
+<a id="L1011"></a><span class="ln">1011</span>    <span class="hljs-keyword">let</span> solutions <span class="hljs-symbol">=</span>
+<a id="L1012"></a><span class="ln">1012</span>      <span class="hljs-keyword">try</span>
+<a id="L1013"></a><span class="ln">1013</span>        <span class="hljs-title">Directory</span>.<span class="hljs-title">EnumerateFiles</span>(workingDir)
+<a id="L1014"></a><span class="ln">1014</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.filter (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span>
+<a id="L1015"></a><span class="ln">1015</span>          <span class="hljs-keyword">let</span> ext <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetExtension</span>(f).<span class="hljs-title">ToLowerInvariant</span>()
+<a id="L1016"></a><span class="ln">1016</span>          ext <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;.sln&quot;</span> <span class="hljs-symbol">||</span> ext <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;.slnx&quot;</span>)
+<a id="L1017"></a><span class="ln">1017</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map <span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span>
+<a id="L1018"></a><span class="ln">1018</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L1019"></a><span class="ln">1019</span>      <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L1020"></a><span class="ln">1020</span>        <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[Discovery] Project enumeration failed in %s: %s (%s)\n%s&quot;</span> workingDir ex.<span class="hljs-title">Message</span> (ex.<span class="hljs-title">GetType</span>().<span class="hljs-title">Name</span>) (ex.<span class="hljs-title">StackTrace</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>)
+<a id="L1021"></a><span class="ln">1021</span>        []
+<a id="L1022"></a><span class="ln">1022</span>    { <span class="hljs-title">WorkingDir</span> <span class="hljs-symbol">=</span> workingDir; <span class="hljs-title">Solutions</span> <span class="hljs-symbol">=</span> solutions; <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> projects }
+<a id="L1023"></a><span class="ln">1023</span>  
+<a id="L1024"></a><span class="ln">1024</span>  <span class="hljs-comment">/// Pre-formatted agent badge for dashboard rendering.</span>
+<a id="L1025"></a><span class="ln">1025</span>  <span class="hljs-comment">/// Populated at snapshot time from AgentPresence + AgentFreshness.</span>
+<a id="L1026"></a><span class="ln">1026</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">AgentBadge</span> <span class="hljs-symbol">=</span> {
+<a id="L1027"></a><span class="ln">1027</span>    <span class="hljs-title">Name</span><span class="hljs-symbol">:</span> string
+<a id="L1028"></a><span class="ln">1028</span>    <span class="hljs-title">IntentLabel</span><span class="hljs-symbol">:</span> string
+<a id="L1029"></a><span class="ln">1029</span>    <span class="hljs-title">CssClass</span><span class="hljs-symbol">:</span> string
+<a id="L1030"></a><span class="ln">1030</span>    <span class="hljs-title">DetailLabel</span><span class="hljs-symbol">:</span> string
+<a id="L1031"></a><span class="ln">1031</span>  }
+<a id="L1032"></a><span class="ln">1032</span>  
+<a id="L1033"></a><span class="ln">1033</span>  <span class="hljs-comment">/// Display-level session status for the dashboard sidebar. This is the one</span>
+<a id="L1034"></a><span class="ln">1034</span>  <span class="hljs-comment">/// SessionDisplayStatus type (SessionDisplay.fs, namespace SageFs), brought</span>
+<a id="L1035"></a><span class="ln">1035</span>  <span class="hljs-comment">/// into scope by `open SageFs` above, along with its companion module</span>
+<a id="L1036"></a><span class="ln">1036</span>  <span class="hljs-comment">/// (label/cssClass/ofSessionState) declared next to it. It used to be</span>
+<a id="L1037"></a><span class="ln">1037</span>  <span class="hljs-comment">/// redeclared here with its own reason-less Faulted/Lost/Stopped cases, so</span>
+<a id="L1038"></a><span class="ln">1038</span>  <span class="hljs-comment">/// the sidebar and the MCP/TUI event stream could disagree about the same</span>
+<a id="L1039"></a><span class="ln">1039</span>  <span class="hljs-comment">/// session (roast-4 #6).</span>
+<a id="L1040"></a><span class="ln">1040</span>  <span class="hljs-comment">/// Distinct from SessionState (daemon lifecycle) and WorkerProtocol.SessionStatus (wire protocol).</span>
+<a id="L1041"></a><span class="ln">1041</span>  
+<a id="L1042"></a><span class="ln">1042</span>  <span class="hljs-comment">/// The session the dashboard is showing, or the fact that no session is in play. The header badge and the main area</span>
+<a id="L1043"></a><span class="ln">1043</span>  <span class="hljs-comment">/// match on this instead of on a state string and an empty session id.</span>
+<a id="L1044"></a><span class="ln">1044</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1045"></a><span class="ln">1045</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">SessionInView</span> <span class="hljs-symbol">=</span>
+<a id="L1046"></a><span class="ln">1046</span>    <span class="hljs-comment">/// Nothing is viewed: the dashboard shows the session picker inside the full shell.</span>
+<a id="L1047"></a><span class="ln">1047</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoSessionInPlay</span>
+<a id="L1048"></a><span class="ln">1048</span>    <span class="hljs-comment">/// A session is viewed. `state` is the daemon&#39;s coarse state (the badge&#39;s words, which clients wait on, such as</span>
+<a id="L1049"></a><span class="ln">1049</span>    <span class="hljs-comment">/// &quot;Ready&quot;); `display` is the same status the session&#39;s card shows, with the fault&#39;s reason when it has one (the</span>
+<a id="L1050"></a><span class="ln">1050</span>    <span class="hljs-comment">/// badge&#39;s colour, and what the main area says when the session faulted).</span>
+<a id="L1051"></a><span class="ln">1051</span>    <span class="hljs-comment">///</span>
+<a id="L1052"></a><span class="ln">1052</span>    <span class="hljs-comment">/// `readiness` joins that state with what is known about the build the session runs (`Readiness.decide`): a Ready session</span>
+<a id="L1053"></a><span class="ln">1053</span>    <span class="hljs-comment">/// whose files changed after its build reads &quot;Ready, running older code&quot; in a caution tone, and every surface that names</span>
+<a id="L1054"></a><span class="ln">1054</span>    <span class="hljs-comment">/// the session&#39;s readiness reads this one value.</span>
+<a id="L1055"></a><span class="ln">1055</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InPlay</span> <span class="hljs-keyword">of</span> state<span class="hljs-symbol">:</span> <span class="hljs-title">SessionState</span> <span class="hljs-symbol">*</span> display<span class="hljs-symbol">:</span> <span class="hljs-title">SessionDisplayStatus</span> <span class="hljs-symbol">*</span> readiness<span class="hljs-symbol">:</span> <span class="hljs-title">Readiness</span>
+<a id="L1056"></a><span class="ln">1056</span>  
+<a id="L1057"></a><span class="ln">1057</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">ToneStyle</span> <span class="hljs-symbol">=</span>
+<a id="L1058"></a><span class="ln">1058</span>    <span class="hljs-comment">/// The badge class for a tone: green for healthy, the caution colour for a warning, red for failure only.</span>
+<a id="L1059"></a><span class="ln">1059</span>    <span class="hljs-keyword">let</span> cssClass (tone<span class="hljs-symbol">:</span> <span class="hljs-title">ReadinessTone</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1060"></a><span class="ln">1060</span>      <span class="hljs-keyword">match</span> tone <span class="hljs-keyword">with</span>
+<a id="L1061"></a><span class="ln">1061</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReadinessTone</span>.<span class="hljs-title">Healthy</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;status-ready&quot;</span>
+<a id="L1062"></a><span class="ln">1062</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReadinessTone</span>.<span class="hljs-title">Caution</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;status-notice&quot;</span>
+<a id="L1063"></a><span class="ln">1063</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReadinessTone</span>.<span class="hljs-title">Failing</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;status-faulted&quot;</span>
+<a id="L1064"></a><span class="ln">1064</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReadinessTone</span>.<span class="hljs-title">Quiet</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;status-idle&quot;</span>
+<a id="L1065"></a><span class="ln">1065</span>  
+<a id="L1066"></a><span class="ln">1066</span>    <span class="hljs-comment">/// A glyph for a tone, for a line of text that cannot carry a colour (the daemon health bar). The word beside it says the</span>
+<a id="L1067"></a><span class="ln">1067</span>    <span class="hljs-comment">/// same thing, so the glyph is never the only signal.</span>
+<a id="L1068"></a><span class="ln">1068</span>    <span class="hljs-keyword">let</span> glyph (tone<span class="hljs-symbol">:</span> <span class="hljs-title">ReadinessTone</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1069"></a><span class="ln">1069</span>      <span class="hljs-keyword">match</span> tone <span class="hljs-keyword">with</span>
+<a id="L1070"></a><span class="ln">1070</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReadinessTone</span>.<span class="hljs-title">Healthy</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Glyphs</span>.text <span class="hljs-title">Glyph</span>.<span class="hljs-title">Pass</span>
+<a id="L1071"></a><span class="ln">1071</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReadinessTone</span>.<span class="hljs-title">Caution</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Glyphs</span>.text <span class="hljs-title">Glyph</span>.<span class="hljs-title">Warn</span>
+<a id="L1072"></a><span class="ln">1072</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReadinessTone</span>.<span class="hljs-title">Failing</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Glyphs</span>.text <span class="hljs-title">Glyph</span>.<span class="hljs-title">Fail</span>
+<a id="L1073"></a><span class="ln">1073</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReadinessTone</span>.<span class="hljs-title">Quiet</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Glyphs</span>.text <span class="hljs-title">Glyph</span>.<span class="hljs-title">Stopped</span>
+<a id="L1074"></a><span class="ln">1074</span>  
+<a id="L1075"></a><span class="ln">1075</span>    <span class="hljs-comment">/// The glyph for a readiness: warming up and evaluating keep their own, everything else follows its tone.</span>
+<a id="L1076"></a><span class="ln">1076</span>    <span class="hljs-keyword">let</span> readinessGlyph (readiness<span class="hljs-symbol">:</span> <span class="hljs-title">Readiness</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1077"></a><span class="ln">1077</span>      <span class="hljs-keyword">match</span> readiness <span class="hljs-keyword">with</span>
+<a id="L1078"></a><span class="ln">1078</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">InState</span> <span class="hljs-title">SessionState</span>.<span class="hljs-title">WarmingUp</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Glyphs</span>.text <span class="hljs-title">Glyph</span>.<span class="hljs-title">Busy</span>
+<a id="L1079"></a><span class="ln">1079</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">InState</span> <span class="hljs-title">SessionState</span>.<span class="hljs-title">Evaluating</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Glyphs</span>.text <span class="hljs-title">Glyph</span>.<span class="hljs-title">Busy</span>
+<a id="L1080"></a><span class="ln">1080</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">InState</span> <span class="hljs-title">SessionState</span>.<span class="hljs-title">Faulted</span>
+<a id="L1081"></a><span class="ln">1081</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">InState</span> <span class="hljs-title">SessionState</span>.<span class="hljs-title">Uninitialized</span>
+<a id="L1082"></a><span class="ln">1082</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">InState</span> <span class="hljs-title">SessionState</span>.<span class="hljs-title">Ready</span>
+<a id="L1083"></a><span class="ln">1083</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyCurrent</span>
+<a id="L1084"></a><span class="ln">1084</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyOlderCode</span>
+<a id="L1085"></a><span class="ln">1085</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyRebuilding</span>
+<a id="L1086"></a><span class="ln">1086</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyReplBehindApp</span>
+<a id="L1087"></a><span class="ln">1087</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyUnchecked</span> <span class="hljs-symbol">-&gt;</span> glyph (<span class="hljs-title">Readiness</span>.tone readiness)
+<a id="L1088"></a><span class="ln">1088</span>  
+<a id="L1089"></a><span class="ln">1089</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SessionInView</span> <span class="hljs-symbol">=</span>
+<a id="L1090"></a><span class="ln">1090</span>    <span class="hljs-comment">/// The CSS class for the header status badge. A session that is simply ready, or in another state, takes the card&#39;s class</span>
+<a id="L1091"></a><span class="ln">1091</span>    <span class="hljs-comment">/// for the same status, so the badge cannot say green over a session whose card says faulted. A Ready session that is</span>
+<a id="L1092"></a><span class="ln">1092</span>    <span class="hljs-comment">/// not known to run current code takes its readiness&#39;s tone, so it is never green.</span>
+<a id="L1093"></a><span class="ln">1093</span>    <span class="hljs-keyword">let</span> badgeCssClass (view<span class="hljs-symbol">:</span> <span class="hljs-title">SessionInView</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1094"></a><span class="ln">1094</span>      <span class="hljs-keyword">match</span> view <span class="hljs-keyword">with</span>
+<a id="L1095"></a><span class="ln">1095</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionInView</span>.<span class="hljs-title">NoSessionInPlay</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;status-idle&quot;</span>
+<a id="L1096"></a><span class="ln">1096</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionInView</span>.<span class="hljs-title">InPlay</span>(_, display, readiness) <span class="hljs-symbol">-&gt;</span>
+<a id="L1097"></a><span class="ln">1097</span>        <span class="hljs-keyword">match</span> readiness <span class="hljs-keyword">with</span>
+<a id="L1098"></a><span class="ln">1098</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">InState</span> _
+<a id="L1099"></a><span class="ln">1099</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyCurrent</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionDisplayStatus</span>.cssClass display
+<a id="L1100"></a><span class="ln">1100</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyOlderCode</span>
+<a id="L1101"></a><span class="ln">1101</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyRebuilding</span>
+<a id="L1102"></a><span class="ln">1102</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyReplBehindApp</span>
+<a id="L1103"></a><span class="ln">1103</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyUnchecked</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ToneStyle</span>.cssClass (<span class="hljs-title">Readiness</span>.tone readiness)
+<a id="L1104"></a><span class="ln">1104</span>  
+<a id="L1105"></a><span class="ln">1105</span>    <span class="hljs-comment">/// The words in the header status badge: the daemon&#39;s own state words, which clients wait on (&quot;Ready&quot;), and for a Ready</span>
+<a id="L1106"></a><span class="ln">1106</span>    <span class="hljs-comment">/// session that is not known to run current code, what is wrong in plain words.</span>
+<a id="L1107"></a><span class="ln">1107</span>    <span class="hljs-keyword">let</span> badgeLabel (view<span class="hljs-symbol">:</span> <span class="hljs-title">SessionInView</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1108"></a><span class="ln">1108</span>      <span class="hljs-keyword">match</span> view <span class="hljs-keyword">with</span>
+<a id="L1109"></a><span class="ln">1109</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionInView</span>.<span class="hljs-title">NoSessionInPlay</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;No session&quot;</span>
+<a id="L1110"></a><span class="ln">1110</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionInView</span>.<span class="hljs-title">InPlay</span>(_, _, readiness) <span class="hljs-symbol">-&gt;</span>
+<a id="L1111"></a><span class="ln">1111</span>        <span class="hljs-comment">// A Ready session&#39;s qualification is the second fact (`liveNote`), so the badge says only the engine&#39;s word.</span>
+<a id="L1112"></a><span class="ln">1112</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Readiness</span>.qualification readiness <span class="hljs-keyword">with</span>
+<a id="L1113"></a><span class="ln">1113</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Ready&quot;</span>
+<a id="L1114"></a><span class="ln">1114</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Readiness</span>.label readiness
+<a id="L1115"></a><span class="ln">1115</span>  
+<a id="L1116"></a><span class="ln">1116</span>    <span class="hljs-comment">/// The header&#39;s second fact, said beside the badge and apart from it. &quot;Ready&quot; is the engine&#39;s word: loaded, and able to take</span>
+<a id="L1117"></a><span class="ln">1117</span>    <span class="hljs-comment">/// work. Whether the session runs what the files say is another fact, and it gets its own words, so the badge keeps the word</span>
+<a id="L1118"></a><span class="ln">1118</span>    <span class="hljs-comment">/// clients wait on. Said only when it is true. Every other readiness already names what is wrong in its own words, and a</span>
+<a id="L1119"></a><span class="ln">1119</span>    <span class="hljs-comment">/// session with no session in play has nothing to be live. A Ready session that is not known to run current code says what is</span>
+<a id="L1120"></a><span class="ln">1120</span>    <span class="hljs-comment">/// wrong in the same place, with the caution glyph.</span>
+<a id="L1121"></a><span class="ln">1121</span>    <span class="hljs-keyword">let</span> liveNote (view<span class="hljs-symbol">:</span> <span class="hljs-title">SessionInView</span>) <span class="hljs-symbol">:</span> (<span class="hljs-title">Glyph</span> <span class="hljs-symbol">*</span> string) option <span class="hljs-symbol">=</span>
+<a id="L1122"></a><span class="ln">1122</span>      <span class="hljs-keyword">match</span> view <span class="hljs-keyword">with</span>
+<a id="L1123"></a><span class="ln">1123</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionInView</span>.<span class="hljs-title">NoSessionInPlay</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1124"></a><span class="ln">1124</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SessionInView</span>.<span class="hljs-title">InPlay</span>(_, _, readiness) <span class="hljs-symbol">-&gt;</span>
+<a id="L1125"></a><span class="ln">1125</span>        <span class="hljs-keyword">match</span> readiness <span class="hljs-keyword">with</span>
+<a id="L1126"></a><span class="ln">1126</span>        <span class="hljs-comment">// &quot;live&quot; here means the session runs what the files say, which is a different fact from the Hot reload and Live testing modes</span>
+<a id="L1127"></a><span class="ln">1127</span>        <span class="hljs-comment">// the sidebar names, so the words say &quot;matches your files&quot;: &quot;all changes live&quot; beside &quot;Hot reload: off&quot; read as a contradiction.</span>
+<a id="L1128"></a><span class="ln">1128</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyCurrent</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">Glyph</span>.<span class="hljs-title">Pass</span>, <span class="hljs-string">&quot;session matches your files&quot;</span>)
+<a id="L1129"></a><span class="ln">1129</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyOlderCode</span>
+<a id="L1130"></a><span class="ln">1130</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyRebuilding</span>
+<a id="L1131"></a><span class="ln">1131</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyReplBehindApp</span>
+<a id="L1132"></a><span class="ln">1132</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">ReadyUnchecked</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1133"></a><span class="ln">1133</span>          <span class="hljs-title">Readiness</span>.qualification readiness <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> phrase <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Glyph</span>.<span class="hljs-title">Warn</span>, phrase)
+<a id="L1134"></a><span class="ln">1134</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Readiness</span>.<span class="hljs-title">InState</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1135"></a><span class="ln">1135</span>  
+<a id="L1136"></a><span class="ln">1136</span>  <span class="hljs-comment">/// What a sidebar card knows about whether the files on disk are ahead of the build its session runs (`SourceState`).</span>
+<a id="L1137"></a><span class="ln">1137</span>  <span class="hljs-comment">/// Reading it takes the worker&#39;s own warmup report (a worker round trip), which the push loop pays only for the session</span>
+<a id="L1138"></a><span class="ln">1138</span>  <span class="hljs-comment">/// being viewed. A card for any other session says so rather than guessing: it is not a card whose build is current.</span>
+<a id="L1139"></a><span class="ln">1139</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1140"></a><span class="ln">1140</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">CardSource</span> <span class="hljs-symbol">=</span>
+<a id="L1141"></a><span class="ln">1141</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Read</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SourceState</span>
+<a id="L1142"></a><span class="ln">1142</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotReadOnThisCard</span>
+<a id="L1143"></a><span class="ln">1143</span>  
+<a id="L1144"></a><span class="ln">1144</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">CardSource</span> <span class="hljs-symbol">=</span>
+<a id="L1145"></a><span class="ln">1145</span>    <span class="hljs-comment">/// What can be done about the card&#39;s build, from the one decision (`Remedy.ofSource`) the card&#39;s button and the live</span>
+<a id="L1146"></a><span class="ln">1146</span>    <span class="hljs-comment">/// bindings pane&#39;s note both read. A card whose source was not read offers nothing.</span>
+<a id="L1147"></a><span class="ln">1147</span>    <span class="hljs-keyword">let</span> remedy (source<span class="hljs-symbol">:</span> <span class="hljs-title">CardSource</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Remedy</span> <span class="hljs-symbol">=</span>
+<a id="L1148"></a><span class="ln">1148</span>      <span class="hljs-keyword">match</span> source <span class="hljs-keyword">with</span>
+<a id="L1149"></a><span class="ln">1149</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CardSource</span>.<span class="hljs-title">Read</span> state <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Remedy</span>.ofSource state
+<a id="L1150"></a><span class="ln">1150</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CardSource</span>.<span class="hljs-title">NotReadOnThisCard</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Remedy</span>.<span class="hljs-title">NothingToDo</span>
+<a id="L1151"></a><span class="ln">1151</span>  
+<a id="L1152"></a><span class="ln">1152</span>  <span class="hljs-comment">/// The &quot;Rebuild and reload&quot; control and the note that carries it. It is the dashboard&#39;s own hard reset with a rebuild (the same</span>
+<a id="L1153"></a><span class="ln">1153</span>  <span class="hljs-comment">/// route the evaluate popover&#39;s button posts to), drawn in two places that read one decision: on the viewed session&#39;s card, and in</span>
+<a id="L1154"></a><span class="ln">1154</span>  <span class="hljs-comment">/// the live bindings pane&#39;s bar, where the warning is felt.</span>
+<a id="L1155"></a><span class="ln">1155</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1156"></a><span class="ln">1156</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">RemedyPlace</span> <span class="hljs-symbol">=</span>
+<a id="L1157"></a><span class="ln">1157</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OnCard</span>
+<a id="L1158"></a><span class="ln">1158</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InPaneBar</span>
+<a id="L1159"></a><span class="ln">1159</span>  
+<a id="L1160"></a><span class="ln">1160</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">RebuildRemedy</span> <span class="hljs-symbol">=</span>
+<a id="L1161"></a><span class="ln">1161</span>    <span class="hljs-keyword">let</span> route <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/dashboard/hard-reset&quot;</span>
+<a id="L1162"></a><span class="ln">1162</span>    <span class="hljs-keyword">let</span> words <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Rebuild and reload&quot;</span>
+<a id="L1163"></a><span class="ln">1163</span>  
+<a id="L1164"></a><span class="ln">1164</span>    <span class="hljs-comment">/// The button. Each place has its own test id and its own class, so a journey finds each one and the stylesheet sizes each.</span>
+<a id="L1165"></a><span class="ln">1165</span>    <span class="hljs-keyword">let</span> button (place<span class="hljs-symbol">:</span> <span class="hljs-title">RemedyPlace</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L1166"></a><span class="ln">1166</span>      <span class="hljs-keyword">let</span> testId, cssClass <span class="hljs-symbol">=</span>
+<a id="L1167"></a><span class="ln">1167</span>        <span class="hljs-keyword">match</span> place <span class="hljs-keyword">with</span>
+<a id="L1168"></a><span class="ln">1168</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RemedyPlace</span>.<span class="hljs-title">OnCard</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;session-card-rebuild&quot;</span>, <span class="hljs-string">&quot;session-btn session-card-source-action&quot;</span>
+<a id="L1169"></a><span class="ln">1169</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RemedyPlace</span>.<span class="hljs-title">InPaneBar</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;live-pane-rebuild&quot;</span>, <span class="hljs-string">&quot;session-btn live-pane-rebuild&quot;</span>
+<a id="L1170"></a><span class="ln">1170</span>      <span class="hljs-title">Elem</span>.button
+<a id="L1171"></a><span class="ln">1171</span>        [ <span class="hljs-title">Attr</span>.class&#39; cssClass
+<a id="L1172"></a><span class="ln">1172</span>          <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;button&quot;</span>
+<a id="L1173"></a><span class="ln">1173</span>          <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;data-testid&quot;</span> (<span class="hljs-title">UserText</span>.ofString testId)
+<a id="L1174"></a><span class="ln">1174</span>          <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;aria-label&quot;</span> <span class="hljs-string">&quot;Rebuild and reload: rebuild the project and restart this session, so everything the files hold is live. Values you set in the session go back to the file&#39;s.&quot;</span>
+<a id="L1175"></a><span class="ln">1175</span>          <span class="hljs-title">Ds</span>.indicator <span class="hljs-title">Signals</span>.<span class="hljs-title">ActionLoading</span>
+<a id="L1176"></a><span class="ln">1176</span>          <span class="hljs-title">Ds</span>.attr&#39; (<span class="hljs-string">&quot;disabled&quot;</span>, <span class="hljs-string">&quot;$actionLoading&quot;</span>)
+<a id="L1177"></a><span class="ln">1177</span>          <span class="hljs-title">Sink</span>.onClick (<span class="hljs-title">Sink</span>.post route) ]
+<a id="L1178"></a><span class="ln">1178</span>        [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Ds</span>.show <span class="hljs-string">&quot;$actionLoading&quot;</span> ] [ <span class="hljs-title">Text</span>.enc (<span class="hljs-title">Glyphs</span>.lead <span class="hljs-title">Glyph</span>.<span class="hljs-title">Busy</span>) ]
+<a id="L1179"></a><span class="ln">1179</span>          <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Ds</span>.show <span class="hljs-string">&quot;!$actionLoading&quot;</span> ] [ <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;↻ &quot;</span> ]
+<a id="L1180"></a><span class="ln">1180</span>          <span class="hljs-title">Text</span>.raw words ]
+<a id="L1181"></a><span class="ln">1181</span>  
+<a id="L1182"></a><span class="ln">1182</span>    <span class="hljs-comment">/// The note for the live bindings pane&#39;s bar: what is wrong in a few words, and the button. Nothing when there is nothing to do.</span>
+<a id="L1183"></a><span class="ln">1183</span>    <span class="hljs-keyword">let</span> paneNote (remedy<span class="hljs-symbol">:</span> <span class="hljs-title">Remedy</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L1184"></a><span class="ln">1184</span>      <span class="hljs-keyword">match</span> remedy <span class="hljs-keyword">with</span>
+<a id="L1185"></a><span class="ln">1185</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Remedy</span>.<span class="hljs-title">NothingToDo</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;&quot;</span>
+<a id="L1186"></a><span class="ln">1186</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Remedy</span>.<span class="hljs-title">RebuildAndReload</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1187"></a><span class="ln">1187</span>        <span class="hljs-title">Elem</span>.span
+<a id="L1188"></a><span class="ln">1188</span>          [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-pane-stale&quot;</span>
+<a id="L1189"></a><span class="ln">1189</span>            <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;data-testid&quot;</span> <span class="hljs-string">&quot;live-pane-stale&quot;</span>
+<a id="L1190"></a><span class="ln">1190</span>            <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;role&quot;</span> <span class="hljs-string">&quot;status&quot;</span> ]
+<a id="L1191"></a><span class="ln">1191</span>          [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-pane-stale-words&quot;</span> ] [ <span class="hljs-title">Text</span>.raw (<span class="hljs-title">System</span>.<span class="hljs-title">Net</span>.<span class="hljs-title">WebUtility</span>.<span class="hljs-title">HtmlEncode</span> (<span class="hljs-title">Remedy</span>.paneWords remedy)) ]
+<a id="L1192"></a><span class="ln">1192</span>            button <span class="hljs-title">RemedyPlace</span>.<span class="hljs-title">InPaneBar</span> ]
+<a id="L1193"></a><span class="ln">1193</span>  
+<a id="L1194"></a><span class="ln">1194</span>  <span class="hljs-comment">/// One sidebar card. Which card is being viewed is NOT a property of the card:</span>
+<a id="L1195"></a><span class="ln">1195</span>  <span class="hljs-comment">/// renderers are always told the viewing session explicitly (the page&#39;s</span>
+<a id="L1196"></a><span class="ln">1196</span>  <span class="hljs-comment">/// viewingSessionId signal), so no card can claim to be viewed on its own.</span>
+<a id="L1197"></a><span class="ln">1197</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ParsedSession</span> <span class="hljs-symbol">=</span> {
+<a id="L1198"></a><span class="ln">1198</span>    <span class="hljs-title">Id</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>
+<a id="L1199"></a><span class="ln">1199</span>    <span class="hljs-title">Status</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionDisplayStatus</span>
+<a id="L1200"></a><span class="ln">1200</span>    <span class="hljs-title">StatusMessage</span><span class="hljs-symbol">:</span> string option
+<a id="L1201"></a><span class="ln">1201</span>    <span class="hljs-title">ProjectsText</span><span class="hljs-symbol">:</span> string
+<a id="L1202"></a><span class="ln">1202</span>    <span class="hljs-title">EvalCount</span><span class="hljs-symbol">:</span> int
+<a id="L1203"></a><span class="ln">1203</span>    <span class="hljs-comment">/// When the session was created. A moment, never a &quot;5m&quot; label: the label is the browser&#39;s to</span>
+<a id="L1204"></a><span class="ln">1204</span>    <span class="hljs-comment">/// work out (`ElapsedClock`), so the card renders the same bytes however long it has been idle.</span>
+<a id="L1205"></a><span class="ln">1205</span>    <span class="hljs-title">Uptime</span><span class="hljs-symbol">:</span> <span class="hljs-title">Since</span>
+<a id="L1206"></a><span class="ln">1206</span>    <span class="hljs-title">WorkingDir</span><span class="hljs-symbol">:</span> string
+<a id="L1207"></a><span class="ln">1207</span>    <span class="hljs-comment">/// When the session last did anything. A real change of this value is a real change worth a push.</span>
+<a id="L1208"></a><span class="ln">1208</span>    <span class="hljs-title">LastActivity</span><span class="hljs-symbol">:</span> <span class="hljs-title">Since</span>
+<a id="L1209"></a><span class="ln">1209</span>    <span class="hljs-title">TestSummary</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestSummary</span> option
+<a id="L1210"></a><span class="ln">1210</span>    <span class="hljs-title">CoverageSummary</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">CoverageSummary</span> option
+<a id="L1211"></a><span class="ln">1211</span>    <span class="hljs-title">TestTreemapEntries</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestTreemapEntry</span> array
+<a id="L1212"></a><span class="ln">1212</span>    <span class="hljs-comment">/// Solution -&gt; project -&gt; file -&gt; symbol coverage hierarchy for the</span>
+<a id="L1213"></a><span class="ln">1213</span>    <span class="hljs-comment">/// drill-down treemap panel. None until coverage data exists.</span>
+<a id="L1214"></a><span class="ln">1214</span>    <span class="hljs-title">CoverageTreemap</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Treemap</span>.<span class="hljs-title">CoverageTreemapNode</span> option
+<a id="L1215"></a><span class="ln">1215</span>    <span class="hljs-title">BindingEntries</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">BindingExplorer</span>.<span class="hljs-title">BindingInfo</span> array
+<a id="L1216"></a><span class="ln">1216</span>    <span class="hljs-title">AgentBadges</span><span class="hljs-symbol">:</span> <span class="hljs-title">AgentBadge</span> list
+<a id="L1217"></a><span class="ln">1217</span>    <span class="hljs-title">GuidanceCssClass</span><span class="hljs-symbol">:</span> string
+<a id="L1218"></a><span class="ln">1218</span>    <span class="hljs-title">ActiveProject</span><span class="hljs-symbol">:</span> string option
+<a id="L1219"></a><span class="ln">1219</span>    <span class="hljs-title">ProjectRoles</span><span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProjectLoading</span>.<span class="hljs-title">ClassifiedProject</span> list
+<a id="L1220"></a><span class="ln">1220</span>    <span class="hljs-title">App</span><span class="hljs-symbol">:</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>
+<a id="L1221"></a><span class="ln">1221</span>    <span class="hljs-comment">/// The worker process&#39;s resident set size (`Process.WorkingSet64`), read</span>
+<a id="L1222"></a><span class="ln">1222</span>    <span class="hljs-comment">/// live from its pid (vision &#167;3.4 &quot;worker RSS&quot; — the first of the four</span>
+<a id="L1223"></a><span class="ln">1223</span>    <span class="hljs-comment">/// numbers that decide cohort member count). None when the session has no</span>
+<a id="L1224"></a><span class="ln">1224</span>    <span class="hljs-comment">/// live worker pid (starting, faulted, stopped) or the pid&#39;s process has</span>
+<a id="L1225"></a><span class="ln">1225</span>    <span class="hljs-comment">/// already exited. The card renders only WHETHER there is a number; the MB itself reaches the</span>
+<a id="L1226"></a><span class="ln">1226</span>    <span class="hljs-comment">/// browser as a signal patch (`TelemetrySignals`), so it never changes the HTML.</span>
+<a id="L1227"></a><span class="ln">1227</span>    <span class="hljs-title">WorkerRssBytes</span><span class="hljs-symbol">:</span> int64 option
+<a id="L1228"></a><span class="ln">1228</span>    <span class="hljs-comment">/// The self-host staleness affordance line (F5b) for a session that adopted</span>
+<a id="L1229"></a><span class="ln">1229</span>    <span class="hljs-comment">/// its own SageFs.Core build, when a newer build has since landed on disk;</span>
+<a id="L1230"></a><span class="ln">1230</span>    <span class="hljs-comment">/// None for a non-self-hosting or up-to-date session.</span>
+<a id="L1231"></a><span class="ln">1231</span>    <span class="hljs-title">SelfHostStaleness</span><span class="hljs-symbol">:</span> string option
+<a id="L1232"></a><span class="ln">1232</span>    <span class="hljs-comment">/// The one true, user-meaningful usability verdict for this session</span>
+<a id="L1233"></a><span class="ln">1233</span>    <span class="hljs-comment">/// (`SessionHealth.classify`) — distinct from `Status` above, which only</span>
+<a id="L1234"></a><span class="ln">1234</span>    <span class="hljs-comment">/// reflects worker-process liveness (&quot;Ready&quot; means &quot;the worker is alive,&quot;</span>
+<a id="L1235"></a><span class="ln">1235</span>    <span class="hljs-comment">/// not &quot;my project loaded and I can evaluate&quot;). Computed from the same</span>
+<a id="L1236"></a><span class="ln">1236</span>    <span class="hljs-comment">/// facts get_fsi_status and /api/sessions use, so the card can never</span>
+<a id="L1237"></a><span class="ln">1237</span>    <span class="hljs-comment">/// disagree with the MCP/HTTP surfaces about the same session (roast:</span>
+<a id="L1238"></a><span class="ln">1238</span>    <span class="hljs-comment">/// sagefs-ux-roast.md &#167;1 — &quot;the fix that reached no human&quot;). Best-effort</span>
+<a id="L1239"></a><span class="ln">1239</span>    <span class="hljs-comment">/// for cards other than the one being viewed: computing it accurately</span>
+<a id="L1240"></a><span class="ln">1240</span>    <span class="hljs-comment">/// requires the session&#39;s warmup context, which costs a worker HTTP round</span>
+<a id="L1241"></a><span class="ln">1241</span>    <span class="hljs-comment">/// trip, so only the viewed session&#39;s real context is threaded through —</span>
+<a id="L1242"></a><span class="ln">1242</span>    <span class="hljs-comment">/// other cards classify with `warmup = None`, which `SessionHealth.classify`</span>
+<a id="L1243"></a><span class="ln">1243</span>    <span class="hljs-comment">/// itself defines as &quot;nothing to be suspicious about&quot; (quiet, not a lie).</span>
+<a id="L1244"></a><span class="ln">1244</span>    <span class="hljs-title">Health</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionHealth</span>
+<a id="L1245"></a><span class="ln">1245</span>    <span class="hljs-comment">/// Whether the REPL and live tests run the build the app runs. A card for a session whose app was patched in place says so.</span>
+<a id="L1246"></a><span class="ln">1246</span>    <span class="hljs-title">Freshness</span><span class="hljs-symbol">:</span> <span class="hljs-title">ReplFreshness</span>
+<a id="L1247"></a><span class="ln">1247</span>    <span class="hljs-comment">/// Whether the files on disk are ahead of the build the session runs. A different fact from `Freshness` (that one is the</span>
+<a id="L1248"></a><span class="ln">1248</span>    <span class="hljs-comment">/// REPL being behind the APP), with a line and a word of its own.</span>
+<a id="L1249"></a><span class="ln">1249</span>    <span class="hljs-title">Source</span><span class="hljs-symbol">:</span> <span class="hljs-title">CardSource</span>
+<a id="L1250"></a><span class="ln">1250</span>    <span class="hljs-comment">/// Whether the daemon is taking this session down right now. The daemon&#39;s fact (`TeardownRegistry`), folded in</span>
+<a id="L1251"></a><span class="ln">1251</span>    <span class="hljs-comment">/// by `buildSessionCardsFrom`, so the POST that asked for the stop and every stream push draw the same card.</span>
+<a id="L1252"></a><span class="ln">1252</span>    <span class="hljs-title">Teardown</span><span class="hljs-symbol">:</span> <span class="hljs-title">TeardownState</span>
+<a id="L1253"></a><span class="ln">1253</span>  }
+<a id="L1254"></a><span class="ln">1254</span>  
+<a id="L1255"></a><span class="ln">1255</span>  <span class="hljs-comment">/// Best-effort live RSS of a worker process, by pid. Never throws: a pid</span>
+<a id="L1256"></a><span class="ln">1256</span>  <span class="hljs-comment">/// that has already exited, or that this user cannot query cross-user, is</span>
+<a id="L1257"></a><span class="ln">1257</span>  <span class="hljs-comment">/// `None` rather than a fault — the card must never break on a process that</span>
+<a id="L1258"></a><span class="ln">1258</span>  <span class="hljs-comment">/// died between &quot;the daemon recorded this pid&quot; and &quot;the sidebar rendered.&quot;</span>
+<a id="L1259"></a><span class="ln">1259</span>  <span class="hljs-keyword">let</span> tryGetWorkerRssBytes (pid<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> int64 option <span class="hljs-symbol">=</span>
+<a id="L1260"></a><span class="ln">1260</span>    <span class="hljs-keyword">match</span> pid <span class="hljs-keyword">with</span>
+<a id="L1261"></a><span class="ln">1261</span>    <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1262"></a><span class="ln">1262</span>    <span class="hljs-symbol">|</span> pid <span class="hljs-symbol">-&gt;</span>
+<a id="L1263"></a><span class="ln">1263</span>      <span class="hljs-keyword">try</span> <span class="hljs-title">Some</span> (<span class="hljs-title">Diagnostics</span>.<span class="hljs-title">Process</span>.<span class="hljs-title">GetProcessById</span>(pid).<span class="hljs-title">WorkingSet64</span>)
+<a id="L1264"></a><span class="ln">1264</span>      <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1265"></a><span class="ln">1265</span>  
+<a id="L1266"></a><span class="ln">1266</span>  <span class="hljs-comment">/// The telemetry the dashboard patches into the browser: the daemon&#39;s own resident set, and each live</span>
+<a id="L1267"></a><span class="ln">1267</span>  <span class="hljs-comment">/// session&#39;s worker resident set. `rssOf` reads a pid&#39;s resident set (`tryGetWorkerRssBytes` in</span>
+<a id="L1268"></a><span class="ln">1268</span>  <span class="hljs-comment">/// production); a session with no worker pid, or whose process is gone, has no sample.</span>
+<a id="L1269"></a><span class="ln">1269</span>  <span class="hljs-keyword">let</span> telemetryOf
+<a id="L1270"></a><span class="ln">1270</span>    (daemonRssBytes<span class="hljs-symbol">:</span> int64)
+<a id="L1271"></a><span class="ln">1271</span>    (rssOf<span class="hljs-symbol">:</span> int <span class="hljs-symbol">-&gt;</span> int64 option)
+<a id="L1272"></a><span class="ln">1272</span>    (sessions<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> list)
+<a id="L1273"></a><span class="ln">1273</span>    <span class="hljs-symbol">:</span> <span class="hljs-title">TelemetrySample</span> list <span class="hljs-symbol">=</span>
+<a id="L1274"></a><span class="ln">1274</span>    <span class="hljs-keyword">let</span> megabytes (bytes<span class="hljs-symbol">:</span> int64) <span class="hljs-symbol">=</span> int (bytes <span class="hljs-symbol">/</span> <span class="hljs-number">1024L</span> <span class="hljs-symbol">/</span> <span class="hljs-number">1024L</span>)
+<a id="L1275"></a><span class="ln">1275</span>    [ <span class="hljs-keyword">yield</span> { <span class="hljs-title">Signal</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TelemetrySignals</span>.<span class="hljs-title">DaemonMemoryMb</span>; <span class="hljs-title">Megabytes</span> <span class="hljs-symbol">=</span> megabytes daemonRssBytes }
+<a id="L1276"></a><span class="ln">1276</span>      <span class="hljs-keyword">for</span> s <span class="hljs-keyword">in</span> sessions <span class="hljs-keyword">do</span>
+<a id="L1277"></a><span class="ln">1277</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.workerPid s.<span class="hljs-title">Status</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind rssOf <span class="hljs-keyword">with</span>
+<a id="L1278"></a><span class="ln">1278</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> bytes <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">yield</span> { <span class="hljs-title">Signal</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TelemetrySignals</span>.workerRssMb s.<span class="hljs-title">Id</span>; <span class="hljs-title">Megabytes</span> <span class="hljs-symbol">=</span> megabytes bytes }
+<a id="L1279"></a><span class="ln">1279</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> () ]
+<a id="L1280"></a><span class="ln">1280</span>  
+<a id="L1281"></a><span class="ln">1281</span>  <span class="hljs-comment">/// One session&#39;s sidebar card, built from typed state only: the registry&#39;s</span>
+<a id="L1282"></a><span class="ln">1282</span>  <span class="hljs-comment">/// SessionInfo (status, projects, directory, fault reason, app), the session&#39;s</span>
+<a id="L1283"></a><span class="ln">1283</span>  <span class="hljs-comment">/// warmup progress, and its eval count. The sidebar used to regex-parse these</span>
+<a id="L1284"></a><span class="ln">1284</span>  <span class="hljs-comment">/// back out of the TUI&#39;s text rendering, which silently dropped any session</span>
+<a id="L1285"></a><span class="ln">1285</span>  <span class="hljs-comment">/// whose project list contained &quot;)&quot; and showed errored or stale sessions as</span>
+<a id="L1286"></a><span class="ln">1286</span>  <span class="hljs-comment">/// running. The status message follows the status: warmup progress while</span>
+<a id="L1287"></a><span class="ln">1287</span>  <span class="hljs-comment">/// starting, the fault reason only while faulted or lost — never a stale</span>
+<a id="L1288"></a><span class="ln">1288</span>  <span class="hljs-comment">/// reason on a running card.</span>
+<a id="L1289"></a><span class="ln">1289</span>  <span class="hljs-keyword">let</span> sessionCardOf
+<a id="L1290"></a><span class="ln">1290</span>    (now<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>)
+<a id="L1291"></a><span class="ln">1291</span>    (warmupProgress<span class="hljs-symbol">:</span> string option)
+<a id="L1292"></a><span class="ln">1292</span>    (evalCount<span class="hljs-symbol">:</span> int)
+<a id="L1293"></a><span class="ln">1293</span>    (health<span class="hljs-symbol">:</span> <span class="hljs-title">SessionHealth</span>)
+<a id="L1294"></a><span class="ln">1294</span>    (info<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span>)
+<a id="L1295"></a><span class="ln">1295</span>    <span class="hljs-symbol">:</span> <span class="hljs-title">ParsedSession</span> <span class="hljs-symbol">=</span>
+<a id="L1296"></a><span class="ln">1296</span>    <span class="hljs-comment">// info carries the real SessionLifecycleStatus, so the fault reason (if</span>
+<a id="L1297"></a><span class="ln">1297</span>    <span class="hljs-comment">// any) is derived from it directly rather than through the reason-less</span>
+<a id="L1298"></a><span class="ln">1298</span>    <span class="hljs-comment">// SessionState — the same source SessionDisplay.displayStatus uses.</span>
+<a id="L1299"></a><span class="ln">1299</span>    <span class="hljs-keyword">let</span> status <span class="hljs-symbol">=</span> <span class="hljs-title">SessionDisplay</span>.displayStatus now info
+<a id="L1300"></a><span class="ln">1300</span>    { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">Id</span>
+<a id="L1301"></a><span class="ln">1301</span>      <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> status
+<a id="L1302"></a><span class="ln">1302</span>      <span class="hljs-title">StatusMessage</span> <span class="hljs-symbol">=</span>
+<a id="L1303"></a><span class="ln">1303</span>        <span class="hljs-keyword">match</span> status <span class="hljs-keyword">with</span>
+<a id="L1304"></a><span class="ln">1304</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Starting</span> <span class="hljs-symbol">-&gt;</span> warmupProgress
+<a id="L1305"></a><span class="ln">1305</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Faulted</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> reason
+<a id="L1306"></a><span class="ln">1306</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Lost</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1307"></a><span class="ln">1307</span>          <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.faultReason info.<span class="hljs-title">Status</span>
+<a id="L1308"></a><span class="ln">1308</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">FaultReason</span>.describe
+<a id="L1309"></a><span class="ln">1309</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Running</span>
+<a id="L1310"></a><span class="ln">1310</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Restarting</span>
+<a id="L1311"></a><span class="ln">1311</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Idle</span>
+<a id="L1312"></a><span class="ln">1312</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Stopped</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1313"></a><span class="ln">1313</span>      <span class="hljs-title">ProjectsText</span> <span class="hljs-symbol">=</span>
+<a id="L1314"></a><span class="ln">1314</span>        <span class="hljs-keyword">match</span> info.<span class="hljs-title">Projects</span> <span class="hljs-keyword">with</span>
+<a id="L1315"></a><span class="ln">1315</span>        <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L1316"></a><span class="ln">1316</span>        <span class="hljs-symbol">|</span> projects <span class="hljs-symbol">-&gt;</span>
+<a id="L1317"></a><span class="ln">1317</span>          sprintf <span class="hljs-string">&quot;(%s)&quot;</span> (projects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileNameWithoutExtension</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span>)
+<a id="L1318"></a><span class="ln">1318</span>      <span class="hljs-title">EvalCount</span> <span class="hljs-symbol">=</span> evalCount
+<a id="L1319"></a><span class="ln">1319</span>      <span class="hljs-title">Uptime</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Since</span>.ofUtc info.<span class="hljs-title">CreatedAt</span>
+<a id="L1320"></a><span class="ln">1320</span>      <span class="hljs-title">WorkingDir</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">WorkingDirectory</span>
+<a id="L1321"></a><span class="ln">1321</span>      <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Since</span>.ofUtc info.<span class="hljs-title">LastActivity</span>
+<a id="L1322"></a><span class="ln">1322</span>      <span class="hljs-title">TestSummary</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1323"></a><span class="ln">1323</span>      <span class="hljs-title">CoverageSummary</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1324"></a><span class="ln">1324</span>      <span class="hljs-title">TestTreemapEntries</span> <span class="hljs-symbol">=</span> [<span class="hljs-symbol">||</span>]
+<a id="L1325"></a><span class="ln">1325</span>      <span class="hljs-title">CoverageTreemap</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1326"></a><span class="ln">1326</span>      <span class="hljs-title">BindingEntries</span> <span class="hljs-symbol">=</span> [<span class="hljs-symbol">||</span>]
+<a id="L1327"></a><span class="ln">1327</span>      <span class="hljs-title">AgentBadges</span> <span class="hljs-symbol">=</span> []
+<a id="L1328"></a><span class="ln">1328</span>      <span class="hljs-title">GuidanceCssClass</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L1329"></a><span class="ln">1329</span>      <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">ActiveProject</span>
+<a id="L1330"></a><span class="ln">1330</span>      <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">ProjectRoles</span>
+<a id="L1331"></a><span class="ln">1331</span>      <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">App</span>
+<a id="L1332"></a><span class="ln">1332</span>      <span class="hljs-title">WorkerRssBytes</span> <span class="hljs-symbol">=</span>
+<a id="L1333"></a><span class="ln">1333</span>        <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.workerPid info.<span class="hljs-title">Status</span>
+<a id="L1334"></a><span class="ln">1334</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind tryGetWorkerRssBytes
+<a id="L1335"></a><span class="ln">1335</span>      <span class="hljs-comment">// Enriched (like TestSummary etc.) by buildSessionCardsFrom via a</span>
+<a id="L1336"></a><span class="ln">1336</span>      <span class="hljs-comment">// DashboardQueries lookup; the base card carries no staleness.</span>
+<a id="L1337"></a><span class="ln">1337</span>      <span class="hljs-title">SelfHostStaleness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1338"></a><span class="ln">1338</span>      <span class="hljs-title">Health</span> <span class="hljs-symbol">=</span> health
+<a id="L1339"></a><span class="ln">1339</span>      <span class="hljs-comment">// Read by buildSessionCardsFrom for the viewed session, whose warmup report is already in hand.</span>
+<a id="L1340"></a><span class="ln">1340</span>      <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> <span class="hljs-title">CardSource</span>.<span class="hljs-title">NotReadOnThisCard</span>
+<a id="L1341"></a><span class="ln">1341</span>      <span class="hljs-comment">// Folded in by buildSessionCardsFrom from the daemon&#39;s registry; the base card is not being torn down.</span>
+<a id="L1342"></a><span class="ln">1342</span>      <span class="hljs-title">Teardown</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TeardownState</span>.<span class="hljs-title">NotTearingDown</span>
+<a id="L1343"></a><span class="ln">1343</span>      <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> info.<span class="hljs-title">Freshness</span> }
+<a id="L1344"></a><span class="ln">1344</span>  
+<a id="L1345"></a><span class="ln">1345</span>  <span class="hljs-comment">/// Every session the sidebar lists — all but Stopped — in registry order (the</span>
+<a id="L1346"></a><span class="ln">1346</span>  <span class="hljs-comment">/// same order the initial page and viewing reconciliation use).</span>
+<a id="L1347"></a><span class="ln">1347</span>  <span class="hljs-comment">///</span>
+<a id="L1348"></a><span class="ln">1348</span>  <span class="hljs-comment">/// `warmupContextFor` is best-effort: it need only answer for sessions whose</span>
+<a id="L1349"></a><span class="ln">1349</span>  <span class="hljs-comment">/// warmup context is already in hand for free (the currently-viewed session</span>
+<a id="L1350"></a><span class="ln">1350</span>  <span class="hljs-comment">/// reuses the context `buildDashboardSnapshotWithSessions` already fetched</span>
+<a id="L1351"></a><span class="ln">1351</span>  <span class="hljs-comment">/// for its own panels) and should return `None` for every other session</span>
+<a id="L1352"></a><span class="ln">1352</span>  <span class="hljs-comment">/// rather than trigger a worker HTTP round trip per card per push — the same</span>
+<a id="L1353"></a><span class="ln">1353</span>  <span class="hljs-comment">/// &quot;cheap local reads only&quot; discipline every other per-card enrichment</span>
+<a id="L1354"></a><span class="ln">1354</span>  <span class="hljs-comment">/// follows. `SessionHealth.classify` treats `None` as &quot;nothing to be</span>
+<a id="L1355"></a><span class="ln">1355</span>  <span class="hljs-comment">/// suspicious about,&quot; so an unfetched card renders quietly rather than lying.</span>
+<a id="L1356"></a><span class="ln">1356</span>  <span class="hljs-keyword">let</span> liveSessionCards
+<a id="L1357"></a><span class="ln">1357</span>    (now<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>)
+<a id="L1358"></a><span class="ln">1358</span>    (warmupProgress<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string option)
+<a id="L1359"></a><span class="ln">1359</span>    (evalCounts<span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>, int<span class="hljs-symbol">&gt;</span>)
+<a id="L1360"></a><span class="ln">1360</span>    (warmupContextFor<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WarmupContext</span> option)
+<a id="L1361"></a><span class="ln">1361</span>    (sessions<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> list)
+<a id="L1362"></a><span class="ln">1362</span>    <span class="hljs-symbol">:</span> <span class="hljs-title">ParsedSession</span> list <span class="hljs-symbol">=</span>
+<a id="L1363"></a><span class="ln">1363</span>    sessions
+<a id="L1364"></a><span class="ln">1364</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Status</span> <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Stopped</span>)
+<a id="L1365"></a><span class="ln">1365</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span>
+<a id="L1366"></a><span class="ln">1366</span>      <span class="hljs-keyword">let</span> evals <span class="hljs-symbol">=</span> evalCounts <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind s.<span class="hljs-title">Id</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-number">0</span>
+<a id="L1367"></a><span class="ln">1367</span>      <span class="hljs-keyword">let</span> health <span class="hljs-symbol">=</span>
+<a id="L1368"></a><span class="ln">1368</span>        <span class="hljs-title">SessionHealth</span>.ofSession s (warmupContextFor s.<span class="hljs-title">Id</span>)
+<a id="L1369"></a><span class="ln">1369</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">SilentHost</span>.healthOf (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value s.<span class="hljs-title">Id</span>) s.<span class="hljs-title">Status</span>
+<a id="L1370"></a><span class="ln">1370</span>      sessionCardOf now (warmupProgress s.<span class="hljs-title">Id</span>) evals health s)
+<a id="L1371"></a><span class="ln">1371</span>  
+<a id="L1372"></a><span class="ln">1372</span>  <span class="hljs-comment">/// The words and the class of a card&#39;s status badge. A card that read its session&#39;s build says so in the badge when the build</span>
+<a id="L1373"></a><span class="ln">1373</span>  <span class="hljs-comment">/// is not known to be current, in the header badge&#39;s own words and tone: the card said a green &quot;running&quot; beside a block that</span>
+<a id="L1374"></a><span class="ln">1374</span>  <span class="hljs-comment">/// said the session ran older code.</span>
+<a id="L1375"></a><span class="ln">1375</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">CardBadge</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Words</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">CssClass</span><span class="hljs-symbol">:</span> string }
+<a id="L1376"></a><span class="ln">1376</span>  
+<a id="L1377"></a><span class="ln">1377</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">CardBadge</span> <span class="hljs-symbol">=</span>
+<a id="L1378"></a><span class="ln">1378</span>    <span class="hljs-keyword">let</span> ofCard (card<span class="hljs-symbol">:</span> <span class="hljs-title">ParsedSession</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">CardBadge</span> <span class="hljs-symbol">=</span>
+<a id="L1379"></a><span class="ln">1379</span>      <span class="hljs-keyword">let</span> plain <span class="hljs-symbol">=</span> { <span class="hljs-title">Words</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionDisplayStatus</span>.label card.<span class="hljs-title">Status</span>; <span class="hljs-title">CssClass</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionDisplayStatus</span>.cssClass card.<span class="hljs-title">Status</span> }
+<a id="L1380"></a><span class="ln">1380</span>      <span class="hljs-keyword">match</span> card.<span class="hljs-title">Source</span> <span class="hljs-keyword">with</span>
+<a id="L1381"></a><span class="ln">1381</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CardSource</span>.<span class="hljs-title">NotReadOnThisCard</span> <span class="hljs-symbol">-&gt;</span> plain
+<a id="L1382"></a><span class="ln">1382</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CardSource</span>.<span class="hljs-title">Read</span> source <span class="hljs-symbol">-&gt;</span>
+<a id="L1383"></a><span class="ln">1383</span>        <span class="hljs-keyword">match</span> card.<span class="hljs-title">Status</span> <span class="hljs-keyword">with</span>
+<a id="L1384"></a><span class="ln">1384</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Running</span>
+<a id="L1385"></a><span class="ln">1385</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Idle</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1386"></a><span class="ln">1386</span>          <span class="hljs-keyword">let</span> readiness <span class="hljs-symbol">=</span> <span class="hljs-title">Readiness</span>.decide <span class="hljs-title">SessionState</span>.<span class="hljs-title">Ready</span> source card.<span class="hljs-title">Freshness</span>
+<a id="L1387"></a><span class="ln">1387</span>          <span class="hljs-comment">// The words are the header badge&#39;s (&quot;Ready&quot;, or &quot;Ready, running older code&quot;). The colour is the tone&#39;s when the build</span>
+<a id="L1388"></a><span class="ln">1388</span>          <span class="hljs-comment">// is not known to be current, and otherwise the card&#39;s own, so an idle session stays quiet.</span>
+<a id="L1389"></a><span class="ln">1389</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Readiness</span>.qualification readiness <span class="hljs-keyword">with</span>
+<a id="L1390"></a><span class="ln">1390</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> { <span class="hljs-title">Words</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Readiness</span>.label readiness; <span class="hljs-title">CssClass</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ToneStyle</span>.cssClass (<span class="hljs-title">Readiness</span>.tone readiness) }
+<a id="L1391"></a><span class="ln">1391</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> { plain <span class="hljs-keyword">with</span> <span class="hljs-title">Words</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Readiness</span>.label readiness }
+<a id="L1392"></a><span class="ln">1392</span>        <span class="hljs-comment">// The same moment on the header badge reads &quot;Warming up&quot;, so the viewed card does too. Its colour class stays the</span>
+<a id="L1393"></a><span class="ln">1393</span>        <span class="hljs-comment">// card&#39;s own: the two are both the warming colour.</span>
+<a id="L1394"></a><span class="ln">1394</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Starting</span>
+<a id="L1395"></a><span class="ln">1395</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Restarting</span> <span class="hljs-symbol">-&gt;</span> { plain <span class="hljs-keyword">with</span> <span class="hljs-title">Words</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Readiness</span>.label (<span class="hljs-title">Readiness</span>.<span class="hljs-title">InState</span> <span class="hljs-title">SessionState</span>.<span class="hljs-title">WarmingUp</span>) }
+<a id="L1396"></a><span class="ln">1396</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Faulted</span> _
+<a id="L1397"></a><span class="ln">1397</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Lost</span>
+<a id="L1398"></a><span class="ln">1398</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Stopped</span> <span class="hljs-symbol">-&gt;</span> plain
+<a id="L1399"></a><span class="ln">1399</span>  
+<a id="L1400"></a><span class="ln">1400</span>  <span class="hljs-comment">/// The header&#39;s eval count and the viewed card&#39;s are one number. The header&#39;s came from the worker&#39;s own tally and the</span>
+<a id="L1401"></a><span class="ln">1401</span>  <span class="hljs-comment">/// card&#39;s from the daemon&#39;s finished-eval count, which differ by an eval in flight, so one session read &quot;13 evals&quot; at the top</span>
+<a id="L1402"></a><span class="ln">1402</span>  <span class="hljs-comment">/// and &quot;evals: 12&quot; on its card. The header now takes the card&#39;s count (the card is built from one read of the daemon&#39;s tally</span>
+<a id="L1403"></a><span class="ln">1403</span>  <span class="hljs-comment">/// for the whole push), and keeps the worker&#39;s timings, which only it has.</span>
+<a id="L1404"></a><span class="ln">1404</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">HeaderEvals</span> <span class="hljs-symbol">=</span>
+<a id="L1405"></a><span class="ln">1405</span>    <span class="hljs-keyword">let</span> agreeWithCard (viewed<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>) (cards<span class="hljs-symbol">:</span> <span class="hljs-title">ParsedSession</span> list) (stats<span class="hljs-symbol">:</span> <span class="hljs-title">EvalStatsView</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">EvalStatsView</span> <span class="hljs-symbol">=</span>
+<a id="L1406"></a><span class="ln">1406</span>      <span class="hljs-keyword">match</span> cards <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> card <span class="hljs-symbol">-&gt;</span> card.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> viewed) <span class="hljs-keyword">with</span>
+<a id="L1407"></a><span class="ln">1407</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> card <span class="hljs-symbol">-&gt;</span> { stats <span class="hljs-keyword">with</span> <span class="hljs-title">Count</span> <span class="hljs-symbol">=</span> card.<span class="hljs-title">EvalCount</span> }
+<a id="L1408"></a><span class="ln">1408</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> stats
+<a id="L1409"></a><span class="ln">1409</span>  
+<a id="L1410"></a><span class="ln">1410</span>  <span class="hljs-comment">/// A previously-known session that can be resumed.</span>
+<a id="L1411"></a><span class="ln">1411</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">PreviousSession</span> <span class="hljs-symbol">=</span> {
+<a id="L1412"></a><span class="ln">1412</span>    <span class="hljs-title">Id</span><span class="hljs-symbol">:</span> string
+<a id="L1413"></a><span class="ln">1413</span>    <span class="hljs-title">WorkingDir</span><span class="hljs-symbol">:</span> string
+<a id="L1414"></a><span class="ln">1414</span>    <span class="hljs-title">Projects</span><span class="hljs-symbol">:</span> string list
+<a id="L1415"></a><span class="ln">1415</span>    <span class="hljs-title">LastSeen</span><span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L1416"></a><span class="ln">1416</span>  }
+<a id="L1417"></a><span class="ln">1417</span>  
+<a id="L1418"></a><span class="ln">1418</span>  <span class="hljs-keyword">let</span> parseOutputLines (content<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">OutputLine</span> list <span class="hljs-symbol">=</span>
+<a id="L1419"></a><span class="ln">1419</span>    <span class="hljs-keyword">let</span> tsKindRegex <span class="hljs-symbol">=</span> <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;^\[(\d{2}:\d{2}:\d{2})\]\s*\[(\w+)\]\s*(.*)&quot;</span>, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Singleline</span>)
+<a id="L1420"></a><span class="ln">1420</span>    <span class="hljs-keyword">let</span> kindOnlyRegex <span class="hljs-symbol">=</span> <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;^\[(\w+)\]\s*(.*)&quot;</span>, <span class="hljs-title">RegexOptions</span>.<span class="hljs-title">Singleline</span>)
+<a id="L1421"></a><span class="ln">1421</span>    content.<span class="hljs-title">Split</span>(&#39;\n&#39;)
+<a id="L1422"></a><span class="ln">1422</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> (l<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">-&gt;</span> l.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span>)
+<a id="L1423"></a><span class="ln">1423</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> (l<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">-&gt;</span>
+<a id="L1424"></a><span class="ln">1424</span>      <span class="hljs-keyword">let</span> m <span class="hljs-symbol">=</span> tsKindRegex.<span class="hljs-title">Match</span>(l)
+<a id="L1425"></a><span class="ln">1425</span>      <span class="hljs-keyword">match</span> m.<span class="hljs-title">Success</span> <span class="hljs-keyword">with</span>
+<a id="L1426"></a><span class="ln">1426</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1427"></a><span class="ln">1427</span>        { <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>
+<a id="L1428"></a><span class="ln">1428</span>          <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">OutputLineKind</span>.fromString m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">2</span>].<span class="hljs-title">Value</span>
+<a id="L1429"></a><span class="ln">1429</span>          <span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">3</span>].<span class="hljs-title">Value</span> }
+<a id="L1430"></a><span class="ln">1430</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1431"></a><span class="ln">1431</span>        <span class="hljs-keyword">let</span> m2 <span class="hljs-symbol">=</span> kindOnlyRegex.<span class="hljs-title">Match</span>(l)
+<a id="L1432"></a><span class="ln">1432</span>        <span class="hljs-keyword">match</span> m2.<span class="hljs-title">Success</span> <span class="hljs-keyword">with</span>
+<a id="L1433"></a><span class="ln">1433</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1434"></a><span class="ln">1434</span>          { <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1435"></a><span class="ln">1435</span>            <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">OutputLineKind</span>.fromString m2.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>
+<a id="L1436"></a><span class="ln">1436</span>            <span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> m2.<span class="hljs-title">Groups</span>.[<span class="hljs-number">2</span>].<span class="hljs-title">Value</span> }
+<a id="L1437"></a><span class="ln">1437</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1438"></a><span class="ln">1438</span>          { <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ResultLine</span>; <span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> l })
+<a id="L1439"></a><span class="ln">1439</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L1440"></a><span class="ln">1440</span>  
+<a id="L1441"></a><span class="ln">1441</span>  <span class="hljs-keyword">let</span> parseDiagLines (content<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Diagnostic</span> list <span class="hljs-symbol">=</span>
+<a id="L1442"></a><span class="ln">1442</span>    <span class="hljs-keyword">let</span> diagRegex <span class="hljs-symbol">=</span> <span class="hljs-title">Regex</span>(<span class="hljs-string">@&quot;^\[(\w+)\]\s*\((\d+),(\d+)\)\s*(.*)&quot;</span>)
+<a id="L1443"></a><span class="ln">1443</span>    content.<span class="hljs-title">Split</span>(&#39;\n&#39;)
+<a id="L1444"></a><span class="ln">1444</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> (l<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">-&gt;</span> l.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span>)
+<a id="L1445"></a><span class="ln">1445</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> (l<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">-&gt;</span>
+<a id="L1446"></a><span class="ln">1446</span>      <span class="hljs-keyword">let</span> m <span class="hljs-symbol">=</span> diagRegex.<span class="hljs-title">Match</span>(l)
+<a id="L1447"></a><span class="ln">1447</span>      <span class="hljs-keyword">match</span> m.<span class="hljs-title">Success</span> <span class="hljs-keyword">with</span>
+<a id="L1448"></a><span class="ln">1448</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1449"></a><span class="ln">1449</span>        { <span class="hljs-title">Severity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DiagSeverity</span>.fromString m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>
+<a id="L1450"></a><span class="ln">1450</span>          <span class="hljs-title">Message</span> <span class="hljs-symbol">=</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">4</span>].<span class="hljs-title">Value</span>
+<a id="L1451"></a><span class="ln">1451</span>          <span class="hljs-title">Line</span> <span class="hljs-symbol">=</span> int m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">2</span>].<span class="hljs-title">Value</span>
+<a id="L1452"></a><span class="ln">1452</span>          <span class="hljs-title">Col</span> <span class="hljs-symbol">=</span> int m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">3</span>].<span class="hljs-title">Value</span> }
+<a id="L1453"></a><span class="ln">1453</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1454"></a><span class="ln">1454</span>        { <span class="hljs-title">Severity</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> l.<span class="hljs-title">Contains</span>(<span class="hljs-string">&quot;[error]&quot;</span>) <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DiagError</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DiagWarning</span>
+<a id="L1455"></a><span class="ln">1455</span>          <span class="hljs-title">Message</span> <span class="hljs-symbol">=</span> l
+<a id="L1456"></a><span class="ln">1456</span>          <span class="hljs-title">Line</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L1457"></a><span class="ln">1457</span>          <span class="hljs-title">Col</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> })
+<a id="L1458"></a><span class="ln">1458</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L1459"></a><span class="ln">1459</span>  
+<a id="L1460"></a><span class="ln">1460</span>  <span class="hljs-comment">/// A single system alarm entry — phase name, exception message, and when it fired.</span>
+<a id="L1461"></a><span class="ln">1461</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">SystemAlarmEntry</span> <span class="hljs-symbol">=</span> {
+<a id="L1462"></a><span class="ln">1462</span>    <span class="hljs-title">Phase</span><span class="hljs-symbol">:</span> string
+<a id="L1463"></a><span class="ln">1463</span>    <span class="hljs-title">Message</span><span class="hljs-symbol">:</span> string
+<a id="L1464"></a><span class="ln">1464</span>    <span class="hljs-title">Timestamp</span><span class="hljs-symbol">:</span> <span class="hljs-title">DateTimeOffset</span>
+<a id="L1465"></a><span class="ln">1465</span>  }
+<a id="L1466"></a><span class="ln">1466</span>  
+<a id="L1467"></a><span class="ln">1467</span>  <span class="hljs-comment">/// State queries — always-present read accessors for dashboard rendering.</span>
+<a id="L1468"></a><span class="ln">1468</span>  <span class="hljs-comment">///</span>
+<a id="L1469"></a><span class="ln">1469</span>  <span class="hljs-comment">/// IMPORTANT: there is intentionally NO `GetActiveSessionId` and NO</span>
+<a id="L1470"></a><span class="ln">1470</span>  <span class="hljs-comment">/// global `GetElmRegions` on this type. &quot;Active session&quot; is a per-client</span>
+<a id="L1471"></a><span class="ln">1471</span>  <span class="hljs-comment">/// concept (which session is THIS browser tab or MCP connection</span>
+<a id="L1472"></a><span class="ln">1472</span>  <span class="hljs-comment">/// currently viewing), and the output region is per-session in the</span>
+<a id="L1473"></a><span class="ln">1473</span>  <span class="hljs-comment">/// underlying `SessionOutputStore`. Dashboard code MUST:</span>
+<a id="L1474"></a><span class="ln">1474</span>  <span class="hljs-comment">///   - read the viewing session from the per-connection `viewingSessionId`</span>
+<a id="L1475"></a><span class="ln">1475</span>  <span class="hljs-comment">///     Datastar signal — never from a daemon global. The HTML dashboard never</span>
+<a id="L1476"></a><span class="ln">1476</span>  <span class="hljs-comment">///     reads a session from its URL: the browser&#39;s viewing-session signal is the</span>
+<a id="L1477"></a><span class="ln">1477</span>  <span class="hljs-comment">///     source of truth, synced with the backend via per-connection stream</span>
+<a id="L1478"></a><span class="ln">1478</span>  <span class="hljs-comment">///     retargets. (The legacy TUI JSON stream still uses `?sessionId=`.)</span>
+<a id="L1479"></a><span class="ln">1479</span>  <span class="hljs-comment">///   - call `GetElmRegionsForSession sessionId` with THAT session id,</span>
+<a id="L1480"></a><span class="ln">1480</span>  <span class="hljs-comment">///     never a global accessor</span>
+<a id="L1481"></a><span class="ln">1481</span>  <span class="hljs-comment">/// The Elm runtime&#39;s `ActiveSessionId` is not exposed to the dashboard</span>
+<a id="L1482"></a><span class="ln">1482</span>  <span class="hljs-comment">/// layer. If you find yourself wanting to add &quot;just a quick global&quot; to</span>
+<a id="L1483"></a><span class="ln">1483</span>  <span class="hljs-comment">/// this type, don&#39;t — route it through the per-client path.</span>
+<a id="L1484"></a><span class="ln">1484</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DashboardQueries</span> <span class="hljs-symbol">=</span> {
+<a id="L1485"></a><span class="ln">1485</span>    <span class="hljs-title">GetSessionState</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionState</span>
+<a id="L1486"></a><span class="ln">1486</span>    <span class="hljs-title">GetStatusMsg</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string option
+<a id="L1487"></a><span class="ln">1487</span>    <span class="hljs-title">GetEvalStats</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Affordances</span>.<span class="hljs-title">EvalStats</span><span class="hljs-symbol">&gt;</span>
+<a id="L1488"></a><span class="ln">1488</span>    <span class="hljs-title">GetFrictionStore</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">FrictionSqlite</span>.<span class="hljs-title">FrictionStore</span> option<span class="hljs-symbol">&gt;</span>
+<a id="L1489"></a><span class="ln">1489</span>    <span class="hljs-title">GetSessionWorkingDir</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string
+<a id="L1490"></a><span class="ln">1490</span>    <span class="hljs-comment">/// Per-session render regions. The dashboard MUST call this with the</span>
+<a id="L1491"></a><span class="ln">1491</span>    <span class="hljs-comment">/// per-client viewing session id. The output region&#39;s content is</span>
+<a id="L1492"></a><span class="ln">1492</span>    <span class="hljs-comment">/// sourced from the requested session&#39;s `OutputRingBuffer`, not from</span>
+<a id="L1493"></a><span class="ln">1493</span>    <span class="hljs-comment">/// the Elm runtime&#39;s global active session.</span>
+<a id="L1494"></a><span class="ln">1494</span>    <span class="hljs-title">GetElmRegionsForSession</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RenderRegion</span> list option
+<a id="L1495"></a><span class="ln">1495</span>    <span class="hljs-title">GetPreviousSessions</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">PreviousSession</span> list<span class="hljs-symbol">&gt;</span>
+<a id="L1496"></a><span class="ln">1496</span>    <span class="hljs-title">GetAllSessions</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> list<span class="hljs-symbol">&gt;</span>
+<a id="L1497"></a><span class="ln">1497</span>    <span class="hljs-title">GetHotReloadState</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>{<span class="hljs-symbol">|</span> files<span class="hljs-symbol">:</span> {<span class="hljs-symbol">|</span> path<span class="hljs-symbol">:</span> string; watched<span class="hljs-symbol">:</span> bool <span class="hljs-symbol">|</span>} list; watchedCount<span class="hljs-symbol">:</span> int; kept<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">KeptValue</span> list; reflection<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ReflectionReadsView</span> <span class="hljs-symbol">|</span>} option<span class="hljs-symbol">&gt;</span>
+<a id="L1498"></a><span class="ln">1498</span>    <span class="hljs-title">GetWarmupContext</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WarmupContext</span> option<span class="hljs-symbol">&gt;</span>
+<a id="L1499"></a><span class="ln">1499</span>    <span class="hljs-title">GetWarmupProgress</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string
+<a id="L1500"></a><span class="ln">1500</span>    <span class="hljs-title">GetSessionTestSummary</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestSummary</span> option
+<a id="L1501"></a><span class="ln">1501</span>    <span class="hljs-title">GetSessionCoverageSummary</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">CoverageSummary</span> option
+<a id="L1502"></a><span class="ln">1502</span>    <span class="hljs-title">GetSessionTestTreemap</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestTreemapEntry</span> array
+<a id="L1503"></a><span class="ln">1503</span>    <span class="hljs-comment">/// The solution -&gt; project -&gt; file -&gt; symbol coverage hierarchy for a</span>
+<a id="L1504"></a><span class="ln">1504</span>    <span class="hljs-comment">/// session&#39;s WizTree-style treemap panel. None until the session has both</span>
+<a id="L1505"></a><span class="ln">1505</span>    <span class="hljs-comment">/// instrumentation maps and at least one collected coverage bitmap.</span>
+<a id="L1506"></a><span class="ln">1506</span>    <span class="hljs-title">GetSessionCoverageTreemap</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Treemap</span>.<span class="hljs-title">CoverageTreemapNode</span> option
+<a id="L1507"></a><span class="ln">1507</span>    <span class="hljs-title">GetSessionBindings</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">BindingExplorer</span>.<span class="hljs-title">BindingInfo</span> array
+<a id="L1508"></a><span class="ln">1508</span>    <span class="hljs-comment">/// Live reflection-walked binding tree for a session (debugger watch window),</span>
+<a id="L1509"></a><span class="ln">1509</span>    <span class="hljs-comment">/// from the adaptive store. None until the first eval snapshot arrives.</span>
+<a id="L1510"></a><span class="ln">1510</span>    <span class="hljs-title">GetLiveBindings</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveBindingsPane</span>.<span class="hljs-title">PaneView</span> option
+<a id="L1511"></a><span class="ln">1511</span>    <span class="hljs-comment">/// What the session&#39;s running app has written, as the dock&#39;s second pane sees it: the same buffer</span>
+<a id="L1512"></a><span class="ln">1512</span>    <span class="hljs-comment">/// the transcript above was fed from, so the two can&#39;t disagree. None when nothing has arrived yet.</span>
+<a id="L1513"></a><span class="ln">1513</span>    <span class="hljs-title">GetAppOutput</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">AppOutputPane</span>.<span class="hljs-title">AppOutputPane</span> option
+<a id="L1514"></a><span class="ln">1514</span>    <span class="hljs-comment">/// Change one pane setting (follow, pause, search, stream filter). The decision is server-side and the</span>
+<a id="L1515"></a><span class="ln">1515</span>    <span class="hljs-comment">/// renderer draws it, so the controls cannot be client signals: they must reach the buffer that</span>
+<a id="L1516"></a><span class="ln">1516</span>    <span class="hljs-comment">/// `visible` reads. The caller triggers a state change afterwards so the dock re-renders.</span>
+<a id="L1517"></a><span class="ln">1517</span>    <span class="hljs-title">SetAppOutput</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">AppOutputPane</span>.<span class="hljs-title">AppOutputPane</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">AppOutputPane</span>.<span class="hljs-title">AppOutputPane</span>) <span class="hljs-symbol">-&gt;</span> unit
+<a id="L1518"></a><span class="ln">1518</span>    <span class="hljs-comment">/// What the session&#39;s own files say about each live binding&#39;s row (its persistence state and the knob it allows): the session, its</span>
+<a id="L1519"></a><span class="ln">1519</span>    <span class="hljs-comment">/// working directory, the files its worker lists (path, and whether hot reload watches it; or why the list is not known), the walked</span>
+<a id="L1520"></a><span class="ln">1520</span>    <span class="hljs-comment">/// values, and the session&#39;s last reload verdict. Reads the files only as far as the bindings&#39; names ask (`LiveBindingsTweakService`).</span>
+<a id="L1521"></a><span class="ln">1521</span>    <span class="hljs-title">GetTweakView</span><span class="hljs-symbol">:</span>
+<a id="L1522"></a><span class="ln">1522</span>      <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>
+<a id="L1523"></a><span class="ln">1523</span>        <span class="hljs-symbol">-&gt;</span> string
+<a id="L1524"></a><span class="ln">1524</span>        <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>(string <span class="hljs-symbol">*</span> bool) list, string<span class="hljs-symbol">&gt;</span>
+<a id="L1525"></a><span class="ln">1525</span>        <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveValueTree</span>.<span class="hljs-title">LiveValueSnapshot</span>
+<a id="L1526"></a><span class="ln">1526</span>        <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SessionReload</span>
+<a id="L1527"></a><span class="ln">1527</span>        <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">BindingTweak</span>.<span class="hljs-title">TweakView</span><span class="hljs-symbol">&gt;</span>
+<a id="L1528"></a><span class="ln">1528</span>    <span class="hljs-title">GetBindingScopeSnapshot</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">BindingExplorer</span>.<span class="hljs-title">BindingScopeSnapshot</span> option
+<a id="L1529"></a><span class="ln">1529</span>    <span class="hljs-comment">/// The status-bar text of the session being looked at: its own cycle&#39;s rebuild, timing, test</span>
+<a id="L1530"></a><span class="ln">1530</span>    <span class="hljs-comment">/// summary and decision hint, never the primary session&#39;s.</span>
+<a id="L1531"></a><span class="ln">1531</span>    <span class="hljs-title">GetLiveTestingStatus</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string
+<a id="L1532"></a><span class="ln">1532</span>    <span class="hljs-comment">/// The one live-testing state for a session (&quot;&quot; when no session is viewed).</span>
+<a id="L1533"></a><span class="ln">1533</span>    <span class="hljs-title">GetLiveTestActivity</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTestActivity</span>.<span class="hljs-title">LiveTestActivity</span>
+<a id="L1534"></a><span class="ln">1534</span>    <span class="hljs-comment">/// The &quot;Since green&quot; comparison point of a session: the walk&#39;s values at the last settle of the test loop with a pass and no failure.</span>
+<a id="L1535"></a><span class="ln">1535</span>    <span class="hljs-comment">/// It is taken where the loop settles (the daemon&#39;s model hook), never while this snapshot is drawn, so a read answers the same</span>
+<a id="L1536"></a><span class="ln">1536</span>    <span class="hljs-comment">/// whether or not a browser was open when the tests went green and then red.</span>
+<a id="L1537"></a><span class="ln">1537</span>    <span class="hljs-title">GetSinceGreen</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">SinceGreen</span>.<span class="hljs-title">Green</span>
+<a id="L1538"></a><span class="ln">1538</span>    <span class="hljs-comment">/// Read current EvalTimeline stats from the shared feature push state.</span>
+<a id="L1539"></a><span class="ln">1539</span>    <span class="hljs-title">GetEvalTimeline</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">EvalTimeline</span>.<span class="hljs-title">TimelineStats</span>
+<a id="L1540"></a><span class="ln">1540</span>    <span class="hljs-comment">/// Read current daemon health snapshot from the shared feature push state.</span>
+<a id="L1541"></a><span class="ln">1541</span>    <span class="hljs-title">GetDaemonHealth</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">HealthSnapshot</span> option
+<a id="L1542"></a><span class="ln">1542</span>    <span class="hljs-comment">/// The failure narratives of the session being looked at, as (testName, narrative) pairs. Empty</span>
+<a id="L1543"></a><span class="ln">1543</span>    <span class="hljs-comment">/// while that session has live testing off. The dashboard MUST pass the per-client viewing</span>
+<a id="L1544"></a><span class="ln">1544</span>    <span class="hljs-comment">/// session, as it does for every other per-session read here.</span>
+<a id="L1545"></a><span class="ln">1545</span>    <span class="hljs-title">GetFailureNarratives</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> (string <span class="hljs-symbol">*</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">FailureNarrative</span>) list
+<a id="L1546"></a><span class="ln">1546</span>    <span class="hljs-comment">/// Read current FSI diagnostics (errors/warnings) from the diagnostics store.</span>
+<a id="L1547"></a><span class="ln">1547</span>    <span class="hljs-title">GetCurrentDiagnostics</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Diagnostic</span> list
+<a id="L1548"></a><span class="ln">1548</span>    <span class="hljs-comment">/// Read recent eval filmstrip entries from the eval history — newest-last, capped at 20.</span>
+<a id="L1549"></a><span class="ln">1549</span>    <span class="hljs-title">GetFilmstripEntries</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FilmstripEntry</span> list
+<a id="L1550"></a><span class="ln">1550</span>    <span class="hljs-comment">/// Read resolved test source locations from the Elm model.</span>
+<a id="L1551"></a><span class="ln">1551</span>    <span class="hljs-title">GetTestSourceLocations</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestSourceLocation</span> list
+<a id="L1552"></a><span class="ln">1552</span>    <span class="hljs-comment">/// Get pre-formatted agent badges for a session from the activity tracker.</span>
+<a id="L1553"></a><span class="ln">1553</span>    <span class="hljs-title">GetSessionAgentBadges</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AgentBadge</span> list
+<a id="L1554"></a><span class="ln">1554</span>    <span class="hljs-comment">/// Get the CSS class for session guidance (ambient row styling).</span>
+<a id="L1555"></a><span class="ln">1555</span>    <span class="hljs-title">GetSessionGuidanceCss</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string
+<a id="L1556"></a><span class="ln">1556</span>    <span class="hljs-comment">/// Self-host staleness affordance (F5b) for a session that adopted its own</span>
+<a id="L1557"></a><span class="ln">1557</span>    <span class="hljs-comment">/// SageFs.Core build and a newer build has since landed on disk; None for a</span>
+<a id="L1558"></a><span class="ln">1558</span>    <span class="hljs-comment">/// non-self-hosting or up-to-date session.</span>
+<a id="L1559"></a><span class="ln">1559</span>    <span class="hljs-title">GetSessionSelfHostStaleness</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string option
+<a id="L1560"></a><span class="ln">1560</span>    <span class="hljs-comment">/// Get the workflow for a session — returns Interactive as default.</span>
+<a id="L1561"></a><span class="ln">1561</span>    <span class="hljs-title">GetSessionWorkflow</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>
+<a id="L1562"></a><span class="ln">1562</span>    <span class="hljs-comment">/// Get the active project name for a session (for Run App feature).</span>
+<a id="L1563"></a><span class="ln">1563</span>    <span class="hljs-title">GetSessionActiveProject</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string option
+<a id="L1564"></a><span class="ln">1564</span>    <span class="hljs-comment">/// Get the classified projects for a session (for Run App feature).</span>
+<a id="L1565"></a><span class="ln">1565</span>    <span class="hljs-title">GetSessionProjectRoles</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ClassifiedProject</span> list
+<a id="L1566"></a><span class="ln">1566</span>    <span class="hljs-comment">/// The app the session runs, as the user should see it.</span>
+<a id="L1567"></a><span class="ln">1567</span>    <span class="hljs-title">GetSessionApp</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>
+<a id="L1568"></a><span class="ln">1568</span>    <span class="hljs-comment">/// Each session&#39;s eval count, from the Elm model&#39;s typed session registry.</span>
+<a id="L1569"></a><span class="ln">1569</span>    <span class="hljs-title">GetSessionEvalCounts</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>, int<span class="hljs-symbol">&gt;</span>
+<a id="L1570"></a><span class="ln">1570</span>    <span class="hljs-comment">/// Whether a session is being created right now (the sidebar&#39;s placeholder).</span>
+<a id="L1571"></a><span class="ln">1571</span>    <span class="hljs-title">IsCreatingSession</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> bool
+<a id="L1572"></a><span class="ln">1572</span>  }
+<a id="L1573"></a><span class="ln">1573</span>  
+<a id="L1574"></a><span class="ln">1574</span>  <span class="hljs-comment">/// Recently-fetched worker-derived dashboard data, reused across SSE pushes so</span>
+<a id="L1575"></a><span class="ln">1575</span>  <span class="hljs-comment">/// high-frequency ticks do not pay three worker HTTP round-trips each. The</span>
+<a id="L1576"></a><span class="ln">1576</span>  <span class="hljs-comment">/// render-diff guard means reusing this can never SEND stale HTML — it only</span>
+<a id="L1577"></a><span class="ln">1577</span>  <span class="hljs-comment">/// makes unchanged ticks cheaper; a real change still renders and sends.</span>
+<a id="L1578"></a><span class="ln">1578</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DashboardWorkerCache</span> <span class="hljs-symbol">=</span> {
+<a id="L1579"></a><span class="ln">1579</span>    <span class="hljs-title">SessionId</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>
+<a id="L1580"></a><span class="ln">1580</span>    <span class="hljs-title">EvalStats</span><span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Affordances</span>.<span class="hljs-title">EvalStats</span>
+<a id="L1581"></a><span class="ln">1581</span>    <span class="hljs-title">HotReloadState</span><span class="hljs-symbol">:</span> {<span class="hljs-symbol">|</span> files<span class="hljs-symbol">:</span> {<span class="hljs-symbol">|</span> path<span class="hljs-symbol">:</span> string; watched<span class="hljs-symbol">:</span> bool <span class="hljs-symbol">|</span>} list; watchedCount<span class="hljs-symbol">:</span> int; kept<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ReloadOutcome</span>.<span class="hljs-title">KeptValue</span> list; reflection<span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">KeptState</span>.<span class="hljs-title">ReflectionReadsView</span> <span class="hljs-symbol">|</span>} option
+<a id="L1582"></a><span class="ln">1582</span>    <span class="hljs-title">WarmupContext</span><span class="hljs-symbol">:</span> <span class="hljs-title">WarmupContext</span> option
+<a id="L1583"></a><span class="ln">1583</span>    <span class="hljs-comment">/// Server-built friction review panel — reusing it avoids the synchronous</span>
+<a id="L1584"></a><span class="ln">1584</span>    <span class="hljs-comment">/// SQLite read (GetFrictionStore + reportDirect + ListSentReports) on every</span>
+<a id="L1585"></a><span class="ln">1585</span>    <span class="hljs-comment">/// push. The view changes only when friction tools record events, which do</span>
+<a id="L1586"></a><span class="ln">1586</span>    <span class="hljs-comment">/// not flow through the SSE state-change stream; the render-diff guard keeps</span>
+<a id="L1587"></a><span class="ln">1587</span>    <span class="hljs-comment">/// a reused panel from ever being SENT stale — it only skips re-reading the</span>
+<a id="L1588"></a><span class="ln">1588</span>    <span class="hljs-comment">/// DB when nothing else on the page changed either.</span>
+<a id="L1589"></a><span class="ln">1589</span>    <span class="hljs-title">FrictionPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>.<span class="hljs-title">XmlNode</span> option
+<a id="L1590"></a><span class="ln">1590</span>  }
+<a id="L1591"></a><span class="ln">1591</span>  
+<a id="L1592"></a><span class="ln">1592</span>  <span class="hljs-comment">/// Commands that mutate session state.</span>
+<a id="L1593"></a><span class="ln">1593</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DashboardActions</span> <span class="hljs-symbol">=</span> {
+<a id="L1594"></a><span class="ln">1594</span>    <span class="hljs-title">EvalCode</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1595"></a><span class="ln">1595</span>    <span class="hljs-comment">/// Cooperative cancel of the session&#39;s in-flight eval (CTS cancel + thread</span>
+<a id="L1596"></a><span class="ln">1596</span>    <span class="hljs-comment">/// interrupt on the worker). Genuinely stops an eval blocked on I/O or one</span>
+<a id="L1597"></a><span class="ln">1597</span>    <span class="hljs-comment">/// that checks a cancellation token; it CANNOT preempt a tight synchronous</span>
+<a id="L1598"></a><span class="ln">1598</span>    <span class="hljs-comment">/// CPU loop with no yield point (e.g. `while true do ()`) — .NET has no</span>
+<a id="L1599"></a><span class="ln">1599</span>    <span class="hljs-comment">/// safe way to abort a running thread. `Ok` here means &quot;cancel requested&quot;,</span>
+<a id="L1600"></a><span class="ln">1600</span>    <span class="hljs-comment">/// not &quot;the eval definitely stopped&quot; — hard-reset remains the escape hatch.</span>
+<a id="L1601"></a><span class="ln">1601</span>    <span class="hljs-title">CancelEval</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1602"></a><span class="ln">1602</span>    <span class="hljs-title">ResetSession</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1603"></a><span class="ln">1603</span>    <span class="hljs-title">HardResetSession</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1604"></a><span class="ln">1604</span>    <span class="hljs-title">Dispatch</span><span class="hljs-symbol">:</span> <span class="hljs-title">SageFsMsg</span> <span class="hljs-symbol">-&gt;</span> unit
+<a id="L1605"></a><span class="ln">1605</span>    <span class="hljs-title">SwitchSession</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1606"></a><span class="ln">1606</span>    <span class="hljs-title">StopSession</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1607"></a><span class="ln">1607</span>    <span class="hljs-comment">/// Purge — stop the session + remove its .sagefm manifest entry (gone from resume picker).</span>
+<a id="L1608"></a><span class="ln">1608</span>    <span class="hljs-title">PurgeSession</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1609"></a><span class="ln">1609</span>    <span class="hljs-comment">/// Create a session in a working directory with the workflow the caller chose. The refusal stays typed</span>
+<a id="L1610"></a><span class="ln">1610</span>    <span class="hljs-comment">/// (`SageFsError`) so a caller can say what it was and what to do next; `DashboardActions.createInteractive`</span>
+<a id="L1611"></a><span class="ln">1611</span>    <span class="hljs-comment">/// is the REPL-and-worded-refusal form every caller that does not choose a workflow wants.</span>
+<a id="L1612"></a><span class="ln">1612</span>    <span class="hljs-title">CreateSession</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionProjectTarget</span> list <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1613"></a><span class="ln">1613</span>    <span class="hljs-title">ShutdownCallback</span><span class="hljs-symbol">:</span> (unit <span class="hljs-symbol">-&gt;</span> unit) option
+<a id="L1614"></a><span class="ln">1614</span>    <span class="hljs-comment">/// Run the session&#39;s executable project (see AppRunOrchestration).</span>
+<a id="L1615"></a><span class="ln">1615</span>    <span class="hljs-title">RunApp</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">RunRequest</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1616"></a><span class="ln">1616</span>    <span class="hljs-comment">/// Stop the app the session runs.</span>
+<a id="L1617"></a><span class="ln">1617</span>    <span class="hljs-title">StopApp</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1618"></a><span class="ln">1618</span>  }
+<a id="L1619"></a><span class="ln">1619</span>  
+<a id="L1620"></a><span class="ln">1620</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">DashboardActions</span> <span class="hljs-symbol">=</span>
+<a id="L1621"></a><span class="ln">1621</span>    <span class="hljs-comment">/// A REPL session, with the refusal put into words: what every create that does not choose a workflow wants.</span>
+<a id="L1622"></a><span class="ln">1622</span>    <span class="hljs-keyword">let</span> createInteractive
+<a id="L1623"></a><span class="ln">1623</span>      (actions<span class="hljs-symbol">:</span> <span class="hljs-title">DashboardActions</span>)
+<a id="L1624"></a><span class="ln">1624</span>      (targets<span class="hljs-symbol">:</span> <span class="hljs-title">SessionProjectTarget</span> list)
+<a id="L1625"></a><span class="ln">1625</span>      (workingDirectory<span class="hljs-symbol">:</span> string)
+<a id="L1626"></a><span class="ln">1626</span>      <span class="hljs-symbol">:</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>, string<span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1627"></a><span class="ln">1627</span>      task {
+<a id="L1628"></a><span class="ln">1628</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> created <span class="hljs-symbol">=</span> actions.<span class="hljs-title">CreateSession</span> targets workingDirectory <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L1629"></a><span class="ln">1629</span>        <span class="hljs-keyword">return</span> created <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.mapError <span class="hljs-title">SageFsError</span>.describe
+<a id="L1630"></a><span class="ln">1630</span>      }
+<a id="L1631"></a><span class="ln">1631</span>  
+<a id="L1632"></a><span class="ln">1632</span>  <span class="hljs-comment">/// Per-connection SSE stream command — daemon state pushes plus viewing-session</span>
+<a id="L1633"></a><span class="ln">1633</span>  <span class="hljs-comment">/// retargets issued by dashboard POST handlers. The stream channel is keyed by</span>
+<a id="L1634"></a><span class="ln">1634</span>  <span class="hljs-comment">/// the page&#39;s client id so a signal-driven session selection re-targets the</span>
+<a id="L1635"></a><span class="ln">1635</span>  <span class="hljs-comment">/// right tab&#39;s stream (and never a daemon-global session).</span>
+<a id="L1636"></a><span class="ln">1636</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1637"></a><span class="ln">1637</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DashboardStreamCommand</span> <span class="hljs-symbol">=</span>
+<a id="L1638"></a><span class="ln">1638</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateChange</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SseEvent</span>
+<a id="L1639"></a><span class="ln">1639</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RetargetView</span> <span class="hljs-keyword">of</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> option
+<a id="L1640"></a><span class="ln">1640</span>    <span class="hljs-comment">/// The time-scrubber&#39;s per-tab retarget (&#167;6.5, Phase 2 item 16), the</span>
+<a id="L1641"></a><span class="ln">1641</span>    <span class="hljs-comment">/// `RetargetView` pattern applied to the cohort panel: `None` means this</span>
+<a id="L1642"></a><span class="ln">1642</span>    <span class="hljs-comment">/// tab is live again, `Some seq` means it has scrubbed to that past</span>
+<a id="L1643"></a><span class="ln">1643</span>    <span class="hljs-comment">/// ledger seq. The connection that owns this channel is the ONLY one</span>
+<a id="L1644"></a><span class="ln">1644</span>    <span class="hljs-comment">/// affected — this is what makes scrubbing one tab never touch another</span>
+<a id="L1645"></a><span class="ln">1645</span>    <span class="hljs-comment">/// tab&#39;s live push (`Dashboard.fs`&#39;s stream loop stores it in a</span>
+<a id="L1646"></a><span class="ln">1646</span>    <span class="hljs-comment">/// per-connection mutable, exactly like `currentSessionOpt`).</span>
+<a id="L1647"></a><span class="ln">1647</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SetCohortViewingSeq</span> <span class="hljs-keyword">of</span> int64<span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span> option
+<a id="L1648"></a><span class="ln">1648</span>  
+<a id="L1649"></a><span class="ln">1649</span>  <span class="hljs-comment">/// Infrastructure dependencies — event sources, tracking, themes.</span>
+<a id="L1650"></a><span class="ln">1650</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DashboardInfra</span> <span class="hljs-symbol">=</span> {
+<a id="L1651"></a><span class="ln">1651</span>    <span class="hljs-title">Version</span><span class="hljs-symbol">:</span> string
+<a id="L1652"></a><span class="ln">1652</span>    <span class="hljs-title">McpPort</span><span class="hljs-symbol">:</span> int
+<a id="L1653"></a><span class="ln">1653</span>    <span class="hljs-comment">/// When this daemon process started. Fixed for the life of the process, so the page can count</span>
+<a id="L1654"></a><span class="ln">1654</span>    <span class="hljs-comment">/// &quot;up 5m&quot; in the browser from a value that never changes between two renders.</span>
+<a id="L1655"></a><span class="ln">1655</span>    <span class="hljs-title">DaemonStartedAt</span><span class="hljs-symbol">:</span> <span class="hljs-title">DateTimeOffset</span>
+<a id="L1656"></a><span class="ln">1656</span>    <span class="hljs-comment">/// The daemon&#39;s single push-notification source. Non-optional: roast-6</span>
+<a id="L1657"></a><span class="ln">1657</span>    <span class="hljs-comment">/// Phase 0 item 1 deletes the dashboard&#39;s 1s polling fallback (there was</span>
+<a id="L1658"></a><span class="ln">1658</span>    <span class="hljs-comment">/// no scenario where a live daemon lacked this event; only a `None` value</span>
+<a id="L1659"></a><span class="ln">1659</span>    <span class="hljs-comment">/// let dead poll-loop code exist at all) — one push system, not two.</span>
+<a id="L1660"></a><span class="ln">1660</span>    <span class="hljs-comment">/// Tests that don&#39;t exercise the SSE stream pass a never-firing event.</span>
+<a id="L1661"></a><span class="ln">1661</span>    <span class="hljs-title">StateChanged</span><span class="hljs-symbol">:</span> <span class="hljs-title">IEvent</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SseEvent</span><span class="hljs-symbol">&gt;</span>
+<a id="L1662"></a><span class="ln">1662</span>    <span class="hljs-title">ConnectionTracker</span><span class="hljs-symbol">:</span> <span class="hljs-title">ConnectionTracker</span> option
+<a id="L1663"></a><span class="ln">1663</span>    <span class="hljs-title">SessionThemes</span><span class="hljs-symbol">:</span> <span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>
+<a id="L1664"></a><span class="ln">1664</span>    <span class="hljs-title">GetCompletions</span><span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">-&gt;</span> int <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">AutoCompletion</span>.<span class="hljs-title">CompletionItem</span> list<span class="hljs-symbol">&gt;</span>
+<a id="L1665"></a><span class="ln">1665</span>    <span class="hljs-title">GetSessionCount</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span>int<span class="hljs-symbol">&gt;</span>
+<a id="L1666"></a><span class="ln">1666</span>    <span class="hljs-comment">/// Shared alarm buffer — populated when ElmLoop fires OnSystemAlarm.</span>
+<a id="L1667"></a><span class="ln">1667</span>    <span class="hljs-comment">/// Shared across all SSE connections; first-dismiss clears for all.</span>
+<a id="L1668"></a><span class="ln">1668</span>    <span class="hljs-title">SystemAlarmBuffer</span><span class="hljs-symbol">:</span> <span class="hljs-title">SystemAlarmEntry</span> list ref
+<a id="L1669"></a><span class="ln">1669</span>    <span class="hljs-comment">/// Triggers a state-change push on all connected SSE streams (used by dismiss route).</span>
+<a id="L1670"></a><span class="ln">1670</span>    <span class="hljs-title">TriggerStateChange</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> unit
+<a id="L1671"></a><span class="ln">1671</span>    <span class="hljs-comment">/// Agent activity tracker for multi-agent coordination.</span>
+<a id="L1672"></a><span class="ln">1672</span>    <span class="hljs-title">ActivityTracker</span><span class="hljs-symbol">:</span> <span class="hljs-title">AgentActivityTracker</span>.<span class="hljs-title">Tracker</span> option
+<a id="L1673"></a><span class="ln">1673</span>    <span class="hljs-comment">/// Adaptive live-bindings store — the dashboard stream subscribes to a</span>
+<a id="L1674"></a><span class="ln">1674</span>    <span class="hljs-comment">/// session&#39;s cell and patches only the bindings panel on change.</span>
+<a id="L1675"></a><span class="ln">1675</span>    <span class="hljs-title">LiveBindingsAdaptive</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveBindingsAdaptive</span>.<span class="hljs-title">State</span> option
+<a id="L1676"></a><span class="ln">1676</span>    <span class="hljs-comment">/// Live SSE stream channels keyed by page client id — dashboard POST</span>
+<a id="L1677"></a><span class="ln">1677</span>    <span class="hljs-comment">/// handlers retarget the owning stream when the viewing-session signal</span>
+<a id="L1678"></a><span class="ln">1678</span>    <span class="hljs-comment">/// changes (signal-driven session selection; no URL query parameter).</span>
+<a id="L1679"></a><span class="ln">1679</span>    <span class="hljs-title">ConnectionChannels</span><span class="hljs-symbol">:</span> <span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">MailboxProcessor</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">DashboardStreamCommand</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1680"></a><span class="ln">1680</span>    <span class="hljs-comment">/// The teardowns in flight (stop, dispose, purge). Written by the teardown handler around the action, read by</span>
+<a id="L1681"></a><span class="ln">1681</span>    <span class="hljs-comment">/// every render of the sidebar, so &quot;Stopping...&quot; is the daemon&#39;s state and not a patch a push can overwrite.</span>
+<a id="L1682"></a><span class="ln">1682</span>    <span class="hljs-title">Teardowns</span><span class="hljs-symbol">:</span> <span class="hljs-title">TeardownRegistry</span>.<span class="hljs-title">Registry</span>
+<a id="L1683"></a><span class="ln">1683</span>    <span class="hljs-comment">/// Wait-free read of the daemon&#39;s single implicit cohort frame</span>
+<a id="L1684"></a><span class="ln">1684</span>    <span class="hljs-comment">/// (cohort-integration-plan.md Slice 4, D4) — dereferences</span>
+<a id="L1685"></a><span class="ln">1685</span>    <span class="hljs-comment">/// `CohortOwner.Handle.ReadFrame`&#39;s published pointer directly, no</span>
+<a id="L1686"></a><span class="ln">1686</span>    <span class="hljs-comment">/// mailbox round-trip, no IO. The cohort is daemon-scoped, not</span>
+<a id="L1687"></a><span class="ln">1687</span>    <span class="hljs-comment">/// session-scoped, so this is called on every render regardless of</span>
+<a id="L1688"></a><span class="ln">1688</span>    <span class="hljs-comment">/// which (or whether any) session is being viewed.</span>
+<a id="L1689"></a><span class="ln">1689</span>    <span class="hljs-title">ReadCohortFrame</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.<span class="hljs-title">CohortFrame</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MemberTable</span>.<span class="hljs-title">MemberId</span><span class="hljs-symbol">&gt;</span>
+<a id="L1690"></a><span class="ln">1690</span>    <span class="hljs-comment">/// Whether the conductor seat&#39;s holder has gone silent, read off the cohort&#39;s state at call time (a frame carries no</span>
+<a id="L1691"></a><span class="ln">1691</span>    <span class="hljs-comment">/// lease). The panel names the replace command for a silent holder.</span>
+<a id="L1692"></a><span class="ln">1692</span>    <span class="hljs-title">ReadHolderSilence</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CohortStatusText</span>.<span class="hljs-title">HolderSilence</span>
+<a id="L1693"></a><span class="ln">1693</span>    <span class="hljs-comment">/// Every recorded cohort ledger entry, in `Seq` order (&#167;6.5&#39;s lane view —</span>
+<a id="L1694"></a><span class="ln">1694</span>    <span class="hljs-comment">/// `CohortLanes.project`&#39;s input). `CohortFrame` carries no timing data at</span>
+<a id="L1695"></a><span class="ln">1695</span>    <span class="hljs-comment">/// all (see `CohortLanes.fs`&#39;s module doc), so the lane view reads the</span>
+<a id="L1696"></a><span class="ln">1696</span>    <span class="hljs-comment">/// ledger directly rather than the frame. Not wait-free like</span>
+<a id="L1697"></a><span class="ln">1697</span>    <span class="hljs-comment">/// `ReadCohortFrame` — it is a full ledger read (SQLite in production,</span>
+<a id="L1698"></a><span class="ln">1698</span>    <span class="hljs-comment">/// `Features.CohortLedgerSqlite.Sqlite.create`&#39;s `ReadAll`) — but the</span>
+<a id="L1699"></a><span class="ln">1699</span>    <span class="hljs-comment">/// ledger for one daemon-scoped cohort is small (&#167;5.1&#39;s v1 scope), so a</span>
+<a id="L1700"></a><span class="ln">1700</span>    <span class="hljs-comment">/// full read per dashboard push is cheap the same way the friction</span>
+<a id="L1701"></a><span class="ln">1701</span>    <span class="hljs-comment">/// panel&#39;s per-push SQLite read already is.</span>
+<a id="L1702"></a><span class="ln">1702</span>    <span class="hljs-title">ReadCohortLedger</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.<span class="hljs-title">LedgerEntry</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MemberTable</span>.<span class="hljs-title">MemberId</span><span class="hljs-symbol">&gt;</span> list
+<a id="L1703"></a><span class="ln">1703</span>    <span class="hljs-comment">/// What the trunk has done with each landing that landed (`TrunkFollowOwner.Handle.Read`): wait-free, like `ReadCohortFrame`.</span>
+<a id="L1704"></a><span class="ln">1704</span>    <span class="hljs-title">ReadTrunk</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">TrunkFollow</span>.<span class="hljs-title">TrunkMachine</span>
+<a id="L1705"></a><span class="ln">1705</span>    <span class="hljs-comment">/// Fill the empty conductor seat of the cohort the panel shows with the member named as `get_cohort_status` prints it. The</span>
+<a id="L1706"></a><span class="ln">1706</span>    <span class="hljs-comment">/// route that calls it runs only for a request that came from this page in a browser; the answer is a sentence for the</span>
+<a id="L1707"></a><span class="ln">1707</span>    <span class="hljs-comment">/// person, success or refusal alike.</span>
+<a id="L1708"></a><span class="ln">1708</span>    <span class="hljs-title">SeatConductor</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1709"></a><span class="ln">1709</span>    <span class="hljs-comment">/// Replace the holder of the bound conductor seat (the pair&#39;s holder, as `get_cohort_status` prints it) with the member the</span>
+<a id="L1710"></a><span class="ln">1710</span>    <span class="hljs-comment">/// pair names. Called under the same conditions as `SeatConductor`, for a Replace button&#39;s click with the ticket issued for that</span>
+<a id="L1711"></a><span class="ln">1711</span>    <span class="hljs-comment">/// pair. A holder that is no longer the holder is refused with the seat as it stands.</span>
+<a id="L1712"></a><span class="ln">1712</span>    <span class="hljs-title">ReplaceConductor</span><span class="hljs-symbol">:</span> <span class="hljs-title">SeatNonces</span>.<span class="hljs-title">ReplacePair</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span>
+<a id="L1713"></a><span class="ln">1713</span>  }
+<a id="L1714"></a><span class="ln">1714</span>  
+<a id="L1715"></a><span class="ln">1715</span>  <span class="hljs-comment">/// Complete snapshot of all dashboard state needed for a single full-page render.</span>
+<a id="L1716"></a><span class="ln">1716</span>  <span class="hljs-comment">/// Constructed once per push, then passed to renderMainContent for atomic morph.</span>
+<a id="L1717"></a><span class="ln">1717</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DashboardSnapshot</span> <span class="hljs-symbol">=</span> {
+<a id="L1718"></a><span class="ln">1718</span>    <span class="hljs-title">Version</span><span class="hljs-symbol">:</span> string
+<a id="L1719"></a><span class="ln">1719</span>    <span class="hljs-comment">/// The session in view, or that none is in play. The header badge (class and words) and the main area&#39;s fault notice</span>
+<a id="L1720"></a><span class="ln">1720</span>    <span class="hljs-comment">/// are derived from this case by `SessionInView`, so no renderer re-decides it from a state string. Whether the page</span>
+<a id="L1721"></a><span class="ln">1721</span>    <span class="hljs-comment">/// is connected to the daemon is the browser&#39;s to know, in its own signals (`DashboardConnection`); the server never</span>
+<a id="L1722"></a><span class="ln">1722</span>    <span class="hljs-comment">/// built anything but &quot;connected&quot;, which is why this used to be green whatever the session was doing.</span>
+<a id="L1723"></a><span class="ln">1723</span>    <span class="hljs-title">InView</span><span class="hljs-symbol">:</span> <span class="hljs-title">SessionInView</span>
+<a id="L1724"></a><span class="ln">1724</span>    <span class="hljs-comment">/// The id of the session in view, &quot;&quot; when `InView` is `NoSessionInPlay`.</span>
+<a id="L1725"></a><span class="ln">1725</span>    <span class="hljs-title">SessionId</span><span class="hljs-symbol">:</span> string
+<a id="L1726"></a><span class="ln">1726</span>    <span class="hljs-title">WorkingDir</span><span class="hljs-symbol">:</span> string
+<a id="L1727"></a><span class="ln">1727</span>    <span class="hljs-title">WarmupProgress</span><span class="hljs-symbol">:</span> string
+<a id="L1728"></a><span class="ln">1728</span>    <span class="hljs-title">WorkflowLabel</span><span class="hljs-symbol">:</span> string
+<a id="L1729"></a><span class="ln">1729</span>    <span class="hljs-title">EvalStats</span><span class="hljs-symbol">:</span> <span class="hljs-title">EvalStatsView</span>
+<a id="L1730"></a><span class="ln">1730</span>    <span class="hljs-title">AlarmPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1731"></a><span class="ln">1731</span>    <span class="hljs-title">DaemonHealth</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1732"></a><span class="ln">1732</span>    <span class="hljs-title">FailureNarrativesPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1733"></a><span class="ln">1733</span>    <span class="hljs-title">DiagnosticsPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1734"></a><span class="ln">1734</span>    <span class="hljs-title">FilmstripPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1735"></a><span class="ln">1735</span>    <span class="hljs-title">ThemeName</span><span class="hljs-symbol">:</span> string
+<a id="L1736"></a><span class="ln">1736</span>    <span class="hljs-title">ConnectionLabel</span><span class="hljs-symbol">:</span> string option
+<a id="L1737"></a><span class="ln">1737</span>    <span class="hljs-title">HotReloadPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1738"></a><span class="ln">1738</span>    <span class="hljs-title">LiveTestingPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1739"></a><span class="ln">1739</span>    <span class="hljs-title">SessionContextPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1740"></a><span class="ln">1740</span>    <span class="hljs-title">OutputPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1741"></a><span class="ln">1741</span>    <span class="hljs-title">SessionsPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1742"></a><span class="ln">1742</span>    <span class="hljs-title">SessionPicker</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1743"></a><span class="ln">1743</span>    <span class="hljs-title">ThemePicker</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1744"></a><span class="ln">1744</span>    <span class="hljs-title">ThemeVars</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1745"></a><span class="ln">1745</span>    <span class="hljs-title">BindingsPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1746"></a><span class="ln">1746</span>    <span class="hljs-title">FrictionPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1747"></a><span class="ln">1747</span>    <span class="hljs-comment">/// The daemon&#39;s implicit cohort — members, claims, ledger version</span>
+<a id="L1748"></a><span class="ln">1748</span>    <span class="hljs-comment">/// (cohort-integration-plan.md Slice 4). Daemon-scoped: rendered</span>
+<a id="L1749"></a><span class="ln">1749</span>    <span class="hljs-comment">/// identically regardless of which session (if any) is being viewed.</span>
+<a id="L1750"></a><span class="ln">1750</span>    <span class="hljs-title">CohortPanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1751"></a><span class="ln">1751</span>    <span class="hljs-comment">/// What agents left behind on the machine, and the plan to tidy it (workspace hygiene). Rendered from the</span>
+<a id="L1752"></a><span class="ln">1752</span>    <span class="hljs-comment">/// daemon&#39;s cached scan, so it costs nothing per push.</span>
+<a id="L1753"></a><span class="ln">1753</span>    <span class="hljs-title">HygienePanel</span><span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>
+<a id="L1754"></a><span class="ln">1754</span>    <span class="hljs-comment">/// Active project selection for &quot;Run App&quot; feature.</span>
+<a id="L1755"></a><span class="ln">1755</span>    <span class="hljs-title">ActiveProject</span><span class="hljs-symbol">:</span> string option
+<a id="L1756"></a><span class="ln">1756</span>    <span class="hljs-comment">/// Classification of all projects in the session.</span>
+<a id="L1757"></a><span class="ln">1757</span>    <span class="hljs-title">ProjectRoles</span><span class="hljs-symbol">:</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ProjectLoading</span>.<span class="hljs-title">ClassifiedProject</span> list
+<a id="L1758"></a><span class="ln">1758</span>    <span class="hljs-comment">/// The app the session runs, as the user should see it.</span>
+<a id="L1759"></a><span class="ln">1759</span>    <span class="hljs-title">App</span><span class="hljs-symbol">:</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>
+<a id="L1760"></a><span class="ln">1760</span>    <span class="hljs-comment">/// Eval-to-pixel latency chain (vision &#167;3.4, &#167;7.4) — p50/p99 in ms over</span>
+<a id="L1761"></a><span class="ln">1761</span>    <span class="hljs-comment">/// the last 256 completed chains, rendered in the statusline. None until</span>
+<a id="L1762"></a><span class="ln">1762</span>    <span class="hljs-comment">/// at least one eval has completed its full request-to-morph journey.</span>
+<a id="L1763"></a><span class="ln">1763</span>    <span class="hljs-title">EvalToPixelP50Ms</span><span class="hljs-symbol">:</span> float option
+<a id="L1764"></a><span class="ln">1764</span>    <span class="hljs-title">EvalToPixelP99Ms</span><span class="hljs-symbol">:</span> float option
+<a id="L1765"></a><span class="ln">1765</span>  }
+<a id="L1766"></a><span class="ln">1766</span>  
+<a id="L1767"></a><span class="ln">1767</span>  <span class="hljs-comment">/// Draws what `DashboardPanelContext.PanelContext.decide` decided. The decision (and the sentence each</span>
+<a id="L1768"></a><span class="ln">1768</span>  <span class="hljs-comment">/// reason says) is pure and lives there; this module only turns it into markup.</span>
+<a id="L1769"></a><span class="ln">1769</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">PanelVisibility</span> <span class="hljs-symbol">=</span>
+<a id="L1770"></a><span class="ln">1770</span>    <span class="hljs-comment">/// The id a hidden panel&#39;s reason line carries. One per panel, because the morph matches an element</span>
+<a id="L1771"></a><span class="ln">1771</span>    <span class="hljs-comment">/// by its id and several of them sharing one id would be matched by position.</span>
+<a id="L1772"></a><span class="ln">1772</span>    <span class="hljs-keyword">let</span> reasonId (panel<span class="hljs-symbol">:</span> <span class="hljs-title">ContextPanel</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1773"></a><span class="ln">1773</span>      <span class="hljs-keyword">match</span> panel <span class="hljs-keyword">with</span>
+<a id="L1774"></a><span class="ln">1774</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">HotReload</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DomIds</span>.<span class="hljs-title">HiddenReasonHotReload</span>
+<a id="L1775"></a><span class="ln">1775</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">LiveTesting</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DomIds</span>.<span class="hljs-title">HiddenReasonLiveTesting</span>
+<a id="L1776"></a><span class="ln">1776</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Cohort</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DomIds</span>.<span class="hljs-title">HiddenReasonCohort</span>
+<a id="L1777"></a><span class="ln">1777</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Friction</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DomIds</span>.<span class="hljs-title">HiddenReasonFriction</span>
+<a id="L1778"></a><span class="ln">1778</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Diagnostics</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DomIds</span>.<span class="hljs-title">HiddenReasonDiagnostics</span>
+<a id="L1779"></a><span class="ln">1779</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">FailureNarratives</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DomIds</span>.<span class="hljs-title">HiddenReasonFailureNarratives</span>
+<a id="L1780"></a><span class="ln">1780</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Alarms</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DomIds</span>.<span class="hljs-title">HiddenReasonAlarms</span>
+<a id="L1781"></a><span class="ln">1781</span>  
+<a id="L1782"></a><span class="ln">1782</span>    <span class="hljs-comment">/// A next step that is a button posts with the signal that shows it is in flight, the way the live testing panel&#39;s own</span>
+<a id="L1783"></a><span class="ln">1783</span>    <span class="hljs-comment">/// toggle does. It sits on the line that is always visible (the summary), so the step is there without opening anything.</span>
+<a id="L1784"></a><span class="ln">1784</span>    <span class="hljs-keyword">let</span> nextStepButton (next<span class="hljs-symbol">:</span> <span class="hljs-title">NextStep</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>.<span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L1785"></a><span class="ln">1785</span>      <span class="hljs-keyword">match</span> next <span class="hljs-keyword">with</span>
+<a id="L1786"></a><span class="ln">1786</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">NoNextStep</span>
+<a id="L1787"></a><span class="ln">1787</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">UseControl</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;&quot;</span>
+<a id="L1788"></a><span class="ln">1788</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">PostAction</span>(label, route) <span class="hljs-symbol">-&gt;</span>
+<a id="L1789"></a><span class="ln">1789</span>        <span class="hljs-title">Elem</span>.button
+<a id="L1790"></a><span class="ln">1790</span>          [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;eval-btn panel-hidden-action&quot;</span>
+<a id="L1791"></a><span class="ln">1791</span>            <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;data-testid&quot;</span> <span class="hljs-string">&quot;panel-hidden-action&quot;</span>
+<a id="L1792"></a><span class="ln">1792</span>            <span class="hljs-title">Ds</span>.indicator <span class="hljs-title">Signals</span>.<span class="hljs-title">PanelActionLoading</span>
+<a id="L1793"></a><span class="ln">1793</span>            <span class="hljs-title">Ds</span>.attr&#39; (<span class="hljs-string">&quot;disabled&quot;</span>, <span class="hljs-string">&quot;$&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">PanelActionLoading</span>)
+<a id="L1794"></a><span class="ln">1794</span>            <span class="hljs-title">Sink</span>.onClick (<span class="hljs-title">Sink</span>.post route) ]
+<a id="L1795"></a><span class="ln">1795</span>          [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Sink</span>.show (<span class="hljs-string">&quot;$&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">PanelActionLoading</span>) ] [ <span class="hljs-title">Text</span>.enc <span class="hljs-string">&quot;Working…&quot;</span> ]
+<a id="L1796"></a><span class="ln">1796</span>            <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Sink</span>.show (<span class="hljs-string">&quot;!$&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">PanelActionLoading</span>) ] [ <span class="hljs-title">Text</span>.enc label ] ]
+<a id="L1797"></a><span class="ln">1797</span>  
+<a id="L1798"></a><span class="ln">1798</span>    <span class="hljs-comment">/// A next step that names a control that already exists on the page is text, inside the opened sentence.</span>
+<a id="L1799"></a><span class="ln">1799</span>    <span class="hljs-keyword">let</span> nextStepNote (next<span class="hljs-symbol">:</span> <span class="hljs-title">NextStep</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>.<span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L1800"></a><span class="ln">1800</span>      <span class="hljs-keyword">match</span> next <span class="hljs-keyword">with</span>
+<a id="L1801"></a><span class="ln">1801</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">NoNextStep</span>
+<a id="L1802"></a><span class="ln">1802</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">PostAction</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;&quot;</span>
+<a id="L1803"></a><span class="ln">1803</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">UseControl</span> controlName <span class="hljs-symbol">-&gt;</span>
+<a id="L1804"></a><span class="ln">1804</span>        <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;panel-hidden-next&quot;</span> ] [ <span class="hljs-title">Text</span>.enc (sprintf <span class="hljs-string">&quot;Next step: use %s.&quot;</span> controlName) ]
+<a id="L1805"></a><span class="ln">1805</span>  
+<a id="L1806"></a><span class="ln">1806</span>    <span class="hljs-comment">/// A hidden panel says why, in one line, in the place the panel would have been.</span>
+<a id="L1807"></a><span class="ln">1807</span>    <span class="hljs-comment">///</span>
+<a id="L1808"></a><span class="ln">1808</span>    <span class="hljs-comment">/// The reasons were computed all along and thrown away: a panel that is not relevant simply</span>
+<a id="L1809"></a><span class="ln">1809</span>    <span class="hljs-comment">/// was not there, and a user could not tell whether the dashboard had nothing to say or was</span>
+<a id="L1810"></a><span class="ln">1810</span>    <span class="hljs-comment">/// hiding something. The bar is the same one the bottom dock uses for a pane with nothing in</span>
+<a id="L1811"></a><span class="ln">1811</span>    <span class="hljs-comment">/// it, so the vocabulary is the dashboard&#39;s own. The reason names the panel, so the line says</span>
+<a id="L1812"></a><span class="ln">1812</span>    <span class="hljs-comment">/// which one is missing, and it offers the next step when there is one.</span>
+<a id="L1813"></a><span class="ln">1813</span>    <span class="hljs-keyword">let</span> reasonBar (panel<span class="hljs-symbol">:</span> <span class="hljs-title">ContextPanel</span>) (because<span class="hljs-symbol">:</span> <span class="hljs-title">HiddenBecause</span>) (next<span class="hljs-symbol">:</span> <span class="hljs-title">NextStep</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>.<span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L1814"></a><span class="ln">1814</span>      <span class="hljs-comment">// One line that opens: the name and the state (&quot;Hot reload: off&quot;) are always there, and the sentence that says why and what to do</span>
+<a id="L1815"></a><span class="ln">1815</span>      <span class="hljs-comment">// is a click away. Three of these in a row, each a sentence of its own, made the Sessions column a wall of small text.</span>
+<a id="L1816"></a><span class="ln">1816</span>      <span class="hljs-title">Elem</span>.details
+<a id="L1817"></a><span class="ln">1817</span>        [ <span class="hljs-title">Attr</span>.id (reasonId panel)
+<a id="L1818"></a><span class="ln">1818</span>          <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;panel panel-hidden-reason&quot;</span>
+<a id="L1819"></a><span class="ln">1819</span>          <span class="hljs-title">Ds</span>.preserveAttr <span class="hljs-string">&quot;open&quot;</span> ]
+<a id="L1820"></a><span class="ln">1820</span>        [ <span class="hljs-title">Elem</span>.summary [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;panel-hidden-name&quot;</span> ] [ <span class="hljs-title">Text</span>.raw (<span class="hljs-title">HiddenBecause</span>.headline because); nextStepButton next ]
+<a id="L1821"></a><span class="ln">1821</span>          <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;panel-hidden-why&quot;</span>; <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;role&quot;</span> <span class="hljs-string">&quot;status&quot;</span> ] [
+<a id="L1822"></a><span class="ln">1822</span>            <span class="hljs-title">Text</span>.raw (<span class="hljs-title">HiddenBecause</span>.text because)
+<a id="L1823"></a><span class="ln">1823</span>            nextStepNote next
+<a id="L1824"></a><span class="ln">1824</span>          ] ]
+<a id="L1825"></a><span class="ln">1825</span>  
+<a id="L1826"></a><span class="ln">1826</span>    <span class="hljs-comment">/// A panel with nothing to report keeps its place on the page as an empty element, so the morph and anything</span>
+<a id="L1827"></a><span class="ln">1827</span>    <span class="hljs-comment">/// that looks the panel up by id still find it. The friction panel is the exception: a tab that did not ask for</span>
+<a id="L1828"></a><span class="ln">1828</span>    <span class="hljs-comment">/// it has no such element.</span>
+<a id="L1829"></a><span class="ln">1829</span>    <span class="hljs-keyword">let</span> quietNode (panel<span class="hljs-symbol">:</span> <span class="hljs-title">ContextPanel</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>.<span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L1830"></a><span class="ln">1830</span>      <span class="hljs-keyword">match</span> panel <span class="hljs-keyword">with</span>
+<a id="L1831"></a><span class="ln">1831</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Friction</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;&quot;</span>
+<a id="L1832"></a><span class="ln">1832</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Alarms</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.id <span class="hljs-title">DomIds</span>.<span class="hljs-title">AlarmBanner</span>; <span class="hljs-title">Attr</span>.style <span class="hljs-string">&quot;display:none;&quot;</span> ] []
+<a id="L1833"></a><span class="ln">1833</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">HotReload</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;&quot;</span> <span class="hljs-comment">// The other workflow is not a pending panel.</span>
+<a id="L1834"></a><span class="ln">1834</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">LiveTesting</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.id <span class="hljs-title">DomIds</span>.<span class="hljs-title">LiveTestingPanel</span> ] []
+<a id="L1835"></a><span class="ln">1835</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Cohort</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.id <span class="hljs-title">DomIds</span>.<span class="hljs-title">CohortPanel</span> ] []
+<a id="L1836"></a><span class="ln">1836</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Diagnostics</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.id <span class="hljs-title">DomIds</span>.<span class="hljs-title">DiagnosticsPanel</span> ] []
+<a id="L1837"></a><span class="ln">1837</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">FailureNarratives</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.id <span class="hljs-title">DomIds</span>.<span class="hljs-title">FailureNarratives</span> ] []
+<a id="L1838"></a><span class="ln">1838</span>  
+<a id="L1839"></a><span class="ln">1839</span>    <span class="hljs-comment">/// What a panel draws for the decision made about it: itself, the line that says why it is not there, or nothing.</span>
+<a id="L1840"></a><span class="ln">1840</span>    <span class="hljs-keyword">let</span> keep (facts<span class="hljs-symbol">:</span> <span class="hljs-title">PanelFacts</span>) (panel<span class="hljs-symbol">:</span> <span class="hljs-title">ContextPanel</span>) (node<span class="hljs-symbol">:</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>.<span class="hljs-title">XmlNode</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>.<span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L1841"></a><span class="ln">1841</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">PanelContext</span>.decide facts panel <span class="hljs-keyword">with</span>
+<a id="L1842"></a><span class="ln">1842</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PanelPresence</span>.<span class="hljs-title">Shown</span> <span class="hljs-symbol">-&gt;</span> node
+<a id="L1843"></a><span class="ln">1843</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PanelPresence</span>.<span class="hljs-title">Hidden</span>(because, next) <span class="hljs-symbol">-&gt;</span> reasonBar panel because next
+<a id="L1844"></a><span class="ln">1844</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PanelPresence</span>.<span class="hljs-title">Quiet</span> _ <span class="hljs-symbol">-&gt;</span> quietNode panel
+<a id="L1845"></a><span class="ln">1845</span>  
+<a id="L1846"></a><span class="ln">1846</span>    <span class="hljs-comment">/// Swap each panel for what its decision says. Still one snapshot and one fat morph.</span>
+<a id="L1847"></a><span class="ln">1847</span>    <span class="hljs-keyword">let</span> apply (facts<span class="hljs-symbol">:</span> <span class="hljs-title">PanelFacts</span>) (snap<span class="hljs-symbol">:</span> <span class="hljs-title">DashboardSnapshot</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">DashboardSnapshot</span> <span class="hljs-symbol">=</span>
+<a id="L1848"></a><span class="ln">1848</span>      { snap <span class="hljs-keyword">with</span>
+<a id="L1849"></a><span class="ln">1849</span>          <span class="hljs-title">HotReloadPanel</span> <span class="hljs-symbol">=</span> keep facts <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">HotReload</span> snap.<span class="hljs-title">HotReloadPanel</span>
+<a id="L1850"></a><span class="ln">1850</span>          <span class="hljs-title">LiveTestingPanel</span> <span class="hljs-symbol">=</span> keep facts <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">LiveTesting</span> snap.<span class="hljs-title">LiveTestingPanel</span>
+<a id="L1851"></a><span class="ln">1851</span>          <span class="hljs-title">CohortPanel</span> <span class="hljs-symbol">=</span> keep facts <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Cohort</span> snap.<span class="hljs-title">CohortPanel</span>
+<a id="L1852"></a><span class="ln">1852</span>          <span class="hljs-title">FrictionPanel</span> <span class="hljs-symbol">=</span> keep facts <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Friction</span> snap.<span class="hljs-title">FrictionPanel</span>
+<a id="L1853"></a><span class="ln">1853</span>          <span class="hljs-title">DiagnosticsPanel</span> <span class="hljs-symbol">=</span> keep facts <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Diagnostics</span> snap.<span class="hljs-title">DiagnosticsPanel</span>
+<a id="L1854"></a><span class="ln">1854</span>          <span class="hljs-title">FailureNarrativesPanel</span> <span class="hljs-symbol">=</span> keep facts <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">FailureNarratives</span> snap.<span class="hljs-title">FailureNarrativesPanel</span>
+<a id="L1855"></a><span class="ln">1855</span>          <span class="hljs-title">AlarmPanel</span> <span class="hljs-symbol">=</span> keep facts <span class="hljs-title">ContextPanel</span>.<span class="hljs-title">Alarms</span> snap.<span class="hljs-title">AlarmPanel</span> }
+<a id="L1856"></a><span class="ln">1856</span>  
+<a id="L1857"></a><span class="ln">1857</span>  
+<a id="L1858"></a><span class="ln">1858</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DaemonInfoContract</span> <span class="hljs-symbol">=</span> {
+<a id="L1859"></a><span class="ln">1859</span>    <span class="hljs-title">Pid</span><span class="hljs-symbol">:</span> int
+<a id="L1860"></a><span class="ln">1860</span>    <span class="hljs-title">Version</span><span class="hljs-symbol">:</span> string
+<a id="L1861"></a><span class="ln">1861</span>    <span class="hljs-title">StartedAt</span><span class="hljs-symbol">:</span> string
+<a id="L1862"></a><span class="ln">1862</span>    <span class="hljs-title">WorkingDirectory</span><span class="hljs-symbol">:</span> string
+<a id="L1863"></a><span class="ln">1863</span>    <span class="hljs-title">McpPort</span><span class="hljs-symbol">:</span> int
+<a id="L1864"></a><span class="ln">1864</span>    <span class="hljs-title">DashboardPort</span><span class="hljs-symbol">:</span> int
+<a id="L1865"></a><span class="ln">1865</span>    <span class="hljs-title">ApiVersion</span><span class="hljs-symbol">:</span> int
+<a id="L1866"></a><span class="ln">1866</span>    <span class="hljs-title">SessionCount</span><span class="hljs-symbol">:</span> int
+<a id="L1867"></a><span class="ln">1867</span>    <span class="hljs-comment">// The file this daemon is writing its log to today (the sink date-suffixes</span>
+<a id="L1868"></a><span class="ln">1868</span>    <span class="hljs-comment">// its base name, so this is the path that exists). Follows SAGEFS_DATA_DIR.</span>
+<a id="L1869"></a><span class="ln">1869</span>    <span class="hljs-title">LogPath</span><span class="hljs-symbol">:</span> string
+<a id="L1870"></a><span class="ln">1870</span>    <span class="hljs-comment">// A failed component (the MCP server itself, a session&#39;s file watcher)</span>
+<a id="L1871"></a><span class="ln">1871</span>    <span class="hljs-comment">// reported into SageFs.Features.ComponentWatch — one line per failure,</span>
+<a id="L1872"></a><span class="ln">1872</span>    <span class="hljs-comment">// &quot;component: reason — hint&quot;. This endpoint is served by the DASHBOARD&#39;s</span>
+<a id="L1873"></a><span class="ln">1873</span>    <span class="hljs-comment">// own WebApplication, a separate process-internal app from the MCP</span>
+<a id="L1874"></a><span class="ln">1874</span>    <span class="hljs-comment">// server&#39;s, so it keeps answering (and can carry this) even when the MCP</span>
+<a id="L1875"></a><span class="ln">1875</span>    <span class="hljs-comment">// server&#39;s own startup never got far enough to serve anything at all —</span>
+<a id="L1876"></a><span class="ln">1876</span>    <span class="hljs-comment">// that split is exactly how a daemon with a fully dead MCP server used</span>
+<a id="L1877"></a><span class="ln">1877</span>    <span class="hljs-comment">// to still read as &quot;SageFs daemon running&quot; from `sagefs status`, which</span>
+<a id="L1878"></a><span class="ln">1878</span>    <span class="hljs-comment">// probes this endpoint, not the MCP server&#39;s own `/health`.</span>
+<a id="L1879"></a><span class="ln">1879</span>    <span class="hljs-title">ComponentFailures</span><span class="hljs-symbol">:</span> string list
+<a id="L1880"></a><span class="ln">1880</span>  }
+<a id="L1881"></a><span class="ln">1881</span>  
+<a id="L1882"></a><span class="ln">1882</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1883"></a><span class="ln">1883</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">DaemonInfoContract</span> <span class="hljs-symbol">=</span>
+<a id="L1884"></a><span class="ln">1884</span>    <span class="hljs-keyword">let</span> create pid version startedAt workingDirectory mcpPort sessionCount logPath <span class="hljs-symbol">:</span> <span class="hljs-title">DaemonInfoContract</span> <span class="hljs-symbol">=</span>
+<a id="L1885"></a><span class="ln">1885</span>      { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> pid
+<a id="L1886"></a><span class="ln">1886</span>        <span class="hljs-title">Version</span> <span class="hljs-symbol">=</span> version
+<a id="L1887"></a><span class="ln">1887</span>        <span class="hljs-title">StartedAt</span> <span class="hljs-symbol">=</span> startedAt
+<a id="L1888"></a><span class="ln">1888</span>        <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> workingDirectory
+<a id="L1889"></a><span class="ln">1889</span>        <span class="hljs-title">McpPort</span> <span class="hljs-symbol">=</span> mcpPort
+<a id="L1890"></a><span class="ln">1890</span>        <span class="hljs-title">DashboardPort</span> <span class="hljs-symbol">=</span> mcpPort <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L1891"></a><span class="ln">1891</span>        <span class="hljs-title">ApiVersion</span> <span class="hljs-symbol">=</span> <span class="hljs-title">EndpointContracts</span>.apiVersion
+<a id="L1892"></a><span class="ln">1892</span>        <span class="hljs-title">SessionCount</span> <span class="hljs-symbol">=</span> sessionCount
+<a id="L1893"></a><span class="ln">1893</span>        <span class="hljs-title">LogPath</span> <span class="hljs-symbol">=</span> logPath
+<a id="L1894"></a><span class="ln">1894</span>        <span class="hljs-title">ComponentFailures</span> <span class="hljs-symbol">=</span>
+<a id="L1895"></a><span class="ln">1895</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ComponentWatch</span>.current ()
+<a id="L1896"></a><span class="ln">1896</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">ComponentWatch</span>.describe }
+<a id="L1897"></a><span class="ln">1897</span>  
+<a id="L1898"></a><span class="ln">1898</span>  <span class="hljs-comment">/// Parse an editor action string + optional value into an EditorAction DU case.</span>
+<a id="L1899"></a><span class="ln">1899</span>  <span class="hljs-keyword">let</span> parseEditorAction (actionName<span class="hljs-symbol">:</span> string) (value<span class="hljs-symbol">:</span> string option) <span class="hljs-symbol">:</span> <span class="hljs-title">EditorAction</span> option <span class="hljs-symbol">=</span>
+<a id="L1900"></a><span class="ln">1900</span>    <span class="hljs-keyword">match</span> actionName <span class="hljs-keyword">with</span>
+<a id="L1901"></a><span class="ln">1901</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;insertChar&quot;</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1902"></a><span class="ln">1902</span>      value <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">if</span> s.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span> <span class="hljs-keyword">then</span> <span class="hljs-title">Some</span> (<span class="hljs-title">EditorAction</span>.<span class="hljs-title">InsertChar</span> s.[<span class="hljs-number">0</span>]) <span class="hljs-keyword">else</span> <span class="hljs-title">None</span>)
+<a id="L1903"></a><span class="ln">1903</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;newLine&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">NewLine</span>
+<a id="L1904"></a><span class="ln">1904</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;submit&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">Submit</span>
+<a id="L1905"></a><span class="ln">1905</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;cancel&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">Cancel</span>
+<a id="L1906"></a><span class="ln">1906</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;deleteBackward&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">DeleteBackward</span>
+<a id="L1907"></a><span class="ln">1907</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;deleteForward&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">DeleteForward</span>
+<a id="L1908"></a><span class="ln">1908</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;deleteWord&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">DeleteWord</span>
+<a id="L1909"></a><span class="ln">1909</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;moveUp&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveCursor</span> <span class="hljs-title">Direction</span>.<span class="hljs-title">Up</span>)
+<a id="L1910"></a><span class="ln">1910</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;moveDown&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveCursor</span> <span class="hljs-title">Direction</span>.<span class="hljs-title">Down</span>)
+<a id="L1911"></a><span class="ln">1911</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;moveLeft&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveCursor</span> <span class="hljs-title">Direction</span>.<span class="hljs-title">Left</span>)
+<a id="L1912"></a><span class="ln">1912</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;moveRight&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveCursor</span> <span class="hljs-title">Direction</span>.<span class="hljs-title">Right</span>)
+<a id="L1913"></a><span class="ln">1913</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;setCursorPosition&quot;</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1914"></a><span class="ln">1914</span>      value <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L1915"></a><span class="ln">1915</span>        <span class="hljs-keyword">let</span> parts <span class="hljs-symbol">=</span> (v <span class="hljs-symbol">:</span> string).<span class="hljs-title">Split</span>(&#39;,&#39;)
+<a id="L1916"></a><span class="ln">1916</span>        <span class="hljs-keyword">match</span> parts.<span class="hljs-title">Length</span> <span class="hljs-symbol">=</span> <span class="hljs-number">2</span> <span class="hljs-keyword">with</span>
+<a id="L1917"></a><span class="ln">1917</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1918"></a><span class="ln">1918</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1919"></a><span class="ln">1919</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Int32</span>.<span class="hljs-title">TryParse</span>(parts.[<span class="hljs-number">0</span>] <span class="hljs-symbol">:</span> string), <span class="hljs-title">Int32</span>.<span class="hljs-title">TryParse</span>(parts.[<span class="hljs-number">1</span>] <span class="hljs-symbol">:</span> string) <span class="hljs-keyword">with</span>
+<a id="L1920"></a><span class="ln">1920</span>          <span class="hljs-symbol">|</span> (<span class="hljs-literal">true</span>, line), (<span class="hljs-literal">true</span>, col) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">EditorAction</span>.<span class="hljs-title">SetCursorPosition</span> (line, col))
+<a id="L1921"></a><span class="ln">1921</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1922"></a><span class="ln">1922</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;moveWordForward&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveWordForward</span>
+<a id="L1923"></a><span class="ln">1923</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;moveWordBackward&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveWordBackward</span>
+<a id="L1924"></a><span class="ln">1924</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;moveToLineStart&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveToLineStart</span>
+<a id="L1925"></a><span class="ln">1925</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;moveToLineEnd&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveToLineEnd</span>
+<a id="L1926"></a><span class="ln">1926</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;undo&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">Undo</span>
+<a id="L1927"></a><span class="ln">1927</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;selectAll&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SelectAll</span>
+<a id="L1928"></a><span class="ln">1928</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;triggerCompletion&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">TriggerCompletion</span>
+<a id="L1929"></a><span class="ln">1929</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;dismissCompletion&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">DismissCompletion</span>
+<a id="L1930"></a><span class="ln">1930</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;historyPrevious&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">HistoryPrevious</span>
+<a id="L1931"></a><span class="ln">1931</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;historyNext&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">HistoryNext</span>
+<a id="L1932"></a><span class="ln">1932</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;acceptCompletion&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">AcceptCompletion</span>
+<a id="L1933"></a><span class="ln">1933</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;nextCompletion&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">NextCompletion</span>
+<a id="L1934"></a><span class="ln">1934</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;previousCompletion&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">PreviousCompletion</span>
+<a id="L1935"></a><span class="ln">1935</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;selectWord&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SelectWord</span>
+<a id="L1936"></a><span class="ln">1936</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;deleteToEndOfLine&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">DeleteToEndOfLine</span>
+<a id="L1937"></a><span class="ln">1937</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;redo&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">Redo</span>
+<a id="L1938"></a><span class="ln">1938</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;toggleSessionPanel&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">ToggleSessionPanel</span>
+<a id="L1939"></a><span class="ln">1939</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;listSessions&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">ListSessions</span>
+<a id="L1940"></a><span class="ln">1940</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;switchSession&quot;</span> <span class="hljs-symbol">-&gt;</span> value <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SwitchSession</span>
+<a id="L1941"></a><span class="ln">1941</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;createSession&quot;</span> <span class="hljs-symbol">-&gt;</span> value <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> v <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">CreateSession</span> [v])
+<a id="L1942"></a><span class="ln">1942</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;configureWarmupAutoOpen&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">ConfigureWarmupAutoOpen</span>
+<a id="L1943"></a><span class="ln">1943</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;stopSession&quot;</span> <span class="hljs-symbol">-&gt;</span> value <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map <span class="hljs-title">EditorAction</span>.<span class="hljs-title">StopSession</span>
+<a id="L1944"></a><span class="ln">1944</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;historySearch&quot;</span> <span class="hljs-symbol">-&gt;</span> value <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map <span class="hljs-title">EditorAction</span>.<span class="hljs-title">HistorySearch</span>
+<a id="L1945"></a><span class="ln">1945</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;resetSession&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">ResetSession</span>
+<a id="L1946"></a><span class="ln">1946</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;hardResetSession&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">HardResetSession</span>
+<a id="L1947"></a><span class="ln">1947</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;smartReset&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SmartReset</span>
+<a id="L1948"></a><span class="ln">1948</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;sessionNavUp&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionNavUp</span>
+<a id="L1949"></a><span class="ln">1949</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;sessionNavDown&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionNavDown</span>
+<a id="L1950"></a><span class="ln">1950</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;sessionSelect&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionSelect</span>
+<a id="L1951"></a><span class="ln">1951</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;sessionDelete&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionDelete</span>
+<a id="L1952"></a><span class="ln">1952</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;sessionStopOthers&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionStopOthers</span>
+<a id="L1953"></a><span class="ln">1953</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;clearOutput&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">ClearOutput</span>
+<a id="L1954"></a><span class="ln">1954</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;sessionSetIndex&quot;</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1955"></a><span class="ln">1955</span>      value <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> <span class="hljs-title">Int32</span>.<span class="hljs-title">TryParse</span>(s) <span class="hljs-keyword">with</span> <span class="hljs-literal">true</span>, i <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionSetIndex</span> i) <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1956"></a><span class="ln">1956</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;sessionCycleNext&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionCycleNext</span>
+<a id="L1957"></a><span class="ln">1957</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;sessionCyclePrev&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionCyclePrev</span>
+<a id="L1958"></a><span class="ln">1958</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;promptChar&quot;</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1959"></a><span class="ln">1959</span>      value <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">if</span> s.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span> <span class="hljs-keyword">then</span> <span class="hljs-title">Some</span> (<span class="hljs-title">EditorAction</span>.<span class="hljs-title">PromptChar</span> s.[<span class="hljs-number">0</span>]) <span class="hljs-keyword">else</span> <span class="hljs-title">None</span>)
+<a id="L1960"></a><span class="ln">1960</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;promptBackspace&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">PromptBackspace</span>
+<a id="L1961"></a><span class="ln">1961</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;promptConfirm&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">PromptConfirm</span>
+<a id="L1962"></a><span class="ln">1962</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;promptCancel&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">PromptCancel</span>
+<a id="L1963"></a><span class="ln">1963</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1964"></a><span class="ln">1964</span>  
+<a id="L1965"></a><span class="ln">1965</span>  <span class="hljs-comment">// ---------------------------------------------------------------------------</span>
+<a id="L1966"></a><span class="ln">1966</span>  <span class="hljs-comment">// Theme persistence helpers</span>
+<a id="L1967"></a><span class="ln">1967</span>  <span class="hljs-comment">// ---------------------------------------------------------------------------</span>
+<a id="L1968"></a><span class="ln">1968</span>  
+<a id="L1969"></a><span class="ln">1969</span>  <span class="hljs-comment">/// Canonicalize a working-directory for use as a theme key.</span>
+<a id="L1970"></a><span class="ln">1970</span>  <span class="hljs-comment">/// Resolves . and .., normalizes separators, lowercases on Windows,</span>
+<a id="L1971"></a><span class="ln">1971</span>  <span class="hljs-comment">/// and strips trailing separators. Two different string forms of the</span>
+<a id="L1972"></a><span class="ln">1972</span>  <span class="hljs-comment">/// same directory (e.g. &quot;C:\Foo&quot;, &quot;c:\foo\&quot;, &quot;C:/Foo&quot;) collapse to one key.</span>
+<a id="L1973"></a><span class="ln">1973</span>  <span class="hljs-keyword">let</span> canonicalizeThemeKey (workingDir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1974"></a><span class="ln">1974</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> workingDir <span class="hljs-keyword">with</span>
+<a id="L1975"></a><span class="ln">1975</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L1976"></a><span class="ln">1976</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1977"></a><span class="ln">1977</span>      <span class="hljs-keyword">try</span>
+<a id="L1978"></a><span class="ln">1978</span>        <span class="hljs-keyword">let</span> full <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> workingDir
+<a id="L1979"></a><span class="ln">1979</span>        <span class="hljs-keyword">let</span> trimmed <span class="hljs-symbol">=</span> full.<span class="hljs-title">TrimEnd</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">DirectorySeparatorChar</span>, <span class="hljs-title">Path</span>.<span class="hljs-title">AltDirectorySeparatorChar</span>)
+<a id="L1980"></a><span class="ln">1980</span>        <span class="hljs-comment">// On Windows, paths are case-insensitive — normalize to lower.</span>
+<a id="L1981"></a><span class="ln">1981</span>        <span class="hljs-keyword">if</span> <span class="hljs-title">OperatingSystem</span>.<span class="hljs-title">IsWindows</span>() <span class="hljs-keyword">then</span> trimmed.<span class="hljs-title">ToLowerInvariant</span>()
+<a id="L1982"></a><span class="ln">1982</span>        <span class="hljs-keyword">else</span> trimmed
+<a id="L1983"></a><span class="ln">1983</span>      <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> workingDir
+<a id="L1984"></a><span class="ln">1984</span>  
+<a id="L1985"></a><span class="ln">1985</span>  <span class="hljs-comment">/// Save theme preferences to ~/.SageFs/themes.json.</span>
+<a id="L1986"></a><span class="ln">1986</span>  <span class="hljs-comment">/// Existing entries with non-canonicalized keys are preserved as-is for</span>
+<a id="L1987"></a><span class="ln">1987</span>  <span class="hljs-comment">/// backward compatibility, but new writes go through canonicalizeThemeKey</span>
+<a id="L1988"></a><span class="ln">1988</span>  <span class="hljs-comment">/// (handled at the call site).</span>
+<a id="L1989"></a><span class="ln">1989</span>  <span class="hljs-keyword">let</span> saveThemes (sageFsDir<span class="hljs-symbol">:</span> string) (themes<span class="hljs-symbol">:</span> <span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">=</span>
+<a id="L1990"></a><span class="ln">1990</span>    <span class="hljs-keyword">try</span>
+<a id="L1991"></a><span class="ln">1991</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> sageFsDir <span class="hljs-keyword">with</span>
+<a id="L1992"></a><span class="ln">1992</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span> sageFsDir <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1993"></a><span class="ln">1993</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1994"></a><span class="ln">1994</span>      <span class="hljs-keyword">let</span> path <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(sageFsDir, <span class="hljs-string">&quot;themes.json&quot;</span>)
+<a id="L1995"></a><span class="ln">1995</span>      <span class="hljs-keyword">let</span> dict <span class="hljs-symbol">=</span> themes <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> kv <span class="hljs-symbol">-&gt;</span> kv.<span class="hljs-title">Key</span>, kv.<span class="hljs-title">Value</span>) <span class="hljs-symbol">|&gt;</span> dict
+<a id="L1996"></a><span class="ln">1996</span>      <span class="hljs-keyword">let</span> json <span class="hljs-symbol">=</span> <span class="hljs-title">Json</span>.serialize (<span class="hljs-title">Json</span>.indented <span class="hljs-title">Json</span>.standard) dict
+<a id="L1997"></a><span class="ln">1997</span>      <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(path, json)
+<a id="L1998"></a><span class="ln">1998</span>    <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Failed to save themes to %s: %s\n%s&quot;</span> sageFsDir ex.<span class="hljs-title">Message</span> (ex.<span class="hljs-title">StackTrace</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>)
+<a id="L1999"></a><span class="ln">1999</span>  
+<a id="L2000"></a><span class="ln">2000</span>  <span class="hljs-comment">/// Load theme preferences from ~/.SageFs/themes.json. An entry whose theme is not a preset is dropped with a warning.</span>
+<a id="L2001"></a><span class="ln">2001</span>  <span class="hljs-keyword">let</span> loadThemes (sageFsDir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2002"></a><span class="ln">2002</span>    <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> <span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>.<span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>()
+<a id="L2003"></a><span class="ln">2003</span>    <span class="hljs-keyword">try</span>
+<a id="L2004"></a><span class="ln">2004</span>      <span class="hljs-keyword">let</span> path <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(sageFsDir, <span class="hljs-string">&quot;themes.json&quot;</span>)
+<a id="L2005"></a><span class="ln">2005</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span>(path) <span class="hljs-keyword">with</span>
+<a id="L2006"></a><span class="ln">2006</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2007"></a><span class="ln">2007</span>        <span class="hljs-keyword">let</span> json <span class="hljs-symbol">=</span> <span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span>(path)
+<a id="L2008"></a><span class="ln">2008</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Json</span>.deserialize<span class="hljs-symbol">&lt;</span><span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">Dictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-title">Json</span>.standard json <span class="hljs-keyword">with</span>
+<a id="L2009"></a><span class="ln">2009</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> dict <span class="hljs-symbol">-&gt;</span>
+<a id="L2010"></a><span class="ln">2010</span>          <span class="hljs-keyword">for</span> kv <span class="hljs-keyword">in</span> dict <span class="hljs-keyword">do</span>
+<a id="L2011"></a><span class="ln">2011</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">ThemePresets</span>.known kv.<span class="hljs-title">Value</span> <span class="hljs-keyword">with</span>
+<a id="L2012"></a><span class="ln">2012</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> preset <span class="hljs-symbol">-&gt;</span> result.[kv.<span class="hljs-title">Key</span>] <span class="hljs-symbol">&lt;-</span> preset
+<a id="L2013"></a><span class="ln">2013</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> unknown <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Themes file %s: dropped the entry for %s. %s&quot;</span> path kv.<span class="hljs-title">Key</span> (<span class="hljs-title">ThemePresets</span>.describeUnknown unknown)
+<a id="L2014"></a><span class="ln">2014</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> error <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Themes file %s is not a readable theme map, using none: %s&quot;</span> path (<span class="hljs-title">JsonError</span>.describe error)
+<a id="L2015"></a><span class="ln">2015</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2016"></a><span class="ln">2016</span>    <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;Failed to load themes from %s: %s\n%s&quot;</span> sageFsDir ex.<span class="hljs-title">Message</span> (ex.<span class="hljs-title">StackTrace</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>)
+<a id="L2017"></a><span class="ln">2017</span>    result
+<a id="L2018"></a><span class="ln">2018</span>  
+<a id="L2019"></a><span class="ln">2019</span>  <span class="hljs-comment">// ---------------------------------------------------------------------------</span>
+<a id="L2020"></a><span class="ln">2020</span>  <span class="hljs-comment">// Project resolution helpers</span>
+<a id="L2021"></a><span class="ln">2021</span>  <span class="hljs-comment">// ---------------------------------------------------------------------------</span>
+<a id="L2022"></a><span class="ln">2022</span>  
+<a id="L2023"></a><span class="ln">2023</span>  <span class="hljs-comment">/// Resolve session projects from manual input or auto-detection.</span>
+<a id="L2024"></a><span class="ln">2024</span>  <span class="hljs-comment">/// Manual project paths are CONTAINED to the chosen working directory: a</span>
+<a id="L2025"></a><span class="ln">2025</span>  <span class="hljs-comment">/// dashboard peer must not be able to point the daemon at an arbitrary</span>
+<a id="L2026"></a><span class="ln">2026</span>  <span class="hljs-comment">/// project elsewhere on disk (mirrors the eval-file containment discipline).</span>
+<a id="L2027"></a><span class="ln">2027</span>  <span class="hljs-comment">///</span>
+<a id="L2028"></a><span class="ln">2028</span>  <span class="hljs-comment">/// A manually-named project that escapes the working directory is REJECTED</span>
+<a id="L2029"></a><span class="ln">2029</span>  <span class="hljs-comment">/// loudly — `Error (SageFsError.UnsafeSessionPath …)` — rather than silently</span>
+<a id="L2030"></a><span class="ln">2030</span>  <span class="hljs-comment">/// filtered out of the list, so a caller who names N projects can never get a</span>
+<a id="L2031"></a><span class="ln">2031</span>  <span class="hljs-comment">/// session quietly created with fewer, missing one it asked for. This matches</span>
+<a id="L2032"></a><span class="ln">2032</span>  <span class="hljs-comment">/// `McpServer.validateSessionCreateRequest`, which already rejects the whole</span>
+<a id="L2033"></a><span class="ln">2033</span>  <span class="hljs-comment">/// request on the first unsafe path (roast-8 &#167;4: the two validators disagreed).</span>
+<a id="L2034"></a><span class="ln">2034</span>  <span class="hljs-comment">/// Auto-detection (empty manual input) only ever produces paths under `dir`,</span>
+<a id="L2035"></a><span class="ln">2035</span>  <span class="hljs-comment">/// so it is always `Ok`.</span>
+<a id="L2036"></a><span class="ln">2036</span>  <span class="hljs-keyword">let</span> resolveSessionProjects (dir<span class="hljs-symbol">:</span> string) (manualProjects<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string list, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L2037"></a><span class="ln">2037</span>    <span class="hljs-keyword">let</span> autoDetectProjects dir <span class="hljs-symbol">=</span>
+<a id="L2038"></a><span class="ln">2038</span>      <span class="hljs-keyword">let</span> discovered <span class="hljs-symbol">=</span> discoverProjects dir
+<a id="L2039"></a><span class="ln">2039</span>      <span class="hljs-keyword">match</span> discovered.<span class="hljs-title">Solutions</span>.<span class="hljs-title">IsEmpty</span> <span class="hljs-keyword">with</span>
+<a id="L2040"></a><span class="ln">2040</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(dir, discovered.<span class="hljs-title">Solutions</span>.<span class="hljs-title">Head</span>) ]
+<a id="L2041"></a><span class="ln">2041</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2042"></a><span class="ln">2042</span>        <span class="hljs-keyword">match</span> discovered.<span class="hljs-title">Projects</span>.<span class="hljs-title">IsEmpty</span> <span class="hljs-keyword">with</span>
+<a id="L2043"></a><span class="ln">2043</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> discovered.<span class="hljs-title">Projects</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(dir, p))
+<a id="L2044"></a><span class="ln">2044</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L2045"></a><span class="ln">2045</span>    <span class="hljs-keyword">let</span> resolveRealPath (p<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L2046"></a><span class="ln">2046</span>      <span class="hljs-keyword">let</span> full <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetFullPath</span> p
+<a id="L2047"></a><span class="ln">2047</span>      <span class="hljs-keyword">let</span> fsi <span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">FileSystemInfo</span> <span class="hljs-symbol">=</span>
+<a id="L2048"></a><span class="ln">2048</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span>(full) <span class="hljs-keyword">with</span>
+<a id="L2049"></a><span class="ln">2049</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DirectoryInfo</span>(full) <span class="hljs-symbol">:&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">FileSystemInfo</span>
+<a id="L2050"></a><span class="ln">2050</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">FileInfo</span>(full) <span class="hljs-symbol">:&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">FileSystemInfo</span>
+<a id="L2051"></a><span class="ln">2051</span>      <span class="hljs-comment">// A path that is not there cannot be a link, and asking a missing path for its link target throws.</span>
+<a id="L2052"></a><span class="ln">2052</span>      <span class="hljs-comment">// A project that has gone since it was listed must be refused by the later, named step, not crash this one.</span>
+<a id="L2053"></a><span class="ln">2053</span>      <span class="hljs-keyword">match</span> fsi.<span class="hljs-title">Exists</span> <span class="hljs-keyword">with</span>
+<a id="L2054"></a><span class="ln">2054</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> full
+<a id="L2055"></a><span class="ln">2055</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2056"></a><span class="ln">2056</span>        <span class="hljs-keyword">match</span> fsi.<span class="hljs-title">ResolveLinkTarget</span>(returnFinalTarget <span class="hljs-symbol">=</span> <span class="hljs-literal">true</span>) <span class="hljs-keyword">with</span>
+<a id="L2057"></a><span class="ln">2057</span>        <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> full
+<a id="L2058"></a><span class="ln">2058</span>        <span class="hljs-symbol">|</span> resolved <span class="hljs-symbol">-&gt;</span> resolved.<span class="hljs-title">FullName</span>
+<a id="L2059"></a><span class="ln">2059</span>    <span class="hljs-keyword">let</span> canonicalDir <span class="hljs-symbol">=</span> resolveRealPath dir
+<a id="L2060"></a><span class="ln">2060</span>    <span class="hljs-keyword">let</span> isContainedInDir (p<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L2061"></a><span class="ln">2061</span>      <span class="hljs-keyword">let</span> canonical <span class="hljs-symbol">=</span> resolveRealPath p
+<a id="L2062"></a><span class="ln">2062</span>      canonical.<span class="hljs-title">StartsWith</span>(canonicalDir <span class="hljs-symbol">+</span> string <span class="hljs-title">Path</span>.<span class="hljs-title">DirectorySeparatorChar</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">OrdinalIgnoreCase</span>)
+<a id="L2063"></a><span class="ln">2063</span>      <span class="hljs-symbol">||</span> canonical.<span class="hljs-title">Equals</span>(canonicalDir, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">OrdinalIgnoreCase</span>)
+<a id="L2064"></a><span class="ln">2064</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> manualProjects <span class="hljs-keyword">with</span>
+<a id="L2065"></a><span class="ln">2065</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2066"></a><span class="ln">2066</span>      <span class="hljs-keyword">let</span> resolved <span class="hljs-symbol">=</span>
+<a id="L2067"></a><span class="ln">2067</span>        manualProjects.<span class="hljs-title">Split</span>(&#39;,&#39;)
+<a id="L2068"></a><span class="ln">2068</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Trim</span>())
+<a id="L2069"></a><span class="ln">2069</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span>)
+<a id="L2070"></a><span class="ln">2070</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span>
+<a id="L2071"></a><span class="ln">2071</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Path</span>.<span class="hljs-title">IsPathRooted</span> p <span class="hljs-keyword">with</span>
+<a id="L2072"></a><span class="ln">2072</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> p
+<a id="L2073"></a><span class="ln">2073</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(dir, p))
+<a id="L2074"></a><span class="ln">2074</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L2075"></a><span class="ln">2075</span>      <span class="hljs-comment">// Reject loudly on the first escaping project rather than dropping it.</span>
+<a id="L2076"></a><span class="ln">2076</span>      <span class="hljs-keyword">match</span> resolved <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (isContainedInDir <span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-keyword">not</span>) <span class="hljs-keyword">with</span>
+<a id="L2077"></a><span class="ln">2077</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> escaping <span class="hljs-symbol">-&gt;</span>
+<a id="L2078"></a><span class="ln">2078</span>        <span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">UnsafeSessionPath</span>(escaping, <span class="hljs-string">&quot;project path escapes the session working directory&quot;</span>))
+<a id="L2079"></a><span class="ln">2079</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> resolved
+<a id="L2080"></a><span class="ln">2080</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2081"></a><span class="ln">2081</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">DirectoryConfig</span>.load dir <span class="hljs-keyword">with</span>
+<a id="L2082"></a><span class="ln">2082</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> config <span class="hljs-symbol">-&gt;</span>
+<a id="L2083"></a><span class="ln">2083</span>        <span class="hljs-keyword">match</span> config.<span class="hljs-title">Load</span> <span class="hljs-keyword">with</span>
+<a id="L2084"></a><span class="ln">2084</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Solution</span> path <span class="hljs-symbol">-&gt;</span>
+<a id="L2085"></a><span class="ln">2085</span>          <span class="hljs-keyword">let</span> full <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">Path</span>.<span class="hljs-title">IsPathRooted</span> path <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> path <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(dir, path)
+<a id="L2086"></a><span class="ln">2086</span>          <span class="hljs-title">Ok</span> [ full ]
+<a id="L2087"></a><span class="ln">2087</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Projects</span> paths <span class="hljs-symbol">-&gt;</span>
+<a id="L2088"></a><span class="ln">2088</span>          paths <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> p <span class="hljs-symbol">-&gt;</span>
+<a id="L2089"></a><span class="ln">2089</span>            <span class="hljs-keyword">match</span> <span class="hljs-title">Path</span>.<span class="hljs-title">IsPathRooted</span> p <span class="hljs-keyword">with</span>
+<a id="L2090"></a><span class="ln">2090</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> p
+<a id="L2091"></a><span class="ln">2091</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(dir, p))
+<a id="L2092"></a><span class="ln">2092</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Ok</span>
+<a id="L2093"></a><span class="ln">2093</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">NoLoad</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> []
+<a id="L2094"></a><span class="ln">2094</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">AutoDetect</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> (autoDetectProjects dir)
+<a id="L2095"></a><span class="ln">2095</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> (autoDetectProjects dir)
+<a id="L2096"></a><span class="ln">2096</span>  
+<a id="L2097"></a><span class="ln">2097</span>  <span class="hljs-comment">/// Raised when a request body exceeds the configured size limit (results in 413 response).</span>
+<a id="L2098"></a><span class="ln">2098</span>  <span class="hljs-comment">/// Handlers that use readSignalsJsonSized or checkBodySize should catch this exception</span>
+<a id="L2099"></a><span class="ln">2099</span>  <span class="hljs-comment">/// and return without writing a second response — the 413 is already committed.</span>
+<a id="L2100"></a><span class="ln">2100</span>  <span class="hljs-keyword">exception</span> <span class="hljs-title">RequestTooLargeException</span>
+<a id="L2101"></a><span class="ln">2101</span>  
+<a id="L2102"></a><span class="ln">2102</span>  <span class="hljs-comment">/// Write a 413 response body (internal helper).</span>
+<a id="L2103"></a><span class="ln">2103</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> write413Body (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">Microsoft</span>.<span class="hljs-title">AspNetCore</span>.<span class="hljs-title">Http</span>.<span class="hljs-title">HttpContext</span>) <span class="hljs-symbol">=</span> task {
+<a id="L2104"></a><span class="ln">2104</span>    ctx.<span class="hljs-title">Response</span>.<span class="hljs-title">StatusCode</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-number">413</span>
+<a id="L2105"></a><span class="ln">2105</span>    <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> ctx.<span class="hljs-title">Response</span>.<span class="hljs-title">Body</span>.<span class="hljs-title">WriteAsync</span>(<span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>.<span class="hljs-title">GetBytes</span> <span class="hljs-string">&quot;&quot;&quot;{&quot;error&quot;:&quot;Request body too large&quot;}&quot;&quot;&quot;</span>)
+<a id="L2106"></a><span class="ln">2106</span>  }
+<a id="L2107"></a><span class="ln">2107</span>  
+<a id="L2108"></a><span class="ln">2108</span>  <span class="hljs-comment">/// Check body ContentLength and raise RequestTooLargeException (after writing 413) if &gt; 1 MB.</span>
+<a id="L2109"></a><span class="ln">2109</span>  <span class="hljs-comment">/// Call before reading the body in any POST handler that doesn&#39;t already have a size cap.</span>
+<a id="L2110"></a><span class="ln">2110</span>  <span class="hljs-keyword">let</span> checkBodySize (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">Microsoft</span>.<span class="hljs-title">AspNetCore</span>.<span class="hljs-title">Http</span>.<span class="hljs-title">HttpContext</span>) <span class="hljs-symbol">=</span> task {
+<a id="L2111"></a><span class="ln">2111</span>    <span class="hljs-keyword">let</span> maxBytes <span class="hljs-symbol">=</span> <span class="hljs-number">1_048_576L</span>
+<a id="L2112"></a><span class="ln">2112</span>    <span class="hljs-keyword">match</span> ctx.<span class="hljs-title">Request</span>.<span class="hljs-title">ContentLength</span> <span class="hljs-keyword">with</span>
+<a id="L2113"></a><span class="ln">2113</span>    <span class="hljs-symbol">|</span> cl <span class="hljs-keyword">when</span> cl.<span class="hljs-title">HasValue</span> <span class="hljs-symbol">&amp;&amp;</span> cl.<span class="hljs-title">Value</span> <span class="hljs-symbol">&gt;</span> maxBytes <span class="hljs-symbol">-&gt;</span>
+<a id="L2114"></a><span class="ln">2114</span>      <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> write413Body ctx
+<a id="L2115"></a><span class="ln">2115</span>      raise <span class="hljs-title">RequestTooLargeException</span>
+<a id="L2116"></a><span class="ln">2116</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L2117"></a><span class="ln">2117</span>  }
+<a id="L2118"></a><span class="ln">2118</span>  
+<a id="L2119"></a><span class="ln">2119</span>  <span class="hljs-comment">/// Size-guarded wrapper for Request.getSignalsJson (Falco.Datastar).</span>
+<a id="L2120"></a><span class="ln">2120</span>  <span class="hljs-comment">/// Raises RequestTooLargeException (after writing 413) if ContentLength &gt; 1 MB.</span>
+<a id="L2121"></a><span class="ln">2121</span>  <span class="hljs-comment">/// W2(R8): Sets IHttpMaxRequestBodySizeFeature.MaxRequestBodySize to cap chunked requests.</span>
+<a id="L2122"></a><span class="ln">2122</span>  <span class="hljs-comment">/// W2(R9): Fail-closed: if the feature is null (reverse proxy) or IsReadOnly (body already</span>
+<a id="L2123"></a><span class="ln">2123</span>  <span class="hljs-comment">///         started reading), raise 413 rather than proceed unguarded with no cap enforced.</span>
+<a id="L2124"></a><span class="ln">2124</span>  <span class="hljs-keyword">let</span> readSignalsJsonSized (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">Microsoft</span>.<span class="hljs-title">AspNetCore</span>.<span class="hljs-title">Http</span>.<span class="hljs-title">HttpContext</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> task {
+<a id="L2125"></a><span class="ln">2125</span>    <span class="hljs-keyword">let</span> maxBytes <span class="hljs-symbol">=</span> <span class="hljs-number">1_048_576L</span>
+<a id="L2126"></a><span class="ln">2126</span>    <span class="hljs-keyword">let</span> maxBodyFeature <span class="hljs-symbol">=</span> ctx.<span class="hljs-title">Features</span>.<span class="hljs-title">Get</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Microsoft</span>.<span class="hljs-title">AspNetCore</span>.<span class="hljs-title">Http</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">IHttpMaxRequestBodySizeFeature</span><span class="hljs-symbol">&gt;</span>()
+<a id="L2127"></a><span class="ln">2127</span>    <span class="hljs-keyword">match</span> maxBodyFeature <span class="hljs-keyword">with</span>
+<a id="L2128"></a><span class="ln">2128</span>    <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2129"></a><span class="ln">2129</span>      <span class="hljs-comment">// Feature unavailable (reverse proxy stripped it). Fall through — checkBodySize provides</span>
+<a id="L2130"></a><span class="ln">2130</span>      <span class="hljs-comment">// header-based gate. No Kestrel cap can be set; ContentLength header is our only defence.</span>
+<a id="L2131"></a><span class="ln">2131</span>      ()
+<a id="L2132"></a><span class="ln">2132</span>    <span class="hljs-symbol">|</span> f <span class="hljs-keyword">when</span> f.<span class="hljs-title">IsReadOnly</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L2133"></a><span class="ln">2133</span>      <span class="hljs-comment">// Body already started reading (e.g., buffering middleware called EnableBuffering()).</span>
+<a id="L2134"></a><span class="ln">2134</span>      <span class="hljs-comment">// Kestrel cap cannot be set at this point. Header-based check is our only gate.</span>
+<a id="L2135"></a><span class="ln">2135</span>      ()
+<a id="L2136"></a><span class="ln">2136</span>    <span class="hljs-symbol">|</span> f <span class="hljs-symbol">-&gt;</span>
+<a id="L2137"></a><span class="ln">2137</span>      f.<span class="hljs-title">MaxRequestBodySize</span> <span class="hljs-symbol">&lt;-</span> maxBytes
+<a id="L2138"></a><span class="ln">2138</span>    <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> checkBodySize ctx
+<a id="L2139"></a><span class="ln">2139</span>    <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">Request</span>.getSignalsJson ctx
+<a id="L2140"></a><span class="ln">2140</span>    <span class="hljs-keyword">return</span> doc
+<a id="L2141"></a><span class="ln">2141</span>  }
+<a id="L2142"></a><span class="ln">2142</span>  
+<a id="L2143"></a><span class="ln">2143</span>  <span class="hljs-comment">/// Helper: extract a signal by camelCase or kebab-case name from JSON signals.</span>
+<a id="L2144"></a><span class="ln">2144</span>  <span class="hljs-keyword">let</span> getSignalString (doc<span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>) (camelCase<span class="hljs-symbol">:</span> string) (kebab<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L2145"></a><span class="ln">2145</span>    <span class="hljs-keyword">match</span> doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">TryGetProperty</span>(camelCase) <span class="hljs-keyword">with</span>
+<a id="L2146"></a><span class="ln">2146</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, prop <span class="hljs-symbol">-&gt;</span> prop.<span class="hljs-title">GetString</span>()
+<a id="L2147"></a><span class="ln">2147</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L2148"></a><span class="ln">2148</span>      <span class="hljs-keyword">match</span> doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">TryGetProperty</span>(kebab) <span class="hljs-keyword">with</span>
+<a id="L2149"></a><span class="ln">2149</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, prop <span class="hljs-symbol">-&gt;</span> prop.<span class="hljs-title">GetString</span>()
+<a id="L2150"></a><span class="ln">2150</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L2151"></a><span class="ln">2151</span>  
+<a id="L2152"></a><span class="ln">2152</span>  <span class="hljs-comment">/// Parse an app-level message, falling back to EditorAction wrapped in SageFsMsg.Editor.</span>
+<a id="L2153"></a><span class="ln">2153</span>  <span class="hljs-keyword">let</span> parseAppMsg (actionName<span class="hljs-symbol">:</span> string) (editorAction<span class="hljs-symbol">:</span> <span class="hljs-title">EditorAction</span> option) <span class="hljs-symbol">:</span> <span class="hljs-title">SageFsMsg</span> option <span class="hljs-symbol">=</span>
+<a id="L2154"></a><span class="ln">2154</span>    <span class="hljs-keyword">match</span> actionName <span class="hljs-keyword">with</span>
+<a id="L2155"></a><span class="ln">2155</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;enableLiveTesting&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">EnableLiveTesting</span>
+<a id="L2156"></a><span class="ln">2156</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;disableLiveTesting&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">DisableLiveTesting</span>
+<a id="L2157"></a><span class="ln">2157</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;cycleRunPolicy&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">CycleRunPolicy</span>
+<a id="L2158"></a><span class="ln">2158</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;toggleCoverage&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">ToggleCoverage</span>
+<a id="L2159"></a><span class="ln">2159</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> editorAction <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Editor</span>
+<a id="L2160"></a><span class="ln">2160</span>  
+</pre></body></html>

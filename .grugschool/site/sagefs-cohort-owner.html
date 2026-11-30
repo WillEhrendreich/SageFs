@@ -12,45 +12,61 @@
   </head>
   <body data-page="sagefs-cohort-owner">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="sagefs-cohort-owner.html" data-page="sagefs-cohort-owner" aria-current="page">the owner seeded before the hook gets its subscription by hand</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
+<div class="lesson">
+<h1 id="the-owner-seeded-before-the-hook-gets-its-subscription-by-hand">the owner seeded before the hook gets its subscription by hand</h1>
+<p class="meta"><strong class="tag">principal grug (level 5 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: owner-subscription, scoped-events</strong><strong class="tag">needs: present-seats, one-message</strong></p>
+<section class="lesson-context">
+<p class="already"><strong class="context-label">already</strong>You know the cohort panel counts present seats and that daemon state changes enter as one message.</p>
+<p class="learns"><strong class="context-label">here</strong>This page reads the cohort owner registry's subscriptions, so you can say why the daemon's own owner is subscribed by hand and why lease renewals stay quiet.</p>
+</section>
           <div class="page-facts">
           <p><b>Page:</b> the owner seeded before the hook gets its subscription by hand</p>
           <p><b>Job:</b> explanation</p>
           <p><b>Level:</b> principal grug (level 5 of 6)</p>
           <p><b>Source lines:</b></p><ul>
-            <li><a href="SageFs/DaemonMode.fs.html#L3720"><code>SageFs/DaemonMode.fs:3720#ORDER</code></a></li>
-            <li><a href="SageFs/DaemonMode.fs.html#L3828"><code>SageFs/DaemonMode.fs:3828#cohortOwners.SetOnOwnerStarted</code></a></li>
+            <li><a href="SageFs/DaemonMode.fs.html#L3714"><code>SageFs/DaemonMode.fs:3714#ORDER</code></a></li>
+            <li><a href="SageFs/DaemonMode.fs.html#L3822"><code>SageFs/DaemonMode.fs:3822#cohortOwners.SetOnOwnerStarted</code></a></li>
             <li><a href="SageFs.Tests/CohortOwnersTests.fs.html#L83"><code>SageFs.Tests/CohortOwnersTests.fs:83#CONDUCTOR</code></a></li>
             <li><a href="SageFs.Tests/CohortOwnersTests.fs.html#L103"><code>SageFs.Tests/CohortOwnersTests.fs:103#contend</code></a></li>
-            <li><a href="SageFs/DaemonMode.fs.html#L3742"><code>SageFs/DaemonMode.fs:3742#LeaseRenewed</code></a></li>
+            <li><a href="SageFs/DaemonMode.fs.html#L3736"><code>SageFs/DaemonMode.fs:3736#LeaseRenewed</code></a></li>
           </ul>
           </div>
-<div class="lesson">
-<div class="art-note">
-  <img src="art/grug-guiding.png" alt="">
-</div>
-<h1 id="the-owner-seeded-before-the-hook-gets-its-subscription-by-hand">the owner seeded before the hook gets its subscription by hand</h1>
-<p class="meta"><span class="tag">principal grug (level 5 of 6)</span><span class="tag">explanation</span><span class="tag">teaches: owner-subscription, scoped-events</span><span class="tag">needs: present-seats, one-message</span></p>
-<div class="callout kind-explanation"><span class="callout-label">explanation</span><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<details class="tool-notes">
+          <summary>why grug give these 4 tool notes</summary>
+<a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
+        </details>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
 
 <h2 id="why">why</h2>
-<p>Cohort owners need one subscription each. The daemon's own owner is created before <code>SetOnOwnerStarted</code>, so startup subscribes that owner by hand. The hook covers owners created later (<a href="SageFs/DaemonMode.fs.html#L3720"><code>SageFs/DaemonMode.fs:3720#ORDER</code></a>, <a href="SageFs/DaemonMode.fs.html#L3828"><code>SageFs/DaemonMode.fs:3828#cohortOwners.SetOnOwnerStarted</code></a>).</p>
+<p>Cohort owners need one subscription each. The daemon's own owner is created before <code>SetOnOwnerStarted</code>, so startup subscribes that owner by hand. The hook covers owners created later (<a href="SageFs/DaemonMode.fs.html#L3714"><code>SageFs/DaemonMode.fs:3714#ORDER</code></a>, <a href="SageFs/DaemonMode.fs.html#L3822"><code>SageFs/DaemonMode.fs:3822#cohortOwners.SetOnOwnerStarted</code></a>).</p>
 <p>The hook fires when an owner is created, and this owner was created before the hook was registered, so the hook never saw it. The daemon's own cohort would get no subscriber, no <code>CohortChanged</code> would ever fire for it, and the dashboard's cohort panel would freeze on the frame it first rendered. A member who joined or left would change nothing on screen, while every later scope kept working.</p>
 <p>The registry holds one owner per scope, and the tests pin that two repositories get two owners with separate conductor seats while two agents in one repository still contend (<a href="SageFs.Tests/CohortOwnersTests.fs.html#L83"><code>SageFs.Tests/CohortOwnersTests.fs:83#CONDUCTOR</code></a>, <a href="SageFs.Tests/CohortOwnersTests.fs.html#L103"><code>SageFs.Tests/CohortOwnersTests.fs:103#contend</code></a>). The subscription story sits on top of that registry: every owner, seeded or lazy, needs its events wired to a redraw.</p>
 <p>Lease renewals stay quiet because they change no visible fact. Other events carry their scope so one tab redraws the cohort that changed.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="A SageFsMsg envelope enters a pure update press while browser signals travel on a dotted side path; the press emits state and an Effect parcel that reaches worker, session and watcher calls, and the worker's answer loops back as a message.">
+  <figcaption>One change event carries its scope into the message path, so the tab that owns the cohort is the tab that redraws.</figcaption>
+</figure>
 <h2 id="what-breaks">what breaks</h2>
 <p>A hook registered after the seeded owner misses that owner forever. The daemon's own cohort renders once and then freezes while later scopes keep working. Subscribe the seed and register the hook.</p>
 <p>A loop over scopes at startup only ever sees the daemon's own cohort, because owners are created lazily the first time a scope is asked for. The hook fires as each owner appears, so one registration covers every cohort the daemon will ever serve.</p>
 <p>A subscription that redraws on lease renewal floods every tab with renders that change nothing. Filter the quiet events and carry the scope on the loud ones.</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> for the panel this subscription keeps moving, and <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a> for the message path the change event joins. <a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a> is the stream that carries the redraw to the tab.</p>
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A paper-cutout dashboard page: a shell shelf holds banners, a connection monitor and signals outside the region a stream replaces; inside a dashed window one server snapshot is morphed into place by an SSE push, and a native details element keeps its open attribute through the morph.">
+  <figcaption>The cohort panel moves through a streamed morph. A seeded owner with no `CohortChanged` keeps the frame it first rendered.</figcaption>
+</figure>
 <h2 id="try-it">try it</h2>
 <p>The subscription filters lease renewals and raises a scoped change for every visible event. The line after the function subscribes the owner created before the hook.</p>
-<p>the decisive line is <a href="SageFs/DaemonMode.fs.html#L3742"><code>SageFs/DaemonMode.fs:3742#LeaseRenewed.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;3742,3753p&#39; SageFs/DaemonMode.fs</code></p>
+<p>the decisive line is <a href="SageFs/DaemonMode.fs.html#L3736"><code>SageFs/DaemonMode.fs:3736#LeaseRenewed.</code></a></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;3736,3747p&#39; SageFs/DaemonMode.fs</code></p>
 <p>It prints:</p><pre><code>          | SageFs.Cohort.CohortEvent.LeaseRenewed _ -&gt; false
           | _ -&gt; true)
       // The scope travels with the event, so a client redraws the cohort that actually
@@ -64,8 +80,8 @@
 <p>The cited file <code>SageFs/DaemonMode.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DaemonMode.fs">open SageFs/DaemonMode.fs</a>.</p>
 </div>
 <p>The order comment records the defect: an owner created before the hook never reached it.</p>
-<p>the decisive line is <a href="SageFs/DaemonMode.fs.html#L3720"><code>SageFs/DaemonMode.fs:3720#ORDER.</code></a></p>
-<div class="callout proof"><span class="callout-label">source anchor: this line is in the file</span><p>run <code>sed -n &#39;3720,3731p&#39; SageFs/DaemonMode.fs</code></p>
+<p>the decisive line is <a href="SageFs/DaemonMode.fs.html#L3714"><code>SageFs/DaemonMode.fs:3714#ORDER.</code></a></p>
+<div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;3714,3725p&#39; SageFs/DaemonMode.fs</code></p>
 <p>It prints:</p><pre><code>  // ORDER MATTERS AND WAS WRONG. `SetOnOwnerStarted` fires when an owner is CREATED, so a
   // hook registered after this line never sees the owner seeded here — the daemon&#39;s own
   // cohort would get NO subscriber, so no `CohortChanged` would ever fire for it and the
@@ -82,7 +98,7 @@
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
-<div class="callout fit" id="fits"><span class="callout-label">where this fits</span><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a>, <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></p><pre class="mermaid">
+<div class="callout fit" id="fits"><strong class="callout-label">where this fits</strong><p>This is reference. The next page in the reading order is at the bottom of the page.</p><p>learn first: <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a>, <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></p><pre class="mermaid">
 flowchart LR
   A0["the panel counts present seats, and the ledger keeps history"]
   A1["one message changes state, and effects cross one edge"]
@@ -94,29 +110,28 @@ flowchart LR
         </details>
         </div>
         <p class="rung" data-rung></p>
-<h2 id="grill">grill: say it out loud, then tap</h2>
+        <p class="rung-note">this badge records quiz answers with a difficulty from 1 to 6. it does not measure independence or responsibility.</p>
+<h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
-<p class="tag-legend">a badge says two things: the number is its level, the colour is the kind of answer it asks for. The six levels are <span class="tag lv skim lv1">level 1 of 6</span> recall a fact; <span class="tag lv skim lv2">level 2 of 6</span> recall a detail; <span class="tag lv nice lv3">level 3 of 6</span> trace a path; <span class="tag lv nice lv4">level 4 of 6</span> trace a longer path; <span class="tag lv must lv5">level 5 of 6</span> predict or judge; <span class="tag lv must lv6">level 6 of 6</span> judge a transfer. Colour and level are independent: a high-level question can still ask for a fact, and the colour tells you which it is.</p>
+<p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="sagefs-cohort-owner" data-total="2"><p class="grill-score"></p>
-          <div class="q" id="q-owner-subscription" data-q="sagefs-cohort-owner/q-owner-subscription" data-level="5" data-kind="choice" data-answer="1" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q1 · </b>the daemon creates its own cohort owner before it registers the owner-start hook. what keeps that cohort live?</div>
+          <div class="q" id="q-owner-subscription" data-q="sagefs-cohort-owner/q-owner-subscription" data-level="5" data-kind="choice" data-answer-hash="340ca71c" data-why="The start hook only observes future creations. The daemon's eager owner needs the same subscriber installed directly, or its change events have no listener." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q1 · </b>the daemon creates its own cohort owner before it registers the owner-start hook. what keeps that cohort live?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">startup subscribes the seeded owner by hand, and the hook covers later owners</button></li><li><button type="button" class="opt" data-i="2">the first dashboard connection subscribes every owner it finds in the registry</button></li><li><button type="button" class="opt" data-i="3">the hook replays every owner that already existed when it was registered and rebuilds each missing event subscription</button></li><li><button type="button" class="opt" data-i="4">the dashboard polls the cohort ledger until the first member joins</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. startup subscribes the seeded owner by hand, and the hook covers later owners</p><div class="why-answer"><b>why</b><p>The start hook only observes future creations. The daemon's eager owner needs the same subscriber installed directly, or its change events have no listener.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-scoped-events" data-q="sagefs-cohort-owner/q-scoped-events" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
-            <div class="qt"><span class="tag lv nice lv5">level 5 of 6</span><b>Q2 · </b>a lease renewal and a member join land in the same event batch. what does the tab redraw?</div>
+          <div class="q" id="q-scoped-events" data-q="sagefs-cohort-owner/q-scoped-events" data-level="5" data-kind="choice" data-answer-hash="370cabd5" data-why="Lease renewals change no visible fact, so they draw nothing. A real change carries its scope, so one tab redraws the cohort that moved." data-transfer="false">
+            <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q2 · </b>a lease renewal and a member join land in the same event batch. what does the tab redraw?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">only the cohort the lease renewed</button></li><li><button type="button" class="opt" data-i="2">nothing, because renewals are quiet and the join carries its scope</button></li><li><button type="button" class="opt" data-i="3">the whole dashboard, because any event means a change</button></li><li><button type="button" class="opt" data-i="4">both cohorts the tab knows about, to be safe</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. nothing, because renewals are quiet and the join carries its scope</p><div class="why-answer"><b>why</b><p>Lease renewals change no visible fact, so they draw nothing. A real change carries its scope, so one tab redraws the cohort that moved.</p>
 </div></div></details>
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
-        <div class="next" id="next-mount" data-page="sagefs-cohort-owner"><span class="path-position">step 43 of 44</span> <span class="foot-before">before this: <a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a></span> <span class="foot-next">next in the cave: <a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a></span></div>
+        <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="sagefs-cohort-owner"><span class="path-position">step 45 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

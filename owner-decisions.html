@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The seven open owner decisions</title>
+<style>
+  :root { --ink: #1b1b1b; --dim: #5a5a5a; --rule: #d8d4cc; --paper: #fbfaf7; --panel: #f1eee7; }
+  body { margin: 0; padding: 2.5rem 1.25rem 5rem; background: var(--paper); color: var(--ink);
+         font: 17px/1.62 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width: 47rem; margin: 0 auto; }
+  h1 { font-size: 2rem; line-height: 1.15; margin: 0 0 .3rem; letter-spacing: -.01em; }
+  h2 { font-size: 1.32rem; margin: 2.8rem 0 .2rem; letter-spacing: -.005em; }
+  h3 { font-size: .82rem; text-transform: uppercase; letter-spacing: .08em; color: var(--dim);
+       margin: 1.5rem 0 .3rem; font-weight: 600; }
+  p { margin: .55rem 0; }
+  .kicker { color: var(--dim); font-size: .95rem; margin: 0 0 2rem; }
+  .lede { border-left: 3px solid var(--rule); padding-left: 1rem; color: #333; }
+  .beat { color: var(--dim); font-style: italic; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0 1.5rem; font-size: .93rem; }
+  th, td { text-align: left; vertical-align: top; padding: .5rem .6rem; border-bottom: 1px solid var(--rule); }
+  th { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); font-weight: 600; }
+  td:first-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  code, .path { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: .88em; }
+  code { background: var(--panel); padding: .08em .32em; border-radius: 3px; }
+  .path { background: none; padding: 0; }
+  ul { margin: .5rem 0; padding-left: 1.15rem; }
+  li { margin: .28rem 0; }
+  .block { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: .7rem .9rem; margin: .8rem 0; }
+  .block p:first-child { margin-top: 0; }
+  .block p:last-child { margin-bottom: 0; }
+  .label { font-size: .74rem; text-transform: uppercase; letter-spacing: .09em; color: var(--dim); display: block; margin-bottom: .15rem; }
+  footer { margin-top: 3.5rem; padding-top: 1rem; border-top: 1px solid var(--rule); color: var(--dim); font-size: .88rem; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>The seven open owner decisions</h1>
+<p class="kicker">Working note. Not a spec, not a plea. Seven questions the 2026-10-17 roast raised, nobody answered, and each one blocks real work.</p>
+
+<div class="lede">
+<p>These are not bugs. A bug has a right answer that code can find. These have a right answer that only the owner has, because the answer is about what the product should do for a person, not about what it does for a machine.</p>
+<p>Context below is checked against the code and the issues on 2026-10-20. Source: <code>sagefs-roast-2026-10-17.md</code> section 6.</p>
+</div>
+
+<table>
+  <thead>
+    <tr><th>#</th><th>the question</th><th>what it blocks</th><th>the lean so far</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>D1</td><td>should an eval write to your source file by default?</td><td>the eval-to-running-app path</td><td>only with a live app</td></tr>
+    <tr><td>D2</td><td>what happens when a client cannot answer a confirm prompt?</td><td>the confirm path on six tools</td><td>remember "cannot ask" and stop asking</td></tr>
+    <tr><td>D3</td><td>how does the daemon authenticate a local caller?</td><td>SERVER-4, the phone view, token confinement</td><td>none stated</td></tr>
+    <tr><td>D5</td><td>what are the debounce targets?</td><td>PERF-2, PERF-3</td><td>200 ms toward 50 ms, one keystroke debounce</td></tr>
+    <tr><td>D6</td><td>does the dashboard get the full set of panels always?</td><td>CLIENTS-1, the dashboard's shape</td><td>yes, density as the only toggle</td></tr>
+    <tr><td>D7</td><td>is there a Windows, macOS and arm64 job?</td><td>the platform canary, the trust root</td><td>none stated</td></tr>
+    <tr><td>D8</td><td>does an Ignored test fail an integration tier?</td><td>TESTS-3, the gate's own word</td><td>fail on any Ignored</td></tr>
+  </tbody>
+</table>
+
+<h2>D1. the eval write-back default</h2>
+
+<h3>what it is</h3>
+<p><code>send_fsharp_code</code> can write to a file. Today it writes whenever <code>file_path</code> and <code>block_start_line</code> both arrive and the eval succeeds.</p>
+
+<h3>what it means</h3>
+<p>An agent's eval can change your source. The tool description says so (<span class="path">SageFs/McpTools.fs:762-764</span>). The eval writes your file. Not today, not for a type, not for two declarations at once. But yes.</p>
+
+<h3>the context</h3>
+<p>The write is narrow on purpose. It happens only when <em>all</em> of these hold:</p>
+<ul>
+  <li>the file is a source file of a project this session owns (a regular file, not a symlink);</li>
+  <li>the code is exactly one declaration, a let value or a let function (mutable and entry point included);</li>
+  <li>the declaration in the file that contains <code>block_start_line</code> has the same name as the one sent;</li>
+  <li>the code differs from what is already in the file;</li>
+  <li>and the file did not change between the eval and the write.</li>
+</ul>
+<p>It does not write for a type, a nested module, an <code>open</code>, a bare expression, several declarations in one call, an eval that failed, or a call that left out <code>file_path</code> or <code>block_start_line</code>. An eval with no <code>file_path</code> is a plain eval and touches no file. EW1 already removed the noise and the no-op write.</p>
+
+<h3>the options</h3>
+<ul>
+  <li>keep it and say so, and put <code>send_fsharp_code</code> in the confirm list as <code>nudge_value</code> is;</li>
+  <li>opt-in per call or per session;</li>
+  <li>only with a live <code>run_app</code> app.</li>
+</ul>
+
+<div class="block">
+<span class="label">what it blocks</span>
+<p>The roadmap's "A REPL eval changes the running app". The write-back route is the one that works: an eval that names its file and line writes the declaration back, journaled so it undoes, and then save, build and delta carry it to the running app. Nobody has driven it end to end against a running <code>run_app</code> app yet, so nobody knows how long an eval takes to be served.</p>
+</div>
+
+<p><strong>The lean:</strong> only with a live app, line only when attempted, and the tool description says it writes.</p>
+
+<h2>D2. the confirm prompt for clients that cannot answer</h2>
+
+<h3>what it is</h3>
+<p>#152. A destructive-tool confirm waits 60 s for a client that cannot answer, then the error reads as failure. Same wait on six tools.</p>
+
+<h3>what it means</h3>
+<p>An agent that calls <code>hard_reset_fsi_session</code> waits a minute for a human who is not there, then reads the timeout as the tool failing. The agent then builds around a limit that does not exist.</p>
+
+<h3>the context</h3>
+<p>SERVER-1 made the outcome honest and bounded: a typed outcome and a testable budget. The default is still 60 s (<code>Timeouts.confirmationAnswer</code>, overridable with <code>SAGEFS_CONFIRM_ANSWER_SECONDS</code>). <code>Timeouts.patchConfirmation</code> is 10 s.</p>
+<p>A sub-agent hit exactly this on 2026-10-19: the native <code>hard_reset_fsi_session</code> MCP tool waited for a human confirmation that nobody could give.</p>
+
+<h3>the options</h3>
+<ul>
+  <li>remember "this connection never answers" and stop asking;</li>
+  <li>move to an explicit <code>confirm</code> argument;</li>
+  <li>keep a human gate and accept the wait.</li>
+</ul>
+
+<div class="block">
+<span class="label">what it blocks</span>
+<p>Any agent workflow that calls one of the six destructive tools. Today that workflow pays 60 s and gets a misleading error. A caller that cannot ask is not a caller that wants a human gate. It is a caller with nobody home.</p>
+</div>
+
+<p><strong>The lean:</strong> the first. SERVER-1 recommends it.</p>
+
+<h2>D3. the auth model for the daemon</h2>
+
+<h3>what it is</h3>
+<p>No credential on any listener. The daemon binds loopback only and checks Origin, so a web page cannot drive it. But nothing authenticates a local caller.</p>
+
+<h3>what it means</h3>
+<p>Any process on the machine can call the daemon. Fine on a single-user laptop. Less fine the moment the daemon listens on a second address.</p>
+
+<h3>the context</h3>
+<p>SERVER-4 wants a per-user secret in a 0600 file under the 0700 data dir, or Unix sockets, on <code>/exec</code>, <code>/api</code>, the worker ports and the FSI host handshake. Then member-token confinement can apply to HTTP.</p>
+<p>The roadmap wants the same answer twice, and it says so plainly. "A token for every daemon call." And "Watch your agents from your phone": a second listener on the Tailscale address, serving the dashboard read-only to a phone with a short-lived token, where a conductor approves or vetoes a landing from a link &mdash; that one says it works only once the minted handles exist.</p>
+
+<div class="block">
+<span class="label">what it blocks</span>
+<p>The phone view and token confinement are both blocked on the answer, and both are cheaper to build onto a chosen model than to retrofit onto a guessed one. Decide before anyone builds.</p>
+</div>
+
+<p><strong>The lean:</strong> none stated. This is the one with the most downstream work hanging off it and the least written down.</p>
+
+<h2>D5. the debounce targets</h2>
+
+<h3>what it is</h3>
+<p>The numbers, not the mechanism. PERF-2 and PERF-3: 1.0 s keystroke-to-verdict is 0.6 s of timers, and 200 ms of a patched save is a trailing debounce.</p>
+
+<h3>what it means</h3>
+<p>How long a user waits, and how much of that wait is waiting on purpose.</p>
+
+<h3>the context</h3>
+<p>The shape: one debounce owned by the edge nearest the keystroke, and the watcher fires on the first event and dedupes by content hash. The risk of going from 200 ms toward 50 ms: a half-written save compiles. The stacked 300 ms keystroke pair goes down to one.</p>
+
+<div class="block">
+<span class="label">what it blocks</span>
+<p>PERF-2 and PERF-3, and the keystroke-to-verdict number the docs publish. The number is a promise to users, and right now it is a promise about timers.</p>
+</div>
+
+<p><strong>The lean:</strong> 200 ms toward 50 ms, and the stacked 300 ms keystroke pair down to one.</p>
+
+<h2>D6. does the dashboard get the full set of panels always?</h2>
+
+<h3>what it is</h3>
+<p>Yes or no. The full set of panels always, with density as the only toggle, or panels that follow the context you are in.</p>
+
+<h3>what it means</h3>
+<p>What the dashboard shows by default, and what a user can hide.</p>
+
+<h3>the context</h3>
+<p>CLIENTS-1 was a blocker, and it was the CSS hiding what the code had already decided. <code>.expanded-only</code> hid the alarm banner, failure narratives, diagnostics, hot reload, live testing and session context by default (<span class="path">dashboard.css:2326</span>, <span class="path">DashboardFragments.fs:2294,2401</span>), while <code>PanelVisibility.decide</code> was already deciding relevance one layer up. The class is gone now, shipped in 0.6.910.</p>
+<p>So the code already has a relevance decision. The question left is what the dashboard does with it. And here the two pulls go opposite ways. D6 says always show everything, density as the only toggle. The roadmap says "Dashboard panels that follow your context": live bindings become a real pane in REPL mode, cohort shows only while one is running, and a pane hidden for being irrelevant says why and can be pinned open.</p>
+
+<div class="block">
+<span class="label">what it blocks</span>
+<p>The dashboard's shape, and the roadmap's next dashboard item. Both want to be answered before more panels land, or the next panel is built against the wrong default.</p>
+</div>
+
+<p><strong>The lean:</strong> yes (CLIENTS-1). Note it pulls against the roadmap's "panels that follow your context", and one of them has to give.</p>
+
+<h2>D7. the Windows, macOS and arm64 canary</h2>
+
+<h3>what it is</h3>
+<p>CI is Linux only. Hot reload on Windows, macOS and arm64 has no passing evidence, and the docs say so.</p>
+
+<h3>what it means</h3>
+<p>A user on Windows or a Mac runs code the gate has never run. The docs are honest about it, which is better than nothing and worse than a job.</p>
+
+<h3>the context</h3>
+<p>The one data point is bad. On an Apple Silicon Mac the five real-detour tests for generic functions fail, cause unknown (#149). #148 also records a macOS-only defect: <code>standingOfPath</code> throws <code>KeyNotFoundException</code> on macOS, 12 tests.</p>
+<p>The trust root has no Windows, macOS or arm64 job either (TESTS-6, TESTS-8, TESTS-11).</p>
+
+<h3>the options</h3>
+<ul>
+  <li>a scheduled GitHub-hosted job against the one-pipeline rule;</li>
+  <li>keep it local-only and say "unproven" on those platforms in the docs.</li>
+</ul>
+
+<div class="block">
+<span class="label">what it blocks</span>
+<p>The roadmap's "Hot reload checked on Windows and macOS", and any claim that hot reload works there. The second option is honest and cheap. The first one costs a machine and fights the one-pipeline rule.</p>
+</div>
+
+<p><strong>The lean:</strong> none stated. Note the first option needs a Mac and a Windows box to be worth anything, and #149 says the macOS failures are not understood yet. A job that goes red on the five unknown failures teaches less than the docs do now.</p>
+
+<h2>D8. ignored tests in the gate</h2>
+
+<h3>what it is</h3>
+<p>Does an Ignored test fail an integration tier?</p>
+
+<h3>what it means</h3>
+<p>The gate's word. "Every registered test ran and passed" is the trust root, and a skipped case that counts as ran is a hole in that word.</p>
+
+<h3>the context</h3>
+<p>TESTS-3. <code>Tally.Ran</code> counts an ignored case as having run, and the verdict text now says so honestly: "every registered test ran: N passed, M ignored (skipped, so not passed; named in the ignored section)". So the lying part is fixed. The decision left is the budget.</p>
+<p>5 to 6 ignored per tier. And three of them skip exactly when they would fail: the cohort perf budget (decide+project p99 ~5 to 6 ms against a 1 ms budget, kept as a skip), the Harmony canary, and the VS Code proof that two Definition-of-Done rows cite as verified.</p>
+
+<div class="block">
+<span class="label">what it blocks</span>
+<p>The gate's honesty claim, and the two Definition-of-Done rows that cite a skipped proof as verified. A skip that hides a red is not a skip, it is a hole with a name.</p>
+</div>
+
+<p><strong>The lean:</strong> fail integration tiers on any Ignored, and move the three self-skipping gates behind explicit prerequisite checks.</p>
+
+<h2>one note on D4</h2>
+<p>D4 was the earlier hot-reload triage decision about Cecil strict mode. It is not in this queue. It is not on this page because it is not open here.</p>
+
+<h2>the order that unblocks the most</h2>
+<p>D3 and D7 have no lean, and they are the two with the most work hanging off them. D1 gates the roadmap's eval-to-app item. D8 gates the gate's own word. D2 is a small change with a large effect on how agents feel the product. D5 is a number, and a number is the cheapest decision to make and the easiest to regret later.</p>
+<p class="beat">Seven questions. No answer means the big brain developer wait, and waiting look exactly like working.</p>
+
+<footer>
+<p>Working note, 2026-10-20. Source: <code>sagefs-roast-2026-10-17.md</code> section 6, checked against the code and the issues the same day. Every number, path and identifier here is the one the source used.</p>
+</footer>
+
+</main>
+</body>
+</html>

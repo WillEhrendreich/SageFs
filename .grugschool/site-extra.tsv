@@ -218,7 +218,6 @@ SageFs.Core/LiveTestFileRouting.fs	SageFs.Core/LiveTestFileRouting.fs
 sagefs-vscode/README.md	sagefs-vscode/README.md
 SageFs.Core/WorkflowTypes.fs	SageFs.Core/WorkflowTypes.fs
 SageFs.Core/WorkflowErrorContext.fs	SageFs.Core/WorkflowErrorContext.fs
-reference.html	reference.html
 SageFs/DashboardTypes.fs	SageFs/DashboardTypes.fs
 SageFs/Mcp.fs	SageFs/Mcp.fs
 SageFs.Core/DaemonPort.fs	SageFs.Core/DaemonPort.fs
@@ -230,3 +229,9 @@ contrib/systemd/sagefs.service	contrib/systemd/sagefs.service
 contrib/launchd/io.github.willehrendreich.sagefs.plist	contrib/launchd/io.github.willehrendreich.sagefs.plist
 docs/images/live-testing-panel-green.png	docs/images/live-testing-panel-green.png
 docs/images/live-testing-panel-red.png	docs/images/live-testing-panel-red.png
+docs/_librarian/doc.md	docs/_librarian/doc.md
+docs/doc.md	docs/doc.md
+docs/plans/doc.md	docs/plans/doc.md
+skills/sagefs/doc.md	skills/sagefs/doc.md
+doc.md	doc.md
+docs/designs/doc.md	docs/designs/doc.md

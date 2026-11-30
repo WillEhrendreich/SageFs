@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="The gate closes before the clock starts">
+  <title>Settings and port ownership are seated before the clock starts</title>
+  <desc>A stack of saved-settings sheets and one port rule plug into a stone gate in the top-level do. The clock in the work area stays dark while the gate is closed; help and version leave by a side path. Grounded in SageFs/Program.fs, SageFs.Core/DaemonPort.fs, SageFs.Core/OrphanTempDirSweep.fs and SageFs/DaemonMode.fs.</desc>
+  <defs>
+    <pattern id="grit" width="44" height="44" patternUnits="userSpaceOnUse">
+      <circle cx="7" cy="9" r="2" fill="#1a120c" opacity="0.45"/>
+      <circle cx="29" cy="31" r="1.6" fill="#f0e6d2" opacity="0.07"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="900" fill="#2a1d14"/>
+  <rect width="1600" height="900" fill="url(#grit)"/>
+  <path d="M0 0 H1600 V96 L1510 84 L1380 104 L1220 88 L1030 108 L840 86 L660 106 L470 88 L280 110 L90 90 L0 104 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+  <path d="M0 900 V812 L160 830 L330 808 L510 832 L700 810 L890 834 L1080 808 L1270 830 L1440 806 L1600 826 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+
+  <!-- the top-level do, named on the lintel -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M566 156 L1060 156 L1040 252 L590 252 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M566 156 L1060 156 L1040 252 L590 252 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="813" y="222" fill="#1a120c" font-family="sans-serif" font-size="55.58" font-weight="700" text-anchor="middle">top-level do</text>
+  <text x="88" y="152" fill="#f2a33a" font-family="sans-serif" font-size="42.95" font-weight="700">before main</text>
+  <path d="M88 172 L470 172" stroke="#f2a33a" stroke-width="7" stroke-linecap="round"/>
+
+  <!-- the four sheets fall into the gate in order -->
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <g transform="translate(11 12)" fill="#1a120c">
+      <path d="M92 236 L410 224 L430 292 L104 304 Z"/>
+      <path d="M104 306 L420 294 L440 362 L116 374 Z"/>
+      <path d="M116 376 L430 364 L450 432 L128 444 Z"/>
+      <path d="M128 446 L440 434 L462 504 L140 516 Z"/>
+    </g>
+    <path d="M92 236 L410 224 L430 292 L104 304 Z" fill="#f0e6d2"/>
+    <path d="M104 306 L420 294 L440 362 L116 374 Z" fill="#e8dcc4"/>
+    <path d="M116 376 L430 364 L450 432 L128 444 Z" fill="#f0e6d2"/>
+    <path d="M128 446 L440 434 L462 504 L140 516 Z" fill="#e8dcc4"/>
+  </g>
+  <g fill="#1a120c" font-family="sans-serif" font-size="34.11" font-weight="700">
+    <text x="130" y="280">data dir</text>
+    <text x="142" y="350">saved settings</text>
+    <text x="154" y="420">tier</text>
+    <text x="166" y="490">snapshot</text>
+  </g>
+  <!-- one ribbon into the upper socket -->
+  <path d="M462 470 L600 470" stroke="#f2a33a" stroke-width="12" stroke-linecap="round"/>
+  <path d="M600 470 L568 446 L568 494 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
+  <!-- the same gate takes the single port answer -->
+  <path d="M400 636 L598 522" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
+  <path d="M598 522 L566 526 L588 496 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
+
+  <!-- the stone gate: two pillars, a closed bar, two seated pins -->
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
+    <path d="M620 284 L744 284 L730 748 L600 748 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M620 284 L744 284 L730 748 L600 748 Z" fill="#3d2c1e"/>
+    <path d="M902 284 L1026 284 L1046 748 L916 748 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M902 284 L1026 284 L1046 748 L916 748 Z" fill="#3d2c1e"/>
+    <path d="M606 440 L1040 440 L1040 544 L606 544 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M606 440 L1040 440 L1040 544 L606 544 Z" fill="#2a1d14"/>
+  </g>
+  <path d="M620 306 L730 306 M616 360 L732 360 M612 616 L728 616 M910 306 L1020 306 M918 360 L1032 360 M916 616 L1034 616" stroke="#f0e6d2" stroke-width="4" opacity="0.28"/>
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M648 452 L760 452 L760 532 L648 532 Z" fill="#f2a33a"/>
+    <path d="M886 452 L998 452 L998 532 L886 532 Z" fill="#9cc27f"/>
+  </g>
+  <text x="704" y="506" fill="#1a120c" font-family="sans-serif" font-size="30.32" font-weight="700" text-anchor="middle">settings</text>
+  <text x="942" y="506" fill="#1a120c" font-family="sans-serif" font-size="30.32" font-weight="700" text-anchor="middle">port</text>
+  <text x="823" y="600" fill="#f0e6d2" font-family="sans-serif" font-size="32.84" font-weight="700" text-anchor="middle">both pins seated</text>
+  <path d="M756 648 L890 648" stroke="#ee7048" stroke-width="9" stroke-linecap="round"/>
+  <text x="823" y="690" fill="#ee7048" font-family="sans-serif" font-size="31.58" font-weight="700" text-anchor="middle">no reads past here</text>
+
+  <!-- one port rule, two readers -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M150 600 L370 600 L400 690 L128 690 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M150 600 L370 600 L400 690 L128 690 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="264" y="650" fill="#1a120c" font-family="sans-serif" font-size="37.89" font-weight="700" text-anchor="middle">one port rule</text>
+  <text x="264" y="680" fill="#1a120c" font-family="sans-serif" font-size="24.00" text-anchor="middle">flag over configured</text>
+  <path d="M400 662 L510 712 M400 662 L510 770" stroke="#f2a33a" stroke-width="7" stroke-linecap="round"/>
+  <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
+    <path d="M506 690 L652 690 L668 736 L520 736 Z" fill="#3d2c1e"/>
+    <path d="M506 748 L652 748 L668 794 L520 794 Z" fill="#3d2c1e"/>
+  </g>
+  <g fill="#f0e6d2" font-family="sans-serif" font-size="30.32" font-weight="700">
+    <text x="586" y="722" text-anchor="middle">watchdog</text>
+    <text x="586" y="780" text-anchor="middle">bridge</text>
+  </g>
+
+  <!-- the work area, still dark -->
+  <g stroke="#1a120c" stroke-width="10">
+    <circle cx="1280" cy="450" r="124" fill="#1a120c" transform="translate(9 11)"/>
+    <circle cx="1280" cy="450" r="124" fill="#f0e6d2"/>
+  </g>
+  <circle cx="1280" cy="450" r="98" fill="none" stroke="#1a120c" stroke-width="5" stroke-dasharray="10 12"/>
+  <path d="M1280 450 L1280 372 M1280 450 L1340 480" stroke="#1a120c" stroke-width="11" stroke-linecap="round" fill="none"/>
+  <circle cx="1280" cy="450" r="12" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
+  <text x="1280" y="618" fill="#f0e6d2" font-family="sans-serif" font-size="37.89" font-weight="700" text-anchor="middle">work starts</text>
+  <text x="1280" y="654" fill="#f2a33a" font-family="sans-serif" font-size="31.58" text-anchor="middle">Timeouts first read</text>
+
+  <!-- help and version take the side path -->
+  <path d="M760 202 C900 118 1080 100 1240 136" fill="none" stroke="#f2a33a" stroke-width="7" stroke-dasharray="16 12" stroke-linecap="round"/>
+  <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
+    <path d="M1130 108 L1560 108 L1572 176 L1142 176 Z" fill="#1a120c" transform="translate(8 9)"/>
+    <path d="M1130 108 L1560 108 L1572 176 L1142 176 Z" fill="#ee7048"/>
+  </g>
+  <text x="1348" y="155" fill="#1a120c" font-family="sans-serif" font-size="32.84" font-weight="700" text-anchor="middle">help / version skip the probe</text>
+
+  <text x="800" y="852" fill="#9cc27f" font-family="sans-serif" font-size="29.05" text-anchor="middle">saved settings, machine tier and one port answer are fixed before a wait can start</text>
+</svg>

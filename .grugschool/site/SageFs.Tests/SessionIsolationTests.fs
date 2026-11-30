@@ -1,1720 +1,1733 @@
-module SageFs.Tests.SessionIsolationTests
-
-open System
-open System.IO
-open System.Threading.Tasks
-open Expecto
-open Expecto.Flip
-open SageFs
-open SageFs.McpTools
-open SageFs.McpSessionRouting
-open SageFs.Tests.TestInfrastructure
-open SageFs.Tests.SharedGenerators
-open System.Collections.Concurrent
-
-/// Tests that MCP session switch does NOT leak into other clients.
-/// These tests define the contract for per-client session isolation.
-module McpSessionIsolation =
-
-  /// Create a McpContext with a tracking dispatch that records all messages sent.
-  /// Uses inMemoryPersistence so event-append tests work correctly.
-  let ctxWithTracking sessionId =
-    let dispatched = System.Collections.Generic.List<SageFsMsg>()
-    let sessionMap = ConcurrentDictionary<string, string>()
-    sessionMap.["test"] <- sessionId
-    let ctx =
-      { FrictionStore = None
-        DiagnosticsChanged = (Event<Features.DiagnosticsStore.T>()).Publish
-        StateChanged = None
-        SessionOps = {
-          CreateSession = fun _ _ _ -> System.Threading.Tasks.Task.FromResult(Ok "test-session")
-          ListSessions = fun () -> System.Threading.Tasks.Task.FromResult("No sessions")
-          StopSession = fun _ -> System.Threading.Tasks.Task.FromResult(Ok "stopped")
-          PurgeSession = fun _ -> System.Threading.Tasks.Task.FromResult(Ok "purged")
-          RestartSession = fun _ _ -> System.Threading.Tasks.Task.FromResult(Ok "restarted")
-          GetProxy = fun _ -> System.Threading.Tasks.Task.FromResult(None)
-          GetSessionInfo = fun id ->
-            System.Threading.Tasks.Task.FromResult(
-              Some { WorkerProtocol.SessionInfo.Id = id
-                     Name = None
-                     Projects = []; WorkingDirectory = ""; SolutionRoot = None
-                     Status = WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 0; Port = None }
-                     Workflow = WorkflowTypes.SessionWorkflow.Interactive
-                     CreatedAt = System.DateTime.UtcNow
-                     LastActivity = System.DateTime.UtcNow
-                     ActiveProject = None
-                     ProjectRoles = []
-                     App = SageFs.AppRun.AppRunState.NotRunning; Rebuild = LastRebuild.NeverRebuilt; Reload = SessionReload.NoReloadYet; Freshness = SageFs.ReplFreshness.InSync })
-          GetAllSessions = fun () -> System.Threading.Tasks.Task.FromResult([])
-          UpdateSessionStatus = fun _ _ -> System.Threading.Tasks.Task.FromResult(())
-          NotifyWorkerDied = fun _ -> ()
-          ClaimRun = SageFs.SessionManagementOps.stub.ClaimRun
-          ClaimStop = SageFs.SessionManagementOps.stub.ClaimStop
-          AdvanceRun = SageFs.SessionManagementOps.stub.AdvanceRun
-          EndAppRun = SageFs.SessionManagementOps.stub.EndAppRun
-          AwaitReady = fun _ _ -> System.Threading.Tasks.Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed "Not available"))
-          SwitchWorkflow = fun _ _ -> System.Threading.Tasks.Task.FromResult(Result.Error (SageFsError.HardResetFailed "Not available"))
-          GetAdoptedCore = fun _ -> System.Threading.Tasks.Task.FromResult(None)
-          RefetchLiveTestingState = fun _ -> System.Threading.Tasks.Task.FromResult(())
-          GetWarmupProgress = fun _ -> System.Threading.Tasks.Task.FromResult(None)
-        }
-        SessionMap = sessionMap
-        McpPort = 0
-        Dispatch = Some (fun msg -> dispatched.Add(msg))
-        GetElmModel = None
-        GetElmRegions = None
-        GetWarmupContext = None
-        GetFeatureState = None; RecordEval = None
-        ActivityTracker = SageFs.AgentActivityTracker.create()
-        LiveBindings = None
-        CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
-        GetDaemonHealth = fun () -> None
-        GetProcessTelemetry = fun () -> None } : McpContext
-    ctx, dispatched
-
-  /// Call switchSession and return result, ignoring event store errors.
-  /// switchSession dispatches to Elm BEFORE appending to the event store,
-  /// so dispatch tracking is valid even if the store throws.
-  let switchSessionIgnoringStoreErrors ctx agent sessionId =
-    task {
-      try
-        let! result = switchSession ctx agent sessionId
-        return Ok result
-      with ex ->
-        return Error (ex.Message)
-    }
-
-  // Every SessionOps member here is a hand-written stub (GetProxy returns
-  // None/a dummyProxy, GetSessionInfo returns a canned record) — the only
-  // reason this list ever touched the shared FSI actor was to borrow its
-  // DiagnosticsChanged handle, replaced above with a bare Event<_>, so
-  // --integration-host no longer pays for a real actor warmup here
-  // (fsi-mechanism-extraction.md R7). With no real process left, it runs in
-  // the default suite.
-  let tests = testSequenced <| testList "MCP session isolation" [
-
-    testTask "switchSession updates only the given context's SessionMap for that agent" {
-      let ctx1, _ = ctxWithTracking "aaaaaa01"
-      let ctx2, _ = ctxWithTracking "aaaaaa01"
-
-      let! _ = switchSessionIgnoringStoreErrors ctx1 "agent1" "bbbbbb02"
-
-      ctx1.SessionMap.["agent1"]
-      |> Expect.equal "ctx1 agent1 should switch to B" "bbbbbb02"
-
-      ctx1.SessionMap.["test"]
-      |> Expect.equal "ctx1 test agent should remain on A" "aaaaaa01"
-
-      ctx2.SessionMap.["test"]
-      |> Expect.equal "ctx2 should remain on A" "aaaaaa01"
-    }
-
-    testCaseAsync "switchSession moves the daemon-global active session via SessionSwitched" <| async {
-      // The per-agent SessionMap update alone left session-less calls (e.g.
-      // GET /api/live-testing/status with no ?session=) stuck on whatever
-      // session was last created. switchSession now also dispatches
-      // SessionSwitched so the daemon-global active session follows the switch,
-      // and those no-arg calls resolve to the session the user is working in.
-      let ctx, dispatched = ctxWithTracking "aaaaaa01"
-
-      let! _ = switchSessionIgnoringStoreErrors ctx "test" "bbbbbb02" |> Async.AwaitTask
-
-      dispatched
-      |> Seq.choose (fun msg ->
-        match msg with
-        | SageFsMsg.Event (TuiEvent.SessionSwitched (_, toId)) -> Some toId
-        | _ -> None)
-      |> Seq.toList
-      |> Expect.equal "switchSession dispatches exactly one SessionSwitched to the target session" [ "bbbbbb02" ]
-    }
-
-    testCaseAsync "switchSession does NOT dispatch ListSessions to Elm" <| async {
-      let ctx, dispatched = ctxWithTracking "aaaaaa01"
-
-      let! _ = switchSessionIgnoringStoreErrors ctx "test" "bbbbbb02" |> Async.AwaitTask
-
-      dispatched
-      |> Seq.filter (fun msg ->
-        match msg with
-        | SageFsMsg.Editor EditorAction.ListSessions -> true
-        | _ -> false)
-      |> Seq.length
-      |> Expect.equal "switchSession should not dispatch ListSessions to Elm" 0
-    }
-
-    testTask "switchSession returns error for nonexistent session" {
-      let sessionMap = ConcurrentDictionary<string, string>()
-      sessionMap.["test"] <- "aaaaaa01"
-      let ctx =
-        { FrictionStore = None
-          DiagnosticsChanged = (Event<Features.DiagnosticsStore.T>()).Publish
-          StateChanged = None
-          SessionOps = {
-            CreateSession = fun _ _ _ -> System.Threading.Tasks.Task.FromResult(Ok "test")
-            ListSessions = fun () -> System.Threading.Tasks.Task.FromResult("No sessions")
-            StopSession = fun _ -> System.Threading.Tasks.Task.FromResult(Ok "stopped")
-            PurgeSession = fun _ -> System.Threading.Tasks.Task.FromResult(Ok "purged")
-            RestartSession = fun _ _ -> System.Threading.Tasks.Task.FromResult(Ok "restarted")
-            GetProxy = fun _ -> System.Threading.Tasks.Task.FromResult(None)
-            GetSessionInfo = fun _ -> System.Threading.Tasks.Task.FromResult(None)
-            GetAllSessions = fun () -> System.Threading.Tasks.Task.FromResult([])
-            UpdateSessionStatus = fun _ _ -> System.Threading.Tasks.Task.FromResult(())
-            NotifyWorkerDied = fun _ -> ()
-            ClaimRun = SageFs.SessionManagementOps.stub.ClaimRun
-            ClaimStop = SageFs.SessionManagementOps.stub.ClaimStop
-            AdvanceRun = SageFs.SessionManagementOps.stub.AdvanceRun
-            EndAppRun = SageFs.SessionManagementOps.stub.EndAppRun
-            AwaitReady = fun _ _ -> System.Threading.Tasks.Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed "Not available"))
-            SwitchWorkflow = fun _ _ -> System.Threading.Tasks.Task.FromResult(Result.Error (SageFsError.HardResetFailed "Not available"))
-            GetAdoptedCore = fun _ -> System.Threading.Tasks.Task.FromResult(None)
-            RefetchLiveTestingState = fun _ -> System.Threading.Tasks.Task.FromResult(())
-            GetWarmupProgress = fun _ -> System.Threading.Tasks.Task.FromResult(None) }
-          SessionMap = sessionMap
-          McpPort = 0
-          Dispatch = None
-          GetElmModel = None
-          GetElmRegions = None
-          GetWarmupContext = None
-          GetFeatureState = None; RecordEval = None
-          ActivityTracker = SageFs.AgentActivityTracker.create()
-          LiveBindings = None
-          CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
-          GetDaemonHealth = fun () -> None
-          GetProcessTelemetry = fun () -> None } : McpContext
-
-      let! result = switchSession ctx "test" "ffff0001"
-
-      result
-      |> Expect.equal "a session nobody has is the typed not-found refusal" (SageFs.McpEcho.EchoResult.Failed (SageFsError.SessionNotFound "ffff0001"))
-    }
-
-  ]
-
-module SessionResolutionByWorkingDir =
-
-  let mkInfo id workDir : WorkerProtocol.SessionInfo =
-    { Id = id; Name = None; Projects = []
-      WorkingDirectory = workDir; SolutionRoot = None
-      Status = WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 0; Port = None }
-      Workflow = WorkflowTypes.SessionWorkflow.Interactive
-      CreatedAt = System.DateTime.UtcNow
-      LastActivity = System.DateTime.UtcNow
-      ActiveProject = None
-      ProjectRoles = []
-      App = SageFs.AppRun.AppRunState.NotRunning; Rebuild = LastRebuild.NeverRebuilt; Reload = SessionReload.NoReloadYet; Freshness = SageFs.ReplFreshness.InSync }
-
-  let tests = testList "resolveSessionByWorkingDir" [
-    test "returns None for empty session list" {
-      resolveSessionByWorkingDir [] @"C:\Code\Repos\SageFs"
-      |> Expect.isNone "empty list yields None"
-    }
-
-    test "returns None when no session matches" {
-      let sessions = [ mkInfo (testSessionId "aa000001") @"C:\Code\Repos\Other" ]
-      resolveSessionByWorkingDir sessions @"C:\Code\Repos\SageFs"
-      |> Expect.isNone "no match yields None"
-    }
-
-    test "finds exact match" {
-      let sessions = [
-        mkInfo (testSessionId "aa000001") @"C:\Code\Repos\Other"
-        mkInfo (testSessionId "bb000002") @"C:\Code\Repos\SageFs"
-      ]
-      let result = resolveSessionByWorkingDir sessions @"C:\Code\Repos\SageFs"
-      result |> Expect.isSome "should find matching session"
-      result.Value.Id
-      |> Expect.equal "should return s2" (testSessionId "bb000002")
-    }
-
-    test "matches with trailing separator on query" {
-      let sessions = [ mkInfo (testSessionId "aa000001") @"C:\Code\Repos\SageFs" ]
-      let result = resolveSessionByWorkingDir sessions @"C:\Code\Repos\SageFs\"
-      result |> Expect.isSome "trailing sep should match"
-      result.Value.Id
-      |> Expect.equal "should return s1" (testSessionId "aa000001")
-    }
-
-    test "matches case-insensitively on Windows" {
-      if Environment.OSVersion.Platform <> PlatformID.Win32NT then
-        ()
-      else
-        let sessions = [ mkInfo (testSessionId "aa000001") @"C:\Code\Repos\SageFs" ]
-        let result = resolveSessionByWorkingDir sessions @"c:\code\repos\sagefs"
-        result |> Expect.isSome "case-insensitive match"
-        result.Value.Id
-        |> Expect.equal "should return s1" (testSessionId "aa000001")
-    }
-
-    test "returns first match when multiple sessions share dir" {
-      let sessions = [
-        mkInfo (testSessionId "aa000001") @"C:\Code\Repos\SageFs"
-        mkInfo (testSessionId "bb000002") @"C:\Code\Repos\SageFs"
-      ]
-      let result = resolveSessionByWorkingDir sessions @"C:\Code\Repos\SageFs"
-      result |> Expect.isSome "should find a match"
-      result.Value.Id
-      |> Expect.equal "should return first" (testSessionId "aa000001")
-    }
-
-    test "session trailing separator matches clean input" {
-      let sessions = [ mkInfo (testSessionId "aa000001") @"C:\Code\Repos\SageFs\" ]
-      let result = resolveSessionByWorkingDir sessions @"C:\Code\Repos\SageFs"
-      result |> Expect.isSome "session trailing sep should match"
-      result.Value.Id
-      |> Expect.equal "should return s1" (testSessionId "aa000001")
-    }
-  ]
-
-module WorkingDirDeepMatching =
-  /// WHY — friction report 2026-08: an agent working in a subdirectory of a
-  /// registered session got "No sessions match" from get_fsi_status while
-  /// list_sessions showed the session. Deep matching routes subdirectory
-  /// requests to the owning session instead of reporting it missing.
-
-  open SageFs.McpTools
-  open SageFs.McpSessionRouting
-
-  let mkInfo id workDir : WorkerProtocol.SessionInfo =
-    { Id = id; Name = None; Projects = []
-      WorkingDirectory = workDir; SolutionRoot = None
-      Status = WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 0; Port = None }
-      Workflow = WorkflowTypes.SessionWorkflow.Interactive
-      CreatedAt = System.DateTime.UtcNow
-      LastActivity = System.DateTime.UtcNow
-      ActiveProject = None
-      ProjectRoles = []
-      App = SageFs.AppRun.AppRunState.NotRunning; Rebuild = LastRebuild.NeverRebuilt; Reload = SessionReload.NoReloadYet; Freshness = SageFs.ReplFreshness.InSync }
-
-  let tests = testList "sessionsMatchingWorkingDirDeep" [
-
-    testCase "WHY — subdirectory routing — an agent calling from repo\\tests reaches the session rooted at repo because exact-only matching reported existing sessions as missing"
-    <| fun _ ->
-      let sessions = [ mkInfo (testSessionId "aa000001") @"C:\Code\Repos\SageFs" ]
-      sessionsMatchingWorkingDirDeep sessions @"C:\Code\Repos\SageFs\tests"
-      |> List.map (fun s -> s.Id)
-      |> Expect.equal "subdirectory of session root should match the session" [ testSessionId "aa000001" ]
-
-    testCase "WHY — path-boundary safety — 'SageFsExtra' is NOT inside 'SageFs' so prefix matching must not cross directory-name boundaries"
-    <| fun _ ->
-      let sessions = [ mkInfo (testSessionId "aa000001") @"C:\Code\Repos\SageFs" ]
-      sessionsMatchingWorkingDirDeep sessions @"C:\Code\Repos\SageFsExtra"
-      |> Expect.isEmpty "sibling with shared name prefix must not match"
-
-    testCase "WHY — sibling isolation — a different repo's agent must not silently route into another repo's session"
-    <| fun _ ->
-      let sessions = [ mkInfo (testSessionId "aa000001") @"C:\Code\Repos\SageFs" ]
-      sessionsMatchingWorkingDirDeep sessions @"C:\Code\Repos\SageTech"
-      |> Expect.isEmpty "unrelated sibling directory must not match"
-
-    testCase "exact match still wins and is not duplicated by ancestor fallback"
-    <| fun _ ->
-      let sessions = [
-        mkInfo (testSessionId "aa000001") @"C:\Code\Repos\SageFs"
-        mkInfo (testSessionId "bb000002") @"C:\Code\Repos"
-      ]
-      sessionsMatchingWorkingDirDeep sessions @"C:\Code\Repos\SageFs"
-      |> List.map (fun s -> s.Id)
-      |> Expect.equal "exact match should be the only result" [ testSessionId "aa000001" ]
-
-    testCase "sessions with empty WorkingDirectory never match by ancestor"
-    <| fun _ ->
-      let sessions = [ mkInfo (testSessionId "aa000001") "" ]
-      sessionsMatchingWorkingDirDeep sessions @"C:\Code\Repos\SageFs\tests"
-      |> Expect.isEmpty "empty base dir must not act as root-of-everything"
-
-    // ── Checkout-boundary RED tests (sagefs-multiagent-vision.md §3.2,
-    // Phase 0 item 3): a nested git worktree is a ROUTING BOUNDARY —
-    // ancestor matching must stop at it, not silently route a worktree
-    // agent's request into the main checkout's session.
-
-    testCase "WHY — a request from a git worktree nested under a session's root does NOT match that session"
-    <| fun _ ->
-      let sessions = [ mkInfo (testSessionId "aa000001") @"C:\Code\Repos\SageFs" ]
-      let hasMarker (dir: string) =
-        dir = @"C:\Code\Repos\SageFs\.claude\worktrees\agent-x"
-      sessionsMatchingWorkingDirDeepWith hasMarker sessions @"C:\Code\Repos\SageFs\.claude\worktrees\agent-x\SageFs"
-      |> Expect.isEmpty "a nested worktree must not resolve into the main checkout's session"
-
-    testCase "WHY — a plain subdirectory with no checkout marker between root and target still matches"
-    <| fun _ ->
-      let sessions = [ mkInfo (testSessionId "aa000001") @"C:\Code\Repos\SageFs" ]
-      sessionsMatchingWorkingDirDeepWith (fun _ -> false) sessions @"C:\Code\Repos\SageFs\SageFs.Tests"
-      |> List.map (fun s -> s.Id)
-      |> Expect.equal "no marker anywhere means the ancestor match still applies" [ testSessionId "aa000001" ]
-
-    testCase "WHY — the session's OWN root marker does not count as a boundary"
-    <| fun _ ->
-      let sessions = [ mkInfo (testSessionId "aa000001") @"C:\Code\Repos\SageFs" ]
-      let hasMarker (dir: string) = dir = @"C:\Code\Repos\SageFs"
-      sessionsMatchingWorkingDirDeepWith hasMarker sessions @"C:\Code\Repos\SageFs\SageFs.Tests"
-      |> List.map (fun s -> s.Id)
-      |> Expect.equal "a session's repository root is where its files live" [ testSessionId "aa000001" ]
-
-    testCase "WHY — findGitRoot from inside a REAL git worktree returns the worktree root, not the main checkout"
-    <| fun _ ->
-      // End-to-end proof against the real Checkout.hasCheckoutMarker (real
-      // disk), mirroring this repo's own on-disk worktree layout: a plain
-      // ".git" DIRECTORY at the main root, a ".git" FILE inside the worktree.
-      let tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetRandomFileName())
-      let mainGit = System.IO.Path.Combine(tmp, ".git")
-      let worktreeRoot = System.IO.Path.Combine(tmp, "wt")
-      let worktreeSrc = System.IO.Path.Combine(worktreeRoot, "src")
-      System.IO.Directory.CreateDirectory(mainGit) |> ignore
-      System.IO.Directory.CreateDirectory(worktreeSrc) |> ignore
-      System.IO.File.WriteAllText(System.IO.Path.Combine(worktreeRoot, ".git"), sprintf "gitdir: %s" (System.IO.Path.Combine(mainGit, "worktrees", "wt")))
-      try
-        WorkerProtocol.SessionInfo.findGitRoot worktreeSrc
-        |> Expect.equal "must return the WORKTREE root, not the main checkout further up" (Some worktreeRoot)
-      finally
-        System.IO.Directory.Delete(tmp, true)
-
-    testCase "WHY — sessionsMatchingWorkingDirDeep, against the real filesystem, excludes a worktree nested in a REAL session root"
-    <| fun _ ->
-      let tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetRandomFileName())
-      let repoRoot = System.IO.Path.Combine(tmp, "repo")
-      let worktreeRoot = System.IO.Path.Combine(repoRoot, ".claude", "worktrees", "agent-x")
-      let worktreeSrc = System.IO.Path.Combine(worktreeRoot, "SageFs")
-      System.IO.Directory.CreateDirectory(System.IO.Path.Combine(repoRoot, ".git")) |> ignore
-      System.IO.Directory.CreateDirectory(worktreeSrc) |> ignore
-      System.IO.File.WriteAllText(System.IO.Path.Combine(worktreeRoot, ".git"), "gitdir: /elsewhere/.git/worktrees/agent-x")
-      try
-        let sessions = [ mkInfo (testSessionId "aa000001") repoRoot ]
-        sessionsMatchingWorkingDirDeep sessions worktreeSrc
-        |> Expect.isEmpty "a request from inside the real nested worktree must not resolve to the main checkout's session"
-      finally
-        System.IO.Directory.Delete(tmp, true)
-  ]
-
-module WorkingDirRoutingPriority =
-
-  open System.Threading.Tasks
-
-  let mkInfo id workDir : WorkerProtocol.SessionInfo =
-    { Id = id; Name = Some (WorkerProtocol.SessionId.value id); Projects = []
-      WorkingDirectory = workDir; SolutionRoot = None
-      Status = WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 1234; Port = None }
-      Workflow = WorkflowTypes.SessionWorkflow.Interactive
-      CreatedAt = System.DateTime.UtcNow
-      LastActivity = System.DateTime.UtcNow
-      ActiveProject = None
-      ProjectRoles = []
-      App = SageFs.AppRun.AppRunState.NotRunning; Rebuild = LastRebuild.NeverRebuilt; Reload = SessionReload.NoReloadYet; Freshness = SageFs.ReplFreshness.InSync }
-
-  let dummyProxy : WorkerProtocol.SessionProxy =
-    fun _msg -> async { return WorkerProtocol.WorkerResponse.WorkerReady }
-
-  let mkCtx (sessions: WorkerProtocol.SessionInfo list) (proxies: Map<string, WorkerProtocol.SessionProxy>) : McpContext =
-    let sessionMap = ConcurrentDictionary<string, string>()
-    { FrictionStore = None; DiagnosticsChanged = Unchecked.defaultof<_>
-      StateChanged = None
-      SessionOps =
-        { CreateSession = fun _ _ _ -> Task.FromResult(Error(SageFsError.SessionCreationFailed "n/a"))
-          ListSessions = fun () -> Task.FromResult("")
-          StopSession = fun _ -> Task.FromResult(Error(SageFsError.SessionNotFound "n/a"))
-          PurgeSession = fun _ -> Task.FromResult(Error(SageFsError.SessionNotFound "n/a"))
-          RestartSession = fun _ _ -> Task.FromResult(Error(SageFsError.SessionNotFound "n/a"))
-          GetProxy = fun sid -> Task.FromResult(Map.tryFind (WorkerProtocol.SessionId.value sid) proxies)
-          GetSessionInfo = fun sid -> Task.FromResult(sessions |> List.tryFind (fun s -> s.Id = sid))
-          GetAllSessions = fun () -> Task.FromResult(sessions)
-          UpdateSessionStatus = fun _ _ -> Task.FromResult(())
-          NotifyWorkerDied = fun _ -> ()
-          ClaimRun = SageFs.SessionManagementOps.stub.ClaimRun
-          ClaimStop = SageFs.SessionManagementOps.stub.ClaimStop
-          AdvanceRun = SageFs.SessionManagementOps.stub.AdvanceRun
-          EndAppRun = SageFs.SessionManagementOps.stub.EndAppRun
-          AwaitReady = fun _ _ -> Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed "Not available"))
-          SwitchWorkflow = fun _ _ -> Task.FromResult(Error(SageFsError.HardResetFailed "Not available"))
-          GetAdoptedCore = fun _ -> Task.FromResult(None)
-          RefetchLiveTestingState = fun _ -> System.Threading.Tasks.Task.FromResult(())
-          GetWarmupProgress = fun _ -> Task.FromResult(None) }
-      SessionMap = sessionMap; McpPort = 0; Dispatch = None
-      GetElmModel = None; GetElmRegions = None; GetWarmupContext = None
-      GetFeatureState = None; RecordEval = None; ActivityTracker = SageFs.AgentActivityTracker.create()
-      LiveBindings = None; CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
-      GetDaemonHealth = fun () -> None
-      GetProcessTelemetry = fun () -> None }
-
-  /// Same shape as mkCtx, but sessions/proxies are read through thunks each
-  /// call instead of frozen at construction — lets a test simulate a
-  /// session's warmup completing (status flips, proxy comes online) between
-  /// two resolveSessionId calls on the SAME context/SessionMap.
-  let mkCtxDynamic (sessions: unit -> WorkerProtocol.SessionInfo list) (proxies: unit -> Map<string, WorkerProtocol.SessionProxy>) : McpContext =
-    let sessionMap = ConcurrentDictionary<string, string>()
-    { FrictionStore = None; DiagnosticsChanged = Unchecked.defaultof<_>
-      StateChanged = None
-      SessionOps =
-        { CreateSession = fun _ _ _ -> Task.FromResult(Error(SageFsError.SessionCreationFailed "n/a"))
-          ListSessions = fun () -> Task.FromResult("")
-          StopSession = fun _ -> Task.FromResult(Error(SageFsError.SessionNotFound "n/a"))
-          PurgeSession = fun _ -> Task.FromResult(Error(SageFsError.SessionNotFound "n/a"))
-          RestartSession = fun _ _ -> Task.FromResult(Error(SageFsError.SessionNotFound "n/a"))
-          GetProxy = fun sid -> Task.FromResult(Map.tryFind (WorkerProtocol.SessionId.value sid) (proxies ()))
-          GetSessionInfo = fun sid -> Task.FromResult(sessions () |> List.tryFind (fun s -> s.Id = sid))
-          GetAllSessions = fun () -> Task.FromResult(sessions ())
-          UpdateSessionStatus = fun _ _ -> Task.FromResult(())
-          NotifyWorkerDied = fun _ -> ()
-          ClaimRun = SageFs.SessionManagementOps.stub.ClaimRun
-          ClaimStop = SageFs.SessionManagementOps.stub.ClaimStop
-          AdvanceRun = SageFs.SessionManagementOps.stub.AdvanceRun
-          EndAppRun = SageFs.SessionManagementOps.stub.EndAppRun
-          AwaitReady = fun _ _ -> Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed "Not available"))
-          SwitchWorkflow = fun _ _ -> Task.FromResult(Error(SageFsError.HardResetFailed "Not available"))
-          GetAdoptedCore = fun _ -> Task.FromResult(None)
-          RefetchLiveTestingState = fun _ -> System.Threading.Tasks.Task.FromResult(())
-          GetWarmupProgress = fun _ -> Task.FromResult(None) }
-      SessionMap = sessionMap; McpPort = 0; Dispatch = None
-      GetElmModel = None; GetElmRegions = None; GetWarmupContext = None
-      GetFeatureState = None; RecordEval = None; ActivityTracker = SageFs.AgentActivityTracker.create()
-      LiveBindings = None; CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
-      GetDaemonHealth = fun () -> None
-      GetProcessTelemetry = fun () -> None }
-
-  let tests = testSequenced <| testList "workingDirectory routing priority" [
-    testTask "workingDirectory should override cached session" {
-      let s1 = mkInfo (testSessionId "5a6e0001") @"C:\Code\Repos\SageFs"
-      let s2 = mkInfo (testSessionId "4a120002") @"C:\Code\Repos\Harmony"
-      let ctx = mkCtx [s1;s2] (Map.ofList ["5a6e0001",dummyProxy;"4a120002",dummyProxy])
-      setActiveSessionId ctx "mcp" "5a6e0001"
-      let! resolved = resolveSessionId ctx "mcp" None (Some @"C:\Code\Repos\Harmony")
-      resolved |> Expect.equal "should route to Harmony based on workingDirectory" (Routable "4a120002")
-    }
-    testTask "workingDirectory routes correctly when no cached session" {
-      let s1 = mkInfo (testSessionId "5a6e0001") @"C:\Code\Repos\SageFs"
-      let s2 = mkInfo (testSessionId "4a120002") @"C:\Code\Repos\Harmony"
-      let ctx = mkCtx [s1;s2] (Map.ofList ["5a6e0001",dummyProxy;"4a120002",dummyProxy])
-      let! resolved = resolveSessionId ctx "mcp" None (Some @"C:\Code\Repos\Harmony")
-      resolved |> Expect.equal "should route to Harmony via workingDirectory" (Routable "4a120002")
-    }
-    testTask "workingDirectory returns an ambiguity error when multiple sessions share the same directory" {
-      let s1 = mkInfo (testSessionId "5a6e0001") @"C:\Code\Repos\SageFs"
-      let s2 = mkInfo (testSessionId "4a120002") @"C:\Code\Repos\SageFs"
-      let ctx = mkCtx [s1; s2] (Map.ofList ["5a6e0001",dummyProxy; "4a120002",dummyProxy])
-      setActiveSessionId ctx "mcp" "5a6e0001"
-      let! resolved = resolveSessionId ctx "mcp" None (Some @"C:\Code\Repos\SageFs")
-      match resolved with
-      | Routable sid ->
-        failtestf "expected workingDirectory ambiguity error but resolved '%s'" sid
-      | Gone msg ->
-        msg |> Expect.stringContains "should describe the ambiguity" "Multiple sessions match workingDirectory"
-        msg |> Expect.stringContains "should list the first matching session" "5a6e0001"
-        msg |> Expect.stringContains "should list the second matching session" "4a120002"
-        activeSessionId ctx "mcp"
-        |> Expect.equal "cached session should remain unchanged after ambiguity" "5a6e0001"
-      | other ->
-        failtestf "expected Gone ambiguity error but got %A" other
-    }
-    testTask "explicit sessionId always wins over workingDirectory" {
-      let s1 = mkInfo (testSessionId "5a6e0001") @"C:\Code\Repos\SageFs"
-      let s2 = mkInfo (testSessionId "4a120002") @"C:\Code\Repos\Harmony"
-      let ctx = mkCtx [s1;s2] (Map.ofList ["5a6e0001",dummyProxy;"4a120002",dummyProxy])
-      let! resolved = resolveSessionId ctx "mcp" (Some "5a6e0001") (Some @"C:\Code\Repos\Harmony")
-      resolved |> Expect.equal "explicit sessionId takes priority" (Routable "5a6e0001")
-    }
-    testTask "workingDirectory updates the cached session" {
-      let s1 = mkInfo (testSessionId "5a6e0001") @"C:\Code\Repos\SageFs"
-      let s2 = mkInfo (testSessionId "4a120002") @"C:\Code\Repos\Harmony"
-      let ctx = mkCtx [s1;s2] (Map.ofList ["5a6e0001",dummyProxy;"4a120002",dummyProxy])
-      setActiveSessionId ctx "mcp" "5a6e0001"
-      let! _ = resolveSessionId ctx "mcp" None (Some @"C:\Code\Repos\Harmony")
-      activeSessionId ctx "mcp" |> Expect.equal "cached session should update" "4a120002"
-    }
-    testTask "falls back to cached session when workingDirectory is None" {
-      let s1 = mkInfo (testSessionId "5a6e0001") @"C:\Code\Repos\SageFs"
-      let ctx = mkCtx [s1] (Map.ofList ["5a6e0001",dummyProxy])
-      setActiveSessionId ctx "mcp" "5a6e0001"
-      let! resolved = resolveSessionId ctx "mcp" None None
-      resolved |> Expect.equal "should fall back to cached when no workingDirectory" (Routable "5a6e0001")
-    }
-    testTask "falls back to the only session when no active session is cached" {
-      let s1 = mkInfo (testSessionId "5a6e0001") @"C:\Code\Repos\SageFs"
-      let ctx = mkCtx [s1] (Map.ofList ["5a6e0001",dummyProxy])
-      let! resolved = resolveSessionId ctx "mcp" None None
-      resolved |> Expect.equal "single session should be used automatically" (Routable "5a6e0001")
-      activeSessionId ctx "mcp" |> Expect.equal "single session should become cached" "5a6e0001"
-    }
-    testTask "returns an explicit error when workingDirectory does not match any session" {
-      let s1 = mkInfo (testSessionId "5a6e0001") @"C:\Code\Repos\SageFs"
-      let ctx = mkCtx [s1] (Map.ofList ["5a6e0001",dummyProxy])
-      let! resolved = resolveSessionId ctx "mcp" None (Some @"C:\Code\Repos\Other")
-      match resolved with
-      | Routable sid -> failtestf "expected workingDirectory mismatch error, got session '%s'" sid
-      | Gone msg ->
-        msg |> Expect.stringContains "should explain mismatch" "No sessions match workingDirectory"
-        activeSessionId ctx "mcp" |> Expect.equal "cached session should remain unchanged" ""
-      | other ->
-        failtestf "expected Gone mismatch error but got %A" other
-    }
-    // These two used to SET the process's working directory to a temp directory, which every other case in the
-    // suite that reads it (the cohort tools derive their scope from it) could observe mid-flight, and then
-    // deleted that directory. The daemon's current directory is whatever the process already has, and the
-    // routing compares paths as text, so the sessions are given THAT directory and nothing is mutated.
-    testTask "falls back to the session matching the daemon current directory" {
-      let currentDir = Environment.CurrentDirectory
-      let otherDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "other")
-      let currentSession = mkInfo (testSessionId "5a6e0001") currentDir
-      let otherSession = mkInfo (testSessionId "4a120002") otherDir
-      let ctx =
-        mkCtx [currentSession; otherSession] (Map.ofList ["5a6e0001",dummyProxy; "4a120002",dummyProxy])
-      let! resolved = resolveSessionId ctx "mcp" None None
-      resolved |> Expect.equal "current directory session should be selected" (Routable "5a6e0001")
-      activeSessionId ctx "mcp" |> Expect.equal "current directory session should become cached" "5a6e0001"
-    }
-    testTask "current directory fallback returns an ambiguity error when multiple sessions share the daemon directory" {
-      let currentDir = Environment.CurrentDirectory
-      let otherDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "other")
-      let currentA = mkInfo (testSessionId "5a6e0001") currentDir
-      let currentB = mkInfo (testSessionId "4a120002") currentDir
-      let otherSession = mkInfo (testSessionId "8c340003") otherDir
-      let ctx =
-        mkCtx [currentA; currentB; otherSession] (Map.ofList ["5a6e0001",dummyProxy; "4a120002",dummyProxy; "8c340003",dummyProxy])
-      let! resolved = resolveSessionId ctx "mcp" None None
-      match resolved with
-      | Routable sid ->
-        failtestf "expected current directory ambiguity error but resolved '%s'" sid
-      | Gone msg ->
-        msg |> Expect.stringContains "should describe the ambiguity" "Multiple sessions match the current working directory"
-        msg |> Expect.stringContains "should list the first matching session" "5a6e0001"
-        msg |> Expect.stringContains "should list the second matching session" "4a120002"
-        activeSessionId ctx "mcp"
-        |> Expect.equal "cache should remain empty after ambiguity" ""
-      | other ->
-        failtestf "expected Gone ambiguity error but got %A" other
-    }
-    testTask "WHY — resolveSessionId — an unrouted status read during warmup must not undo a deliberate switch_session (issue #140)" {
-      // Repro shape from #140: two sessions share a working directory.
-      // switch_session targets the one still warming up. A later, unrouted
-      // get_fsi_status (no session_id, no workingDirectory) resolves through
-      // the SAME "candidate <> ''" branch resolveSessionId used to clear the
-      // cached mapping in — that side effect is the bug: it silently undid
-      // the switch, so once the target became Ready, the next unrouted call
-      // fell back to workingDirectory matching and hit "Multiple sessions
-      // match" instead of routing to the session the agent switched to.
-      let wd = @"C:\Code\Repos\Proj"
-      let ready = mkInfo (testSessionId "aaaaaaa1") wd
-      let mutable warmingStatus = WorkerProtocol.SessionLifecycleStatus.Starting { Pid = 999; Port = None }
-      let mutable warmingProxy : Map<string, WorkerProtocol.SessionProxy> = Map.ofList [ "aaaaaaa1", dummyProxy ]
-      let warming () = { mkInfo (testSessionId "bbbbbbb2") wd with Status = warmingStatus }
-      let ctx = mkCtxDynamic (fun () -> [ ready; warming () ]) (fun () -> warmingProxy)
-
-      // The agent deliberately switches to the still-warming session.
-      setActiveSessionId ctx "mcp" "bbbbbbb2"
-
-      // An unrelated, unrouted status read while it is still warming.
-      let! duringWarmup = resolveSessionId ctx "mcp" None None
-      match duringWarmup with
-      | WarmingUp ("bbbbbbb2", _) -> ()
-      | other -> failtestf "expected WarmingUp('bbbbbbb2', _), got %A" other
-
-      activeSessionId ctx "mcp"
-      |> Expect.equal "the switch must survive a status read taken mid-warmup" "bbbbbbb2"
-
-      // Warmup completes: status flips to Ready and the worker proxy comes online.
-      warmingStatus <- WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 999; Port = Some 6000 }
-      warmingProxy <- Map.add "bbbbbbb2" dummyProxy warmingProxy
-
-      let! afterReady = resolveSessionId ctx "mcp" None None
-      afterReady
-      |> Expect.equal "once Ready, the unrouted call must route to the session switched to, not fall back to an ambiguous workingDirectory match" (Routable "bbbbbbb2")
-    }
-  ]
-
-module ResetIsolation =
-
-  /// Create a context with two agents on different sessions, plus tracking stubs.
-  let mkTrackingCtx () =
-    let sessionMap = ConcurrentDictionary<string, string>()
-    sessionMap.["agent1"] <- "aaa00001"
-    sessionMap.["agent2"] <- "bbb00002"
-    let restartLog = System.Collections.Generic.List<string * SageFs.RestartPlan>()
-    let routedSessions = System.Collections.Generic.List<string>()
-    let ops : SessionManagementOps = {
-      CreateSession = fun _ _ _ -> System.Threading.Tasks.Task.FromResult(Ok "new-session")
-      ListSessions = fun () -> System.Threading.Tasks.Task.FromResult("No sessions")
-      StopSession = fun _ -> System.Threading.Tasks.Task.FromResult(Ok "stopped")
-      PurgeSession = fun _ -> System.Threading.Tasks.Task.FromResult(Ok "purged")
-      RestartSession = fun sid plan ->
-        restartLog.Add((WorkerProtocol.SessionId.value sid, plan))
-        System.Threading.Tasks.Task.FromResult(Ok "restarted")
-      GetProxy = fun sid ->
-        routedSessions.Add(WorkerProtocol.SessionId.value sid)
-        System.Threading.Tasks.Task.FromResult(None)
-      GetSessionInfo = fun id ->
-        System.Threading.Tasks.Task.FromResult(
-          Some { WorkerProtocol.SessionInfo.Id = id
-                 Name = None; Projects = []; WorkingDirectory = ""; SolutionRoot = None
-                 Status = WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 0; Port = None }
-                 Workflow = WorkflowTypes.SessionWorkflow.Interactive
-                 CreatedAt = System.DateTime.UtcNow; LastActivity = System.DateTime.UtcNow
-                 ActiveProject = None; ProjectRoles = []; App = SageFs.AppRun.AppRunState.NotRunning; Rebuild = LastRebuild.NeverRebuilt; Reload = SessionReload.NoReloadYet; Freshness = SageFs.ReplFreshness.InSync })
-      GetAllSessions = fun () -> System.Threading.Tasks.Task.FromResult([])
-      UpdateSessionStatus = fun _ _ -> System.Threading.Tasks.Task.FromResult(())
-      NotifyWorkerDied = fun _ -> ()
-      ClaimRun = SageFs.SessionManagementOps.stub.ClaimRun
-      ClaimStop = SageFs.SessionManagementOps.stub.ClaimStop
-      AdvanceRun = SageFs.SessionManagementOps.stub.AdvanceRun
-      EndAppRun = SageFs.SessionManagementOps.stub.EndAppRun
-      AwaitReady = fun _ _ -> System.Threading.Tasks.Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed "Not available"))
-      SwitchWorkflow = fun _ _ -> System.Threading.Tasks.Task.FromResult(Result.Error (SageFsError.HardResetFailed "Not available"))
-      GetAdoptedCore = fun _ -> System.Threading.Tasks.Task.FromResult(None)
-      RefetchLiveTestingState = fun _ -> System.Threading.Tasks.Task.FromResult(())
-      GetWarmupProgress = fun _ -> System.Threading.Tasks.Task.FromResult(None)
-    }
-    let ctx =
-      { FrictionStore = None
-        DiagnosticsChanged = (Event<Features.DiagnosticsStore.T>()).Publish
-        StateChanged = None
-        SessionOps = ops
-        SessionMap = sessionMap
-        McpPort = 0
-        Dispatch = None
-        GetElmModel = None
-        GetElmRegions = None
-        GetWarmupContext = None
-        GetFeatureState = None; RecordEval = None
-        ActivityTracker = SageFs.AgentActivityTracker.create()
-        LiveBindings = None
-        CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
-        GetDaemonHealth = fun () -> None
-        GetProcessTelemetry = fun () -> None } : McpContext
-    ctx, restartLog, routedSessions
-
-  /// The top-level `state` of a get_session_status payload.
-  let statusStateOf (json: string) : string =
-    use doc = System.Text.Json.JsonDocument.Parse json
-    doc.RootElement.GetProperty("state").GetString()
-
-  let mkStatusSyncCtx () =
-    let sid = testSessionId "aaa00001"
-    let sidStr = WorkerProtocol.SessionId.value sid
-    let sessionMap = ConcurrentDictionary<string, string>()
-    sessionMap.["agent1"] <- sidStr
-    let registryStatus = ref (WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 1; Port = None })
-    let resetStarted = System.Threading.Tasks.TaskCompletionSource<unit>()
-    let allowResetFinish = System.Threading.Tasks.TaskCompletionSource<unit>()
-
-    let sessionInfo () : WorkerProtocol.SessionInfo =
-      { Id = sid
-        Name = None
-        Projects = []
-        WorkingDirectory = @"C:\Code\Repos\SageFs"
-        SolutionRoot = None
-        Status = !registryStatus
-        Workflow = WorkflowTypes.SessionWorkflow.Interactive
-        CreatedAt = DateTime.UtcNow
-        LastActivity = DateTime.UtcNow
-        ActiveProject = None
-        ProjectRoles = []
-        App = SageFs.AppRun.AppRunState.NotRunning; Rebuild = LastRebuild.NeverRebuilt; Reload = SessionReload.NoReloadYet; Freshness = SageFs.ReplFreshness.InSync }
-
-    let statusSnapshot () : WorkerProtocol.WorkerStatusSnapshot =
-      let status =
-        match resetStarted.Task.IsCompleted, allowResetFinish.Task.IsCompleted with
-        | true, false -> WorkerProtocol.SessionStatus.Starting
-        | _ -> WorkerProtocol.SessionStatus.Ready
-
-      { Status = status
-        StatusMessage = None
-        EvalCount = 0
-        AvgDurationMs = FixtureDurations.unmeasuredMs
-        MinDurationMs = FixtureDurations.unmeasuredMs
-        MaxDurationMs = FixtureDurations.unmeasuredMs; Projects = []; CoreVersion = "0.0.0-test" }
-
-    let proxy : WorkerProtocol.SessionProxy =
-      fun msg ->
-        async {
-          match msg with
-          | WorkerProtocol.WorkerMessage.ResetSession replyId ->
-            resetStarted.TrySetResult(()) |> ignore
-            do! allowResetFinish.Task |> Async.AwaitTask
-            return WorkerProtocol.WorkerResponse.ResetResult(replyId, Ok ())
-          | WorkerProtocol.WorkerMessage.GetStatus replyId ->
-            return WorkerProtocol.WorkerResponse.StatusResult(replyId, statusSnapshot ())
-          | other ->
-            return failwithf "unexpected worker message in reset status sync test: %A" other
-        }
-
-    let ops : SessionManagementOps = {
-      CreateSession = fun _ _ _ -> Task.FromResult(Ok "new-session")
-      ListSessions = fun () -> Task.FromResult("No sessions")
-      StopSession = fun _ -> Task.FromResult(Ok "stopped")
-      PurgeSession = fun _ -> Task.FromResult(Ok "purged")
-      RestartSession = fun _ _ -> Task.FromResult(Ok "restarted")
-      GetProxy = fun sessionId ->
-        match sessionId = sid with
-        | true -> Task.FromResult(Some proxy)
-        | false -> Task.FromResult(None)
-      GetSessionInfo = fun sessionId ->
-        match sessionId = sid with
-        | true -> Task.FromResult(Some (sessionInfo ()))
-        | false -> Task.FromResult(None)
-      GetAllSessions = fun () -> Task.FromResult([ sessionInfo () ])
-      UpdateSessionStatus = fun _ status ->
-        registryStatus := status
-        Task.FromResult(())
-      NotifyWorkerDied = fun _ -> ()
-      ClaimRun = SageFs.SessionManagementOps.stub.ClaimRun
-      ClaimStop = SageFs.SessionManagementOps.stub.ClaimStop
-      AdvanceRun = SageFs.SessionManagementOps.stub.AdvanceRun
-      EndAppRun = SageFs.SessionManagementOps.stub.EndAppRun
-      AwaitReady = fun _ _ -> Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed "Not available"))
-      SwitchWorkflow = fun _ _ -> Task.FromResult(Result.Error (SageFsError.HardResetFailed "Not available"))
-      GetAdoptedCore = fun _ -> Task.FromResult(None)
-      RefetchLiveTestingState = fun _ -> System.Threading.Tasks.Task.FromResult(())
-      GetWarmupProgress = fun _ -> Task.FromResult(None) }
-
-    let ctx =
-      { FrictionStore = None
-        DiagnosticsChanged = (Event<Features.DiagnosticsStore.T>()).Publish
-        StateChanged = None
-        SessionOps = ops
-        SessionMap = sessionMap
-        McpPort = 0
-        Dispatch = None
-        GetElmModel = None
-        GetElmRegions = None
-        GetWarmupContext = None
-        GetFeatureState = None; RecordEval = None
-        ActivityTracker = SageFs.AgentActivityTracker.create()
-        LiveBindings = None
-        CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
-        GetDaemonHealth = fun () -> None
-        GetProcessTelemetry = fun () -> None } : McpContext
-    ctx, sidStr, resetStarted, allowResetFinish
-
-  // Every ops record here is hand-written (SessionManagementOps.stub or a
-  // fully custom record); GetProxy never reaches the real actor's proxy
-  // (fixed responses or None). globalActorResult was forced only to borrow
-  // its DiagnosticsChanged handle, replaced above/below with bare Event<_>
-  // values, so --integration-host no longer pays for a real actor warmup
-  // here (fsi-mechanism-extraction.md R7). With no real process left, it
-  // runs in the default suite.
-  let tests = testList "Reset isolation" [
-    testTask "hardResetSession with rebuild only restarts the targeted session" {
-      let ctx, restartLog, _ = mkTrackingCtx ()
-
-      let! _ = hardResetSession ctx "agent1" true (Some "aaa00001") None
-
-      restartLog |> Seq.toList
-      |> Expect.equal "only session-AAA restarted" [("aaa00001", SageFs.RestartPlan.Rebuild SageFs.GranularRestart.RestartSubject.Worker)]
-
-      ctx.SessionMap.["agent2"]
-      |> Expect.equal "agent2 session untouched" "bbb00002"
-    }
-
-    testTask "hardResetSession with rebuild returns before background restart completes" {
-      let sessionMap = ConcurrentDictionary<string, string>()
-      sessionMap.["agent1"] <- "aaa00001"
-      let restartStarted = TaskCompletionSource<unit>()
-      let allowRestartFinish = TaskCompletionSource<unit>()
-      let statuses = ResizeArray<WorkerProtocol.SessionLifecycleStatus>()
-
-      let ops : SessionManagementOps = {
-        CreateSession = fun _ _ _ -> Task.FromResult(Ok "test-session")
-        ListSessions = fun () -> Task.FromResult("No sessions")
-        StopSession = fun _ -> Task.FromResult(Ok "stopped")
-        PurgeSession = fun _ -> Task.FromResult(Ok "purged")
-        RestartSession = fun _ _ ->
-          task {
-            restartStarted.TrySetResult(()) |> ignore
-            do! allowRestartFinish.Task
-            return Ok "restarted"
-          }
-        GetProxy = fun _ -> Task.FromResult(Some (fun _ -> async { return WorkerProtocol.WorkerResponse.WorkerReady }))
-        GetSessionInfo = fun id ->
-          Task.FromResult(
-            Some { WorkerProtocol.SessionInfo.Id = id
-                   Name = None
-                   Projects = []
-                   WorkingDirectory = ""
-                   SolutionRoot = None
-                   Status = WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 0; Port = None }
-                   Workflow = WorkflowTypes.SessionWorkflow.Interactive
-                   CreatedAt = DateTime.UtcNow
-                   LastActivity = DateTime.UtcNow
-                   ActiveProject = None
-                   ProjectRoles = []
-                   App = SageFs.AppRun.AppRunState.NotRunning; Rebuild = LastRebuild.NeverRebuilt; Reload = SessionReload.NoReloadYet; Freshness = SageFs.ReplFreshness.InSync })
-        GetAllSessions = fun () -> Task.FromResult([])
-        UpdateSessionStatus = fun _ status ->
-          statuses.Add(status)
-          Task.FromResult(())
-        NotifyWorkerDied = fun _ -> ()
-        ClaimRun = SageFs.SessionManagementOps.stub.ClaimRun
-        ClaimStop = SageFs.SessionManagementOps.stub.ClaimStop
-        AdvanceRun = SageFs.SessionManagementOps.stub.AdvanceRun
-        EndAppRun = SageFs.SessionManagementOps.stub.EndAppRun
-        AwaitReady = fun _ _ -> Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed "Not available"))
-        SwitchWorkflow = fun _ _ -> Task.FromResult(Result.Error (SageFsError.HardResetFailed "Not available"))
-        GetAdoptedCore = fun _ -> Task.FromResult(None)
-        RefetchLiveTestingState = fun _ -> System.Threading.Tasks.Task.FromResult(())
-        GetWarmupProgress = fun _ -> Task.FromResult(None)
-      }
-
-      let ctx =
-        { FrictionStore = None
-          DiagnosticsChanged = (Event<Features.DiagnosticsStore.T>()).Publish
-          StateChanged = None
-          SessionOps = ops
-          SessionMap = sessionMap
-          McpPort = 0
-          Dispatch = None
-          GetElmModel = None
-          GetElmRegions = None
-          GetWarmupContext = None
-          GetFeatureState = None; RecordEval = None
-          ActivityTracker = SageFs.AgentActivityTracker.create()
-          LiveBindings = None
-          CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
-          GetDaemonHealth = fun () -> None
-          GetProcessTelemetry = fun () -> None } : McpContext
-
-      let hardResetTask = hardResetSession ctx "agent1" true (Some "aaa00001") None
-      let! completed = Task.WhenAny(hardResetTask, Task.Delay TestTimeouts.patience)
-
-      // The restart is gated on `allowRestartFinish`, which this test opens only after the call has returned, so a
-      // call that waited for the restart could never return. The ceiling is the long event bound: it costs nothing
-      // when the call returns at once, and a starved turn on a loaded machine does not turn that into a failure.
-      obj.ReferenceEquals(completed, hardResetTask)
-      |> Expect.isTrue "rebuild hard reset should return immediately"
-
-      let! message = hardResetTask
-      message
-      |> Expect.stringContains "should explain that rebuild continues in background" "Hard reset initiated"
-
-      restartStarted.Task.IsCompleted
-      |> Expect.isTrue "background restart should have started"
-
-      // The SessionManager owns the registry: a build-first rebuild keeps the
-      // live worker serving, so the tool must not mark the session Restarting.
-      statuses |> Seq.toList
-      |> Expect.isEmpty "the tool writes no session status"
-
-      allowRestartFinish.TrySetResult(()) |> ignore
-    }
-
-    testTask "hardResetSession without rebuild recycles the targeted session's worker process, and only that session" {
-      let ctx, restartLog, routedSessions = mkTrackingCtx ()
-
-      let! _ = hardResetSession ctx "agent1" false (Some "aaa00001") None
-
-      // A hard reset without a rebuild still replaces the worker PROCESS (the
-      // owner's spawnFirst) so project assemblies already loaded in the old
-      // worker's Default load context are actually replaced — an in-process
-      // FSI rebuild kept them. Session resolution consults the proxy once;
-      // there is no separate worker-proxy route for this call anymore.
-      routedSessions |> Seq.toList
-      |> Expect.equal "only session-AAA's proxy was consulted, once" ["aaa00001"]
-
-      restartLog |> Seq.toList
-      |> Expect.equal "the owner restarts session-AAA without a rebuild" [("aaa00001", SageFs.RestartPlan.RespawnOnly)]
-
-      ctx.SessionMap.["agent2"]
-      |> Expect.equal "agent2 session untouched" "bbb00002"
-    }
-
-    testTask "resetSession only routes to the targeted session" {
-      let ctx, restartLog, routedSessions = mkTrackingCtx ()
-
-      let! _ = resetSession ctx "agent1" (Some "aaa00001") None
-
-      // See above: resolution + routing each consult the proxy, both on the
-      // same targeted session.
-      routedSessions |> Seq.toList |> Seq.distinct |> Seq.toList
-      |> Expect.equal "only session-AAA routed" ["aaa00001"]
-
-      restartLog.Count
-      |> Expect.equal "no process restarts for soft reset" 0
-
-      ctx.SessionMap.["agent2"]
-      |> Expect.equal "agent2 session untouched" "bbb00002"
-    }
-
-    testTask "resetSession updates listSessions while the worker is warming" {
-      let ctx, sid, resetStarted, allowResetFinish = mkStatusSyncCtx ()
-
-      let resetTask = resetSession ctx "agent1" (Some sid) None
-
-      let! started =
-        waitForAsync (TestTimeouts.asMs TestTimeouts.patience) (fun () ->
-          Task.FromResult(resetStarted.Task.IsCompleted))
-
-      started
-      |> Expect.isTrue "soft reset should reach the worker before assertions"
-
-      let! listed = listSessions ctx
-      listed
-      |> Expect.stringContains
-        "listSessions should reflect that the session is re-warming during a soft reset"
-        "Starting"
-
-      let! status = getSessionStatus ctx "agent1" (Some sid) None
-      statusStateOf status
-      |> Expect.equal
-        "getSessionStatus should surface the live worker warming state"
-        "WarmingUp"
-
-      allowResetFinish.TrySetResult(()) |> ignore
-
-      let! resetResult = resetTask
-      resetResult
-      |> Expect.stringContains
-        "soft reset should still complete successfully"
-        "reset"
-    }
-
-    testTask "WHY — getSessionStatus — synchronizes registry with worker status because agents compare list_sessions and get_session_status before trusting REPL readiness" {
-      let ctx, _, resetStarted, _ = mkStatusSyncCtx ()
-
-      resetStarted.TrySetResult(()) |> ignore
-
-      let! _ = getSessionStatus ctx "agent1" None (Some @"C:\Code\Repos\SageFs")
-
-      let! listed = listSessions ctx
-      listed
-      |> Expect.stringContains
-        "listSessions should no longer report Ready when live worker status is still warming"
-        "Starting"
-    }
-
-    testTask "WHY — hardResetSession with rebuild=true — a failed build is reported and never written to the registry by the tool, because the SessionManager owns session status (and records the rebuild's outcome) and build-first keeps the worker serving" {
-      // Create context where RestartSession can be controlled via TCS
-      let sidStr = "bbb00011"
-      let sessionMap = ConcurrentDictionary<string, string>()
-      sessionMap.["agent1"] <- sidStr
-      let statuses = ResizeArray<WorkerProtocol.SessionLifecycleStatus>()
-      let restartResult = TaskCompletionSource<Result<string, SageFsError>>()
-      let faultedSignal = TaskCompletionSource<unit>()
-      let finished = TaskCompletionSource<unit>(TaskCreationOptions.RunContinuationsAsynchronously)
-
-      let ops : SessionManagementOps = {
-        CreateSession = fun _ _ _ -> Task.FromResult(Ok "new-session")
-        ListSessions = fun () -> Task.FromResult("No sessions")
-        StopSession = fun _ -> Task.FromResult(Ok "stopped")
-        PurgeSession = fun _ -> Task.FromResult(Ok "purged")
-        RestartSession = fun _ _ -> restartResult.Task
-        GetProxy = fun _ -> Task.FromResult(None)
-        GetSessionInfo = fun id ->
-          Task.FromResult(Some {
-            Id = id
-            Name = None; Projects = []; WorkingDirectory = ""; SolutionRoot = None
-            Status = WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 0; Port = None }
-            Workflow = WorkflowTypes.SessionWorkflow.Interactive
-            CreatedAt = DateTime.UtcNow; LastActivity = DateTime.UtcNow
-            ActiveProject = None; ProjectRoles = []; App = SageFs.AppRun.AppRunState.NotRunning
-            Rebuild = LastRebuild.NeverRebuilt
-            Reload = SessionReload.NoReloadYet; Freshness = SageFs.ReplFreshness.InSync
-          })
-        GetAllSessions = fun () -> Task.FromResult([])
-        UpdateSessionStatus = fun _ status ->
-          statuses.Add(status)
-          if (match status with WorkerProtocol.SessionLifecycleStatus.Faulted _ -> true | _ -> false) then
-            faultedSignal.TrySetResult(()) |> ignore
-          Task.FromResult(())
-        NotifyWorkerDied = fun _ -> ()
-        ClaimRun = SageFs.SessionManagementOps.stub.ClaimRun
-        ClaimStop = SageFs.SessionManagementOps.stub.ClaimStop
-        AdvanceRun = SageFs.SessionManagementOps.stub.AdvanceRun
-        EndAppRun = SageFs.SessionManagementOps.stub.EndAppRun
-        AwaitReady = fun _ _ -> Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed "Not available"))
-        SwitchWorkflow = fun _ _ -> Task.FromResult(Result.Error (SageFsError.HardResetFailed "Not available"))
-        GetAdoptedCore = fun _ -> Task.FromResult(None)
-        RefetchLiveTestingState = fun _ -> System.Threading.Tasks.Task.FromResult(())
-        GetWarmupProgress = fun _ -> Task.FromResult(None)
-      }
-
-      let ctx =
-        { FrictionStore = None
-          DiagnosticsChanged = (Event<Features.DiagnosticsStore.T>()).Publish
-          StateChanged = None
-          SessionOps = ops
-          SessionMap = sessionMap
-          McpPort = 0
-          Dispatch = None
-          GetElmModel = None
-          GetElmRegions = None
-          GetWarmupContext = None
-          GetFeatureState = None; RecordEval = None
-          ActivityTracker = SageFs.AgentActivityTracker.create()
-          LiveBindings = None
-          CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
-          GetDaemonHealth = fun () -> None
-          GetProcessTelemetry = fun () -> None } : McpContext
-
-      // The background rebuild reports its outcome as one final status event.
-      let ctx =
-        { ctx with
-            Dispatch = Some (fun msg ->
-              match msg with
-              | SageFsMsg.Event (TuiEvent.SessionStatusChanged _) -> finished.TrySetResult(()) |> ignore
-              | _ -> ()) }
-
-      let! message = hardResetSession ctx "agent1" true (Some sidStr) None
-
-      message
-      |> Expect.stringContains "should return immediately with status message" "Hard reset initiated"
-
-      restartResult.TrySetResult(Error (SageFsError.HardResetFailed "build failed"))
-      |> Expect.isTrue "should be able to complete restart TCS"
-
-      let! winner = Task.WhenAny(finished.Task :> Task, Task.Delay TestTimeouts.briefPatience)
-      obj.ReferenceEquals(winner, finished.Task)
-      |> Expect.isTrue "the background rebuild must report an outcome"
-
-      statuses |> Seq.toList
-      |> Expect.isEmpty "the tool writes no session status — the SessionManager owns it"
-    }
-
-    testTask "WHY — hardResetSession with rebuild=true — an exception from RestartSession is reported as a faulted status, never swallowed, because the owner never saw the call (so recorded nothing) and a fire-and-forget task must surface its failure" {
-      let sidStr = "bbb00012"
-      let finished = TaskCompletionSource<unit>(TaskCreationOptions.RunContinuationsAsynchronously)
-      let sessionMap = ConcurrentDictionary<string, string>()
-      sessionMap.["agent1"] <- sidStr
-      let statuses = ResizeArray<WorkerProtocol.SessionLifecycleStatus>()
-      let restartCalled = TaskCompletionSource<unit>()
-      let faultedSignal = TaskCompletionSource<unit>()
-
-      let ops : SessionManagementOps = {
-        CreateSession = fun _ _ _ -> Task.FromResult(Ok "new-session")
-        ListSessions = fun () -> Task.FromResult("No sessions")
-        StopSession = fun _ -> Task.FromResult(Ok "stopped")
-        PurgeSession = fun _ -> Task.FromResult(Ok "purged")
-        RestartSession = fun _ _ ->
-          restartCalled.TrySetResult(()) |> ignore
-          // This exception should be caught by the fire-and-forget task
-          raise (InvalidOperationException "unexpected crash in RestartSession")
-        GetProxy = fun _ -> Task.FromResult(None)
-        GetSessionInfo = fun id ->
-          Task.FromResult(Some {
-            Id = id
-            Name = None; Projects = []; WorkingDirectory = ""; SolutionRoot = None
-            Status = WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 0; Port = None }
-            Workflow = WorkflowTypes.SessionWorkflow.Interactive
-            CreatedAt = DateTime.UtcNow; LastActivity = DateTime.UtcNow
-            ActiveProject = None; ProjectRoles = []; App = SageFs.AppRun.AppRunState.NotRunning
-            Rebuild = LastRebuild.NeverRebuilt
-            Reload = SessionReload.NoReloadYet; Freshness = SageFs.ReplFreshness.InSync
-          })
-        GetAllSessions = fun () -> Task.FromResult([])
-        UpdateSessionStatus = fun _ status ->
-          statuses.Add(status)
-          if (match status with WorkerProtocol.SessionLifecycleStatus.Faulted _ -> true | _ -> false) then
-            faultedSignal.TrySetResult(()) |> ignore
-          Task.FromResult(())
-        NotifyWorkerDied = fun _ -> ()
-        ClaimRun = SageFs.SessionManagementOps.stub.ClaimRun
-        ClaimStop = SageFs.SessionManagementOps.stub.ClaimStop
-        AdvanceRun = SageFs.SessionManagementOps.stub.AdvanceRun
-        EndAppRun = SageFs.SessionManagementOps.stub.EndAppRun
-        AwaitReady = fun _ _ -> Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed "Not available"))
-        SwitchWorkflow = fun _ _ -> Task.FromResult(Result.Error (SageFsError.HardResetFailed "Not available"))
-        GetAdoptedCore = fun _ -> Task.FromResult(None)
-        RefetchLiveTestingState = fun _ -> System.Threading.Tasks.Task.FromResult(())
-        GetWarmupProgress = fun _ -> Task.FromResult(None)
-      }
-
-      let ctx =
-        { FrictionStore = None
-          DiagnosticsChanged = (Event<Features.DiagnosticsStore.T>()).Publish
-          StateChanged = None
-          SessionOps = ops
-          SessionMap = sessionMap
-          McpPort = 0
-          Dispatch = None
-          GetElmModel = None
-          GetElmRegions = None
-          GetWarmupContext = None
-          GetFeatureState = None; RecordEval = None
-          ActivityTracker = SageFs.AgentActivityTracker.create()
-          LiveBindings = None
-          CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
-          GetDaemonHealth = fun () -> None
-          GetProcessTelemetry = fun () -> None } : McpContext
-
-      // The background rebuild reports its outcome as one final status event.
-      let displayed = ref SessionDisplayStatus.Running
-      let ctx =
-        { ctx with
-            Dispatch = Some (fun msg ->
-              match msg with
-              | SageFsMsg.Event (TuiEvent.SessionStatusChanged (_, display)) ->
-                displayed.Value <- display
-                finished.TrySetResult(()) |> ignore
-              | _ -> ()) }
-
-      let! message = hardResetSession ctx "agent1" true (Some sidStr) None
-
-      message
-      |> Expect.stringContains "should return immediately" "Hard reset initiated"
-
-      let! winner = Task.WhenAny(finished.Task :> Task, Task.Delay TestTimeouts.briefPatience)
-      obj.ReferenceEquals(winner, finished.Task)
-      |> Expect.isTrue "the background rebuild must report an outcome, not swallow the exception"
-
-      restartCalled.Task.IsCompleted |> Expect.isTrue "RestartSession should be invoked"
-
-      statuses |> Seq.toList
-      |> Expect.isEmpty "the tool writes no session status — the SessionManager owns it"
-
-      match displayed.Value with
-      | SessionDisplayStatus.Faulted reason ->
-        reason |> Expect.stringContains "the status carries the exception" "unexpected crash in RestartSession"
-      | other -> failtestf "expected a faulted status carrying the exception, got %A" other
-    }
-
-    testTask "concurrent agents: resetting one never touches the other's session" {
-      let ctx, restartLog, routedSessions = mkTrackingCtx ()
-
-      // Agent1 hard resets their session
-      let! _ = hardResetSession ctx "agent1" true (Some "aaa00001") None
-      // Agent2 soft resets their session
-      let! _ = resetSession ctx "agent2" (Some "bbb00002") None
-
-      restartLog |> Seq.toList
-      |> Expect.equal "only AAA was restarted" [("aaa00001", SageFs.RestartPlan.Rebuild SageFs.GranularRestart.RestartSubject.Worker)]
-
-      // Lookup pattern per operation, with the typed resolver in play:
-      // agent1's rebuild hard reset consults the proxy once during session
-      // resolution (no proxy routing — rebuild goes via SessionManager ops).
-      // agent2's soft reset consults the proxy once during resolution and once
-      // during routing. Both operations touch ONLY their own session — any
-      // cross-session lookup would change this exact list.
-      routedSessions |> Seq.toList
-      |> Expect.equal "only AAA and BBB touched, each by its own operation" ["aaa00001"; "bbb00002"; "bbb00002"]
-
-      ctx.SessionMap.["agent1"]
-      |> Expect.equal "agent1 still on AAA" "aaa00001"
-
-      ctx.SessionMap.["agent2"]
-      |> Expect.equal "agent2 still on BBB" "bbb00002"
-    }
-  ]
-
-/// Pure unit tests for LiveTestState.statusEntriesForSession — no daemon, no FSI, no I/O.
-/// These define the session-isolation contract at the state layer.
-///
-/// Session isolation moved layers: it used to be `TestSessionMap` filtering
-/// WITHIN one shared `LiveTestState` (a `Map<TestId, string>` — which,
-/// keyed only by TestId, could hold at most ONE session's attribution per
-/// TestId, so two sessions whose TestIds collide — e.g. two checkouts of one
-/// repo — had one overwrite the other's entry: last-discovery-wins). Now
-/// every session gets its OWN `LiveTestState` (routed per session by
-/// `SageFsModel.cycleForSession` — see `SessionCycleIsolation` below for the
-/// real end-to-end proof), so `statusEntriesForSession` no longer filters at
-/// all: the state handed to it already belongs wholly to one session.
-module LiveTestStateIsolation =
-  open SageFs.Features.LiveTesting
-
-  let private mkEntry (tid: string) : TestStatusEntry =
-    { TestId = TestId.TestId tid
-      DisplayName = tid
-      FullName = tid
-      Origin = TestOrigin.ReflectionOnly
-      Framework = TestFramework.Expecto
-      Category = TestCategory.Unit
-      CurrentPolicy = RunPolicy.OnEveryChange
-      Status = TestRunStatus.Passed System.TimeSpan.Zero
-      PreviousStatus = TestRunStatus.Detected; Provenance = ResultProvenance.Compiled }
-
-  let private mkState (entries: TestStatusEntry array) =
-    { LiveTestState.empty with
-        StatusIndex = TestStatusIndex.fromEntries entries }
-
-  let tests = testList "LiveTestState session result isolation" [
-
-    test "statusEntriesForSession returns every entry in a session-scoped state, regardless of the sessionId argument" {
-      let entryA = mkEntry "testA"
-      let state = mkState [| entryA |]
-      [ "session-A"; "session-B"; "" ]
-      |> List.iter (fun sid ->
-        LiveTestState.statusEntriesForSession sid state
-        |> Array.map (fun e -> e.DisplayName)
-        |> Expect.equal (sprintf "sessionId=%s should not change what a session-scoped state returns" sid) [| "testA" |])
-    }
-
-    test "an empty state returns zero entries for any sessionId" {
-      let state = mkState [||]
-      LiveTestState.statusEntriesForSession "any-session" state
-      |> Array.length
-      |> Expect.equal "no entries means no entries, regardless of which session asked" 0
-    }
-  ]
-
-/// End-to-end proof that two sessions' live-testing cycles are genuinely
-/// independent — the real fix for item 13b: two sessions whose TestIds
-/// COLLIDE (identical `fullName|framework`, e.g. two checkouts of one repo)
-/// keep separate pass/fail outcomes because they never share a
-/// `LiveTestState` to begin with. Exercises the same `SessionSwitched`
-/// promote/demote mechanism the daemon uses when a viewer moves between
-/// sessions — this is where the old `TestSessionMap` (last-writer-wins)
-/// bug actually bit.
-module SessionCycleIsolation =
-  open SageFs.Features.LiveTesting
-
-  let private mkSnap (id: WorkerProtocol.SessionId) (dir: string) : SessionSnapshot =
-    { Id = id; Name = None; Projects = [ dir + "/Project.fsproj" ]
-      Status = SessionDisplayStatus.Running
-      LastActivity = System.DateTime.UtcNow
-      EvalCount = 0
-      UpSince = System.DateTime.UtcNow
-      WorkingDirectory = dir }
-
-  let tests = testList "SessionCycleIsolation" [ test "two sessions on two checkouts of the same repo (colliding TestIds) keep independent pass/fail outcomes" {
-    // Identical fullName|framework — the exact TestId-collision scenario a
-    // cohort's worktrees produce (two checkouts of one repository).
-    let collidingId = TestId.create "MyModule.tests" TestFramework.Expecto
-    let tc =
-      { TestCase.Id = collidingId; FullName = "MyModule.tests"; DisplayName = "tests"
-        NamePath = []
-        Origin = TestOrigin.ReflectionOnly; Labels = []; Framework = TestFramework.Expecto
-        Category = TestCategory.Unit }
-
-    let sidA = WorkerProtocol.SessionId.newId ()
-    let sidB = WorkerProtocol.SessionId.newId ()
-    let sidAStr = WorkerProtocol.SessionId.value sidA
-    let sidBStr = WorkerProtocol.SessionId.value sidB
-
-    let m0 = SageFsModel.initial ()
-    let m1, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionCreated (mkSnap sidA "/repo/worktree-a"))) m0
-    let m2, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionCreated (mkSnap sidB "/repo/worktree-b"))) m1
-
-    // Session A: becomes active, discovers, runs, PASSES.
-    let m3, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionSwitched (None, sidAStr))) m2
-    let m4, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestsDiscovered (sidAStr, [| tc |]))) m3
-    let m5, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestRunStarted ([| collidingId |], Some sidAStr))) m4
-    let passResult =
-      { TestRunResult.TestId = collidingId; TestName = "tests"
-        Result = TestResult.Passed TestTimeouts.testElapsed
-        Timestamp = System.DateTimeOffset.UtcNow; Output = None }
-    let m6, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestResultsBatch (Some sidAStr, [| passResult |]))) m5
-    let m7, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestRunCompleted (Some sidAStr))) m6
-
-    // Session B: becomes active (A is parked), discovers the SAME TestId,
-    // runs, FAILS.
-    let m8, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionSwitched (Some sidAStr, sidBStr))) m7
-    let m9, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestsDiscovered (sidBStr, [| tc |]))) m8
-    let m10, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestRunStarted ([| collidingId |], Some sidBStr))) m9
-    let failResult =
-      { TestRunResult.TestId = collidingId; TestName = "tests"
-        Result = TestResult.Failed (TestFailure.AssertionFailed "diverged", TestTimeouts.testElapsedOther)
-        Timestamp = System.DateTimeOffset.UtcNow; Output = None }
-    let m11, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestResultsBatch (Some sidBStr, [| failResult |]))) m10
-    let final, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestRunCompleted (Some sidBStr))) m11
-
-    // Session A's view is untouched by session B's later discovery/run of
-    // the SAME TestId — the whole point of item 13b.
-    let aState = (SageFsModel.cycleForSession sidAStr final).TestState
-    aState.LastResults
-    |> Map.tryFind collidingId
-    |> function
-       | Some { Result = TestResult.Passed _ } -> ()
-       | other -> failwithf "session A's Passed result should survive session B's colliding run, got %A" other
-
-    let bState = (SageFsModel.cycleForSession sidBStr final).TestState
-    bState.LastResults
-    |> Map.tryFind collidingId
-    |> function
-       | Some { Result = TestResult.Failed _ } -> ()
-       | other -> failwithf "session B should see its own Failed result, got %A" other
-  };
-
-    test "a BACKGROUND session's own discovery+results never touch the ACTIVE session's cycle, even for a colliding TestId" {
-      // The literal bug this item fixes: session A stays Primary/active the
-      // WHOLE time (a human is viewing it, or it was simply created first) —
-      // session B never becomes Primary — yet B's own worker keeps
-      // discovering and running its tests in the background. Before this
-      // fix, TestsDiscovered/TestResultsBatch always wrote into
-      // `model.LiveTesting` unconditionally, so B's events corrupted A's
-      // Primary cycle regardless of which session was "active". This is the
-      // scenario `TestSessionMap` (single-valued per TestId) could not
-      // survive for colliding TestIds.
-      let collidingId = TestId.create "MyModule.tests" TestFramework.Expecto
-      let tc =
-        { TestCase.Id = collidingId; FullName = "MyModule.tests"; DisplayName = "tests"
-          NamePath = []
-          Origin = TestOrigin.ReflectionOnly; Labels = []; Framework = TestFramework.Expecto
-          Category = TestCategory.Unit }
-      let sidA = WorkerProtocol.SessionId.newId ()
-      let sidB = WorkerProtocol.SessionId.newId ()
-      let sidAStr = WorkerProtocol.SessionId.value sidA
-      let sidBStr = WorkerProtocol.SessionId.value sidB
-
-      let m0 = SageFsModel.initial ()
-      let m1, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionCreated (mkSnap sidA "/repo/worktree-a"))) m0
-      let m2, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionCreated (mkSnap sidB "/repo/worktree-b"))) m1
-      // Seed B into PerSessionLiveTesting by briefly switching to it, then
-      // back to A — mirroring how a cohort session typically gets a moment
-      // of focus (creation/join) before settling into the background while
-      // another session stays viewed.
-      let m3, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionSwitched (None, sidBStr))) m2
-      let m4, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionSwitched (Some sidBStr, sidAStr))) m3
-
-      // A is now Primary/active. A discovers, runs, PASSES — all while active.
-      let m5, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestsDiscovered (sidAStr, [| tc |]))) m4
-      let m6, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestRunStarted ([| collidingId |], Some sidAStr))) m5
-      let passResult =
-        { TestRunResult.TestId = collidingId; TestName = "tests"
-          Result = TestResult.Passed TestTimeouts.testElapsed
-          Timestamp = System.DateTimeOffset.UtcNow; Output = None }
-      let m7, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestResultsBatch (Some sidAStr, [| passResult |]))) m6
-      let m8, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestRunCompleted (Some sidAStr))) m7
-
-      // A is STILL Primary/active here — no SessionSwitched to B. B's own
-      // worker discovers and runs the SAME (colliding) TestId anyway, and
-      // FAILS.
-      let m9, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestsDiscovered (sidBStr, [| tc |]))) m8
-      let m10, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestRunStarted ([| collidingId |], Some sidBStr))) m9
-      let failResult =
-        { TestRunResult.TestId = collidingId; TestName = "tests"
-          Result = TestResult.Failed (TestFailure.AssertionFailed "diverged", TestTimeouts.testElapsedOther)
-          Timestamp = System.DateTimeOffset.UtcNow; Output = None }
-      let m11, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestResultsBatch (Some sidBStr, [| failResult |]))) m10
-      let final, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestRunCompleted (Some sidBStr))) m11
-
-      // A (still Primary throughout) must be completely unaffected by B's
-      // background discovery/run of the colliding TestId.
-      final.LiveTesting.TestState.LastResults
-      |> Map.tryFind collidingId
-      |> function
-         | Some { Result = TestResult.Passed _ } -> ()
-         | other -> failwithf "the ACTIVE session's Primary cycle must be untouched by a background session's colliding run, got %A" other
-
-      let bState = (SageFsModel.cycleForSession sidBStr final).TestState
-      bState.LastResults
-      |> Map.tryFind collidingId
-      |> function
-         | Some { Result = TestResult.Failed _ } -> ()
-         | other -> failwithf "session B should see its own Failed result in its own (background) cycle, got %A" other
-    };
-
-    test "a session's warmup discovery lands in its own cycle even though it was NEVER active — no SessionSwitched seed, no enable round-trip (roast UX-6 keystone)" {
-      // The exact background-session gap this item closes: B is created
-      // while A is already active and B is NEVER switched to (unlike the
-      // "seed" test above, which briefly makes B Primary before parking it —
-      // that seed step is the workaround this fix removes the need for).
-      // Before the fix, `tryResolveLiveTestingTarget` returned `None` for a
-      // `Some sid` target that is neither the active session NOR already a
-      // key in `PerSessionLiveTesting`, so the daemon's warmup-time
-      // `TestsDiscovered` dispatch was silently dropped on the floor — a
-      // background session's Total stayed 0 until an `enable` round-trip
-      // (which happens to switch-and-seed) gave it a map entry to land in.
-      let tc =
-        { TestCase.Id = TestId.create "RuntimeBugs.Tests.addTest" TestFramework.Expecto
-          FullName = "RuntimeBugs.Tests.addTest"; DisplayName = "addTest"
-          NamePath = []
-          Origin = TestOrigin.ReflectionOnly; Labels = []; Framework = TestFramework.Expecto
-          Category = TestCategory.Unit }
-      let sidA = WorkerProtocol.SessionId.newId ()
-      let sidB = WorkerProtocol.SessionId.newId ()
-      let sidAStr = WorkerProtocol.SessionId.value sidA
-      let sidBStr = WorkerProtocol.SessionId.value sidB
-
-      let m0 = SageFsModel.initial ()
-      let m1, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionCreated (mkSnap sidA "/repo/a"))) m0
-      // A becomes active (a real session-create flow always ends up with
-      // exactly one active session very quickly).
-      let m2, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionSwitched (None, sidAStr))) m1
-      // B is created as a pure background session — created, but NEVER
-      // switched to. This is the "hot-reload cohort + live-testing cohort
-      // running side by side" scenario: B's worker warms up and discovers
-      // its own tests entirely in the background.
-      let m3, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionCreated (mkSnap sidB "/repo/b"))) m2
-
-      // B's worker reports warmup-time discovery. A is still Primary/active
-      // throughout — no SessionSwitched to B, ever.
-      let m4, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestsDiscovered (sidBStr, [| tc |]))) m3
-
-      let bState = (SageFsModel.cycleForSession sidBStr m4).TestState
-      bState.DiscoveredTests
-      |> Array.exists (fun t -> t.Id = tc.Id)
-      |> Expect.isTrue "B's warmup discovery should populate its OWN cycle without ever being active"
-
-      // A's Primary cycle must stay untouched by B's background discovery.
-      m4.LiveTesting.TestState.DiscoveredTests
-      |> Array.exists (fun t -> t.Id = tc.Id)
-      |> Expect.isFalse "A's Primary cycle must not gain B's discovered test"
-    };
-
-    test "cycleOwnedBySession finds a session's discovery even when the Primary cycle belongs to a DIFFERENT session (the cohort-landing attribution flake)" {
-      // The exact divergence that ERRORED CohortLandingGate on cold CI runners:
-      // the landing verifier reads a background session's discovery to attribute
-      // and run its tests, but `Sessions.ActiveSessionId` (the session pointer)
-      // and the OWNER of the Primary live-testing cycle can diverge. A
-      // `SessionStopped` of the active session advances the pointer to the next
-      // session while deliberately LEAVING the Primary cycle as the stopped
-      // session's stale data (see SageFsApp.fs `SessionStopped`). After that,
-      // `cycleForSession B` resolves to Primary (B is now the session-active
-      // one) but Primary is owned by A — so `ownerSessionId <> Some B`, and the
-      // landing verifier's attribution guard refuses to run ("N of N requested
-      // test(s) are not attributed to session"). `cycleOwnedBySession` keys off
-      // the real data owner, so it finds B's discovery in B's own cycle.
-      let tcA =
-        { TestCase.Id = TestId.create "A.tests" TestFramework.Expecto
-          FullName = "A.tests"; DisplayName = "tests"; NamePath = []; Origin = TestOrigin.ReflectionOnly
-          Labels = []; Framework = TestFramework.Expecto; Category = TestCategory.Unit }
-      let tcB =
-        { TestCase.Id = TestId.create "B.tests" TestFramework.Expecto
-          FullName = "B.tests"; DisplayName = "tests"; NamePath = []; Origin = TestOrigin.ReflectionOnly
-          Labels = []; Framework = TestFramework.Expecto; Category = TestCategory.Unit }
-      let sidA = WorkerProtocol.SessionId.newId ()
-      let sidB = WorkerProtocol.SessionId.newId ()
-      let sidAStr = WorkerProtocol.SessionId.value sidA
-      let sidBStr = WorkerProtocol.SessionId.value sidB
-
-      let m0 = SageFsModel.initial ()
-      let m1, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionCreated (mkSnap sidA "/repo/a"))) m0
-      let m2, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionCreated (mkSnap sidB "/repo/b"))) m1
-      // A becomes active and discovers into Primary (owner = A).
-      let m3, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.SessionSwitched (None, sidAStr))) m2
-      let m4, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestsDiscovered (sidAStr, [| tcA |]))) m3
-      // B discovers in the background (never active) — its discovery lands in
-      // B's own PerSessionLiveTesting cycle.
-      let m5, _ = SageFsUpdate.update (SageFsMsg.Event (TuiEvent.TestsDiscovered (sidBStr, [| tcB |]))) m4
-      // The active pointer moves to B without a SessionSwitched (a stop used to
-      // do this by leaving A's stale data in Primary; a stop now hands Primary to
-      // B, but the pointer and Primary can still diverge, e.g. mid-rebuild).
-      let final = { m5 with Sessions = { m5.Sessions with ActiveSessionId = ActiveSession.Viewing sidB } }
-
-      // The divergence is real: Primary is still owned by A even though B is the
-      // active session now.
-      Features.LiveTesting.LiveTestState.ownerSessionId final.LiveTesting.TestState
-      |> Expect.equal "Primary cycle must still be owned by session A (the divergence)" (Some sidAStr)
-
-      // The OLD resolver (`cycleForSession`) returns the wrong cycle for B — it
-      // hands back Primary (A's data) because B is the session-active one, so an
-      // attribution check against B fails. This is the flake.
-      let viaCycleForSession = SageFsModel.cycleForSession sidBStr final
-      Features.LiveTesting.LiveTestState.ownerSessionId viaCycleForSession.TestState
-      |> Expect.notEqual "cycleForSession resolves B to the WRONG (A-owned) Primary cycle — the attribution bug" (Some sidBStr)
-
-      // The FIX (`cycleOwnedBySession`) resolves B to B's own cycle regardless of
-      // the diverged active pointer, so the landing verifier attributes and runs
-      // B's tests correctly.
-      let viaOwned = SageFsModel.cycleOwnedBySession sidBStr final
-      Features.LiveTesting.LiveTestState.ownerSessionId viaOwned.TestState
-      |> Expect.equal "cycleOwnedBySession resolves B to B's OWN cycle despite the diverged active pointer" (Some sidBStr)
-      viaOwned.TestState.DiscoveredTests
-      |> Array.exists (fun t -> t.Id = tcB.Id)
-      |> Expect.isTrue "cycleOwnedBySession must surface B's own discovered test"
-    } ]
-
-/// SessionMap (agent→session) eviction contract. The map previously had no
-/// TryRemove anywhere: setActiveSessionId was the only write, empty-string
-/// writes left keys present, stop_session never pruned, and stale agents kept
-/// claiming "OccupiedBy: X" on live sessions. These tests pin the eviction.
-module SessionMapEviction =
-
-  let mkCtx (live: WorkerProtocol.SessionInfo list) : McpContext =
-    let result = globalActorResult.Value
-    { FrictionStore = None
-      DiagnosticsChanged = result.DiagnosticsChanged
-      StateChanged = None
-      SessionOps = {
-        CreateSession = fun _ _ _ -> System.Threading.Tasks.Task.FromResult(Ok "new-session")
-        ListSessions = fun () -> System.Threading.Tasks.Task.FromResult("No sessions")
-        StopSession = fun _ -> System.Threading.Tasks.Task.FromResult(Ok "stopped")
-        PurgeSession = fun _ -> System.Threading.Tasks.Task.FromResult(Ok "purged")
-        RestartSession = fun _ _ -> System.Threading.Tasks.Task.FromResult(Ok "restarted")
-        GetProxy = fun _ -> System.Threading.Tasks.Task.FromResult(None)
-        GetSessionInfo = fun _ -> System.Threading.Tasks.Task.FromResult(None)
-        GetAllSessions = fun () -> System.Threading.Tasks.Task.FromResult(live)
-        UpdateSessionStatus = fun _ _ -> System.Threading.Tasks.Task.FromResult(())
-        NotifyWorkerDied = fun _ -> ()
-        ClaimRun = SageFs.SessionManagementOps.stub.ClaimRun
-        ClaimStop = SageFs.SessionManagementOps.stub.ClaimStop
-        AdvanceRun = SageFs.SessionManagementOps.stub.AdvanceRun
-        EndAppRun = SageFs.SessionManagementOps.stub.EndAppRun
-        AwaitReady = fun _ _ -> System.Threading.Tasks.Task.FromResult(Result.Error (SageFs.SageFsError.HardResetFailed "Not available"))
-        SwitchWorkflow = fun _ _ -> System.Threading.Tasks.Task.FromResult(Result.Error (SageFsError.HardResetFailed "Not available"))
-        GetAdoptedCore = fun _ -> System.Threading.Tasks.Task.FromResult(None)
-        RefetchLiveTestingState = fun _ -> System.Threading.Tasks.Task.FromResult(())
-        GetWarmupProgress = fun _ -> System.Threading.Tasks.Task.FromResult(None) }
-      SessionMap = ConcurrentDictionary<string, string>()
-      McpPort = 0
-      Dispatch = None
-      GetElmModel = None
-      GetElmRegions = None
-      GetWarmupContext = None
-      GetFeatureState = None; RecordEval = None
-      ActivityTracker = SageFs.AgentActivityTracker.create()
-      LiveBindings = None
-      CohortSupport = SageFs.Features.CohortOwners.Wiring.Unwired
-      GetDaemonHealth = fun () -> None
-      GetProcessTelemetry = fun () -> None } : McpContext
-
-  let mkInfo id workDir : WorkerProtocol.SessionInfo =
-    { Id = id; Name = None; Projects = []
-      WorkingDirectory = workDir; SolutionRoot = None
-      Status = WorkerProtocol.SessionLifecycleStatus.Ready { Pid = 0; Port = None }
-      Workflow = WorkflowTypes.SessionWorkflow.Interactive
-      CreatedAt = System.DateTime.UtcNow
-      LastActivity = System.DateTime.UtcNow
-      ActiveProject = None
-      ProjectRoles = []
-      App = SageFs.AppRun.AppRunState.NotRunning; Rebuild = LastRebuild.NeverRebuilt; Reload = SessionReload.NoReloadYet; Freshness = SageFs.ReplFreshness.InSync }
-
-  let tests = testList "SessionMap eviction" [
-    test "setActiveSessionId with empty id removes the agent entry" {
-      let ctx = mkCtx []
-      setActiveSessionId ctx "mcp" "5a6e0001"
-      setActiveSessionId ctx "mcp" ""
-      activeSessionId ctx "mcp" |> Expect.equal "empty set should clear the mapping" ""
-      ctx.SessionMap.ContainsKey "mcp"
-      |> Expect.isFalse "empty set must not leave an empty-string key present"
-    }
-
-    test "setActiveSessionId with a new session overwrites the old mapping" {
-      let ctx = mkCtx []
-      setActiveSessionId ctx "mcp" "5a6e0001"
-      setActiveSessionId ctx "mcp" "4a120002"
-      activeSessionId ctx "mcp" |> Expect.equal "new session should overwrite" "4a120002"
-      ctx.SessionMap.Count |> Expect.equal "exactly one entry remains" 1
-    }
-
-    testTask "stopSession removes every agent routed to the stopped session" {
-      let live = [ mkInfo (testSessionId "5a6e0001") @"C:\Code\Repos\SageFs" ]
-      let ctx = mkCtx live
-      setActiveSessionId ctx "claude" "5a6e0001"
-      setActiveSessionId ctx "copilot" "5a6e0001"
-      setActiveSessionId ctx "cursor" "4a120002"   // another (already-stopped) session
-      let! _ = stopSession ctx "5a6e0001"
-      ctx.SessionMap.TryGetValue "claude" |> fst
-      |> Expect.equal "claude mapping removed" false
-      ctx.SessionMap.TryGetValue "copilot" |> fst
-      |> Expect.equal "copilot mapping removed" false
-      ctx.SessionMap.TryGetValue "cursor" |> fst
-      |> Expect.equal "unrelated agent mapping untouched" true
-      ctx.SessionMap.TryGetValue "cursor" |> snd
-      |> Expect.equal "unrelated agent still on its session" "4a120002"
-    }
-
-    testTask "listSessions prunes entries pointing at sessions absent from the registry" {
-      let live = [ mkInfo (testSessionId "5a6e0001") @"C:\Code\Repos\SageFs" ]
-      let ctx = mkCtx live
-      // agent1 points at a session the registry no longer has (stopped by any
-      // path — HTTP route, dashboard, worker death); agent2 points at the live one.
-      ctx.SessionMap.["agent1"] <- "dead0000"
-      ctx.SessionMap.["agent2"] <- "5a6e0001"
-      let! _ = listSessions ctx
-      ctx.SessionMap.ContainsKey "agent1"
-      |> Expect.isFalse "dead-target entry pruned by listSessions"
-      ctx.SessionMap.TryGetValue "agent2" |> fst
-      |> Expect.equal "live-target entry kept" true
-      ctx.SessionMap.TryGetValue "agent2" |> snd
-      |> Expect.equal "live-target value intact" "5a6e0001"
-    }
-
-    testTask "listSessions keeps routing-only agents with no recorded presence" {
-      let live = [ mkInfo (testSessionId "5a6e0001") @"C:\Code\Repos\SageFs" ]
-      let ctx = mkCtx live
-      // "http" / "cli-integrated" are set by McpServer HTTP routes and never
-      // fire a presence-recording MCP tool call — they must survive pruning.
-      ctx.SessionMap.["http"] <- "5a6e0001"
-      let! _ = listSessions ctx
-      ctx.SessionMap.ContainsKey "http"
-      |> Expect.isTrue "routing-only agent with no presence must be kept"
-    }
-  ]
-
-/// RED tests for sagefs-multiagent-vision.md §4.1 / §10 Phase 0 item 4:
-/// "identity is bound to the connection, not declared." Before this fix,
-/// SessionMap/ActivityTracker were keyed by the tool call's self-declared
-/// `agentName` string, so two MCP connections that both called themselves
-/// "mcp" collided into ONE presence, and either could clear/evict the
-/// other's routing just by matching its name. `memberIdFor` binds the key
-/// to `currentTransportSessionId` (the ambient AsyncLocal
-/// McpServer.createServerCaptureFilter sets from the real connection's
-/// `IMcpServer.SessionId`) instead, falling back to the plain name only when
-/// no connection is bound (these tests simulate exactly that binding).
-module IdentityBinding =
-
-  /// Run `f` with the ambient transport connection bound to `connId`,
-  /// restoring the ambient value afterwards so tests never leak into each
-  /// other on a reused thread.
-  let withConnection (connId: string) (f: unit -> 'a) : 'a =
-    let previous = currentTransportSessionId.Value
-    currentTransportSessionId.Value <- Some connId
-    try f ()
-    finally currentTransportSessionId.Value <- previous
-
-  let tests = testList "Identity is bound to the connection" [
-
-    test "WHY — two connections both naming themselves \"mcp\" are TWO members, not one" {
-      let ctx = SessionMapEviction.mkCtx []
-      withConnection "conn-A" (fun () -> setActiveSessionId ctx "mcp" "aaaaaaaa")
-      withConnection "conn-B" (fun () -> setActiveSessionId ctx "mcp" "bbbbbbbb")
-      ctx.SessionMap.Count
-      |> Expect.equal "two distinct connection-bound entries, despite the identical self-declared name" 2
-      withConnection "conn-A" (fun () -> activeSessionId ctx "mcp")
-      |> Expect.equal "conn-A keeps its own session" "aaaaaaaa"
-      withConnection "conn-B" (fun () -> activeSessionId ctx "mcp")
-      |> Expect.equal "conn-B keeps its own session" "bbbbbbbb"
-    }
-
-    test "WHY — a caller cannot evict another connection's presence by naming itself the same" {
-      let ctx = SessionMapEviction.mkCtx []
-      withConnection "conn-A" (fun () -> setActiveSessionId ctx "mcp" "aaaaaaaa")
-      // conn-B declares the SAME name "mcp" and clears ITS OWN active session —
-      // this must never reach conn-A's entry.
-      withConnection "conn-B" (fun () -> setActiveSessionId ctx "mcp" "")
-      withConnection "conn-A" (fun () -> activeSessionId ctx "mcp")
-      |> Expect.equal "conn-A's session survives conn-B's same-named clear" "aaaaaaaa"
-    }
-
-    test "WHY — an unbound caller (no ambient connection) resolves to its plain name, unchanged" {
-      // Direct in-process calls (the shape of nearly every other test in this
-      // suite) must see EXACTLY the pre-fix behavior: no ambient connection
-      // means the resolved key IS the plain agent name.
-      let ctx = SessionMapEviction.mkCtx []
-      currentTransportSessionId.Value <- None
-      setActiveSessionId ctx "claude" "5a6e0001"
-      ctx.SessionMap.ContainsKey "claude"
-      |> Expect.isTrue "unbound calls key by the plain name, exactly as before"
-    }
-
-    testTask "WHY — the dashboard tab appears as a Browser member in list_sessions occupancy" {
-      let sid = "5a6e0001"
-      let live = [ SessionMapEviction.mkInfo (testSessionId sid) @"C:\Code\Repos\SageFs" ]
-      let ctx = SessionMapEviction.mkCtx live
-      let now = System.DateTime.UtcNow
-      // Simulates Dashboard.fs's createStreamHandler registering a connected
-      // tab into the SAME ActivityTracker instance MCP occupancy reads.
-      AgentActivityTracker.recordToolCall
-        ctx.ActivityTracker (MemberTable.MemberId.display (MemberTable.MemberId.Browser "tab-1"))
-        sid None None now
-      let occupants = occupantsForSession ctx sid
-      occupants
-      |> List.exists (fun o -> o.Role = SessionOperations.OccupantRole.Observer && o.AgentName.StartsWith "browser:")
-      |> Expect.isTrue "a dashboard tab shows up as an Observer occupant"
-      let! listing = listSessions ctx
-      listing
-      |> Expect.stringContains "list_sessions occupancy mentions the browser tab" "browser:tab-1"
-    }
-
-    test "WHY — a Browser member and an Mcp member with the same display cannot collide" {
-      let ctx = SessionMapEviction.mkCtx []
-      let now = System.DateTime.UtcNow
-      // A dashboard tab and an MCP connection could both be labeled "mcp" by
-      // coincidence (agentName is caller-controlled prose); MemberId.display
-      // must still keep them apart.
-      AgentActivityTracker.recordToolCall
-        ctx.ActivityTracker (MemberTable.MemberId.display (MemberTable.MemberId.Browser "mcp")) "aaaaaaaa" None None now
-      AgentActivityTracker.recordToolCall
-        ctx.ActivityTracker (MemberTable.MemberId.display (MemberTable.MemberId.Mcp "mcp")) "bbbbbbbb" None None now
-      AgentActivityTracker.getAllPresences ctx.ActivityTracker None
-      |> List.length
-      |> Expect.equal "Browser and Mcp members with the same raw id are distinct" 2
-    }
-  ]
-
-[<Tests>]
-let sessionIsolationTests = testList "Session Isolation" [
-  McpSessionIsolation.tests
-  SessionResolutionByWorkingDir.tests
-  WorkingDirDeepMatching.tests
-  WorkingDirRoutingPriority.tests
-  ResetIsolation.tests
-  LiveTestStateIsolation.tests
-  SessionCycleIsolation.tests
-  SessionMapEviction.tests
-  IdentityBinding.tests
-]
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Tests/SessionIsolationTests.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/SessionIsolationTests.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">SessionIsolationTests</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>.<span class="hljs-title">Flip</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpTools</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpSessionRouting</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">TestInfrastructure</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">SharedGenerators</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Concurrent</span>
+<a id="L14"></a><span class="ln">  14</span>  
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// Tests that MCP session switch does NOT leak into other clients.</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">/// These tests define the contract for per-client session isolation.</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">McpSessionIsolation</span> <span class="hljs-symbol">=</span>
+<a id="L18"></a><span class="ln">  18</span>  
+<a id="L19"></a><span class="ln">  19</span>    <span class="hljs-comment">/// Create a McpContext with a tracking dispatch that records all messages sent.</span>
+<a id="L20"></a><span class="ln">  20</span>    <span class="hljs-comment">/// Uses inMemoryPersistence so event-append tests work correctly.</span>
+<a id="L21"></a><span class="ln">  21</span>    <span class="hljs-keyword">let</span> ctxWithTracking sessionId <span class="hljs-symbol">=</span>
+<a id="L22"></a><span class="ln">  22</span>      <span class="hljs-keyword">let</span> dispatched <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">List</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SageFsMsg</span><span class="hljs-symbol">&gt;</span>()
+<a id="L23"></a><span class="ln">  23</span>      <span class="hljs-keyword">let</span> sessionMap <span class="hljs-symbol">=</span> <span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>()
+<a id="L24"></a><span class="ln">  24</span>      sessionMap.[<span class="hljs-string">&quot;test&quot;</span>] <span class="hljs-symbol">&lt;-</span> sessionId
+<a id="L25"></a><span class="ln">  25</span>      <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span>
+<a id="L26"></a><span class="ln">  26</span>        { <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L27"></a><span class="ln">  27</span>          <span class="hljs-title">DiagnosticsChanged</span> <span class="hljs-symbol">=</span> (<span class="hljs-title">Event</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">DiagnosticsStore</span>.<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span>()).<span class="hljs-title">Publish</span>
+<a id="L28"></a><span class="ln">  28</span>          <span class="hljs-title">StateChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L29"></a><span class="ln">  29</span>          <span class="hljs-title">SessionOps</span> <span class="hljs-symbol">=</span> {
+<a id="L30"></a><span class="ln">  30</span>            <span class="hljs-title">CreateSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;test-session&quot;</span>)
+<a id="L31"></a><span class="ln">  31</span>            <span class="hljs-title">ListSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-string">&quot;No sessions&quot;</span>)
+<a id="L32"></a><span class="ln">  32</span>            <span class="hljs-title">StopSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;stopped&quot;</span>)
+<a id="L33"></a><span class="ln">  33</span>            <span class="hljs-title">PurgeSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;purged&quot;</span>)
+<a id="L34"></a><span class="ln">  34</span>            <span class="hljs-title">RestartSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;restarted&quot;</span>)
+<a id="L35"></a><span class="ln">  35</span>            <span class="hljs-title">GetProxy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L36"></a><span class="ln">  36</span>            <span class="hljs-title">GetSessionInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span>
+<a id="L37"></a><span class="ln">  37</span>              <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(
+<a id="L38"></a><span class="ln">  38</span>                <span class="hljs-title">Some</span> { <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span>.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id
+<a id="L39"></a><span class="ln">  39</span>                       <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L40"></a><span class="ln">  40</span>                       <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>; <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L41"></a><span class="ln">  41</span>                       <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L42"></a><span class="ln">  42</span>                       <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L43"></a><span class="ln">  43</span>                       <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L44"></a><span class="ln">  44</span>                       <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L45"></a><span class="ln">  45</span>                       <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L46"></a><span class="ln">  46</span>                       <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []
+<a id="L47"></a><span class="ln">  47</span>                       <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>; <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>; <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span> })
+<a id="L48"></a><span class="ln">  48</span>            <span class="hljs-title">GetAllSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>([])
+<a id="L49"></a><span class="ln">  49</span>            <span class="hljs-title">UpdateSessionStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L50"></a><span class="ln">  50</span>            <span class="hljs-title">NotifyWorkerDied</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L51"></a><span class="ln">  51</span>            <span class="hljs-title">ClaimRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimRun</span>
+<a id="L52"></a><span class="ln">  52</span>            <span class="hljs-title">ClaimStop</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimStop</span>
+<a id="L53"></a><span class="ln">  53</span>            <span class="hljs-title">AdvanceRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">AdvanceRun</span>
+<a id="L54"></a><span class="ln">  54</span>            <span class="hljs-title">EndAppRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">EndAppRun</span>
+<a id="L55"></a><span class="ln">  55</span>            <span class="hljs-title">AwaitReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L56"></a><span class="ln">  56</span>            <span class="hljs-title">SwitchWorkflow</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L57"></a><span class="ln">  57</span>            <span class="hljs-title">GetAdoptedCore</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L58"></a><span class="ln">  58</span>            <span class="hljs-title">RefetchLiveTestingState</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L59"></a><span class="ln">  59</span>            <span class="hljs-title">GetWarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L60"></a><span class="ln">  60</span>          }
+<a id="L61"></a><span class="ln">  61</span>          <span class="hljs-title">SessionMap</span> <span class="hljs-symbol">=</span> sessionMap
+<a id="L62"></a><span class="ln">  62</span>          <span class="hljs-title">McpPort</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L63"></a><span class="ln">  63</span>          <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> (<span class="hljs-keyword">fun</span> msg <span class="hljs-symbol">-&gt;</span> dispatched.<span class="hljs-title">Add</span>(msg))
+<a id="L64"></a><span class="ln">  64</span>          <span class="hljs-title">GetElmModel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L65"></a><span class="ln">  65</span>          <span class="hljs-title">GetElmRegions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L66"></a><span class="ln">  66</span>          <span class="hljs-title">GetWarmupContext</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L67"></a><span class="ln">  67</span>          <span class="hljs-title">GetFeatureState</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">RecordEval</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L68"></a><span class="ln">  68</span>          <span class="hljs-title">ActivityTracker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AgentActivityTracker</span>.create()
+<a id="L69"></a><span class="ln">  69</span>          <span class="hljs-title">LiveBindings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L70"></a><span class="ln">  70</span>          <span class="hljs-title">CohortSupport</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">CohortOwners</span>.<span class="hljs-title">Wiring</span>.<span class="hljs-title">Unwired</span>
+<a id="L71"></a><span class="ln">  71</span>          <span class="hljs-title">GetDaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L72"></a><span class="ln">  72</span>          <span class="hljs-title">GetProcessTelemetry</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> } <span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>
+<a id="L73"></a><span class="ln">  73</span>      ctx, dispatched
+<a id="L74"></a><span class="ln">  74</span>  
+<a id="L75"></a><span class="ln">  75</span>    <span class="hljs-comment">/// Call switchSession and return result, ignoring event store errors.</span>
+<a id="L76"></a><span class="ln">  76</span>    <span class="hljs-comment">/// switchSession dispatches to Elm BEFORE appending to the event store,</span>
+<a id="L77"></a><span class="ln">  77</span>    <span class="hljs-comment">/// so dispatch tracking is valid even if the store throws.</span>
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-keyword">let</span> switchSessionIgnoringStoreErrors ctx agent sessionId <span class="hljs-symbol">=</span>
+<a id="L79"></a><span class="ln">  79</span>      task {
+<a id="L80"></a><span class="ln">  80</span>        <span class="hljs-keyword">try</span>
+<a id="L81"></a><span class="ln">  81</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> switchSession ctx agent sessionId
+<a id="L82"></a><span class="ln">  82</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">Ok</span> result
+<a id="L83"></a><span class="ln">  83</span>        <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L84"></a><span class="ln">  84</span>          <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> (ex.<span class="hljs-title">Message</span>)
+<a id="L85"></a><span class="ln">  85</span>      }
+<a id="L86"></a><span class="ln">  86</span>  
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-comment">// Every SessionOps member here is a hand-written stub (GetProxy returns</span>
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-comment">// None/a dummyProxy, GetSessionInfo returns a canned record) — the only</span>
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-comment">// reason this list ever touched the shared FSI actor was to borrow its</span>
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-comment">// DiagnosticsChanged handle, replaced above with a bare Event&lt;_&gt;, so</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-comment">// --integration-host no longer pays for a real actor warmup here</span>
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-comment">// (fsi-mechanism-extraction.md R7). With no real process left, it runs in</span>
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-comment">// the default suite.</span>
+<a id="L94"></a><span class="ln">  94</span>    <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span> testSequenced <span class="hljs-symbol">&lt;|</span> testList <span class="hljs-string">&quot;MCP session isolation&quot;</span> [
+<a id="L95"></a><span class="ln">  95</span>  
+<a id="L96"></a><span class="ln">  96</span>      testTask <span class="hljs-string">&quot;switchSession updates only the given context&#39;s SessionMap for that agent&quot;</span> {
+<a id="L97"></a><span class="ln">  97</span>        <span class="hljs-keyword">let</span> ctx1, _ <span class="hljs-symbol">=</span> ctxWithTracking <span class="hljs-string">&quot;aaaaaa01&quot;</span>
+<a id="L98"></a><span class="ln">  98</span>        <span class="hljs-keyword">let</span> ctx2, _ <span class="hljs-symbol">=</span> ctxWithTracking <span class="hljs-string">&quot;aaaaaa01&quot;</span>
+<a id="L99"></a><span class="ln">  99</span>  
+<a id="L100"></a><span class="ln"> 100</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> switchSessionIgnoringStoreErrors ctx1 <span class="hljs-string">&quot;agent1&quot;</span> <span class="hljs-string">&quot;bbbbbb02&quot;</span>
+<a id="L101"></a><span class="ln"> 101</span>  
+<a id="L102"></a><span class="ln"> 102</span>        ctx1.<span class="hljs-title">SessionMap</span>.[<span class="hljs-string">&quot;agent1&quot;</span>]
+<a id="L103"></a><span class="ln"> 103</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;ctx1 agent1 should switch to B&quot;</span> <span class="hljs-string">&quot;bbbbbb02&quot;</span>
+<a id="L104"></a><span class="ln"> 104</span>  
+<a id="L105"></a><span class="ln"> 105</span>        ctx1.<span class="hljs-title">SessionMap</span>.[<span class="hljs-string">&quot;test&quot;</span>]
+<a id="L106"></a><span class="ln"> 106</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;ctx1 test agent should remain on A&quot;</span> <span class="hljs-string">&quot;aaaaaa01&quot;</span>
+<a id="L107"></a><span class="ln"> 107</span>  
+<a id="L108"></a><span class="ln"> 108</span>        ctx2.<span class="hljs-title">SessionMap</span>.[<span class="hljs-string">&quot;test&quot;</span>]
+<a id="L109"></a><span class="ln"> 109</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;ctx2 should remain on A&quot;</span> <span class="hljs-string">&quot;aaaaaa01&quot;</span>
+<a id="L110"></a><span class="ln"> 110</span>      }
+<a id="L111"></a><span class="ln"> 111</span>  
+<a id="L112"></a><span class="ln"> 112</span>      testCaseAsync <span class="hljs-string">&quot;switchSession moves the daemon-global active session via SessionSwitched&quot;</span> <span class="hljs-symbol">&lt;|</span> async {
+<a id="L113"></a><span class="ln"> 113</span>        <span class="hljs-comment">// The per-agent SessionMap update alone left session-less calls (e.g.</span>
+<a id="L114"></a><span class="ln"> 114</span>        <span class="hljs-comment">// GET /api/live-testing/status with no ?session=) stuck on whatever</span>
+<a id="L115"></a><span class="ln"> 115</span>        <span class="hljs-comment">// session was last created. switchSession now also dispatches</span>
+<a id="L116"></a><span class="ln"> 116</span>        <span class="hljs-comment">// SessionSwitched so the daemon-global active session follows the switch,</span>
+<a id="L117"></a><span class="ln"> 117</span>        <span class="hljs-comment">// and those no-arg calls resolve to the session the user is working in.</span>
+<a id="L118"></a><span class="ln"> 118</span>        <span class="hljs-keyword">let</span> ctx, dispatched <span class="hljs-symbol">=</span> ctxWithTracking <span class="hljs-string">&quot;aaaaaa01&quot;</span>
+<a id="L119"></a><span class="ln"> 119</span>  
+<a id="L120"></a><span class="ln"> 120</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> switchSessionIgnoringStoreErrors ctx <span class="hljs-string">&quot;test&quot;</span> <span class="hljs-string">&quot;bbbbbb02&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L121"></a><span class="ln"> 121</span>  
+<a id="L122"></a><span class="ln"> 122</span>        dispatched
+<a id="L123"></a><span class="ln"> 123</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.choose (<span class="hljs-keyword">fun</span> msg <span class="hljs-symbol">-&gt;</span>
+<a id="L124"></a><span class="ln"> 124</span>          <span class="hljs-keyword">match</span> msg <span class="hljs-keyword">with</span>
+<a id="L125"></a><span class="ln"> 125</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionSwitched</span> (_, toId)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> toId
+<a id="L126"></a><span class="ln"> 126</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L127"></a><span class="ln"> 127</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L128"></a><span class="ln"> 128</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;switchSession dispatches exactly one SessionSwitched to the target session&quot;</span> [ <span class="hljs-string">&quot;bbbbbb02&quot;</span> ]
+<a id="L129"></a><span class="ln"> 129</span>      }
+<a id="L130"></a><span class="ln"> 130</span>  
+<a id="L131"></a><span class="ln"> 131</span>      testCaseAsync <span class="hljs-string">&quot;switchSession does NOT dispatch ListSessions to Elm&quot;</span> <span class="hljs-symbol">&lt;|</span> async {
+<a id="L132"></a><span class="ln"> 132</span>        <span class="hljs-keyword">let</span> ctx, dispatched <span class="hljs-symbol">=</span> ctxWithTracking <span class="hljs-string">&quot;aaaaaa01&quot;</span>
+<a id="L133"></a><span class="ln"> 133</span>  
+<a id="L134"></a><span class="ln"> 134</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> switchSessionIgnoringStoreErrors ctx <span class="hljs-string">&quot;test&quot;</span> <span class="hljs-string">&quot;bbbbbb02&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L135"></a><span class="ln"> 135</span>  
+<a id="L136"></a><span class="ln"> 136</span>        dispatched
+<a id="L137"></a><span class="ln"> 137</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.filter (<span class="hljs-keyword">fun</span> msg <span class="hljs-symbol">-&gt;</span>
+<a id="L138"></a><span class="ln"> 138</span>          <span class="hljs-keyword">match</span> msg <span class="hljs-keyword">with</span>
+<a id="L139"></a><span class="ln"> 139</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Editor</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">ListSessions</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L140"></a><span class="ln"> 140</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)
+<a id="L141"></a><span class="ln"> 141</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.length
+<a id="L142"></a><span class="ln"> 142</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;switchSession should not dispatch ListSessions to Elm&quot;</span> <span class="hljs-number">0</span>
+<a id="L143"></a><span class="ln"> 143</span>      }
+<a id="L144"></a><span class="ln"> 144</span>  
+<a id="L145"></a><span class="ln"> 145</span>      testTask <span class="hljs-string">&quot;switchSession returns error for nonexistent session&quot;</span> {
+<a id="L146"></a><span class="ln"> 146</span>        <span class="hljs-keyword">let</span> sessionMap <span class="hljs-symbol">=</span> <span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>()
+<a id="L147"></a><span class="ln"> 147</span>        sessionMap.[<span class="hljs-string">&quot;test&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;aaaaaa01&quot;</span>
+<a id="L148"></a><span class="ln"> 148</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span>
+<a id="L149"></a><span class="ln"> 149</span>          { <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L150"></a><span class="ln"> 150</span>            <span class="hljs-title">DiagnosticsChanged</span> <span class="hljs-symbol">=</span> (<span class="hljs-title">Event</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">DiagnosticsStore</span>.<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span>()).<span class="hljs-title">Publish</span>
+<a id="L151"></a><span class="ln"> 151</span>            <span class="hljs-title">StateChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L152"></a><span class="ln"> 152</span>            <span class="hljs-title">SessionOps</span> <span class="hljs-symbol">=</span> {
+<a id="L153"></a><span class="ln"> 153</span>              <span class="hljs-title">CreateSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;test&quot;</span>)
+<a id="L154"></a><span class="ln"> 154</span>              <span class="hljs-title">ListSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-string">&quot;No sessions&quot;</span>)
+<a id="L155"></a><span class="ln"> 155</span>              <span class="hljs-title">StopSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;stopped&quot;</span>)
+<a id="L156"></a><span class="ln"> 156</span>              <span class="hljs-title">PurgeSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;purged&quot;</span>)
+<a id="L157"></a><span class="ln"> 157</span>              <span class="hljs-title">RestartSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;restarted&quot;</span>)
+<a id="L158"></a><span class="ln"> 158</span>              <span class="hljs-title">GetProxy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L159"></a><span class="ln"> 159</span>              <span class="hljs-title">GetSessionInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L160"></a><span class="ln"> 160</span>              <span class="hljs-title">GetAllSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>([])
+<a id="L161"></a><span class="ln"> 161</span>              <span class="hljs-title">UpdateSessionStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L162"></a><span class="ln"> 162</span>              <span class="hljs-title">NotifyWorkerDied</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L163"></a><span class="ln"> 163</span>              <span class="hljs-title">ClaimRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimRun</span>
+<a id="L164"></a><span class="ln"> 164</span>              <span class="hljs-title">ClaimStop</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimStop</span>
+<a id="L165"></a><span class="ln"> 165</span>              <span class="hljs-title">AdvanceRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">AdvanceRun</span>
+<a id="L166"></a><span class="ln"> 166</span>              <span class="hljs-title">EndAppRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">EndAppRun</span>
+<a id="L167"></a><span class="ln"> 167</span>              <span class="hljs-title">AwaitReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L168"></a><span class="ln"> 168</span>              <span class="hljs-title">SwitchWorkflow</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L169"></a><span class="ln"> 169</span>              <span class="hljs-title">GetAdoptedCore</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L170"></a><span class="ln"> 170</span>              <span class="hljs-title">RefetchLiveTestingState</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L171"></a><span class="ln"> 171</span>              <span class="hljs-title">GetWarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>) }
+<a id="L172"></a><span class="ln"> 172</span>            <span class="hljs-title">SessionMap</span> <span class="hljs-symbol">=</span> sessionMap
+<a id="L173"></a><span class="ln"> 173</span>            <span class="hljs-title">McpPort</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L174"></a><span class="ln"> 174</span>            <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L175"></a><span class="ln"> 175</span>            <span class="hljs-title">GetElmModel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L176"></a><span class="ln"> 176</span>            <span class="hljs-title">GetElmRegions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L177"></a><span class="ln"> 177</span>            <span class="hljs-title">GetWarmupContext</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L178"></a><span class="ln"> 178</span>            <span class="hljs-title">GetFeatureState</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">RecordEval</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L179"></a><span class="ln"> 179</span>            <span class="hljs-title">ActivityTracker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AgentActivityTracker</span>.create()
+<a id="L180"></a><span class="ln"> 180</span>            <span class="hljs-title">LiveBindings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L181"></a><span class="ln"> 181</span>            <span class="hljs-title">CohortSupport</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">CohortOwners</span>.<span class="hljs-title">Wiring</span>.<span class="hljs-title">Unwired</span>
+<a id="L182"></a><span class="ln"> 182</span>            <span class="hljs-title">GetDaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L183"></a><span class="ln"> 183</span>            <span class="hljs-title">GetProcessTelemetry</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> } <span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>
+<a id="L184"></a><span class="ln"> 184</span>  
+<a id="L185"></a><span class="ln"> 185</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> switchSession ctx <span class="hljs-string">&quot;test&quot;</span> <span class="hljs-string">&quot;ffff0001&quot;</span>
+<a id="L186"></a><span class="ln"> 186</span>  
+<a id="L187"></a><span class="ln"> 187</span>        result
+<a id="L188"></a><span class="ln"> 188</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a session nobody has is the typed not-found refusal&quot;</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">McpEcho</span>.<span class="hljs-title">EchoResult</span>.<span class="hljs-title">Failed</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> <span class="hljs-string">&quot;ffff0001&quot;</span>))
+<a id="L189"></a><span class="ln"> 189</span>      }
+<a id="L190"></a><span class="ln"> 190</span>  
+<a id="L191"></a><span class="ln"> 191</span>    ]
+<a id="L192"></a><span class="ln"> 192</span>  
+<a id="L193"></a><span class="ln"> 193</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SessionResolutionByWorkingDir</span> <span class="hljs-symbol">=</span>
+<a id="L194"></a><span class="ln"> 194</span>  
+<a id="L195"></a><span class="ln"> 195</span>    <span class="hljs-keyword">let</span> mkInfo id workDir <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> <span class="hljs-symbol">=</span>
+<a id="L196"></a><span class="ln"> 196</span>      { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id; <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> []
+<a id="L197"></a><span class="ln"> 197</span>        <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> workDir; <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L198"></a><span class="ln"> 198</span>        <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L199"></a><span class="ln"> 199</span>        <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L200"></a><span class="ln"> 200</span>        <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L201"></a><span class="ln"> 201</span>        <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L202"></a><span class="ln"> 202</span>        <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L203"></a><span class="ln"> 203</span>        <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []
+<a id="L204"></a><span class="ln"> 204</span>        <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>; <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>; <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span> }
+<a id="L205"></a><span class="ln"> 205</span>  
+<a id="L206"></a><span class="ln"> 206</span>    <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span> testList <span class="hljs-string">&quot;resolveSessionByWorkingDir&quot;</span> [
+<a id="L207"></a><span class="ln"> 207</span>      test <span class="hljs-string">&quot;returns None for empty session list&quot;</span> {
+<a id="L208"></a><span class="ln"> 208</span>        resolveSessionByWorkingDir [] <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L209"></a><span class="ln"> 209</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isNone <span class="hljs-string">&quot;empty list yields None&quot;</span>
+<a id="L210"></a><span class="ln"> 210</span>      }
+<a id="L211"></a><span class="ln"> 211</span>  
+<a id="L212"></a><span class="ln"> 212</span>      test <span class="hljs-string">&quot;returns None when no session matches&quot;</span> {
+<a id="L213"></a><span class="ln"> 213</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\Other&quot;</span> ]
+<a id="L214"></a><span class="ln"> 214</span>        resolveSessionByWorkingDir sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L215"></a><span class="ln"> 215</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isNone <span class="hljs-string">&quot;no match yields None&quot;</span>
+<a id="L216"></a><span class="ln"> 216</span>      }
+<a id="L217"></a><span class="ln"> 217</span>  
+<a id="L218"></a><span class="ln"> 218</span>      test <span class="hljs-string">&quot;finds exact match&quot;</span> {
+<a id="L219"></a><span class="ln"> 219</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [
+<a id="L220"></a><span class="ln"> 220</span>          mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\Other&quot;</span>
+<a id="L221"></a><span class="ln"> 221</span>          mkInfo (testSessionId <span class="hljs-string">&quot;bb000002&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L222"></a><span class="ln"> 222</span>        ]
+<a id="L223"></a><span class="ln"> 223</span>        <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> resolveSessionByWorkingDir sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L224"></a><span class="ln"> 224</span>        result <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isSome <span class="hljs-string">&quot;should find matching session&quot;</span>
+<a id="L225"></a><span class="ln"> 225</span>        result.<span class="hljs-title">Value</span>.<span class="hljs-title">Id</span>
+<a id="L226"></a><span class="ln"> 226</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;should return s2&quot;</span> (testSessionId <span class="hljs-string">&quot;bb000002&quot;</span>)
+<a id="L227"></a><span class="ln"> 227</span>      }
+<a id="L228"></a><span class="ln"> 228</span>  
+<a id="L229"></a><span class="ln"> 229</span>      test <span class="hljs-string">&quot;matches with trailing separator on query&quot;</span> {
+<a id="L230"></a><span class="ln"> 230</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L231"></a><span class="ln"> 231</span>        <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> resolveSessionByWorkingDir sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFs\&quot;</span>
+<a id="L232"></a><span class="ln"> 232</span>        result <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isSome <span class="hljs-string">&quot;trailing sep should match&quot;</span>
+<a id="L233"></a><span class="ln"> 233</span>        result.<span class="hljs-title">Value</span>.<span class="hljs-title">Id</span>
+<a id="L234"></a><span class="ln"> 234</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;should return s1&quot;</span> (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>)
+<a id="L235"></a><span class="ln"> 235</span>      }
+<a id="L236"></a><span class="ln"> 236</span>  
+<a id="L237"></a><span class="ln"> 237</span>      test <span class="hljs-string">&quot;matches case-insensitively on Windows&quot;</span> {
+<a id="L238"></a><span class="ln"> 238</span>        <span class="hljs-keyword">if</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">OSVersion</span>.<span class="hljs-title">Platform</span> <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">PlatformID</span>.<span class="hljs-title">Win32NT</span> <span class="hljs-keyword">then</span>
+<a id="L239"></a><span class="ln"> 239</span>          ()
+<a id="L240"></a><span class="ln"> 240</span>        <span class="hljs-keyword">else</span>
+<a id="L241"></a><span class="ln"> 241</span>          <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L242"></a><span class="ln"> 242</span>          <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> resolveSessionByWorkingDir sessions <span class="hljs-string">@&quot;c:\code\repos\sagefs&quot;</span>
+<a id="L243"></a><span class="ln"> 243</span>          result <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isSome <span class="hljs-string">&quot;case-insensitive match&quot;</span>
+<a id="L244"></a><span class="ln"> 244</span>          result.<span class="hljs-title">Value</span>.<span class="hljs-title">Id</span>
+<a id="L245"></a><span class="ln"> 245</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;should return s1&quot;</span> (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>)
+<a id="L246"></a><span class="ln"> 246</span>      }
+<a id="L247"></a><span class="ln"> 247</span>  
+<a id="L248"></a><span class="ln"> 248</span>      test <span class="hljs-string">&quot;returns first match when multiple sessions share dir&quot;</span> {
+<a id="L249"></a><span class="ln"> 249</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [
+<a id="L250"></a><span class="ln"> 250</span>          mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L251"></a><span class="ln"> 251</span>          mkInfo (testSessionId <span class="hljs-string">&quot;bb000002&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L252"></a><span class="ln"> 252</span>        ]
+<a id="L253"></a><span class="ln"> 253</span>        <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> resolveSessionByWorkingDir sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L254"></a><span class="ln"> 254</span>        result <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isSome <span class="hljs-string">&quot;should find a match&quot;</span>
+<a id="L255"></a><span class="ln"> 255</span>        result.<span class="hljs-title">Value</span>.<span class="hljs-title">Id</span>
+<a id="L256"></a><span class="ln"> 256</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;should return first&quot;</span> (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>)
+<a id="L257"></a><span class="ln"> 257</span>      }
+<a id="L258"></a><span class="ln"> 258</span>  
+<a id="L259"></a><span class="ln"> 259</span>      test <span class="hljs-string">&quot;session trailing separator matches clean input&quot;</span> {
+<a id="L260"></a><span class="ln"> 260</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs\&quot;</span> ]
+<a id="L261"></a><span class="ln"> 261</span>        <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> resolveSessionByWorkingDir sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L262"></a><span class="ln"> 262</span>        result <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isSome <span class="hljs-string">&quot;session trailing sep should match&quot;</span>
+<a id="L263"></a><span class="ln"> 263</span>        result.<span class="hljs-title">Value</span>.<span class="hljs-title">Id</span>
+<a id="L264"></a><span class="ln"> 264</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;should return s1&quot;</span> (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>)
+<a id="L265"></a><span class="ln"> 265</span>      }
+<a id="L266"></a><span class="ln"> 266</span>    ]
+<a id="L267"></a><span class="ln"> 267</span>  
+<a id="L268"></a><span class="ln"> 268</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">WorkingDirDeepMatching</span> <span class="hljs-symbol">=</span>
+<a id="L269"></a><span class="ln"> 269</span>    <span class="hljs-comment">/// WHY — friction report 2026-08: an agent working in a subdirectory of a</span>
+<a id="L270"></a><span class="ln"> 270</span>    <span class="hljs-comment">/// registered session got &quot;No sessions match&quot; from get_fsi_status while</span>
+<a id="L271"></a><span class="ln"> 271</span>    <span class="hljs-comment">/// list_sessions showed the session. Deep matching routes subdirectory</span>
+<a id="L272"></a><span class="ln"> 272</span>    <span class="hljs-comment">/// requests to the owning session instead of reporting it missing.</span>
+<a id="L273"></a><span class="ln"> 273</span>  
+<a id="L274"></a><span class="ln"> 274</span>    <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpTools</span>
+<a id="L275"></a><span class="ln"> 275</span>    <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpSessionRouting</span>
+<a id="L276"></a><span class="ln"> 276</span>  
+<a id="L277"></a><span class="ln"> 277</span>    <span class="hljs-keyword">let</span> mkInfo id workDir <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> <span class="hljs-symbol">=</span>
+<a id="L278"></a><span class="ln"> 278</span>      { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id; <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> []
+<a id="L279"></a><span class="ln"> 279</span>        <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> workDir; <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L280"></a><span class="ln"> 280</span>        <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L281"></a><span class="ln"> 281</span>        <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L282"></a><span class="ln"> 282</span>        <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L283"></a><span class="ln"> 283</span>        <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L284"></a><span class="ln"> 284</span>        <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L285"></a><span class="ln"> 285</span>        <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []
+<a id="L286"></a><span class="ln"> 286</span>        <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>; <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>; <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span> }
+<a id="L287"></a><span class="ln"> 287</span>  
+<a id="L288"></a><span class="ln"> 288</span>    <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span> testList <span class="hljs-string">&quot;sessionsMatchingWorkingDirDeep&quot;</span> [
+<a id="L289"></a><span class="ln"> 289</span>  
+<a id="L290"></a><span class="ln"> 290</span>      testCase <span class="hljs-string">&quot;WHY — subdirectory routing — an agent calling from repo\\tests reaches the session rooted at repo because exact-only matching reported existing sessions as missing&quot;</span>
+<a id="L291"></a><span class="ln"> 291</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L292"></a><span class="ln"> 292</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L293"></a><span class="ln"> 293</span>        sessionsMatchingWorkingDirDeep sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFs\tests&quot;</span>
+<a id="L294"></a><span class="ln"> 294</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Id</span>)
+<a id="L295"></a><span class="ln"> 295</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;subdirectory of session root should match the session&quot;</span> [ testSessionId <span class="hljs-string">&quot;aa000001&quot;</span> ]
+<a id="L296"></a><span class="ln"> 296</span>  
+<a id="L297"></a><span class="ln"> 297</span>      testCase <span class="hljs-string">&quot;WHY — path-boundary safety — &#39;SageFsExtra&#39; is NOT inside &#39;SageFs&#39; so prefix matching must not cross directory-name boundaries&quot;</span>
+<a id="L298"></a><span class="ln"> 298</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L299"></a><span class="ln"> 299</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L300"></a><span class="ln"> 300</span>        sessionsMatchingWorkingDirDeep sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFsExtra&quot;</span>
+<a id="L301"></a><span class="ln"> 301</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;sibling with shared name prefix must not match&quot;</span>
+<a id="L302"></a><span class="ln"> 302</span>  
+<a id="L303"></a><span class="ln"> 303</span>      testCase <span class="hljs-string">&quot;WHY — sibling isolation — a different repo&#39;s agent must not silently route into another repo&#39;s session&quot;</span>
+<a id="L304"></a><span class="ln"> 304</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L305"></a><span class="ln"> 305</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L306"></a><span class="ln"> 306</span>        sessionsMatchingWorkingDirDeep sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageTech&quot;</span>
+<a id="L307"></a><span class="ln"> 307</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;unrelated sibling directory must not match&quot;</span>
+<a id="L308"></a><span class="ln"> 308</span>  
+<a id="L309"></a><span class="ln"> 309</span>      testCase <span class="hljs-string">&quot;exact match still wins and is not duplicated by ancestor fallback&quot;</span>
+<a id="L310"></a><span class="ln"> 310</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L311"></a><span class="ln"> 311</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [
+<a id="L312"></a><span class="ln"> 312</span>          mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L313"></a><span class="ln"> 313</span>          mkInfo (testSessionId <span class="hljs-string">&quot;bb000002&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos&quot;</span>
+<a id="L314"></a><span class="ln"> 314</span>        ]
+<a id="L315"></a><span class="ln"> 315</span>        sessionsMatchingWorkingDirDeep sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L316"></a><span class="ln"> 316</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Id</span>)
+<a id="L317"></a><span class="ln"> 317</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;exact match should be the only result&quot;</span> [ testSessionId <span class="hljs-string">&quot;aa000001&quot;</span> ]
+<a id="L318"></a><span class="ln"> 318</span>  
+<a id="L319"></a><span class="ln"> 319</span>      testCase <span class="hljs-string">&quot;sessions with empty WorkingDirectory never match by ancestor&quot;</span>
+<a id="L320"></a><span class="ln"> 320</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L321"></a><span class="ln"> 321</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">&quot;&quot;</span> ]
+<a id="L322"></a><span class="ln"> 322</span>        sessionsMatchingWorkingDirDeep sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFs\tests&quot;</span>
+<a id="L323"></a><span class="ln"> 323</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;empty base dir must not act as root-of-everything&quot;</span>
+<a id="L324"></a><span class="ln"> 324</span>  
+<a id="L325"></a><span class="ln"> 325</span>      <span class="hljs-comment">// ── Checkout-boundary RED tests (sagefs-multiagent-vision.md &#167;3.2,</span>
+<a id="L326"></a><span class="ln"> 326</span>      <span class="hljs-comment">// Phase 0 item 3): a nested git worktree is a ROUTING BOUNDARY —</span>
+<a id="L327"></a><span class="ln"> 327</span>      <span class="hljs-comment">// ancestor matching must stop at it, not silently route a worktree</span>
+<a id="L328"></a><span class="ln"> 328</span>      <span class="hljs-comment">// agent&#39;s request into the main checkout&#39;s session.</span>
+<a id="L329"></a><span class="ln"> 329</span>  
+<a id="L330"></a><span class="ln"> 330</span>      testCase <span class="hljs-string">&quot;WHY — a request from a git worktree nested under a session&#39;s root does NOT match that session&quot;</span>
+<a id="L331"></a><span class="ln"> 331</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L332"></a><span class="ln"> 332</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L333"></a><span class="ln"> 333</span>        <span class="hljs-keyword">let</span> hasMarker (dir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L334"></a><span class="ln"> 334</span>          dir <span class="hljs-symbol">=</span> <span class="hljs-string">@&quot;C:\Code\Repos\SageFs\.claude\worktrees\agent-x&quot;</span>
+<a id="L335"></a><span class="ln"> 335</span>        sessionsMatchingWorkingDirDeepWith hasMarker sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFs\.claude\worktrees\agent-x\SageFs&quot;</span>
+<a id="L336"></a><span class="ln"> 336</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;a nested worktree must not resolve into the main checkout&#39;s session&quot;</span>
+<a id="L337"></a><span class="ln"> 337</span>  
+<a id="L338"></a><span class="ln"> 338</span>      testCase <span class="hljs-string">&quot;WHY — a plain subdirectory with no checkout marker between root and target still matches&quot;</span>
+<a id="L339"></a><span class="ln"> 339</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L340"></a><span class="ln"> 340</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L341"></a><span class="ln"> 341</span>        sessionsMatchingWorkingDirDeepWith (<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>) sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFs\SageFs.Tests&quot;</span>
+<a id="L342"></a><span class="ln"> 342</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Id</span>)
+<a id="L343"></a><span class="ln"> 343</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no marker anywhere means the ancestor match still applies&quot;</span> [ testSessionId <span class="hljs-string">&quot;aa000001&quot;</span> ]
+<a id="L344"></a><span class="ln"> 344</span>  
+<a id="L345"></a><span class="ln"> 345</span>      testCase <span class="hljs-string">&quot;WHY — the session&#39;s OWN root marker does not count as a boundary&quot;</span>
+<a id="L346"></a><span class="ln"> 346</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L347"></a><span class="ln"> 347</span>        <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L348"></a><span class="ln"> 348</span>        <span class="hljs-keyword">let</span> hasMarker (dir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> dir <span class="hljs-symbol">=</span> <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L349"></a><span class="ln"> 349</span>        sessionsMatchingWorkingDirDeepWith hasMarker sessions <span class="hljs-string">@&quot;C:\Code\Repos\SageFs\SageFs.Tests&quot;</span>
+<a id="L350"></a><span class="ln"> 350</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Id</span>)
+<a id="L351"></a><span class="ln"> 351</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a session&#39;s repository root is where its files live&quot;</span> [ testSessionId <span class="hljs-string">&quot;aa000001&quot;</span> ]
+<a id="L352"></a><span class="ln"> 352</span>  
+<a id="L353"></a><span class="ln"> 353</span>      testCase <span class="hljs-string">&quot;WHY — findGitRoot from inside a REAL git worktree returns the worktree root, not the main checkout&quot;</span>
+<a id="L354"></a><span class="ln"> 354</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L355"></a><span class="ln"> 355</span>        <span class="hljs-comment">// End-to-end proof against the real Checkout.hasCheckoutMarker (real</span>
+<a id="L356"></a><span class="ln"> 356</span>        <span class="hljs-comment">// disk), mirroring this repo&#39;s own on-disk worktree layout: a plain</span>
+<a id="L357"></a><span class="ln"> 357</span>        <span class="hljs-comment">// &quot;.git&quot; DIRECTORY at the main root, a &quot;.git&quot; FILE inside the worktree.</span>
+<a id="L358"></a><span class="ln"> 358</span>        <span class="hljs-keyword">let</span> tmp <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetTempPath</span>(), <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetRandomFileName</span>())
+<a id="L359"></a><span class="ln"> 359</span>        <span class="hljs-keyword">let</span> mainGit <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(tmp, <span class="hljs-string">&quot;.git&quot;</span>)
+<a id="L360"></a><span class="ln"> 360</span>        <span class="hljs-keyword">let</span> worktreeRoot <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(tmp, <span class="hljs-string">&quot;wt&quot;</span>)
+<a id="L361"></a><span class="ln"> 361</span>        <span class="hljs-keyword">let</span> worktreeSrc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(worktreeRoot, <span class="hljs-string">&quot;src&quot;</span>)
+<a id="L362"></a><span class="ln"> 362</span>        <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span>(mainGit) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L363"></a><span class="ln"> 363</span>        <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span>(worktreeSrc) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L364"></a><span class="ln"> 364</span>        <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(worktreeRoot, <span class="hljs-string">&quot;.git&quot;</span>), sprintf <span class="hljs-string">&quot;gitdir: %s&quot;</span> (<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(mainGit, <span class="hljs-string">&quot;worktrees&quot;</span>, <span class="hljs-string">&quot;wt&quot;</span>)))
+<a id="L365"></a><span class="ln"> 365</span>        <span class="hljs-keyword">try</span>
+<a id="L366"></a><span class="ln"> 366</span>          <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span>.findGitRoot worktreeSrc
+<a id="L367"></a><span class="ln"> 367</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;must return the WORKTREE root, not the main checkout further up&quot;</span> (<span class="hljs-title">Some</span> worktreeRoot)
+<a id="L368"></a><span class="ln"> 368</span>        <span class="hljs-keyword">finally</span>
+<a id="L369"></a><span class="ln"> 369</span>          <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">Delete</span>(tmp, <span class="hljs-literal">true</span>)
+<a id="L370"></a><span class="ln"> 370</span>  
+<a id="L371"></a><span class="ln"> 371</span>      testCase <span class="hljs-string">&quot;WHY — sessionsMatchingWorkingDirDeep, against the real filesystem, excludes a worktree nested in a REAL session root&quot;</span>
+<a id="L372"></a><span class="ln"> 372</span>      <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L373"></a><span class="ln"> 373</span>        <span class="hljs-keyword">let</span> tmp <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetTempPath</span>(), <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetRandomFileName</span>())
+<a id="L374"></a><span class="ln"> 374</span>        <span class="hljs-keyword">let</span> repoRoot <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(tmp, <span class="hljs-string">&quot;repo&quot;</span>)
+<a id="L375"></a><span class="ln"> 375</span>        <span class="hljs-keyword">let</span> worktreeRoot <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(repoRoot, <span class="hljs-string">&quot;.claude&quot;</span>, <span class="hljs-string">&quot;worktrees&quot;</span>, <span class="hljs-string">&quot;agent-x&quot;</span>)
+<a id="L376"></a><span class="ln"> 376</span>        <span class="hljs-keyword">let</span> worktreeSrc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(worktreeRoot, <span class="hljs-string">&quot;SageFs&quot;</span>)
+<a id="L377"></a><span class="ln"> 377</span>        <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span>(<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(repoRoot, <span class="hljs-string">&quot;.git&quot;</span>)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L378"></a><span class="ln"> 378</span>        <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span>(worktreeSrc) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L379"></a><span class="ln"> 379</span>        <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(worktreeRoot, <span class="hljs-string">&quot;.git&quot;</span>), <span class="hljs-string">&quot;gitdir: /elsewhere/.git/worktrees/agent-x&quot;</span>)
+<a id="L380"></a><span class="ln"> 380</span>        <span class="hljs-keyword">try</span>
+<a id="L381"></a><span class="ln"> 381</span>          <span class="hljs-keyword">let</span> sessions <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;aa000001&quot;</span>) repoRoot ]
+<a id="L382"></a><span class="ln"> 382</span>          sessionsMatchingWorkingDirDeep sessions worktreeSrc
+<a id="L383"></a><span class="ln"> 383</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;a request from inside the real nested worktree must not resolve to the main checkout&#39;s session&quot;</span>
+<a id="L384"></a><span class="ln"> 384</span>        <span class="hljs-keyword">finally</span>
+<a id="L385"></a><span class="ln"> 385</span>          <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>.<span class="hljs-title">Directory</span>.<span class="hljs-title">Delete</span>(tmp, <span class="hljs-literal">true</span>)
+<a id="L386"></a><span class="ln"> 386</span>    ]
+<a id="L387"></a><span class="ln"> 387</span>  
+<a id="L388"></a><span class="ln"> 388</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">WorkingDirRoutingPriority</span> <span class="hljs-symbol">=</span>
+<a id="L389"></a><span class="ln"> 389</span>  
+<a id="L390"></a><span class="ln"> 390</span>    <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>
+<a id="L391"></a><span class="ln"> 391</span>  
+<a id="L392"></a><span class="ln"> 392</span>    <span class="hljs-keyword">let</span> mkInfo id workDir <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> <span class="hljs-symbol">=</span>
+<a id="L393"></a><span class="ln"> 393</span>      { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id; <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value id); <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> []
+<a id="L394"></a><span class="ln"> 394</span>        <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> workDir; <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L395"></a><span class="ln"> 395</span>        <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">1234</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L396"></a><span class="ln"> 396</span>        <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L397"></a><span class="ln"> 397</span>        <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L398"></a><span class="ln"> 398</span>        <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L399"></a><span class="ln"> 399</span>        <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L400"></a><span class="ln"> 400</span>        <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []
+<a id="L401"></a><span class="ln"> 401</span>        <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>; <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>; <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span> }
+<a id="L402"></a><span class="ln"> 402</span>  
+<a id="L403"></a><span class="ln"> 403</span>    <span class="hljs-keyword">let</span> dummyProxy <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionProxy</span> <span class="hljs-symbol">=</span>
+<a id="L404"></a><span class="ln"> 404</span>      <span class="hljs-keyword">fun</span> _msg <span class="hljs-symbol">-&gt;</span> async { <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">WorkerReady</span> }
+<a id="L405"></a><span class="ln"> 405</span>  
+<a id="L406"></a><span class="ln"> 406</span>    <span class="hljs-keyword">let</span> mkCtx (sessions<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> list) (proxies<span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionProxy</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span> <span class="hljs-symbol">=</span>
+<a id="L407"></a><span class="ln"> 407</span>      <span class="hljs-keyword">let</span> sessionMap <span class="hljs-symbol">=</span> <span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>()
+<a id="L408"></a><span class="ln"> 408</span>      { <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">DiagnosticsChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Unchecked</span>.defaultof<span class="hljs-symbol">&lt;</span>_<span class="hljs-symbol">&gt;</span>
+<a id="L409"></a><span class="ln"> 409</span>        <span class="hljs-title">StateChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L410"></a><span class="ln"> 410</span>        <span class="hljs-title">SessionOps</span> <span class="hljs-symbol">=</span>
+<a id="L411"></a><span class="ln"> 411</span>          { <span class="hljs-title">CreateSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Error</span>(<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionCreationFailed</span> <span class="hljs-string">&quot;n/a&quot;</span>))
+<a id="L412"></a><span class="ln"> 412</span>            <span class="hljs-title">ListSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-string">&quot;&quot;</span>)
+<a id="L413"></a><span class="ln"> 413</span>            <span class="hljs-title">StopSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Error</span>(<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> <span class="hljs-string">&quot;n/a&quot;</span>))
+<a id="L414"></a><span class="ln"> 414</span>            <span class="hljs-title">PurgeSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Error</span>(<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> <span class="hljs-string">&quot;n/a&quot;</span>))
+<a id="L415"></a><span class="ln"> 415</span>            <span class="hljs-title">RestartSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Error</span>(<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> <span class="hljs-string">&quot;n/a&quot;</span>))
+<a id="L416"></a><span class="ln"> 416</span>            <span class="hljs-title">GetProxy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> sid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Map</span>.tryFind (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sid) proxies)
+<a id="L417"></a><span class="ln"> 417</span>            <span class="hljs-title">GetSessionInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> sid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(sessions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> sid))
+<a id="L418"></a><span class="ln"> 418</span>            <span class="hljs-title">GetAllSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(sessions)
+<a id="L419"></a><span class="ln"> 419</span>            <span class="hljs-title">UpdateSessionStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L420"></a><span class="ln"> 420</span>            <span class="hljs-title">NotifyWorkerDied</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L421"></a><span class="ln"> 421</span>            <span class="hljs-title">ClaimRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimRun</span>
+<a id="L422"></a><span class="ln"> 422</span>            <span class="hljs-title">ClaimStop</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimStop</span>
+<a id="L423"></a><span class="ln"> 423</span>            <span class="hljs-title">AdvanceRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">AdvanceRun</span>
+<a id="L424"></a><span class="ln"> 424</span>            <span class="hljs-title">EndAppRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">EndAppRun</span>
+<a id="L425"></a><span class="ln"> 425</span>            <span class="hljs-title">AwaitReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L426"></a><span class="ln"> 426</span>            <span class="hljs-title">SwitchWorkflow</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Error</span>(<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L427"></a><span class="ln"> 427</span>            <span class="hljs-title">GetAdoptedCore</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L428"></a><span class="ln"> 428</span>            <span class="hljs-title">RefetchLiveTestingState</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L429"></a><span class="ln"> 429</span>            <span class="hljs-title">GetWarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>) }
+<a id="L430"></a><span class="ln"> 430</span>        <span class="hljs-title">SessionMap</span> <span class="hljs-symbol">=</span> sessionMap; <span class="hljs-title">McpPort</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L431"></a><span class="ln"> 431</span>        <span class="hljs-title">GetElmModel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">GetElmRegions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">GetWarmupContext</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L432"></a><span class="ln"> 432</span>        <span class="hljs-title">GetFeatureState</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">RecordEval</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">ActivityTracker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AgentActivityTracker</span>.create()
+<a id="L433"></a><span class="ln"> 433</span>        <span class="hljs-title">LiveBindings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">CohortSupport</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">CohortOwners</span>.<span class="hljs-title">Wiring</span>.<span class="hljs-title">Unwired</span>
+<a id="L434"></a><span class="ln"> 434</span>        <span class="hljs-title">GetDaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L435"></a><span class="ln"> 435</span>        <span class="hljs-title">GetProcessTelemetry</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> }
+<a id="L436"></a><span class="ln"> 436</span>  
+<a id="L437"></a><span class="ln"> 437</span>    <span class="hljs-comment">/// Same shape as mkCtx, but sessions/proxies are read through thunks each</span>
+<a id="L438"></a><span class="ln"> 438</span>    <span class="hljs-comment">/// call instead of frozen at construction — lets a test simulate a</span>
+<a id="L439"></a><span class="ln"> 439</span>    <span class="hljs-comment">/// session&#39;s warmup completing (status flips, proxy comes online) between</span>
+<a id="L440"></a><span class="ln"> 440</span>    <span class="hljs-comment">/// two resolveSessionId calls on the SAME context/SessionMap.</span>
+<a id="L441"></a><span class="ln"> 441</span>    <span class="hljs-keyword">let</span> mkCtxDynamic (sessions<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> list) (proxies<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionProxy</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span> <span class="hljs-symbol">=</span>
+<a id="L442"></a><span class="ln"> 442</span>      <span class="hljs-keyword">let</span> sessionMap <span class="hljs-symbol">=</span> <span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>()
+<a id="L443"></a><span class="ln"> 443</span>      { <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">DiagnosticsChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Unchecked</span>.defaultof<span class="hljs-symbol">&lt;</span>_<span class="hljs-symbol">&gt;</span>
+<a id="L444"></a><span class="ln"> 444</span>        <span class="hljs-title">StateChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L445"></a><span class="ln"> 445</span>        <span class="hljs-title">SessionOps</span> <span class="hljs-symbol">=</span>
+<a id="L446"></a><span class="ln"> 446</span>          { <span class="hljs-title">CreateSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Error</span>(<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionCreationFailed</span> <span class="hljs-string">&quot;n/a&quot;</span>))
+<a id="L447"></a><span class="ln"> 447</span>            <span class="hljs-title">ListSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-string">&quot;&quot;</span>)
+<a id="L448"></a><span class="ln"> 448</span>            <span class="hljs-title">StopSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Error</span>(<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> <span class="hljs-string">&quot;n/a&quot;</span>))
+<a id="L449"></a><span class="ln"> 449</span>            <span class="hljs-title">PurgeSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Error</span>(<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> <span class="hljs-string">&quot;n/a&quot;</span>))
+<a id="L450"></a><span class="ln"> 450</span>            <span class="hljs-title">RestartSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Error</span>(<span class="hljs-title">SageFsError</span>.<span class="hljs-title">SessionNotFound</span> <span class="hljs-string">&quot;n/a&quot;</span>))
+<a id="L451"></a><span class="ln"> 451</span>            <span class="hljs-title">GetProxy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> sid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Map</span>.tryFind (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sid) (proxies ()))
+<a id="L452"></a><span class="ln"> 452</span>            <span class="hljs-title">GetSessionInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> sid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(sessions () <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> sid))
+<a id="L453"></a><span class="ln"> 453</span>            <span class="hljs-title">GetAllSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(sessions ())
+<a id="L454"></a><span class="ln"> 454</span>            <span class="hljs-title">UpdateSessionStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L455"></a><span class="ln"> 455</span>            <span class="hljs-title">NotifyWorkerDied</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L456"></a><span class="ln"> 456</span>            <span class="hljs-title">ClaimRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimRun</span>
+<a id="L457"></a><span class="ln"> 457</span>            <span class="hljs-title">ClaimStop</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimStop</span>
+<a id="L458"></a><span class="ln"> 458</span>            <span class="hljs-title">AdvanceRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">AdvanceRun</span>
+<a id="L459"></a><span class="ln"> 459</span>            <span class="hljs-title">EndAppRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">EndAppRun</span>
+<a id="L460"></a><span class="ln"> 460</span>            <span class="hljs-title">AwaitReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L461"></a><span class="ln"> 461</span>            <span class="hljs-title">SwitchWorkflow</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Error</span>(<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L462"></a><span class="ln"> 462</span>            <span class="hljs-title">GetAdoptedCore</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L463"></a><span class="ln"> 463</span>            <span class="hljs-title">RefetchLiveTestingState</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L464"></a><span class="ln"> 464</span>            <span class="hljs-title">GetWarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>) }
+<a id="L465"></a><span class="ln"> 465</span>        <span class="hljs-title">SessionMap</span> <span class="hljs-symbol">=</span> sessionMap; <span class="hljs-title">McpPort</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L466"></a><span class="ln"> 466</span>        <span class="hljs-title">GetElmModel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">GetElmRegions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">GetWarmupContext</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L467"></a><span class="ln"> 467</span>        <span class="hljs-title">GetFeatureState</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">RecordEval</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">ActivityTracker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AgentActivityTracker</span>.create()
+<a id="L468"></a><span class="ln"> 468</span>        <span class="hljs-title">LiveBindings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">CohortSupport</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">CohortOwners</span>.<span class="hljs-title">Wiring</span>.<span class="hljs-title">Unwired</span>
+<a id="L469"></a><span class="ln"> 469</span>        <span class="hljs-title">GetDaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L470"></a><span class="ln"> 470</span>        <span class="hljs-title">GetProcessTelemetry</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> }
+<a id="L471"></a><span class="ln"> 471</span>  
+<a id="L472"></a><span class="ln"> 472</span>    <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span> testSequenced <span class="hljs-symbol">&lt;|</span> testList <span class="hljs-string">&quot;workingDirectory routing priority&quot;</span> [
+<a id="L473"></a><span class="ln"> 473</span>      testTask <span class="hljs-string">&quot;workingDirectory should override cached session&quot;</span> {
+<a id="L474"></a><span class="ln"> 474</span>        <span class="hljs-keyword">let</span> s1 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L475"></a><span class="ln"> 475</span>        <span class="hljs-keyword">let</span> s2 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;4a120002&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\Harmony&quot;</span>
+<a id="L476"></a><span class="ln"> 476</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx [s1;s2] (<span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;5a6e0001&quot;</span>,dummyProxy;<span class="hljs-string">&quot;4a120002&quot;</span>,dummyProxy])
+<a id="L477"></a><span class="ln"> 477</span>        setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L478"></a><span class="ln"> 478</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolved <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> (<span class="hljs-title">Some</span> <span class="hljs-string">@&quot;C:\Code\Repos\Harmony&quot;</span>)
+<a id="L479"></a><span class="ln"> 479</span>        resolved <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;should route to Harmony based on workingDirectory&quot;</span> (<span class="hljs-title">Routable</span> <span class="hljs-string">&quot;4a120002&quot;</span>)
+<a id="L480"></a><span class="ln"> 480</span>      }
+<a id="L481"></a><span class="ln"> 481</span>      testTask <span class="hljs-string">&quot;workingDirectory routes correctly when no cached session&quot;</span> {
+<a id="L482"></a><span class="ln"> 482</span>        <span class="hljs-keyword">let</span> s1 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L483"></a><span class="ln"> 483</span>        <span class="hljs-keyword">let</span> s2 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;4a120002&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\Harmony&quot;</span>
+<a id="L484"></a><span class="ln"> 484</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx [s1;s2] (<span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;5a6e0001&quot;</span>,dummyProxy;<span class="hljs-string">&quot;4a120002&quot;</span>,dummyProxy])
+<a id="L485"></a><span class="ln"> 485</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolved <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> (<span class="hljs-title">Some</span> <span class="hljs-string">@&quot;C:\Code\Repos\Harmony&quot;</span>)
+<a id="L486"></a><span class="ln"> 486</span>        resolved <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;should route to Harmony via workingDirectory&quot;</span> (<span class="hljs-title">Routable</span> <span class="hljs-string">&quot;4a120002&quot;</span>)
+<a id="L487"></a><span class="ln"> 487</span>      }
+<a id="L488"></a><span class="ln"> 488</span>      testTask <span class="hljs-string">&quot;workingDirectory returns an ambiguity error when multiple sessions share the same directory&quot;</span> {
+<a id="L489"></a><span class="ln"> 489</span>        <span class="hljs-keyword">let</span> s1 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L490"></a><span class="ln"> 490</span>        <span class="hljs-keyword">let</span> s2 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;4a120002&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L491"></a><span class="ln"> 491</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx [s1; s2] (<span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;5a6e0001&quot;</span>,dummyProxy; <span class="hljs-string">&quot;4a120002&quot;</span>,dummyProxy])
+<a id="L492"></a><span class="ln"> 492</span>        setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L493"></a><span class="ln"> 493</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolved <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> (<span class="hljs-title">Some</span> <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>)
+<a id="L494"></a><span class="ln"> 494</span>        <span class="hljs-keyword">match</span> resolved <span class="hljs-keyword">with</span>
+<a id="L495"></a><span class="ln"> 495</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Routable</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L496"></a><span class="ln"> 496</span>          failtestf <span class="hljs-string">&quot;expected workingDirectory ambiguity error but resolved &#39;%s&#39;&quot;</span> sid
+<a id="L497"></a><span class="ln"> 497</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> msg <span class="hljs-symbol">-&gt;</span>
+<a id="L498"></a><span class="ln"> 498</span>          msg <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;should describe the ambiguity&quot;</span> <span class="hljs-string">&quot;Multiple sessions match workingDirectory&quot;</span>
+<a id="L499"></a><span class="ln"> 499</span>          msg <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;should list the first matching session&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L500"></a><span class="ln"> 500</span>          msg <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;should list the second matching session&quot;</span> <span class="hljs-string">&quot;4a120002&quot;</span>
+<a id="L501"></a><span class="ln"> 501</span>          activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span>
+<a id="L502"></a><span class="ln"> 502</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;cached session should remain unchanged after ambiguity&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L503"></a><span class="ln"> 503</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span>
+<a id="L504"></a><span class="ln"> 504</span>          failtestf <span class="hljs-string">&quot;expected Gone ambiguity error but got %A&quot;</span> other
+<a id="L505"></a><span class="ln"> 505</span>      }
+<a id="L506"></a><span class="ln"> 506</span>      testTask <span class="hljs-string">&quot;explicit sessionId always wins over workingDirectory&quot;</span> {
+<a id="L507"></a><span class="ln"> 507</span>        <span class="hljs-keyword">let</span> s1 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L508"></a><span class="ln"> 508</span>        <span class="hljs-keyword">let</span> s2 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;4a120002&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\Harmony&quot;</span>
+<a id="L509"></a><span class="ln"> 509</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx [s1;s2] (<span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;5a6e0001&quot;</span>,dummyProxy;<span class="hljs-string">&quot;4a120002&quot;</span>,dummyProxy])
+<a id="L510"></a><span class="ln"> 510</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolved <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>) (<span class="hljs-title">Some</span> <span class="hljs-string">@&quot;C:\Code\Repos\Harmony&quot;</span>)
+<a id="L511"></a><span class="ln"> 511</span>        resolved <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;explicit sessionId takes priority&quot;</span> (<span class="hljs-title">Routable</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>)
+<a id="L512"></a><span class="ln"> 512</span>      }
+<a id="L513"></a><span class="ln"> 513</span>      testTask <span class="hljs-string">&quot;workingDirectory updates the cached session&quot;</span> {
+<a id="L514"></a><span class="ln"> 514</span>        <span class="hljs-keyword">let</span> s1 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L515"></a><span class="ln"> 515</span>        <span class="hljs-keyword">let</span> s2 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;4a120002&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\Harmony&quot;</span>
+<a id="L516"></a><span class="ln"> 516</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx [s1;s2] (<span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;5a6e0001&quot;</span>,dummyProxy;<span class="hljs-string">&quot;4a120002&quot;</span>,dummyProxy])
+<a id="L517"></a><span class="ln"> 517</span>        setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L518"></a><span class="ln"> 518</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> (<span class="hljs-title">Some</span> <span class="hljs-string">@&quot;C:\Code\Repos\Harmony&quot;</span>)
+<a id="L519"></a><span class="ln"> 519</span>        activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;cached session should update&quot;</span> <span class="hljs-string">&quot;4a120002&quot;</span>
+<a id="L520"></a><span class="ln"> 520</span>      }
+<a id="L521"></a><span class="ln"> 521</span>      testTask <span class="hljs-string">&quot;falls back to cached session when workingDirectory is None&quot;</span> {
+<a id="L522"></a><span class="ln"> 522</span>        <span class="hljs-keyword">let</span> s1 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L523"></a><span class="ln"> 523</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx [s1] (<span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;5a6e0001&quot;</span>,dummyProxy])
+<a id="L524"></a><span class="ln"> 524</span>        setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L525"></a><span class="ln"> 525</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolved <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> <span class="hljs-title">None</span>
+<a id="L526"></a><span class="ln"> 526</span>        resolved <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;should fall back to cached when no workingDirectory&quot;</span> (<span class="hljs-title">Routable</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>)
+<a id="L527"></a><span class="ln"> 527</span>      }
+<a id="L528"></a><span class="ln"> 528</span>      testTask <span class="hljs-string">&quot;falls back to the only session when no active session is cached&quot;</span> {
+<a id="L529"></a><span class="ln"> 529</span>        <span class="hljs-keyword">let</span> s1 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L530"></a><span class="ln"> 530</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx [s1] (<span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;5a6e0001&quot;</span>,dummyProxy])
+<a id="L531"></a><span class="ln"> 531</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolved <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> <span class="hljs-title">None</span>
+<a id="L532"></a><span class="ln"> 532</span>        resolved <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;single session should be used automatically&quot;</span> (<span class="hljs-title">Routable</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>)
+<a id="L533"></a><span class="ln"> 533</span>        activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;single session should become cached&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L534"></a><span class="ln"> 534</span>      }
+<a id="L535"></a><span class="ln"> 535</span>      testTask <span class="hljs-string">&quot;returns an explicit error when workingDirectory does not match any session&quot;</span> {
+<a id="L536"></a><span class="ln"> 536</span>        <span class="hljs-keyword">let</span> s1 <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L537"></a><span class="ln"> 537</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx [s1] (<span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;5a6e0001&quot;</span>,dummyProxy])
+<a id="L538"></a><span class="ln"> 538</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolved <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> (<span class="hljs-title">Some</span> <span class="hljs-string">@&quot;C:\Code\Repos\Other&quot;</span>)
+<a id="L539"></a><span class="ln"> 539</span>        <span class="hljs-keyword">match</span> resolved <span class="hljs-keyword">with</span>
+<a id="L540"></a><span class="ln"> 540</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Routable</span> sid <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected workingDirectory mismatch error, got session &#39;%s&#39;&quot;</span> sid
+<a id="L541"></a><span class="ln"> 541</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> msg <span class="hljs-symbol">-&gt;</span>
+<a id="L542"></a><span class="ln"> 542</span>          msg <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;should explain mismatch&quot;</span> <span class="hljs-string">&quot;No sessions match workingDirectory&quot;</span>
+<a id="L543"></a><span class="ln"> 543</span>          activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;cached session should remain unchanged&quot;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L544"></a><span class="ln"> 544</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span>
+<a id="L545"></a><span class="ln"> 545</span>          failtestf <span class="hljs-string">&quot;expected Gone mismatch error but got %A&quot;</span> other
+<a id="L546"></a><span class="ln"> 546</span>      }
+<a id="L547"></a><span class="ln"> 547</span>      <span class="hljs-comment">// These two used to SET the process&#39;s working directory to a temp directory, which every other case in the</span>
+<a id="L548"></a><span class="ln"> 548</span>      <span class="hljs-comment">// suite that reads it (the cohort tools derive their scope from it) could observe mid-flight, and then</span>
+<a id="L549"></a><span class="ln"> 549</span>      <span class="hljs-comment">// deleted that directory. The daemon&#39;s current directory is whatever the process already has, and the</span>
+<a id="L550"></a><span class="ln"> 550</span>      <span class="hljs-comment">// routing compares paths as text, so the sessions are given THAT directory and nothing is mutated.</span>
+<a id="L551"></a><span class="ln"> 551</span>      testTask <span class="hljs-string">&quot;falls back to the session matching the daemon current directory&quot;</span> {
+<a id="L552"></a><span class="ln"> 552</span>        <span class="hljs-keyword">let</span> currentDir <span class="hljs-symbol">=</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span>
+<a id="L553"></a><span class="ln"> 553</span>        <span class="hljs-keyword">let</span> otherDir <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetTempPath</span>(), <span class="hljs-title">Guid</span>.<span class="hljs-title">NewGuid</span>().<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;N&quot;</span>), <span class="hljs-string">&quot;other&quot;</span>)
+<a id="L554"></a><span class="ln"> 554</span>        <span class="hljs-keyword">let</span> currentSession <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) currentDir
+<a id="L555"></a><span class="ln"> 555</span>        <span class="hljs-keyword">let</span> otherSession <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;4a120002&quot;</span>) otherDir
+<a id="L556"></a><span class="ln"> 556</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span>
+<a id="L557"></a><span class="ln"> 557</span>          mkCtx [currentSession; otherSession] (<span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;5a6e0001&quot;</span>,dummyProxy; <span class="hljs-string">&quot;4a120002&quot;</span>,dummyProxy])
+<a id="L558"></a><span class="ln"> 558</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolved <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> <span class="hljs-title">None</span>
+<a id="L559"></a><span class="ln"> 559</span>        resolved <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;current directory session should be selected&quot;</span> (<span class="hljs-title">Routable</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>)
+<a id="L560"></a><span class="ln"> 560</span>        activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;current directory session should become cached&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L561"></a><span class="ln"> 561</span>      }
+<a id="L562"></a><span class="ln"> 562</span>      testTask <span class="hljs-string">&quot;current directory fallback returns an ambiguity error when multiple sessions share the daemon directory&quot;</span> {
+<a id="L563"></a><span class="ln"> 563</span>        <span class="hljs-keyword">let</span> currentDir <span class="hljs-symbol">=</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span>
+<a id="L564"></a><span class="ln"> 564</span>        <span class="hljs-keyword">let</span> otherDir <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetTempPath</span>(), <span class="hljs-title">Guid</span>.<span class="hljs-title">NewGuid</span>().<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;N&quot;</span>), <span class="hljs-string">&quot;other&quot;</span>)
+<a id="L565"></a><span class="ln"> 565</span>        <span class="hljs-keyword">let</span> currentA <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) currentDir
+<a id="L566"></a><span class="ln"> 566</span>        <span class="hljs-keyword">let</span> currentB <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;4a120002&quot;</span>) currentDir
+<a id="L567"></a><span class="ln"> 567</span>        <span class="hljs-keyword">let</span> otherSession <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;8c340003&quot;</span>) otherDir
+<a id="L568"></a><span class="ln"> 568</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span>
+<a id="L569"></a><span class="ln"> 569</span>          mkCtx [currentA; currentB; otherSession] (<span class="hljs-title">Map</span>.ofList [<span class="hljs-string">&quot;5a6e0001&quot;</span>,dummyProxy; <span class="hljs-string">&quot;4a120002&quot;</span>,dummyProxy; <span class="hljs-string">&quot;8c340003&quot;</span>,dummyProxy])
+<a id="L570"></a><span class="ln"> 570</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolved <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> <span class="hljs-title">None</span>
+<a id="L571"></a><span class="ln"> 571</span>        <span class="hljs-keyword">match</span> resolved <span class="hljs-keyword">with</span>
+<a id="L572"></a><span class="ln"> 572</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Routable</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L573"></a><span class="ln"> 573</span>          failtestf <span class="hljs-string">&quot;expected current directory ambiguity error but resolved &#39;%s&#39;&quot;</span> sid
+<a id="L574"></a><span class="ln"> 574</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span> msg <span class="hljs-symbol">-&gt;</span>
+<a id="L575"></a><span class="ln"> 575</span>          msg <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;should describe the ambiguity&quot;</span> <span class="hljs-string">&quot;Multiple sessions match the current working directory&quot;</span>
+<a id="L576"></a><span class="ln"> 576</span>          msg <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;should list the first matching session&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L577"></a><span class="ln"> 577</span>          msg <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;should list the second matching session&quot;</span> <span class="hljs-string">&quot;4a120002&quot;</span>
+<a id="L578"></a><span class="ln"> 578</span>          activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span>
+<a id="L579"></a><span class="ln"> 579</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;cache should remain empty after ambiguity&quot;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L580"></a><span class="ln"> 580</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span>
+<a id="L581"></a><span class="ln"> 581</span>          failtestf <span class="hljs-string">&quot;expected Gone ambiguity error but got %A&quot;</span> other
+<a id="L582"></a><span class="ln"> 582</span>      }
+<a id="L583"></a><span class="ln"> 583</span>      testTask <span class="hljs-string">&quot;WHY — resolveSessionId — an unrouted status read during warmup must not undo a deliberate switch_session (issue #140)&quot;</span> {
+<a id="L584"></a><span class="ln"> 584</span>        <span class="hljs-comment">// Repro shape from #140: two sessions share a working directory.</span>
+<a id="L585"></a><span class="ln"> 585</span>        <span class="hljs-comment">// switch_session targets the one still warming up. A later, unrouted</span>
+<a id="L586"></a><span class="ln"> 586</span>        <span class="hljs-comment">// get_fsi_status (no session_id, no workingDirectory) resolves through</span>
+<a id="L587"></a><span class="ln"> 587</span>        <span class="hljs-comment">// the SAME &quot;candidate &lt;&gt; &#39;&#39;&quot; branch resolveSessionId used to clear the</span>
+<a id="L588"></a><span class="ln"> 588</span>        <span class="hljs-comment">// cached mapping in — that side effect is the bug: it silently undid</span>
+<a id="L589"></a><span class="ln"> 589</span>        <span class="hljs-comment">// the switch, so once the target became Ready, the next unrouted call</span>
+<a id="L590"></a><span class="ln"> 590</span>        <span class="hljs-comment">// fell back to workingDirectory matching and hit &quot;Multiple sessions</span>
+<a id="L591"></a><span class="ln"> 591</span>        <span class="hljs-comment">// match&quot; instead of routing to the session the agent switched to.</span>
+<a id="L592"></a><span class="ln"> 592</span>        <span class="hljs-keyword">let</span> wd <span class="hljs-symbol">=</span> <span class="hljs-string">@&quot;C:\Code\Repos\Proj&quot;</span>
+<a id="L593"></a><span class="ln"> 593</span>        <span class="hljs-keyword">let</span> ready <span class="hljs-symbol">=</span> mkInfo (testSessionId <span class="hljs-string">&quot;aaaaaaa1&quot;</span>) wd
+<a id="L594"></a><span class="ln"> 594</span>        <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> warmingStatus <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Starting</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">999</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L595"></a><span class="ln"> 595</span>        <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> warmingProxy <span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionProxy</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-string">&quot;aaaaaaa1&quot;</span>, dummyProxy ]
+<a id="L596"></a><span class="ln"> 596</span>        <span class="hljs-keyword">let</span> warming () <span class="hljs-symbol">=</span> { mkInfo (testSessionId <span class="hljs-string">&quot;bbbbbbb2&quot;</span>) wd <span class="hljs-keyword">with</span> <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> warmingStatus }
+<a id="L597"></a><span class="ln"> 597</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtxDynamic (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> [ ready; warming () ]) (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> warmingProxy)
+<a id="L598"></a><span class="ln"> 598</span>  
+<a id="L599"></a><span class="ln"> 599</span>        <span class="hljs-comment">// The agent deliberately switches to the still-warming session.</span>
+<a id="L600"></a><span class="ln"> 600</span>        setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;bbbbbbb2&quot;</span>
+<a id="L601"></a><span class="ln"> 601</span>  
+<a id="L602"></a><span class="ln"> 602</span>        <span class="hljs-comment">// An unrelated, unrouted status read while it is still warming.</span>
+<a id="L603"></a><span class="ln"> 603</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> duringWarmup <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> <span class="hljs-title">None</span>
+<a id="L604"></a><span class="ln"> 604</span>        <span class="hljs-keyword">match</span> duringWarmup <span class="hljs-keyword">with</span>
+<a id="L605"></a><span class="ln"> 605</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">WarmingUp</span> (<span class="hljs-string">&quot;bbbbbbb2&quot;</span>, _) <span class="hljs-symbol">-&gt;</span> ()
+<a id="L606"></a><span class="ln"> 606</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected WarmingUp(&#39;bbbbbbb2&#39;, _), got %A&quot;</span> other
+<a id="L607"></a><span class="ln"> 607</span>  
+<a id="L608"></a><span class="ln"> 608</span>        activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span>
+<a id="L609"></a><span class="ln"> 609</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the switch must survive a status read taken mid-warmup&quot;</span> <span class="hljs-string">&quot;bbbbbbb2&quot;</span>
+<a id="L610"></a><span class="ln"> 610</span>  
+<a id="L611"></a><span class="ln"> 611</span>        <span class="hljs-comment">// Warmup completes: status flips to Ready and the worker proxy comes online.</span>
+<a id="L612"></a><span class="ln"> 612</span>        warmingStatus <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">999</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> <span class="hljs-number">6000</span> }
+<a id="L613"></a><span class="ln"> 613</span>        warmingProxy <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Map</span>.add <span class="hljs-string">&quot;bbbbbbb2&quot;</span> dummyProxy warmingProxy
+<a id="L614"></a><span class="ln"> 614</span>  
+<a id="L615"></a><span class="ln"> 615</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> afterReady <span class="hljs-symbol">=</span> resolveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-title">None</span> <span class="hljs-title">None</span>
+<a id="L616"></a><span class="ln"> 616</span>        afterReady
+<a id="L617"></a><span class="ln"> 617</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;once Ready, the unrouted call must route to the session switched to, not fall back to an ambiguous workingDirectory match&quot;</span> (<span class="hljs-title">Routable</span> <span class="hljs-string">&quot;bbbbbbb2&quot;</span>)
+<a id="L618"></a><span class="ln"> 618</span>      }
+<a id="L619"></a><span class="ln"> 619</span>    ]
+<a id="L620"></a><span class="ln"> 620</span>  
+<a id="L621"></a><span class="ln"> 621</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">ResetIsolation</span> <span class="hljs-symbol">=</span>
+<a id="L622"></a><span class="ln"> 622</span>  
+<a id="L623"></a><span class="ln"> 623</span>    <span class="hljs-comment">/// Create a context with two agents on different sessions, plus tracking stubs.</span>
+<a id="L624"></a><span class="ln"> 624</span>    <span class="hljs-keyword">let</span> mkTrackingCtx () <span class="hljs-symbol">=</span>
+<a id="L625"></a><span class="ln"> 625</span>      <span class="hljs-keyword">let</span> sessionMap <span class="hljs-symbol">=</span> <span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>()
+<a id="L626"></a><span class="ln"> 626</span>      sessionMap.[<span class="hljs-string">&quot;agent1&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;aaa00001&quot;</span>
+<a id="L627"></a><span class="ln"> 627</span>      sessionMap.[<span class="hljs-string">&quot;agent2&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;bbb00002&quot;</span>
+<a id="L628"></a><span class="ln"> 628</span>      <span class="hljs-keyword">let</span> restartLog <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">List</span><span class="hljs-symbol">&lt;</span>string <span class="hljs-symbol">*</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">RestartPlan</span><span class="hljs-symbol">&gt;</span>()
+<a id="L629"></a><span class="ln"> 629</span>      <span class="hljs-keyword">let</span> routedSessions <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">List</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span>()
+<a id="L630"></a><span class="ln"> 630</span>      <span class="hljs-keyword">let</span> ops <span class="hljs-symbol">:</span> <span class="hljs-title">SessionManagementOps</span> <span class="hljs-symbol">=</span> {
+<a id="L631"></a><span class="ln"> 631</span>        <span class="hljs-title">CreateSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;new-session&quot;</span>)
+<a id="L632"></a><span class="ln"> 632</span>        <span class="hljs-title">ListSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-string">&quot;No sessions&quot;</span>)
+<a id="L633"></a><span class="ln"> 633</span>        <span class="hljs-title">StopSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;stopped&quot;</span>)
+<a id="L634"></a><span class="ln"> 634</span>        <span class="hljs-title">PurgeSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;purged&quot;</span>)
+<a id="L635"></a><span class="ln"> 635</span>        <span class="hljs-title">RestartSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> sid plan <span class="hljs-symbol">-&gt;</span>
+<a id="L636"></a><span class="ln"> 636</span>          restartLog.<span class="hljs-title">Add</span>((<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sid, plan))
+<a id="L637"></a><span class="ln"> 637</span>          <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;restarted&quot;</span>)
+<a id="L638"></a><span class="ln"> 638</span>        <span class="hljs-title">GetProxy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L639"></a><span class="ln"> 639</span>          routedSessions.<span class="hljs-title">Add</span>(<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sid)
+<a id="L640"></a><span class="ln"> 640</span>          <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L641"></a><span class="ln"> 641</span>        <span class="hljs-title">GetSessionInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span>
+<a id="L642"></a><span class="ln"> 642</span>          <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(
+<a id="L643"></a><span class="ln"> 643</span>            <span class="hljs-title">Some</span> { <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span>.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id
+<a id="L644"></a><span class="ln"> 644</span>                   <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>; <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L645"></a><span class="ln"> 645</span>                   <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L646"></a><span class="ln"> 646</span>                   <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L647"></a><span class="ln"> 647</span>                   <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>; <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L648"></a><span class="ln"> 648</span>                   <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>; <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>; <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span> })
+<a id="L649"></a><span class="ln"> 649</span>        <span class="hljs-title">GetAllSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>([])
+<a id="L650"></a><span class="ln"> 650</span>        <span class="hljs-title">UpdateSessionStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L651"></a><span class="ln"> 651</span>        <span class="hljs-title">NotifyWorkerDied</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L652"></a><span class="ln"> 652</span>        <span class="hljs-title">ClaimRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimRun</span>
+<a id="L653"></a><span class="ln"> 653</span>        <span class="hljs-title">ClaimStop</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimStop</span>
+<a id="L654"></a><span class="ln"> 654</span>        <span class="hljs-title">AdvanceRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">AdvanceRun</span>
+<a id="L655"></a><span class="ln"> 655</span>        <span class="hljs-title">EndAppRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">EndAppRun</span>
+<a id="L656"></a><span class="ln"> 656</span>        <span class="hljs-title">AwaitReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L657"></a><span class="ln"> 657</span>        <span class="hljs-title">SwitchWorkflow</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L658"></a><span class="ln"> 658</span>        <span class="hljs-title">GetAdoptedCore</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L659"></a><span class="ln"> 659</span>        <span class="hljs-title">RefetchLiveTestingState</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L660"></a><span class="ln"> 660</span>        <span class="hljs-title">GetWarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L661"></a><span class="ln"> 661</span>      }
+<a id="L662"></a><span class="ln"> 662</span>      <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span>
+<a id="L663"></a><span class="ln"> 663</span>        { <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L664"></a><span class="ln"> 664</span>          <span class="hljs-title">DiagnosticsChanged</span> <span class="hljs-symbol">=</span> (<span class="hljs-title">Event</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">DiagnosticsStore</span>.<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span>()).<span class="hljs-title">Publish</span>
+<a id="L665"></a><span class="ln"> 665</span>          <span class="hljs-title">StateChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L666"></a><span class="ln"> 666</span>          <span class="hljs-title">SessionOps</span> <span class="hljs-symbol">=</span> ops
+<a id="L667"></a><span class="ln"> 667</span>          <span class="hljs-title">SessionMap</span> <span class="hljs-symbol">=</span> sessionMap
+<a id="L668"></a><span class="ln"> 668</span>          <span class="hljs-title">McpPort</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L669"></a><span class="ln"> 669</span>          <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L670"></a><span class="ln"> 670</span>          <span class="hljs-title">GetElmModel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L671"></a><span class="ln"> 671</span>          <span class="hljs-title">GetElmRegions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L672"></a><span class="ln"> 672</span>          <span class="hljs-title">GetWarmupContext</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L673"></a><span class="ln"> 673</span>          <span class="hljs-title">GetFeatureState</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">RecordEval</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L674"></a><span class="ln"> 674</span>          <span class="hljs-title">ActivityTracker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AgentActivityTracker</span>.create()
+<a id="L675"></a><span class="ln"> 675</span>          <span class="hljs-title">LiveBindings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L676"></a><span class="ln"> 676</span>          <span class="hljs-title">CohortSupport</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">CohortOwners</span>.<span class="hljs-title">Wiring</span>.<span class="hljs-title">Unwired</span>
+<a id="L677"></a><span class="ln"> 677</span>          <span class="hljs-title">GetDaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L678"></a><span class="ln"> 678</span>          <span class="hljs-title">GetProcessTelemetry</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> } <span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>
+<a id="L679"></a><span class="ln"> 679</span>      ctx, restartLog, routedSessions
+<a id="L680"></a><span class="ln"> 680</span>  
+<a id="L681"></a><span class="ln"> 681</span>    <span class="hljs-comment">/// The top-level `state` of a get_session_status payload.</span>
+<a id="L682"></a><span class="ln"> 682</span>    <span class="hljs-keyword">let</span> statusStateOf (json<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L683"></a><span class="ln"> 683</span>      <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span> json
+<a id="L684"></a><span class="ln"> 684</span>      doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;state&quot;</span>).<span class="hljs-title">GetString</span>()
+<a id="L685"></a><span class="ln"> 685</span>  
+<a id="L686"></a><span class="ln"> 686</span>    <span class="hljs-keyword">let</span> mkStatusSyncCtx () <span class="hljs-symbol">=</span>
+<a id="L687"></a><span class="ln"> 687</span>      <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> testSessionId <span class="hljs-string">&quot;aaa00001&quot;</span>
+<a id="L688"></a><span class="ln"> 688</span>      <span class="hljs-keyword">let</span> sidStr <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sid
+<a id="L689"></a><span class="ln"> 689</span>      <span class="hljs-keyword">let</span> sessionMap <span class="hljs-symbol">=</span> <span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>()
+<a id="L690"></a><span class="ln"> 690</span>      sessionMap.[<span class="hljs-string">&quot;agent1&quot;</span>] <span class="hljs-symbol">&lt;-</span> sidStr
+<a id="L691"></a><span class="ln"> 691</span>      <span class="hljs-keyword">let</span> registryStatus <span class="hljs-symbol">=</span> ref (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">1</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> })
+<a id="L692"></a><span class="ln"> 692</span>      <span class="hljs-keyword">let</span> resetStarted <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>()
+<a id="L693"></a><span class="ln"> 693</span>      <span class="hljs-keyword">let</span> allowResetFinish <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>()
+<a id="L694"></a><span class="ln"> 694</span>  
+<a id="L695"></a><span class="ln"> 695</span>      <span class="hljs-keyword">let</span> sessionInfo () <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> <span class="hljs-symbol">=</span>
+<a id="L696"></a><span class="ln"> 696</span>        { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> sid
+<a id="L697"></a><span class="ln"> 697</span>          <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L698"></a><span class="ln"> 698</span>          <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> []
+<a id="L699"></a><span class="ln"> 699</span>          <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>
+<a id="L700"></a><span class="ln"> 700</span>          <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L701"></a><span class="ln"> 701</span>          <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-symbol">!</span>registryStatus
+<a id="L702"></a><span class="ln"> 702</span>          <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L703"></a><span class="ln"> 703</span>          <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L704"></a><span class="ln"> 704</span>          <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L705"></a><span class="ln"> 705</span>          <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L706"></a><span class="ln"> 706</span>          <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []
+<a id="L707"></a><span class="ln"> 707</span>          <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>; <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>; <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span> }
+<a id="L708"></a><span class="ln"> 708</span>  
+<a id="L709"></a><span class="ln"> 709</span>      <span class="hljs-keyword">let</span> statusSnapshot () <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerStatusSnapshot</span> <span class="hljs-symbol">=</span>
+<a id="L710"></a><span class="ln"> 710</span>        <span class="hljs-keyword">let</span> status <span class="hljs-symbol">=</span>
+<a id="L711"></a><span class="ln"> 711</span>          <span class="hljs-keyword">match</span> resetStarted.<span class="hljs-title">Task</span>.<span class="hljs-title">IsCompleted</span>, allowResetFinish.<span class="hljs-title">Task</span>.<span class="hljs-title">IsCompleted</span> <span class="hljs-keyword">with</span>
+<a id="L712"></a><span class="ln"> 712</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionStatus</span>.<span class="hljs-title">Starting</span>
+<a id="L713"></a><span class="ln"> 713</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionStatus</span>.<span class="hljs-title">Ready</span>
+<a id="L714"></a><span class="ln"> 714</span>  
+<a id="L715"></a><span class="ln"> 715</span>        { <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> status
+<a id="L716"></a><span class="ln"> 716</span>          <span class="hljs-title">StatusMessage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L717"></a><span class="ln"> 717</span>          <span class="hljs-title">EvalCount</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L718"></a><span class="ln"> 718</span>          <span class="hljs-title">AvgDurationMs</span> <span class="hljs-symbol">=</span> <span class="hljs-title">FixtureDurations</span>.unmeasuredMs
+<a id="L719"></a><span class="ln"> 719</span>          <span class="hljs-title">MinDurationMs</span> <span class="hljs-symbol">=</span> <span class="hljs-title">FixtureDurations</span>.unmeasuredMs
+<a id="L720"></a><span class="ln"> 720</span>          <span class="hljs-title">MaxDurationMs</span> <span class="hljs-symbol">=</span> <span class="hljs-title">FixtureDurations</span>.unmeasuredMs; <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">CoreVersion</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;0.0.0-test&quot;</span> }
+<a id="L721"></a><span class="ln"> 721</span>  
+<a id="L722"></a><span class="ln"> 722</span>      <span class="hljs-keyword">let</span> proxy <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionProxy</span> <span class="hljs-symbol">=</span>
+<a id="L723"></a><span class="ln"> 723</span>        <span class="hljs-keyword">fun</span> msg <span class="hljs-symbol">-&gt;</span>
+<a id="L724"></a><span class="ln"> 724</span>          async {
+<a id="L725"></a><span class="ln"> 725</span>            <span class="hljs-keyword">match</span> msg <span class="hljs-keyword">with</span>
+<a id="L726"></a><span class="ln"> 726</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">ResetSession</span> replyId <span class="hljs-symbol">-&gt;</span>
+<a id="L727"></a><span class="ln"> 727</span>              resetStarted.<span class="hljs-title">TrySetResult</span>(()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L728"></a><span class="ln"> 728</span>              <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> allowResetFinish.<span class="hljs-title">Task</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L729"></a><span class="ln"> 729</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">ResetResult</span>(replyId, <span class="hljs-title">Ok</span> ())
+<a id="L730"></a><span class="ln"> 730</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerMessage</span>.<span class="hljs-title">GetStatus</span> replyId <span class="hljs-symbol">-&gt;</span>
+<a id="L731"></a><span class="ln"> 731</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">StatusResult</span>(replyId, statusSnapshot ())
+<a id="L732"></a><span class="ln"> 732</span>            <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span>
+<a id="L733"></a><span class="ln"> 733</span>              <span class="hljs-keyword">return</span> failwithf <span class="hljs-string">&quot;unexpected worker message in reset status sync test: %A&quot;</span> other
+<a id="L734"></a><span class="ln"> 734</span>          }
+<a id="L735"></a><span class="ln"> 735</span>  
+<a id="L736"></a><span class="ln"> 736</span>      <span class="hljs-keyword">let</span> ops <span class="hljs-symbol">:</span> <span class="hljs-title">SessionManagementOps</span> <span class="hljs-symbol">=</span> {
+<a id="L737"></a><span class="ln"> 737</span>        <span class="hljs-title">CreateSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;new-session&quot;</span>)
+<a id="L738"></a><span class="ln"> 738</span>        <span class="hljs-title">ListSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-string">&quot;No sessions&quot;</span>)
+<a id="L739"></a><span class="ln"> 739</span>        <span class="hljs-title">StopSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;stopped&quot;</span>)
+<a id="L740"></a><span class="ln"> 740</span>        <span class="hljs-title">PurgeSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;purged&quot;</span>)
+<a id="L741"></a><span class="ln"> 741</span>        <span class="hljs-title">RestartSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;restarted&quot;</span>)
+<a id="L742"></a><span class="ln"> 742</span>        <span class="hljs-title">GetProxy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> sessionId <span class="hljs-symbol">-&gt;</span>
+<a id="L743"></a><span class="ln"> 743</span>          <span class="hljs-keyword">match</span> sessionId <span class="hljs-symbol">=</span> sid <span class="hljs-keyword">with</span>
+<a id="L744"></a><span class="ln"> 744</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Some</span> proxy)
+<a id="L745"></a><span class="ln"> 745</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L746"></a><span class="ln"> 746</span>        <span class="hljs-title">GetSessionInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> sessionId <span class="hljs-symbol">-&gt;</span>
+<a id="L747"></a><span class="ln"> 747</span>          <span class="hljs-keyword">match</span> sessionId <span class="hljs-symbol">=</span> sid <span class="hljs-keyword">with</span>
+<a id="L748"></a><span class="ln"> 748</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Some</span> (sessionInfo ()))
+<a id="L749"></a><span class="ln"> 749</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L750"></a><span class="ln"> 750</span>        <span class="hljs-title">GetAllSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>([ sessionInfo () ])
+<a id="L751"></a><span class="ln"> 751</span>        <span class="hljs-title">UpdateSessionStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ status <span class="hljs-symbol">-&gt;</span>
+<a id="L752"></a><span class="ln"> 752</span>          registryStatus <span class="hljs-symbol">:=</span> status
+<a id="L753"></a><span class="ln"> 753</span>          <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L754"></a><span class="ln"> 754</span>        <span class="hljs-title">NotifyWorkerDied</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L755"></a><span class="ln"> 755</span>        <span class="hljs-title">ClaimRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimRun</span>
+<a id="L756"></a><span class="ln"> 756</span>        <span class="hljs-title">ClaimStop</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimStop</span>
+<a id="L757"></a><span class="ln"> 757</span>        <span class="hljs-title">AdvanceRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">AdvanceRun</span>
+<a id="L758"></a><span class="ln"> 758</span>        <span class="hljs-title">EndAppRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">EndAppRun</span>
+<a id="L759"></a><span class="ln"> 759</span>        <span class="hljs-title">AwaitReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L760"></a><span class="ln"> 760</span>        <span class="hljs-title">SwitchWorkflow</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L761"></a><span class="ln"> 761</span>        <span class="hljs-title">GetAdoptedCore</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L762"></a><span class="ln"> 762</span>        <span class="hljs-title">RefetchLiveTestingState</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L763"></a><span class="ln"> 763</span>        <span class="hljs-title">GetWarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>) }
+<a id="L764"></a><span class="ln"> 764</span>  
+<a id="L765"></a><span class="ln"> 765</span>      <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span>
+<a id="L766"></a><span class="ln"> 766</span>        { <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L767"></a><span class="ln"> 767</span>          <span class="hljs-title">DiagnosticsChanged</span> <span class="hljs-symbol">=</span> (<span class="hljs-title">Event</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">DiagnosticsStore</span>.<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span>()).<span class="hljs-title">Publish</span>
+<a id="L768"></a><span class="ln"> 768</span>          <span class="hljs-title">StateChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L769"></a><span class="ln"> 769</span>          <span class="hljs-title">SessionOps</span> <span class="hljs-symbol">=</span> ops
+<a id="L770"></a><span class="ln"> 770</span>          <span class="hljs-title">SessionMap</span> <span class="hljs-symbol">=</span> sessionMap
+<a id="L771"></a><span class="ln"> 771</span>          <span class="hljs-title">McpPort</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L772"></a><span class="ln"> 772</span>          <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L773"></a><span class="ln"> 773</span>          <span class="hljs-title">GetElmModel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L774"></a><span class="ln"> 774</span>          <span class="hljs-title">GetElmRegions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L775"></a><span class="ln"> 775</span>          <span class="hljs-title">GetWarmupContext</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L776"></a><span class="ln"> 776</span>          <span class="hljs-title">GetFeatureState</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">RecordEval</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L777"></a><span class="ln"> 777</span>          <span class="hljs-title">ActivityTracker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AgentActivityTracker</span>.create()
+<a id="L778"></a><span class="ln"> 778</span>          <span class="hljs-title">LiveBindings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L779"></a><span class="ln"> 779</span>          <span class="hljs-title">CohortSupport</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">CohortOwners</span>.<span class="hljs-title">Wiring</span>.<span class="hljs-title">Unwired</span>
+<a id="L780"></a><span class="ln"> 780</span>          <span class="hljs-title">GetDaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L781"></a><span class="ln"> 781</span>          <span class="hljs-title">GetProcessTelemetry</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> } <span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>
+<a id="L782"></a><span class="ln"> 782</span>      ctx, sidStr, resetStarted, allowResetFinish
+<a id="L783"></a><span class="ln"> 783</span>  
+<a id="L784"></a><span class="ln"> 784</span>    <span class="hljs-comment">// Every ops record here is hand-written (SessionManagementOps.stub or a</span>
+<a id="L785"></a><span class="ln"> 785</span>    <span class="hljs-comment">// fully custom record); GetProxy never reaches the real actor&#39;s proxy</span>
+<a id="L786"></a><span class="ln"> 786</span>    <span class="hljs-comment">// (fixed responses or None). globalActorResult was forced only to borrow</span>
+<a id="L787"></a><span class="ln"> 787</span>    <span class="hljs-comment">// its DiagnosticsChanged handle, replaced above/below with bare Event&lt;_&gt;</span>
+<a id="L788"></a><span class="ln"> 788</span>    <span class="hljs-comment">// values, so --integration-host no longer pays for a real actor warmup</span>
+<a id="L789"></a><span class="ln"> 789</span>    <span class="hljs-comment">// here (fsi-mechanism-extraction.md R7). With no real process left, it</span>
+<a id="L790"></a><span class="ln"> 790</span>    <span class="hljs-comment">// runs in the default suite.</span>
+<a id="L791"></a><span class="ln"> 791</span>    <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span> testList <span class="hljs-string">&quot;Reset isolation&quot;</span> [
+<a id="L792"></a><span class="ln"> 792</span>      testTask <span class="hljs-string">&quot;hardResetSession with rebuild only restarts the targeted session&quot;</span> {
+<a id="L793"></a><span class="ln"> 793</span>        <span class="hljs-keyword">let</span> ctx, restartLog, _ <span class="hljs-symbol">=</span> mkTrackingCtx ()
+<a id="L794"></a><span class="ln"> 794</span>  
+<a id="L795"></a><span class="ln"> 795</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> hardResetSession ctx <span class="hljs-string">&quot;agent1&quot;</span> <span class="hljs-literal">true</span> (<span class="hljs-title">Some</span> <span class="hljs-string">&quot;aaa00001&quot;</span>) <span class="hljs-title">None</span>
+<a id="L796"></a><span class="ln"> 796</span>  
+<a id="L797"></a><span class="ln"> 797</span>        restartLog <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L798"></a><span class="ln"> 798</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;only session-AAA restarted&quot;</span> [(<span class="hljs-string">&quot;aaa00001&quot;</span>, <span class="hljs-title">SageFs</span>.<span class="hljs-title">RestartPlan</span>.<span class="hljs-title">Rebuild</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">GranularRestart</span>.<span class="hljs-title">RestartSubject</span>.<span class="hljs-title">Worker</span>)]
+<a id="L799"></a><span class="ln"> 799</span>  
+<a id="L800"></a><span class="ln"> 800</span>        ctx.<span class="hljs-title">SessionMap</span>.[<span class="hljs-string">&quot;agent2&quot;</span>]
+<a id="L801"></a><span class="ln"> 801</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;agent2 session untouched&quot;</span> <span class="hljs-string">&quot;bbb00002&quot;</span>
+<a id="L802"></a><span class="ln"> 802</span>      }
+<a id="L803"></a><span class="ln"> 803</span>  
+<a id="L804"></a><span class="ln"> 804</span>      testTask <span class="hljs-string">&quot;hardResetSession with rebuild returns before background restart completes&quot;</span> {
+<a id="L805"></a><span class="ln"> 805</span>        <span class="hljs-keyword">let</span> sessionMap <span class="hljs-symbol">=</span> <span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>()
+<a id="L806"></a><span class="ln"> 806</span>        sessionMap.[<span class="hljs-string">&quot;agent1&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;aaa00001&quot;</span>
+<a id="L807"></a><span class="ln"> 807</span>        <span class="hljs-keyword">let</span> restartStarted <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>()
+<a id="L808"></a><span class="ln"> 808</span>        <span class="hljs-keyword">let</span> allowRestartFinish <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>()
+<a id="L809"></a><span class="ln"> 809</span>        <span class="hljs-keyword">let</span> statuses <span class="hljs-symbol">=</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span><span class="hljs-symbol">&gt;</span>()
+<a id="L810"></a><span class="ln"> 810</span>  
+<a id="L811"></a><span class="ln"> 811</span>        <span class="hljs-keyword">let</span> ops <span class="hljs-symbol">:</span> <span class="hljs-title">SessionManagementOps</span> <span class="hljs-symbol">=</span> {
+<a id="L812"></a><span class="ln"> 812</span>          <span class="hljs-title">CreateSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;test-session&quot;</span>)
+<a id="L813"></a><span class="ln"> 813</span>          <span class="hljs-title">ListSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-string">&quot;No sessions&quot;</span>)
+<a id="L814"></a><span class="ln"> 814</span>          <span class="hljs-title">StopSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;stopped&quot;</span>)
+<a id="L815"></a><span class="ln"> 815</span>          <span class="hljs-title">PurgeSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;purged&quot;</span>)
+<a id="L816"></a><span class="ln"> 816</span>          <span class="hljs-title">RestartSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span>
+<a id="L817"></a><span class="ln"> 817</span>            task {
+<a id="L818"></a><span class="ln"> 818</span>              restartStarted.<span class="hljs-title">TrySetResult</span>(()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L819"></a><span class="ln"> 819</span>              <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> allowRestartFinish.<span class="hljs-title">Task</span>
+<a id="L820"></a><span class="ln"> 820</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">Ok</span> <span class="hljs-string">&quot;restarted&quot;</span>
+<a id="L821"></a><span class="ln"> 821</span>            }
+<a id="L822"></a><span class="ln"> 822</span>          <span class="hljs-title">GetProxy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Some</span> (<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> async { <span class="hljs-keyword">return</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">WorkerResponse</span>.<span class="hljs-title">WorkerReady</span> }))
+<a id="L823"></a><span class="ln"> 823</span>          <span class="hljs-title">GetSessionInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span>
+<a id="L824"></a><span class="ln"> 824</span>            <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(
+<a id="L825"></a><span class="ln"> 825</span>              <span class="hljs-title">Some</span> { <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span>.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id
+<a id="L826"></a><span class="ln"> 826</span>                     <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L827"></a><span class="ln"> 827</span>                     <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> []
+<a id="L828"></a><span class="ln"> 828</span>                     <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L829"></a><span class="ln"> 829</span>                     <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L830"></a><span class="ln"> 830</span>                     <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L831"></a><span class="ln"> 831</span>                     <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L832"></a><span class="ln"> 832</span>                     <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L833"></a><span class="ln"> 833</span>                     <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L834"></a><span class="ln"> 834</span>                     <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L835"></a><span class="ln"> 835</span>                     <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []
+<a id="L836"></a><span class="ln"> 836</span>                     <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>; <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>; <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span> })
+<a id="L837"></a><span class="ln"> 837</span>          <span class="hljs-title">GetAllSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>([])
+<a id="L838"></a><span class="ln"> 838</span>          <span class="hljs-title">UpdateSessionStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ status <span class="hljs-symbol">-&gt;</span>
+<a id="L839"></a><span class="ln"> 839</span>            statuses.<span class="hljs-title">Add</span>(status)
+<a id="L840"></a><span class="ln"> 840</span>            <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L841"></a><span class="ln"> 841</span>          <span class="hljs-title">NotifyWorkerDied</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L842"></a><span class="ln"> 842</span>          <span class="hljs-title">ClaimRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimRun</span>
+<a id="L843"></a><span class="ln"> 843</span>          <span class="hljs-title">ClaimStop</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimStop</span>
+<a id="L844"></a><span class="ln"> 844</span>          <span class="hljs-title">AdvanceRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">AdvanceRun</span>
+<a id="L845"></a><span class="ln"> 845</span>          <span class="hljs-title">EndAppRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">EndAppRun</span>
+<a id="L846"></a><span class="ln"> 846</span>          <span class="hljs-title">AwaitReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L847"></a><span class="ln"> 847</span>          <span class="hljs-title">SwitchWorkflow</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L848"></a><span class="ln"> 848</span>          <span class="hljs-title">GetAdoptedCore</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L849"></a><span class="ln"> 849</span>          <span class="hljs-title">RefetchLiveTestingState</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L850"></a><span class="ln"> 850</span>          <span class="hljs-title">GetWarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L851"></a><span class="ln"> 851</span>        }
+<a id="L852"></a><span class="ln"> 852</span>  
+<a id="L853"></a><span class="ln"> 853</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span>
+<a id="L854"></a><span class="ln"> 854</span>          { <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L855"></a><span class="ln"> 855</span>            <span class="hljs-title">DiagnosticsChanged</span> <span class="hljs-symbol">=</span> (<span class="hljs-title">Event</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">DiagnosticsStore</span>.<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span>()).<span class="hljs-title">Publish</span>
+<a id="L856"></a><span class="ln"> 856</span>            <span class="hljs-title">StateChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L857"></a><span class="ln"> 857</span>            <span class="hljs-title">SessionOps</span> <span class="hljs-symbol">=</span> ops
+<a id="L858"></a><span class="ln"> 858</span>            <span class="hljs-title">SessionMap</span> <span class="hljs-symbol">=</span> sessionMap
+<a id="L859"></a><span class="ln"> 859</span>            <span class="hljs-title">McpPort</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L860"></a><span class="ln"> 860</span>            <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L861"></a><span class="ln"> 861</span>            <span class="hljs-title">GetElmModel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L862"></a><span class="ln"> 862</span>            <span class="hljs-title">GetElmRegions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L863"></a><span class="ln"> 863</span>            <span class="hljs-title">GetWarmupContext</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L864"></a><span class="ln"> 864</span>            <span class="hljs-title">GetFeatureState</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">RecordEval</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L865"></a><span class="ln"> 865</span>            <span class="hljs-title">ActivityTracker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AgentActivityTracker</span>.create()
+<a id="L866"></a><span class="ln"> 866</span>            <span class="hljs-title">LiveBindings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L867"></a><span class="ln"> 867</span>            <span class="hljs-title">CohortSupport</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">CohortOwners</span>.<span class="hljs-title">Wiring</span>.<span class="hljs-title">Unwired</span>
+<a id="L868"></a><span class="ln"> 868</span>            <span class="hljs-title">GetDaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L869"></a><span class="ln"> 869</span>            <span class="hljs-title">GetProcessTelemetry</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> } <span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>
+<a id="L870"></a><span class="ln"> 870</span>  
+<a id="L871"></a><span class="ln"> 871</span>        <span class="hljs-keyword">let</span> hardResetTask <span class="hljs-symbol">=</span> hardResetSession ctx <span class="hljs-string">&quot;agent1&quot;</span> <span class="hljs-literal">true</span> (<span class="hljs-title">Some</span> <span class="hljs-string">&quot;aaa00001&quot;</span>) <span class="hljs-title">None</span>
+<a id="L872"></a><span class="ln"> 872</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> completed <span class="hljs-symbol">=</span> <span class="hljs-title">Task</span>.<span class="hljs-title">WhenAny</span>(hardResetTask, <span class="hljs-title">Task</span>.<span class="hljs-title">Delay</span> <span class="hljs-title">TestTimeouts</span>.patience)
+<a id="L873"></a><span class="ln"> 873</span>  
+<a id="L874"></a><span class="ln"> 874</span>        <span class="hljs-comment">// The restart is gated on `allowRestartFinish`, which this test opens only after the call has returned, so a</span>
+<a id="L875"></a><span class="ln"> 875</span>        <span class="hljs-comment">// call that waited for the restart could never return. The ceiling is the long event bound: it costs nothing</span>
+<a id="L876"></a><span class="ln"> 876</span>        <span class="hljs-comment">// when the call returns at once, and a starved turn on a loaded machine does not turn that into a failure.</span>
+<a id="L877"></a><span class="ln"> 877</span>        obj.<span class="hljs-title">ReferenceEquals</span>(completed, hardResetTask)
+<a id="L878"></a><span class="ln"> 878</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;rebuild hard reset should return immediately&quot;</span>
+<a id="L879"></a><span class="ln"> 879</span>  
+<a id="L880"></a><span class="ln"> 880</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> message <span class="hljs-symbol">=</span> hardResetTask
+<a id="L881"></a><span class="ln"> 881</span>        message
+<a id="L882"></a><span class="ln"> 882</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;should explain that rebuild continues in background&quot;</span> <span class="hljs-string">&quot;Hard reset initiated&quot;</span>
+<a id="L883"></a><span class="ln"> 883</span>  
+<a id="L884"></a><span class="ln"> 884</span>        restartStarted.<span class="hljs-title">Task</span>.<span class="hljs-title">IsCompleted</span>
+<a id="L885"></a><span class="ln"> 885</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;background restart should have started&quot;</span>
+<a id="L886"></a><span class="ln"> 886</span>  
+<a id="L887"></a><span class="ln"> 887</span>        <span class="hljs-comment">// The SessionManager owns the registry: a build-first rebuild keeps the</span>
+<a id="L888"></a><span class="ln"> 888</span>        <span class="hljs-comment">// live worker serving, so the tool must not mark the session Restarting.</span>
+<a id="L889"></a><span class="ln"> 889</span>        statuses <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L890"></a><span class="ln"> 890</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;the tool writes no session status&quot;</span>
+<a id="L891"></a><span class="ln"> 891</span>  
+<a id="L892"></a><span class="ln"> 892</span>        allowRestartFinish.<span class="hljs-title">TrySetResult</span>(()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L893"></a><span class="ln"> 893</span>      }
+<a id="L894"></a><span class="ln"> 894</span>  
+<a id="L895"></a><span class="ln"> 895</span>      testTask <span class="hljs-string">&quot;hardResetSession without rebuild recycles the targeted session&#39;s worker process, and only that session&quot;</span> {
+<a id="L896"></a><span class="ln"> 896</span>        <span class="hljs-keyword">let</span> ctx, restartLog, routedSessions <span class="hljs-symbol">=</span> mkTrackingCtx ()
+<a id="L897"></a><span class="ln"> 897</span>  
+<a id="L898"></a><span class="ln"> 898</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> hardResetSession ctx <span class="hljs-string">&quot;agent1&quot;</span> <span class="hljs-literal">false</span> (<span class="hljs-title">Some</span> <span class="hljs-string">&quot;aaa00001&quot;</span>) <span class="hljs-title">None</span>
+<a id="L899"></a><span class="ln"> 899</span>  
+<a id="L900"></a><span class="ln"> 900</span>        <span class="hljs-comment">// A hard reset without a rebuild still replaces the worker PROCESS (the</span>
+<a id="L901"></a><span class="ln"> 901</span>        <span class="hljs-comment">// owner&#39;s spawnFirst) so project assemblies already loaded in the old</span>
+<a id="L902"></a><span class="ln"> 902</span>        <span class="hljs-comment">// worker&#39;s Default load context are actually replaced — an in-process</span>
+<a id="L903"></a><span class="ln"> 903</span>        <span class="hljs-comment">// FSI rebuild kept them. Session resolution consults the proxy once;</span>
+<a id="L904"></a><span class="ln"> 904</span>        <span class="hljs-comment">// there is no separate worker-proxy route for this call anymore.</span>
+<a id="L905"></a><span class="ln"> 905</span>        routedSessions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L906"></a><span class="ln"> 906</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;only session-AAA&#39;s proxy was consulted, once&quot;</span> [<span class="hljs-string">&quot;aaa00001&quot;</span>]
+<a id="L907"></a><span class="ln"> 907</span>  
+<a id="L908"></a><span class="ln"> 908</span>        restartLog <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L909"></a><span class="ln"> 909</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the owner restarts session-AAA without a rebuild&quot;</span> [(<span class="hljs-string">&quot;aaa00001&quot;</span>, <span class="hljs-title">SageFs</span>.<span class="hljs-title">RestartPlan</span>.<span class="hljs-title">RespawnOnly</span>)]
+<a id="L910"></a><span class="ln"> 910</span>  
+<a id="L911"></a><span class="ln"> 911</span>        ctx.<span class="hljs-title">SessionMap</span>.[<span class="hljs-string">&quot;agent2&quot;</span>]
+<a id="L912"></a><span class="ln"> 912</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;agent2 session untouched&quot;</span> <span class="hljs-string">&quot;bbb00002&quot;</span>
+<a id="L913"></a><span class="ln"> 913</span>      }
+<a id="L914"></a><span class="ln"> 914</span>  
+<a id="L915"></a><span class="ln"> 915</span>      testTask <span class="hljs-string">&quot;resetSession only routes to the targeted session&quot;</span> {
+<a id="L916"></a><span class="ln"> 916</span>        <span class="hljs-keyword">let</span> ctx, restartLog, routedSessions <span class="hljs-symbol">=</span> mkTrackingCtx ()
+<a id="L917"></a><span class="ln"> 917</span>  
+<a id="L918"></a><span class="ln"> 918</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> resetSession ctx <span class="hljs-string">&quot;agent1&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-string">&quot;aaa00001&quot;</span>) <span class="hljs-title">None</span>
+<a id="L919"></a><span class="ln"> 919</span>  
+<a id="L920"></a><span class="ln"> 920</span>        <span class="hljs-comment">// See above: resolution + routing each consult the proxy, both on the</span>
+<a id="L921"></a><span class="ln"> 921</span>        <span class="hljs-comment">// same targeted session.</span>
+<a id="L922"></a><span class="ln"> 922</span>        routedSessions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.distinct <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L923"></a><span class="ln"> 923</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;only session-AAA routed&quot;</span> [<span class="hljs-string">&quot;aaa00001&quot;</span>]
+<a id="L924"></a><span class="ln"> 924</span>  
+<a id="L925"></a><span class="ln"> 925</span>        restartLog.<span class="hljs-title">Count</span>
+<a id="L926"></a><span class="ln"> 926</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no process restarts for soft reset&quot;</span> <span class="hljs-number">0</span>
+<a id="L927"></a><span class="ln"> 927</span>  
+<a id="L928"></a><span class="ln"> 928</span>        ctx.<span class="hljs-title">SessionMap</span>.[<span class="hljs-string">&quot;agent2&quot;</span>]
+<a id="L929"></a><span class="ln"> 929</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;agent2 session untouched&quot;</span> <span class="hljs-string">&quot;bbb00002&quot;</span>
+<a id="L930"></a><span class="ln"> 930</span>      }
+<a id="L931"></a><span class="ln"> 931</span>  
+<a id="L932"></a><span class="ln"> 932</span>      testTask <span class="hljs-string">&quot;resetSession updates listSessions while the worker is warming&quot;</span> {
+<a id="L933"></a><span class="ln"> 933</span>        <span class="hljs-keyword">let</span> ctx, sid, resetStarted, allowResetFinish <span class="hljs-symbol">=</span> mkStatusSyncCtx ()
+<a id="L934"></a><span class="ln"> 934</span>  
+<a id="L935"></a><span class="ln"> 935</span>        <span class="hljs-keyword">let</span> resetTask <span class="hljs-symbol">=</span> resetSession ctx <span class="hljs-string">&quot;agent1&quot;</span> (<span class="hljs-title">Some</span> sid) <span class="hljs-title">None</span>
+<a id="L936"></a><span class="ln"> 936</span>  
+<a id="L937"></a><span class="ln"> 937</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> started <span class="hljs-symbol">=</span>
+<a id="L938"></a><span class="ln"> 938</span>          waitForAsync (<span class="hljs-title">TestTimeouts</span>.asMs <span class="hljs-title">TestTimeouts</span>.patience) (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L939"></a><span class="ln"> 939</span>            <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(resetStarted.<span class="hljs-title">Task</span>.<span class="hljs-title">IsCompleted</span>))
+<a id="L940"></a><span class="ln"> 940</span>  
+<a id="L941"></a><span class="ln"> 941</span>        started
+<a id="L942"></a><span class="ln"> 942</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;soft reset should reach the worker before assertions&quot;</span>
+<a id="L943"></a><span class="ln"> 943</span>  
+<a id="L944"></a><span class="ln"> 944</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> listed <span class="hljs-symbol">=</span> listSessions ctx
+<a id="L945"></a><span class="ln"> 945</span>        listed
+<a id="L946"></a><span class="ln"> 946</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains
+<a id="L947"></a><span class="ln"> 947</span>          <span class="hljs-string">&quot;listSessions should reflect that the session is re-warming during a soft reset&quot;</span>
+<a id="L948"></a><span class="ln"> 948</span>          <span class="hljs-string">&quot;Starting&quot;</span>
+<a id="L949"></a><span class="ln"> 949</span>  
+<a id="L950"></a><span class="ln"> 950</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> status <span class="hljs-symbol">=</span> getSessionStatus ctx <span class="hljs-string">&quot;agent1&quot;</span> (<span class="hljs-title">Some</span> sid) <span class="hljs-title">None</span>
+<a id="L951"></a><span class="ln"> 951</span>        statusStateOf status
+<a id="L952"></a><span class="ln"> 952</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal
+<a id="L953"></a><span class="ln"> 953</span>          <span class="hljs-string">&quot;getSessionStatus should surface the live worker warming state&quot;</span>
+<a id="L954"></a><span class="ln"> 954</span>          <span class="hljs-string">&quot;WarmingUp&quot;</span>
+<a id="L955"></a><span class="ln"> 955</span>  
+<a id="L956"></a><span class="ln"> 956</span>        allowResetFinish.<span class="hljs-title">TrySetResult</span>(()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L957"></a><span class="ln"> 957</span>  
+<a id="L958"></a><span class="ln"> 958</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resetResult <span class="hljs-symbol">=</span> resetTask
+<a id="L959"></a><span class="ln"> 959</span>        resetResult
+<a id="L960"></a><span class="ln"> 960</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains
+<a id="L961"></a><span class="ln"> 961</span>          <span class="hljs-string">&quot;soft reset should still complete successfully&quot;</span>
+<a id="L962"></a><span class="ln"> 962</span>          <span class="hljs-string">&quot;reset&quot;</span>
+<a id="L963"></a><span class="ln"> 963</span>      }
+<a id="L964"></a><span class="ln"> 964</span>  
+<a id="L965"></a><span class="ln"> 965</span>      testTask <span class="hljs-string">&quot;WHY — getSessionStatus — synchronizes registry with worker status because agents compare list_sessions and get_session_status before trusting REPL readiness&quot;</span> {
+<a id="L966"></a><span class="ln"> 966</span>        <span class="hljs-keyword">let</span> ctx, _, resetStarted, _ <span class="hljs-symbol">=</span> mkStatusSyncCtx ()
+<a id="L967"></a><span class="ln"> 967</span>  
+<a id="L968"></a><span class="ln"> 968</span>        resetStarted.<span class="hljs-title">TrySetResult</span>(()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L969"></a><span class="ln"> 969</span>  
+<a id="L970"></a><span class="ln"> 970</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> getSessionStatus ctx <span class="hljs-string">&quot;agent1&quot;</span> <span class="hljs-title">None</span> (<span class="hljs-title">Some</span> <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span>)
+<a id="L971"></a><span class="ln"> 971</span>  
+<a id="L972"></a><span class="ln"> 972</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> listed <span class="hljs-symbol">=</span> listSessions ctx
+<a id="L973"></a><span class="ln"> 973</span>        listed
+<a id="L974"></a><span class="ln"> 974</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains
+<a id="L975"></a><span class="ln"> 975</span>          <span class="hljs-string">&quot;listSessions should no longer report Ready when live worker status is still warming&quot;</span>
+<a id="L976"></a><span class="ln"> 976</span>          <span class="hljs-string">&quot;Starting&quot;</span>
+<a id="L977"></a><span class="ln"> 977</span>      }
+<a id="L978"></a><span class="ln"> 978</span>  
+<a id="L979"></a><span class="ln"> 979</span>      testTask <span class="hljs-string">&quot;WHY — hardResetSession with rebuild=true — a failed build is reported and never written to the registry by the tool, because the SessionManager owns session status (and records the rebuild&#39;s outcome) and build-first keeps the worker serving&quot;</span> {
+<a id="L980"></a><span class="ln"> 980</span>        <span class="hljs-comment">// Create context where RestartSession can be controlled via TCS</span>
+<a id="L981"></a><span class="ln"> 981</span>        <span class="hljs-keyword">let</span> sidStr <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;bbb00011&quot;</span>
+<a id="L982"></a><span class="ln"> 982</span>        <span class="hljs-keyword">let</span> sessionMap <span class="hljs-symbol">=</span> <span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>()
+<a id="L983"></a><span class="ln"> 983</span>        sessionMap.[<span class="hljs-string">&quot;agent1&quot;</span>] <span class="hljs-symbol">&lt;-</span> sidStr
+<a id="L984"></a><span class="ln"> 984</span>        <span class="hljs-keyword">let</span> statuses <span class="hljs-symbol">=</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span><span class="hljs-symbol">&gt;</span>()
+<a id="L985"></a><span class="ln"> 985</span>        <span class="hljs-keyword">let</span> restartResult <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">SageFsError</span><span class="hljs-symbol">&gt;&gt;</span>()
+<a id="L986"></a><span class="ln"> 986</span>        <span class="hljs-keyword">let</span> faultedSignal <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>()
+<a id="L987"></a><span class="ln"> 987</span>        <span class="hljs-keyword">let</span> finished <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>(<span class="hljs-title">TaskCreationOptions</span>.<span class="hljs-title">RunContinuationsAsynchronously</span>)
+<a id="L988"></a><span class="ln"> 988</span>  
+<a id="L989"></a><span class="ln"> 989</span>        <span class="hljs-keyword">let</span> ops <span class="hljs-symbol">:</span> <span class="hljs-title">SessionManagementOps</span> <span class="hljs-symbol">=</span> {
+<a id="L990"></a><span class="ln"> 990</span>          <span class="hljs-title">CreateSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;new-session&quot;</span>)
+<a id="L991"></a><span class="ln"> 991</span>          <span class="hljs-title">ListSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-string">&quot;No sessions&quot;</span>)
+<a id="L992"></a><span class="ln"> 992</span>          <span class="hljs-title">StopSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;stopped&quot;</span>)
+<a id="L993"></a><span class="ln"> 993</span>          <span class="hljs-title">PurgeSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;purged&quot;</span>)
+<a id="L994"></a><span class="ln"> 994</span>          <span class="hljs-title">RestartSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> restartResult.<span class="hljs-title">Task</span>
+<a id="L995"></a><span class="ln"> 995</span>          <span class="hljs-title">GetProxy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L996"></a><span class="ln"> 996</span>          <span class="hljs-title">GetSessionInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span>
+<a id="L997"></a><span class="ln"> 997</span>            <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Some</span> {
+<a id="L998"></a><span class="ln"> 998</span>              <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id
+<a id="L999"></a><span class="ln"> 999</span>              <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>; <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1000"></a><span class="ln">1000</span>              <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L1001"></a><span class="ln">1001</span>              <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L1002"></a><span class="ln">1002</span>              <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>; <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1003"></a><span class="ln">1003</span>              <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>
+<a id="L1004"></a><span class="ln">1004</span>              <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>
+<a id="L1005"></a><span class="ln">1005</span>              <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span>
+<a id="L1006"></a><span class="ln">1006</span>            })
+<a id="L1007"></a><span class="ln">1007</span>          <span class="hljs-title">GetAllSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>([])
+<a id="L1008"></a><span class="ln">1008</span>          <span class="hljs-title">UpdateSessionStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ status <span class="hljs-symbol">-&gt;</span>
+<a id="L1009"></a><span class="ln">1009</span>            statuses.<span class="hljs-title">Add</span>(status)
+<a id="L1010"></a><span class="ln">1010</span>            <span class="hljs-keyword">if</span> (<span class="hljs-keyword">match</span> status <span class="hljs-keyword">with</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Faulted</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>) <span class="hljs-keyword">then</span>
+<a id="L1011"></a><span class="ln">1011</span>              faultedSignal.<span class="hljs-title">TrySetResult</span>(()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1012"></a><span class="ln">1012</span>            <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L1013"></a><span class="ln">1013</span>          <span class="hljs-title">NotifyWorkerDied</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1014"></a><span class="ln">1014</span>          <span class="hljs-title">ClaimRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimRun</span>
+<a id="L1015"></a><span class="ln">1015</span>          <span class="hljs-title">ClaimStop</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimStop</span>
+<a id="L1016"></a><span class="ln">1016</span>          <span class="hljs-title">AdvanceRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">AdvanceRun</span>
+<a id="L1017"></a><span class="ln">1017</span>          <span class="hljs-title">EndAppRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">EndAppRun</span>
+<a id="L1018"></a><span class="ln">1018</span>          <span class="hljs-title">AwaitReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L1019"></a><span class="ln">1019</span>          <span class="hljs-title">SwitchWorkflow</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L1020"></a><span class="ln">1020</span>          <span class="hljs-title">GetAdoptedCore</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L1021"></a><span class="ln">1021</span>          <span class="hljs-title">RefetchLiveTestingState</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L1022"></a><span class="ln">1022</span>          <span class="hljs-title">GetWarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L1023"></a><span class="ln">1023</span>        }
+<a id="L1024"></a><span class="ln">1024</span>  
+<a id="L1025"></a><span class="ln">1025</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span>
+<a id="L1026"></a><span class="ln">1026</span>          { <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1027"></a><span class="ln">1027</span>            <span class="hljs-title">DiagnosticsChanged</span> <span class="hljs-symbol">=</span> (<span class="hljs-title">Event</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">DiagnosticsStore</span>.<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span>()).<span class="hljs-title">Publish</span>
+<a id="L1028"></a><span class="ln">1028</span>            <span class="hljs-title">StateChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1029"></a><span class="ln">1029</span>            <span class="hljs-title">SessionOps</span> <span class="hljs-symbol">=</span> ops
+<a id="L1030"></a><span class="ln">1030</span>            <span class="hljs-title">SessionMap</span> <span class="hljs-symbol">=</span> sessionMap
+<a id="L1031"></a><span class="ln">1031</span>            <span class="hljs-title">McpPort</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L1032"></a><span class="ln">1032</span>            <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1033"></a><span class="ln">1033</span>            <span class="hljs-title">GetElmModel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1034"></a><span class="ln">1034</span>            <span class="hljs-title">GetElmRegions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1035"></a><span class="ln">1035</span>            <span class="hljs-title">GetWarmupContext</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1036"></a><span class="ln">1036</span>            <span class="hljs-title">GetFeatureState</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">RecordEval</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1037"></a><span class="ln">1037</span>            <span class="hljs-title">ActivityTracker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AgentActivityTracker</span>.create()
+<a id="L1038"></a><span class="ln">1038</span>            <span class="hljs-title">LiveBindings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1039"></a><span class="ln">1039</span>            <span class="hljs-title">CohortSupport</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">CohortOwners</span>.<span class="hljs-title">Wiring</span>.<span class="hljs-title">Unwired</span>
+<a id="L1040"></a><span class="ln">1040</span>            <span class="hljs-title">GetDaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1041"></a><span class="ln">1041</span>            <span class="hljs-title">GetProcessTelemetry</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> } <span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>
+<a id="L1042"></a><span class="ln">1042</span>  
+<a id="L1043"></a><span class="ln">1043</span>        <span class="hljs-comment">// The background rebuild reports its outcome as one final status event.</span>
+<a id="L1044"></a><span class="ln">1044</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span>
+<a id="L1045"></a><span class="ln">1045</span>          { ctx <span class="hljs-keyword">with</span>
+<a id="L1046"></a><span class="ln">1046</span>              <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> (<span class="hljs-keyword">fun</span> msg <span class="hljs-symbol">-&gt;</span>
+<a id="L1047"></a><span class="ln">1047</span>                <span class="hljs-keyword">match</span> msg <span class="hljs-keyword">with</span>
+<a id="L1048"></a><span class="ln">1048</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionStatusChanged</span> _) <span class="hljs-symbol">-&gt;</span> finished.<span class="hljs-title">TrySetResult</span>(()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1049"></a><span class="ln">1049</span>                <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()) }
+<a id="L1050"></a><span class="ln">1050</span>  
+<a id="L1051"></a><span class="ln">1051</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> message <span class="hljs-symbol">=</span> hardResetSession ctx <span class="hljs-string">&quot;agent1&quot;</span> <span class="hljs-literal">true</span> (<span class="hljs-title">Some</span> sidStr) <span class="hljs-title">None</span>
+<a id="L1052"></a><span class="ln">1052</span>  
+<a id="L1053"></a><span class="ln">1053</span>        message
+<a id="L1054"></a><span class="ln">1054</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;should return immediately with status message&quot;</span> <span class="hljs-string">&quot;Hard reset initiated&quot;</span>
+<a id="L1055"></a><span class="ln">1055</span>  
+<a id="L1056"></a><span class="ln">1056</span>        restartResult.<span class="hljs-title">TrySetResult</span>(<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;build failed&quot;</span>))
+<a id="L1057"></a><span class="ln">1057</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;should be able to complete restart TCS&quot;</span>
+<a id="L1058"></a><span class="ln">1058</span>  
+<a id="L1059"></a><span class="ln">1059</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> winner <span class="hljs-symbol">=</span> <span class="hljs-title">Task</span>.<span class="hljs-title">WhenAny</span>(finished.<span class="hljs-title">Task</span> <span class="hljs-symbol">:&gt;</span> <span class="hljs-title">Task</span>, <span class="hljs-title">Task</span>.<span class="hljs-title">Delay</span> <span class="hljs-title">TestTimeouts</span>.briefPatience)
+<a id="L1060"></a><span class="ln">1060</span>        obj.<span class="hljs-title">ReferenceEquals</span>(winner, finished.<span class="hljs-title">Task</span>)
+<a id="L1061"></a><span class="ln">1061</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;the background rebuild must report an outcome&quot;</span>
+<a id="L1062"></a><span class="ln">1062</span>  
+<a id="L1063"></a><span class="ln">1063</span>        statuses <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L1064"></a><span class="ln">1064</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;the tool writes no session status — the SessionManager owns it&quot;</span>
+<a id="L1065"></a><span class="ln">1065</span>      }
+<a id="L1066"></a><span class="ln">1066</span>  
+<a id="L1067"></a><span class="ln">1067</span>      testTask <span class="hljs-string">&quot;WHY — hardResetSession with rebuild=true — an exception from RestartSession is reported as a faulted status, never swallowed, because the owner never saw the call (so recorded nothing) and a fire-and-forget task must surface its failure&quot;</span> {
+<a id="L1068"></a><span class="ln">1068</span>        <span class="hljs-keyword">let</span> sidStr <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;bbb00012&quot;</span>
+<a id="L1069"></a><span class="ln">1069</span>        <span class="hljs-keyword">let</span> finished <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>(<span class="hljs-title">TaskCreationOptions</span>.<span class="hljs-title">RunContinuationsAsynchronously</span>)
+<a id="L1070"></a><span class="ln">1070</span>        <span class="hljs-keyword">let</span> sessionMap <span class="hljs-symbol">=</span> <span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>()
+<a id="L1071"></a><span class="ln">1071</span>        sessionMap.[<span class="hljs-string">&quot;agent1&quot;</span>] <span class="hljs-symbol">&lt;-</span> sidStr
+<a id="L1072"></a><span class="ln">1072</span>        <span class="hljs-keyword">let</span> statuses <span class="hljs-symbol">=</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span><span class="hljs-symbol">&gt;</span>()
+<a id="L1073"></a><span class="ln">1073</span>        <span class="hljs-keyword">let</span> restartCalled <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>()
+<a id="L1074"></a><span class="ln">1074</span>        <span class="hljs-keyword">let</span> faultedSignal <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>()
+<a id="L1075"></a><span class="ln">1075</span>  
+<a id="L1076"></a><span class="ln">1076</span>        <span class="hljs-keyword">let</span> ops <span class="hljs-symbol">:</span> <span class="hljs-title">SessionManagementOps</span> <span class="hljs-symbol">=</span> {
+<a id="L1077"></a><span class="ln">1077</span>          <span class="hljs-title">CreateSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;new-session&quot;</span>)
+<a id="L1078"></a><span class="ln">1078</span>          <span class="hljs-title">ListSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-string">&quot;No sessions&quot;</span>)
+<a id="L1079"></a><span class="ln">1079</span>          <span class="hljs-title">StopSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;stopped&quot;</span>)
+<a id="L1080"></a><span class="ln">1080</span>          <span class="hljs-title">PurgeSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;purged&quot;</span>)
+<a id="L1081"></a><span class="ln">1081</span>          <span class="hljs-title">RestartSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1082"></a><span class="ln">1082</span>            restartCalled.<span class="hljs-title">TrySetResult</span>(()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1083"></a><span class="ln">1083</span>            <span class="hljs-comment">// This exception should be caught by the fire-and-forget task</span>
+<a id="L1084"></a><span class="ln">1084</span>            raise (<span class="hljs-title">InvalidOperationException</span> <span class="hljs-string">&quot;unexpected crash in RestartSession&quot;</span>)
+<a id="L1085"></a><span class="ln">1085</span>          <span class="hljs-title">GetProxy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L1086"></a><span class="ln">1086</span>          <span class="hljs-title">GetSessionInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span>
+<a id="L1087"></a><span class="ln">1087</span>            <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Some</span> {
+<a id="L1088"></a><span class="ln">1088</span>              <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id
+<a id="L1089"></a><span class="ln">1089</span>              <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>; <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1090"></a><span class="ln">1090</span>              <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L1091"></a><span class="ln">1091</span>              <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L1092"></a><span class="ln">1092</span>              <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>; <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1093"></a><span class="ln">1093</span>              <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>
+<a id="L1094"></a><span class="ln">1094</span>              <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>
+<a id="L1095"></a><span class="ln">1095</span>              <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span>
+<a id="L1096"></a><span class="ln">1096</span>            })
+<a id="L1097"></a><span class="ln">1097</span>          <span class="hljs-title">GetAllSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>([])
+<a id="L1098"></a><span class="ln">1098</span>          <span class="hljs-title">UpdateSessionStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ status <span class="hljs-symbol">-&gt;</span>
+<a id="L1099"></a><span class="ln">1099</span>            statuses.<span class="hljs-title">Add</span>(status)
+<a id="L1100"></a><span class="ln">1100</span>            <span class="hljs-keyword">if</span> (<span class="hljs-keyword">match</span> status <span class="hljs-keyword">with</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Faulted</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>) <span class="hljs-keyword">then</span>
+<a id="L1101"></a><span class="ln">1101</span>              faultedSignal.<span class="hljs-title">TrySetResult</span>(()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1102"></a><span class="ln">1102</span>            <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L1103"></a><span class="ln">1103</span>          <span class="hljs-title">NotifyWorkerDied</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1104"></a><span class="ln">1104</span>          <span class="hljs-title">ClaimRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimRun</span>
+<a id="L1105"></a><span class="ln">1105</span>          <span class="hljs-title">ClaimStop</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimStop</span>
+<a id="L1106"></a><span class="ln">1106</span>          <span class="hljs-title">AdvanceRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">AdvanceRun</span>
+<a id="L1107"></a><span class="ln">1107</span>          <span class="hljs-title">EndAppRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">EndAppRun</span>
+<a id="L1108"></a><span class="ln">1108</span>          <span class="hljs-title">AwaitReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L1109"></a><span class="ln">1109</span>          <span class="hljs-title">SwitchWorkflow</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L1110"></a><span class="ln">1110</span>          <span class="hljs-title">GetAdoptedCore</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L1111"></a><span class="ln">1111</span>          <span class="hljs-title">RefetchLiveTestingState</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L1112"></a><span class="ln">1112</span>          <span class="hljs-title">GetWarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L1113"></a><span class="ln">1113</span>        }
+<a id="L1114"></a><span class="ln">1114</span>  
+<a id="L1115"></a><span class="ln">1115</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span>
+<a id="L1116"></a><span class="ln">1116</span>          { <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1117"></a><span class="ln">1117</span>            <span class="hljs-title">DiagnosticsChanged</span> <span class="hljs-symbol">=</span> (<span class="hljs-title">Event</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Features</span>.<span class="hljs-title">DiagnosticsStore</span>.<span class="hljs-title">T</span><span class="hljs-symbol">&gt;</span>()).<span class="hljs-title">Publish</span>
+<a id="L1118"></a><span class="ln">1118</span>            <span class="hljs-title">StateChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1119"></a><span class="ln">1119</span>            <span class="hljs-title">SessionOps</span> <span class="hljs-symbol">=</span> ops
+<a id="L1120"></a><span class="ln">1120</span>            <span class="hljs-title">SessionMap</span> <span class="hljs-symbol">=</span> sessionMap
+<a id="L1121"></a><span class="ln">1121</span>            <span class="hljs-title">McpPort</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L1122"></a><span class="ln">1122</span>            <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1123"></a><span class="ln">1123</span>            <span class="hljs-title">GetElmModel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1124"></a><span class="ln">1124</span>            <span class="hljs-title">GetElmRegions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1125"></a><span class="ln">1125</span>            <span class="hljs-title">GetWarmupContext</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1126"></a><span class="ln">1126</span>            <span class="hljs-title">GetFeatureState</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">RecordEval</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1127"></a><span class="ln">1127</span>            <span class="hljs-title">ActivityTracker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AgentActivityTracker</span>.create()
+<a id="L1128"></a><span class="ln">1128</span>            <span class="hljs-title">LiveBindings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1129"></a><span class="ln">1129</span>            <span class="hljs-title">CohortSupport</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">CohortOwners</span>.<span class="hljs-title">Wiring</span>.<span class="hljs-title">Unwired</span>
+<a id="L1130"></a><span class="ln">1130</span>            <span class="hljs-title">GetDaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1131"></a><span class="ln">1131</span>            <span class="hljs-title">GetProcessTelemetry</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> } <span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>
+<a id="L1132"></a><span class="ln">1132</span>  
+<a id="L1133"></a><span class="ln">1133</span>        <span class="hljs-comment">// The background rebuild reports its outcome as one final status event.</span>
+<a id="L1134"></a><span class="ln">1134</span>        <span class="hljs-keyword">let</span> displayed <span class="hljs-symbol">=</span> ref <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Running</span>
+<a id="L1135"></a><span class="ln">1135</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span>
+<a id="L1136"></a><span class="ln">1136</span>          { ctx <span class="hljs-keyword">with</span>
+<a id="L1137"></a><span class="ln">1137</span>              <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> (<span class="hljs-keyword">fun</span> msg <span class="hljs-symbol">-&gt;</span>
+<a id="L1138"></a><span class="ln">1138</span>                <span class="hljs-keyword">match</span> msg <span class="hljs-keyword">with</span>
+<a id="L1139"></a><span class="ln">1139</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionStatusChanged</span> (_, display)) <span class="hljs-symbol">-&gt;</span>
+<a id="L1140"></a><span class="ln">1140</span>                  displayed.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> display
+<a id="L1141"></a><span class="ln">1141</span>                  finished.<span class="hljs-title">TrySetResult</span>(()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L1142"></a><span class="ln">1142</span>                <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> ()) }
+<a id="L1143"></a><span class="ln">1143</span>  
+<a id="L1144"></a><span class="ln">1144</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> message <span class="hljs-symbol">=</span> hardResetSession ctx <span class="hljs-string">&quot;agent1&quot;</span> <span class="hljs-literal">true</span> (<span class="hljs-title">Some</span> sidStr) <span class="hljs-title">None</span>
+<a id="L1145"></a><span class="ln">1145</span>  
+<a id="L1146"></a><span class="ln">1146</span>        message
+<a id="L1147"></a><span class="ln">1147</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;should return immediately&quot;</span> <span class="hljs-string">&quot;Hard reset initiated&quot;</span>
+<a id="L1148"></a><span class="ln">1148</span>  
+<a id="L1149"></a><span class="ln">1149</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> winner <span class="hljs-symbol">=</span> <span class="hljs-title">Task</span>.<span class="hljs-title">WhenAny</span>(finished.<span class="hljs-title">Task</span> <span class="hljs-symbol">:&gt;</span> <span class="hljs-title">Task</span>, <span class="hljs-title">Task</span>.<span class="hljs-title">Delay</span> <span class="hljs-title">TestTimeouts</span>.briefPatience)
+<a id="L1150"></a><span class="ln">1150</span>        obj.<span class="hljs-title">ReferenceEquals</span>(winner, finished.<span class="hljs-title">Task</span>)
+<a id="L1151"></a><span class="ln">1151</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;the background rebuild must report an outcome, not swallow the exception&quot;</span>
+<a id="L1152"></a><span class="ln">1152</span>  
+<a id="L1153"></a><span class="ln">1153</span>        restartCalled.<span class="hljs-title">Task</span>.<span class="hljs-title">IsCompleted</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;RestartSession should be invoked&quot;</span>
+<a id="L1154"></a><span class="ln">1154</span>  
+<a id="L1155"></a><span class="ln">1155</span>        statuses <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L1156"></a><span class="ln">1156</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;the tool writes no session status — the SessionManager owns it&quot;</span>
+<a id="L1157"></a><span class="ln">1157</span>  
+<a id="L1158"></a><span class="ln">1158</span>        <span class="hljs-keyword">match</span> displayed.<span class="hljs-title">Value</span> <span class="hljs-keyword">with</span>
+<a id="L1159"></a><span class="ln">1159</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Faulted</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L1160"></a><span class="ln">1160</span>          reason <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the status carries the exception&quot;</span> <span class="hljs-string">&quot;unexpected crash in RestartSession&quot;</span>
+<a id="L1161"></a><span class="ln">1161</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected a faulted status carrying the exception, got %A&quot;</span> other
+<a id="L1162"></a><span class="ln">1162</span>      }
+<a id="L1163"></a><span class="ln">1163</span>  
+<a id="L1164"></a><span class="ln">1164</span>      testTask <span class="hljs-string">&quot;concurrent agents: resetting one never touches the other&#39;s session&quot;</span> {
+<a id="L1165"></a><span class="ln">1165</span>        <span class="hljs-keyword">let</span> ctx, restartLog, routedSessions <span class="hljs-symbol">=</span> mkTrackingCtx ()
+<a id="L1166"></a><span class="ln">1166</span>  
+<a id="L1167"></a><span class="ln">1167</span>        <span class="hljs-comment">// Agent1 hard resets their session</span>
+<a id="L1168"></a><span class="ln">1168</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> hardResetSession ctx <span class="hljs-string">&quot;agent1&quot;</span> <span class="hljs-literal">true</span> (<span class="hljs-title">Some</span> <span class="hljs-string">&quot;aaa00001&quot;</span>) <span class="hljs-title">None</span>
+<a id="L1169"></a><span class="ln">1169</span>        <span class="hljs-comment">// Agent2 soft resets their session</span>
+<a id="L1170"></a><span class="ln">1170</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> resetSession ctx <span class="hljs-string">&quot;agent2&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-string">&quot;bbb00002&quot;</span>) <span class="hljs-title">None</span>
+<a id="L1171"></a><span class="ln">1171</span>  
+<a id="L1172"></a><span class="ln">1172</span>        restartLog <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L1173"></a><span class="ln">1173</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;only AAA was restarted&quot;</span> [(<span class="hljs-string">&quot;aaa00001&quot;</span>, <span class="hljs-title">SageFs</span>.<span class="hljs-title">RestartPlan</span>.<span class="hljs-title">Rebuild</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">GranularRestart</span>.<span class="hljs-title">RestartSubject</span>.<span class="hljs-title">Worker</span>)]
+<a id="L1174"></a><span class="ln">1174</span>  
+<a id="L1175"></a><span class="ln">1175</span>        <span class="hljs-comment">// Lookup pattern per operation, with the typed resolver in play:</span>
+<a id="L1176"></a><span class="ln">1176</span>        <span class="hljs-comment">// agent1&#39;s rebuild hard reset consults the proxy once during session</span>
+<a id="L1177"></a><span class="ln">1177</span>        <span class="hljs-comment">// resolution (no proxy routing — rebuild goes via SessionManager ops).</span>
+<a id="L1178"></a><span class="ln">1178</span>        <span class="hljs-comment">// agent2&#39;s soft reset consults the proxy once during resolution and once</span>
+<a id="L1179"></a><span class="ln">1179</span>        <span class="hljs-comment">// during routing. Both operations touch ONLY their own session — any</span>
+<a id="L1180"></a><span class="ln">1180</span>        <span class="hljs-comment">// cross-session lookup would change this exact list.</span>
+<a id="L1181"></a><span class="ln">1181</span>        routedSessions <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L1182"></a><span class="ln">1182</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;only AAA and BBB touched, each by its own operation&quot;</span> [<span class="hljs-string">&quot;aaa00001&quot;</span>; <span class="hljs-string">&quot;bbb00002&quot;</span>; <span class="hljs-string">&quot;bbb00002&quot;</span>]
+<a id="L1183"></a><span class="ln">1183</span>  
+<a id="L1184"></a><span class="ln">1184</span>        ctx.<span class="hljs-title">SessionMap</span>.[<span class="hljs-string">&quot;agent1&quot;</span>]
+<a id="L1185"></a><span class="ln">1185</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;agent1 still on AAA&quot;</span> <span class="hljs-string">&quot;aaa00001&quot;</span>
+<a id="L1186"></a><span class="ln">1186</span>  
+<a id="L1187"></a><span class="ln">1187</span>        ctx.<span class="hljs-title">SessionMap</span>.[<span class="hljs-string">&quot;agent2&quot;</span>]
+<a id="L1188"></a><span class="ln">1188</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;agent2 still on BBB&quot;</span> <span class="hljs-string">&quot;bbb00002&quot;</span>
+<a id="L1189"></a><span class="ln">1189</span>      }
+<a id="L1190"></a><span class="ln">1190</span>    ]
+<a id="L1191"></a><span class="ln">1191</span>  
+<a id="L1192"></a><span class="ln">1192</span>  <span class="hljs-comment">/// Pure unit tests for LiveTestState.statusEntriesForSession — no daemon, no FSI, no I/O.</span>
+<a id="L1193"></a><span class="ln">1193</span>  <span class="hljs-comment">/// These define the session-isolation contract at the state layer.</span>
+<a id="L1194"></a><span class="ln">1194</span>  <span class="hljs-comment">///</span>
+<a id="L1195"></a><span class="ln">1195</span>  <span class="hljs-comment">/// Session isolation moved layers: it used to be `TestSessionMap` filtering</span>
+<a id="L1196"></a><span class="ln">1196</span>  <span class="hljs-comment">/// WITHIN one shared `LiveTestState` (a `Map&lt;TestId, string&gt;` — which,</span>
+<a id="L1197"></a><span class="ln">1197</span>  <span class="hljs-comment">/// keyed only by TestId, could hold at most ONE session&#39;s attribution per</span>
+<a id="L1198"></a><span class="ln">1198</span>  <span class="hljs-comment">/// TestId, so two sessions whose TestIds collide — e.g. two checkouts of one</span>
+<a id="L1199"></a><span class="ln">1199</span>  <span class="hljs-comment">/// repo — had one overwrite the other&#39;s entry: last-discovery-wins). Now</span>
+<a id="L1200"></a><span class="ln">1200</span>  <span class="hljs-comment">/// every session gets its OWN `LiveTestState` (routed per session by</span>
+<a id="L1201"></a><span class="ln">1201</span>  <span class="hljs-comment">/// `SageFsModel.cycleForSession` — see `SessionCycleIsolation` below for the</span>
+<a id="L1202"></a><span class="ln">1202</span>  <span class="hljs-comment">/// real end-to-end proof), so `statusEntriesForSession` no longer filters at</span>
+<a id="L1203"></a><span class="ln">1203</span>  <span class="hljs-comment">/// all: the state handed to it already belongs wholly to one session.</span>
+<a id="L1204"></a><span class="ln">1204</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">LiveTestStateIsolation</span> <span class="hljs-symbol">=</span>
+<a id="L1205"></a><span class="ln">1205</span>    <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>
+<a id="L1206"></a><span class="ln">1206</span>  
+<a id="L1207"></a><span class="ln">1207</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> mkEntry (tid<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">TestStatusEntry</span> <span class="hljs-symbol">=</span>
+<a id="L1208"></a><span class="ln">1208</span>      { <span class="hljs-title">TestId</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestId</span>.<span class="hljs-title">TestId</span> tid
+<a id="L1209"></a><span class="ln">1209</span>        <span class="hljs-title">DisplayName</span> <span class="hljs-symbol">=</span> tid
+<a id="L1210"></a><span class="ln">1210</span>        <span class="hljs-title">FullName</span> <span class="hljs-symbol">=</span> tid
+<a id="L1211"></a><span class="ln">1211</span>        <span class="hljs-title">Origin</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestOrigin</span>.<span class="hljs-title">ReflectionOnly</span>
+<a id="L1212"></a><span class="ln">1212</span>        <span class="hljs-title">Framework</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestFramework</span>.<span class="hljs-title">Expecto</span>
+<a id="L1213"></a><span class="ln">1213</span>        <span class="hljs-title">Category</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Unit</span>
+<a id="L1214"></a><span class="ln">1214</span>        <span class="hljs-title">CurrentPolicy</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RunPolicy</span>.<span class="hljs-title">OnEveryChange</span>
+<a id="L1215"></a><span class="ln">1215</span>        <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestRunStatus</span>.<span class="hljs-title">Passed</span> <span class="hljs-title">System</span>.<span class="hljs-title">TimeSpan</span>.<span class="hljs-title">Zero</span>
+<a id="L1216"></a><span class="ln">1216</span>        <span class="hljs-title">PreviousStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestRunStatus</span>.<span class="hljs-title">Detected</span>; <span class="hljs-title">Provenance</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ResultProvenance</span>.<span class="hljs-title">Compiled</span> }
+<a id="L1217"></a><span class="ln">1217</span>  
+<a id="L1218"></a><span class="ln">1218</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> mkState (entries<span class="hljs-symbol">:</span> <span class="hljs-title">TestStatusEntry</span> array) <span class="hljs-symbol">=</span>
+<a id="L1219"></a><span class="ln">1219</span>      { <span class="hljs-title">LiveTestState</span>.empty <span class="hljs-keyword">with</span>
+<a id="L1220"></a><span class="ln">1220</span>          <span class="hljs-title">StatusIndex</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestStatusIndex</span>.fromEntries entries }
+<a id="L1221"></a><span class="ln">1221</span>  
+<a id="L1222"></a><span class="ln">1222</span>    <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span> testList <span class="hljs-string">&quot;LiveTestState session result isolation&quot;</span> [
+<a id="L1223"></a><span class="ln">1223</span>  
+<a id="L1224"></a><span class="ln">1224</span>      test <span class="hljs-string">&quot;statusEntriesForSession returns every entry in a session-scoped state, regardless of the sessionId argument&quot;</span> {
+<a id="L1225"></a><span class="ln">1225</span>        <span class="hljs-keyword">let</span> entryA <span class="hljs-symbol">=</span> mkEntry <span class="hljs-string">&quot;testA&quot;</span>
+<a id="L1226"></a><span class="ln">1226</span>        <span class="hljs-keyword">let</span> state <span class="hljs-symbol">=</span> mkState [<span class="hljs-symbol">|</span> entryA <span class="hljs-symbol">|</span>]
+<a id="L1227"></a><span class="ln">1227</span>        [ <span class="hljs-string">&quot;session-A&quot;</span>; <span class="hljs-string">&quot;session-B&quot;</span>; <span class="hljs-string">&quot;&quot;</span> ]
+<a id="L1228"></a><span class="ln">1228</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L1229"></a><span class="ln">1229</span>          <span class="hljs-title">LiveTestState</span>.statusEntriesForSession sid state
+<a id="L1230"></a><span class="ln">1230</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> e <span class="hljs-symbol">-&gt;</span> e.<span class="hljs-title">DisplayName</span>)
+<a id="L1231"></a><span class="ln">1231</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal (sprintf <span class="hljs-string">&quot;sessionId=%s should not change what a session-scoped state returns&quot;</span> sid) [<span class="hljs-symbol">|</span> <span class="hljs-string">&quot;testA&quot;</span> <span class="hljs-symbol">|</span>])
+<a id="L1232"></a><span class="ln">1232</span>      }
+<a id="L1233"></a><span class="ln">1233</span>  
+<a id="L1234"></a><span class="ln">1234</span>      test <span class="hljs-string">&quot;an empty state returns zero entries for any sessionId&quot;</span> {
+<a id="L1235"></a><span class="ln">1235</span>        <span class="hljs-keyword">let</span> state <span class="hljs-symbol">=</span> mkState [<span class="hljs-symbol">||</span>]
+<a id="L1236"></a><span class="ln">1236</span>        <span class="hljs-title">LiveTestState</span>.statusEntriesForSession <span class="hljs-string">&quot;any-session&quot;</span> state
+<a id="L1237"></a><span class="ln">1237</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.length
+<a id="L1238"></a><span class="ln">1238</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no entries means no entries, regardless of which session asked&quot;</span> <span class="hljs-number">0</span>
+<a id="L1239"></a><span class="ln">1239</span>      }
+<a id="L1240"></a><span class="ln">1240</span>    ]
+<a id="L1241"></a><span class="ln">1241</span>  
+<a id="L1242"></a><span class="ln">1242</span>  <span class="hljs-comment">/// End-to-end proof that two sessions&#39; live-testing cycles are genuinely</span>
+<a id="L1243"></a><span class="ln">1243</span>  <span class="hljs-comment">/// independent — the real fix for item 13b: two sessions whose TestIds</span>
+<a id="L1244"></a><span class="ln">1244</span>  <span class="hljs-comment">/// COLLIDE (identical `fullName|framework`, e.g. two checkouts of one repo)</span>
+<a id="L1245"></a><span class="ln">1245</span>  <span class="hljs-comment">/// keep separate pass/fail outcomes because they never share a</span>
+<a id="L1246"></a><span class="ln">1246</span>  <span class="hljs-comment">/// `LiveTestState` to begin with. Exercises the same `SessionSwitched`</span>
+<a id="L1247"></a><span class="ln">1247</span>  <span class="hljs-comment">/// promote/demote mechanism the daemon uses when a viewer moves between</span>
+<a id="L1248"></a><span class="ln">1248</span>  <span class="hljs-comment">/// sessions — this is where the old `TestSessionMap` (last-writer-wins)</span>
+<a id="L1249"></a><span class="ln">1249</span>  <span class="hljs-comment">/// bug actually bit.</span>
+<a id="L1250"></a><span class="ln">1250</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SessionCycleIsolation</span> <span class="hljs-symbol">=</span>
+<a id="L1251"></a><span class="ln">1251</span>    <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>
+<a id="L1252"></a><span class="ln">1252</span>  
+<a id="L1253"></a><span class="ln">1253</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> mkSnap (id<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>) (dir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">SessionSnapshot</span> <span class="hljs-symbol">=</span>
+<a id="L1254"></a><span class="ln">1254</span>      { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id; <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> [ dir <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/Project.fsproj&quot;</span> ]
+<a id="L1255"></a><span class="ln">1255</span>        <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionDisplayStatus</span>.<span class="hljs-title">Running</span>
+<a id="L1256"></a><span class="ln">1256</span>        <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1257"></a><span class="ln">1257</span>        <span class="hljs-title">EvalCount</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L1258"></a><span class="ln">1258</span>        <span class="hljs-title">UpSince</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1259"></a><span class="ln">1259</span>        <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> dir }
+<a id="L1260"></a><span class="ln">1260</span>  
+<a id="L1261"></a><span class="ln">1261</span>    <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span> testList <span class="hljs-string">&quot;SessionCycleIsolation&quot;</span> [ test <span class="hljs-string">&quot;two sessions on two checkouts of the same repo (colliding TestIds) keep independent pass/fail outcomes&quot;</span> {
+<a id="L1262"></a><span class="ln">1262</span>      <span class="hljs-comment">// Identical fullName|framework — the exact TestId-collision scenario a</span>
+<a id="L1263"></a><span class="ln">1263</span>      <span class="hljs-comment">// cohort&#39;s worktrees produce (two checkouts of one repository).</span>
+<a id="L1264"></a><span class="ln">1264</span>      <span class="hljs-keyword">let</span> collidingId <span class="hljs-symbol">=</span> <span class="hljs-title">TestId</span>.create <span class="hljs-string">&quot;MyModule.tests&quot;</span> <span class="hljs-title">TestFramework</span>.<span class="hljs-title">Expecto</span>
+<a id="L1265"></a><span class="ln">1265</span>      <span class="hljs-keyword">let</span> tc <span class="hljs-symbol">=</span>
+<a id="L1266"></a><span class="ln">1266</span>        { <span class="hljs-title">TestCase</span>.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> collidingId; <span class="hljs-title">FullName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;MyModule.tests&quot;</span>; <span class="hljs-title">DisplayName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;tests&quot;</span>
+<a id="L1267"></a><span class="ln">1267</span>          <span class="hljs-title">NamePath</span> <span class="hljs-symbol">=</span> []
+<a id="L1268"></a><span class="ln">1268</span>          <span class="hljs-title">Origin</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestOrigin</span>.<span class="hljs-title">ReflectionOnly</span>; <span class="hljs-title">Labels</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Framework</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestFramework</span>.<span class="hljs-title">Expecto</span>
+<a id="L1269"></a><span class="ln">1269</span>          <span class="hljs-title">Category</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Unit</span> }
+<a id="L1270"></a><span class="ln">1270</span>  
+<a id="L1271"></a><span class="ln">1271</span>      <span class="hljs-keyword">let</span> sidA <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.newId ()
+<a id="L1272"></a><span class="ln">1272</span>      <span class="hljs-keyword">let</span> sidB <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.newId ()
+<a id="L1273"></a><span class="ln">1273</span>      <span class="hljs-keyword">let</span> sidAStr <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sidA
+<a id="L1274"></a><span class="ln">1274</span>      <span class="hljs-keyword">let</span> sidBStr <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sidB
+<a id="L1275"></a><span class="ln">1275</span>  
+<a id="L1276"></a><span class="ln">1276</span>      <span class="hljs-keyword">let</span> m0 <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsModel</span>.initial ()
+<a id="L1277"></a><span class="ln">1277</span>      <span class="hljs-keyword">let</span> m1, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionCreated</span> (mkSnap sidA <span class="hljs-string">&quot;/repo/worktree-a&quot;</span>))) m0
+<a id="L1278"></a><span class="ln">1278</span>      <span class="hljs-keyword">let</span> m2, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionCreated</span> (mkSnap sidB <span class="hljs-string">&quot;/repo/worktree-b&quot;</span>))) m1
+<a id="L1279"></a><span class="ln">1279</span>  
+<a id="L1280"></a><span class="ln">1280</span>      <span class="hljs-comment">// Session A: becomes active, discovers, runs, PASSES.</span>
+<a id="L1281"></a><span class="ln">1281</span>      <span class="hljs-keyword">let</span> m3, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionSwitched</span> (<span class="hljs-title">None</span>, sidAStr))) m2
+<a id="L1282"></a><span class="ln">1282</span>      <span class="hljs-keyword">let</span> m4, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestsDiscovered</span> (sidAStr, [<span class="hljs-symbol">|</span> tc <span class="hljs-symbol">|</span>]))) m3
+<a id="L1283"></a><span class="ln">1283</span>      <span class="hljs-keyword">let</span> m5, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunStarted</span> ([<span class="hljs-symbol">|</span> collidingId <span class="hljs-symbol">|</span>], <span class="hljs-title">Some</span> sidAStr))) m4
+<a id="L1284"></a><span class="ln">1284</span>      <span class="hljs-keyword">let</span> passResult <span class="hljs-symbol">=</span>
+<a id="L1285"></a><span class="ln">1285</span>        { <span class="hljs-title">TestRunResult</span>.<span class="hljs-title">TestId</span> <span class="hljs-symbol">=</span> collidingId; <span class="hljs-title">TestName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;tests&quot;</span>
+<a id="L1286"></a><span class="ln">1286</span>          <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">Passed</span> <span class="hljs-title">TestTimeouts</span>.testElapsed
+<a id="L1287"></a><span class="ln">1287</span>          <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L1288"></a><span class="ln">1288</span>      <span class="hljs-keyword">let</span> m6, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestResultsBatch</span> (<span class="hljs-title">Some</span> sidAStr, [<span class="hljs-symbol">|</span> passResult <span class="hljs-symbol">|</span>]))) m5
+<a id="L1289"></a><span class="ln">1289</span>      <span class="hljs-keyword">let</span> m7, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunCompleted</span> (<span class="hljs-title">Some</span> sidAStr))) m6
+<a id="L1290"></a><span class="ln">1290</span>  
+<a id="L1291"></a><span class="ln">1291</span>      <span class="hljs-comment">// Session B: becomes active (A is parked), discovers the SAME TestId,</span>
+<a id="L1292"></a><span class="ln">1292</span>      <span class="hljs-comment">// runs, FAILS.</span>
+<a id="L1293"></a><span class="ln">1293</span>      <span class="hljs-keyword">let</span> m8, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionSwitched</span> (<span class="hljs-title">Some</span> sidAStr, sidBStr))) m7
+<a id="L1294"></a><span class="ln">1294</span>      <span class="hljs-keyword">let</span> m9, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestsDiscovered</span> (sidBStr, [<span class="hljs-symbol">|</span> tc <span class="hljs-symbol">|</span>]))) m8
+<a id="L1295"></a><span class="ln">1295</span>      <span class="hljs-keyword">let</span> m10, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunStarted</span> ([<span class="hljs-symbol">|</span> collidingId <span class="hljs-symbol">|</span>], <span class="hljs-title">Some</span> sidBStr))) m9
+<a id="L1296"></a><span class="ln">1296</span>      <span class="hljs-keyword">let</span> failResult <span class="hljs-symbol">=</span>
+<a id="L1297"></a><span class="ln">1297</span>        { <span class="hljs-title">TestRunResult</span>.<span class="hljs-title">TestId</span> <span class="hljs-symbol">=</span> collidingId; <span class="hljs-title">TestName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;tests&quot;</span>
+<a id="L1298"></a><span class="ln">1298</span>          <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">Failed</span> (<span class="hljs-title">TestFailure</span>.<span class="hljs-title">AssertionFailed</span> <span class="hljs-string">&quot;diverged&quot;</span>, <span class="hljs-title">TestTimeouts</span>.testElapsedOther)
+<a id="L1299"></a><span class="ln">1299</span>          <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L1300"></a><span class="ln">1300</span>      <span class="hljs-keyword">let</span> m11, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestResultsBatch</span> (<span class="hljs-title">Some</span> sidBStr, [<span class="hljs-symbol">|</span> failResult <span class="hljs-symbol">|</span>]))) m10
+<a id="L1301"></a><span class="ln">1301</span>      <span class="hljs-keyword">let</span> final, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunCompleted</span> (<span class="hljs-title">Some</span> sidBStr))) m11
+<a id="L1302"></a><span class="ln">1302</span>  
+<a id="L1303"></a><span class="ln">1303</span>      <span class="hljs-comment">// Session A&#39;s view is untouched by session B&#39;s later discovery/run of</span>
+<a id="L1304"></a><span class="ln">1304</span>      <span class="hljs-comment">// the SAME TestId — the whole point of item 13b.</span>
+<a id="L1305"></a><span class="ln">1305</span>      <span class="hljs-keyword">let</span> aState <span class="hljs-symbol">=</span> (<span class="hljs-title">SageFsModel</span>.cycleForSession sidAStr final).<span class="hljs-title">TestState</span>
+<a id="L1306"></a><span class="ln">1306</span>      aState.<span class="hljs-title">LastResults</span>
+<a id="L1307"></a><span class="ln">1307</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind collidingId
+<a id="L1308"></a><span class="ln">1308</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">function</span>
+<a id="L1309"></a><span class="ln">1309</span>         <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">Passed</span> _ } <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1310"></a><span class="ln">1310</span>         <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failwithf <span class="hljs-string">&quot;session A&#39;s Passed result should survive session B&#39;s colliding run, got %A&quot;</span> other
+<a id="L1311"></a><span class="ln">1311</span>  
+<a id="L1312"></a><span class="ln">1312</span>      <span class="hljs-keyword">let</span> bState <span class="hljs-symbol">=</span> (<span class="hljs-title">SageFsModel</span>.cycleForSession sidBStr final).<span class="hljs-title">TestState</span>
+<a id="L1313"></a><span class="ln">1313</span>      bState.<span class="hljs-title">LastResults</span>
+<a id="L1314"></a><span class="ln">1314</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind collidingId
+<a id="L1315"></a><span class="ln">1315</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">function</span>
+<a id="L1316"></a><span class="ln">1316</span>         <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">Failed</span> _ } <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1317"></a><span class="ln">1317</span>         <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failwithf <span class="hljs-string">&quot;session B should see its own Failed result, got %A&quot;</span> other
+<a id="L1318"></a><span class="ln">1318</span>    };
+<a id="L1319"></a><span class="ln">1319</span>  
+<a id="L1320"></a><span class="ln">1320</span>      test <span class="hljs-string">&quot;a BACKGROUND session&#39;s own discovery+results never touch the ACTIVE session&#39;s cycle, even for a colliding TestId&quot;</span> {
+<a id="L1321"></a><span class="ln">1321</span>        <span class="hljs-comment">// The literal bug this item fixes: session A stays Primary/active the</span>
+<a id="L1322"></a><span class="ln">1322</span>        <span class="hljs-comment">// WHOLE time (a human is viewing it, or it was simply created first) —</span>
+<a id="L1323"></a><span class="ln">1323</span>        <span class="hljs-comment">// session B never becomes Primary — yet B&#39;s own worker keeps</span>
+<a id="L1324"></a><span class="ln">1324</span>        <span class="hljs-comment">// discovering and running its tests in the background. Before this</span>
+<a id="L1325"></a><span class="ln">1325</span>        <span class="hljs-comment">// fix, TestsDiscovered/TestResultsBatch always wrote into</span>
+<a id="L1326"></a><span class="ln">1326</span>        <span class="hljs-comment">// `model.LiveTesting` unconditionally, so B&#39;s events corrupted A&#39;s</span>
+<a id="L1327"></a><span class="ln">1327</span>        <span class="hljs-comment">// Primary cycle regardless of which session was &quot;active&quot;. This is the</span>
+<a id="L1328"></a><span class="ln">1328</span>        <span class="hljs-comment">// scenario `TestSessionMap` (single-valued per TestId) could not</span>
+<a id="L1329"></a><span class="ln">1329</span>        <span class="hljs-comment">// survive for colliding TestIds.</span>
+<a id="L1330"></a><span class="ln">1330</span>        <span class="hljs-keyword">let</span> collidingId <span class="hljs-symbol">=</span> <span class="hljs-title">TestId</span>.create <span class="hljs-string">&quot;MyModule.tests&quot;</span> <span class="hljs-title">TestFramework</span>.<span class="hljs-title">Expecto</span>
+<a id="L1331"></a><span class="ln">1331</span>        <span class="hljs-keyword">let</span> tc <span class="hljs-symbol">=</span>
+<a id="L1332"></a><span class="ln">1332</span>          { <span class="hljs-title">TestCase</span>.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> collidingId; <span class="hljs-title">FullName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;MyModule.tests&quot;</span>; <span class="hljs-title">DisplayName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;tests&quot;</span>
+<a id="L1333"></a><span class="ln">1333</span>            <span class="hljs-title">NamePath</span> <span class="hljs-symbol">=</span> []
+<a id="L1334"></a><span class="ln">1334</span>            <span class="hljs-title">Origin</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestOrigin</span>.<span class="hljs-title">ReflectionOnly</span>; <span class="hljs-title">Labels</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Framework</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestFramework</span>.<span class="hljs-title">Expecto</span>
+<a id="L1335"></a><span class="ln">1335</span>            <span class="hljs-title">Category</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Unit</span> }
+<a id="L1336"></a><span class="ln">1336</span>        <span class="hljs-keyword">let</span> sidA <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.newId ()
+<a id="L1337"></a><span class="ln">1337</span>        <span class="hljs-keyword">let</span> sidB <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.newId ()
+<a id="L1338"></a><span class="ln">1338</span>        <span class="hljs-keyword">let</span> sidAStr <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sidA
+<a id="L1339"></a><span class="ln">1339</span>        <span class="hljs-keyword">let</span> sidBStr <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sidB
+<a id="L1340"></a><span class="ln">1340</span>  
+<a id="L1341"></a><span class="ln">1341</span>        <span class="hljs-keyword">let</span> m0 <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsModel</span>.initial ()
+<a id="L1342"></a><span class="ln">1342</span>        <span class="hljs-keyword">let</span> m1, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionCreated</span> (mkSnap sidA <span class="hljs-string">&quot;/repo/worktree-a&quot;</span>))) m0
+<a id="L1343"></a><span class="ln">1343</span>        <span class="hljs-keyword">let</span> m2, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionCreated</span> (mkSnap sidB <span class="hljs-string">&quot;/repo/worktree-b&quot;</span>))) m1
+<a id="L1344"></a><span class="ln">1344</span>        <span class="hljs-comment">// Seed B into PerSessionLiveTesting by briefly switching to it, then</span>
+<a id="L1345"></a><span class="ln">1345</span>        <span class="hljs-comment">// back to A — mirroring how a cohort session typically gets a moment</span>
+<a id="L1346"></a><span class="ln">1346</span>        <span class="hljs-comment">// of focus (creation/join) before settling into the background while</span>
+<a id="L1347"></a><span class="ln">1347</span>        <span class="hljs-comment">// another session stays viewed.</span>
+<a id="L1348"></a><span class="ln">1348</span>        <span class="hljs-keyword">let</span> m3, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionSwitched</span> (<span class="hljs-title">None</span>, sidBStr))) m2
+<a id="L1349"></a><span class="ln">1349</span>        <span class="hljs-keyword">let</span> m4, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionSwitched</span> (<span class="hljs-title">Some</span> sidBStr, sidAStr))) m3
+<a id="L1350"></a><span class="ln">1350</span>  
+<a id="L1351"></a><span class="ln">1351</span>        <span class="hljs-comment">// A is now Primary/active. A discovers, runs, PASSES — all while active.</span>
+<a id="L1352"></a><span class="ln">1352</span>        <span class="hljs-keyword">let</span> m5, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestsDiscovered</span> (sidAStr, [<span class="hljs-symbol">|</span> tc <span class="hljs-symbol">|</span>]))) m4
+<a id="L1353"></a><span class="ln">1353</span>        <span class="hljs-keyword">let</span> m6, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunStarted</span> ([<span class="hljs-symbol">|</span> collidingId <span class="hljs-symbol">|</span>], <span class="hljs-title">Some</span> sidAStr))) m5
+<a id="L1354"></a><span class="ln">1354</span>        <span class="hljs-keyword">let</span> passResult <span class="hljs-symbol">=</span>
+<a id="L1355"></a><span class="ln">1355</span>          { <span class="hljs-title">TestRunResult</span>.<span class="hljs-title">TestId</span> <span class="hljs-symbol">=</span> collidingId; <span class="hljs-title">TestName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;tests&quot;</span>
+<a id="L1356"></a><span class="ln">1356</span>            <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">Passed</span> <span class="hljs-title">TestTimeouts</span>.testElapsed
+<a id="L1357"></a><span class="ln">1357</span>            <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L1358"></a><span class="ln">1358</span>        <span class="hljs-keyword">let</span> m7, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestResultsBatch</span> (<span class="hljs-title">Some</span> sidAStr, [<span class="hljs-symbol">|</span> passResult <span class="hljs-symbol">|</span>]))) m6
+<a id="L1359"></a><span class="ln">1359</span>        <span class="hljs-keyword">let</span> m8, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunCompleted</span> (<span class="hljs-title">Some</span> sidAStr))) m7
+<a id="L1360"></a><span class="ln">1360</span>  
+<a id="L1361"></a><span class="ln">1361</span>        <span class="hljs-comment">// A is STILL Primary/active here — no SessionSwitched to B. B&#39;s own</span>
+<a id="L1362"></a><span class="ln">1362</span>        <span class="hljs-comment">// worker discovers and runs the SAME (colliding) TestId anyway, and</span>
+<a id="L1363"></a><span class="ln">1363</span>        <span class="hljs-comment">// FAILS.</span>
+<a id="L1364"></a><span class="ln">1364</span>        <span class="hljs-keyword">let</span> m9, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestsDiscovered</span> (sidBStr, [<span class="hljs-symbol">|</span> tc <span class="hljs-symbol">|</span>]))) m8
+<a id="L1365"></a><span class="ln">1365</span>        <span class="hljs-keyword">let</span> m10, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunStarted</span> ([<span class="hljs-symbol">|</span> collidingId <span class="hljs-symbol">|</span>], <span class="hljs-title">Some</span> sidBStr))) m9
+<a id="L1366"></a><span class="ln">1366</span>        <span class="hljs-keyword">let</span> failResult <span class="hljs-symbol">=</span>
+<a id="L1367"></a><span class="ln">1367</span>          { <span class="hljs-title">TestRunResult</span>.<span class="hljs-title">TestId</span> <span class="hljs-symbol">=</span> collidingId; <span class="hljs-title">TestName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;tests&quot;</span>
+<a id="L1368"></a><span class="ln">1368</span>            <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">Failed</span> (<span class="hljs-title">TestFailure</span>.<span class="hljs-title">AssertionFailed</span> <span class="hljs-string">&quot;diverged&quot;</span>, <span class="hljs-title">TestTimeouts</span>.testElapsedOther)
+<a id="L1369"></a><span class="ln">1369</span>            <span class="hljs-title">Timestamp</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>; <span class="hljs-title">Output</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L1370"></a><span class="ln">1370</span>        <span class="hljs-keyword">let</span> m11, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestResultsBatch</span> (<span class="hljs-title">Some</span> sidBStr, [<span class="hljs-symbol">|</span> failResult <span class="hljs-symbol">|</span>]))) m10
+<a id="L1371"></a><span class="ln">1371</span>        <span class="hljs-keyword">let</span> final, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestRunCompleted</span> (<span class="hljs-title">Some</span> sidBStr))) m11
+<a id="L1372"></a><span class="ln">1372</span>  
+<a id="L1373"></a><span class="ln">1373</span>        <span class="hljs-comment">// A (still Primary throughout) must be completely unaffected by B&#39;s</span>
+<a id="L1374"></a><span class="ln">1374</span>        <span class="hljs-comment">// background discovery/run of the colliding TestId.</span>
+<a id="L1375"></a><span class="ln">1375</span>        final.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestState</span>.<span class="hljs-title">LastResults</span>
+<a id="L1376"></a><span class="ln">1376</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind collidingId
+<a id="L1377"></a><span class="ln">1377</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">function</span>
+<a id="L1378"></a><span class="ln">1378</span>           <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">Passed</span> _ } <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1379"></a><span class="ln">1379</span>           <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failwithf <span class="hljs-string">&quot;the ACTIVE session&#39;s Primary cycle must be untouched by a background session&#39;s colliding run, got %A&quot;</span> other
+<a id="L1380"></a><span class="ln">1380</span>  
+<a id="L1381"></a><span class="ln">1381</span>        <span class="hljs-keyword">let</span> bState <span class="hljs-symbol">=</span> (<span class="hljs-title">SageFsModel</span>.cycleForSession sidBStr final).<span class="hljs-title">TestState</span>
+<a id="L1382"></a><span class="ln">1382</span>        bState.<span class="hljs-title">LastResults</span>
+<a id="L1383"></a><span class="ln">1383</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.tryFind collidingId
+<a id="L1384"></a><span class="ln">1384</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">function</span>
+<a id="L1385"></a><span class="ln">1385</span>           <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">Failed</span> _ } <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1386"></a><span class="ln">1386</span>           <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failwithf <span class="hljs-string">&quot;session B should see its own Failed result in its own (background) cycle, got %A&quot;</span> other
+<a id="L1387"></a><span class="ln">1387</span>      };
+<a id="L1388"></a><span class="ln">1388</span>  
+<a id="L1389"></a><span class="ln">1389</span>      test <span class="hljs-string">&quot;a session&#39;s warmup discovery lands in its own cycle even though it was NEVER active — no SessionSwitched seed, no enable round-trip (roast UX-6 keystone)&quot;</span> {
+<a id="L1390"></a><span class="ln">1390</span>        <span class="hljs-comment">// The exact background-session gap this item closes: B is created</span>
+<a id="L1391"></a><span class="ln">1391</span>        <span class="hljs-comment">// while A is already active and B is NEVER switched to (unlike the</span>
+<a id="L1392"></a><span class="ln">1392</span>        <span class="hljs-comment">// &quot;seed&quot; test above, which briefly makes B Primary before parking it —</span>
+<a id="L1393"></a><span class="ln">1393</span>        <span class="hljs-comment">// that seed step is the workaround this fix removes the need for).</span>
+<a id="L1394"></a><span class="ln">1394</span>        <span class="hljs-comment">// Before the fix, `tryResolveLiveTestingTarget` returned `None` for a</span>
+<a id="L1395"></a><span class="ln">1395</span>        <span class="hljs-comment">// `Some sid` target that is neither the active session NOR already a</span>
+<a id="L1396"></a><span class="ln">1396</span>        <span class="hljs-comment">// key in `PerSessionLiveTesting`, so the daemon&#39;s warmup-time</span>
+<a id="L1397"></a><span class="ln">1397</span>        <span class="hljs-comment">// `TestsDiscovered` dispatch was silently dropped on the floor — a</span>
+<a id="L1398"></a><span class="ln">1398</span>        <span class="hljs-comment">// background session&#39;s Total stayed 0 until an `enable` round-trip</span>
+<a id="L1399"></a><span class="ln">1399</span>        <span class="hljs-comment">// (which happens to switch-and-seed) gave it a map entry to land in.</span>
+<a id="L1400"></a><span class="ln">1400</span>        <span class="hljs-keyword">let</span> tc <span class="hljs-symbol">=</span>
+<a id="L1401"></a><span class="ln">1401</span>          { <span class="hljs-title">TestCase</span>.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestId</span>.create <span class="hljs-string">&quot;RuntimeBugs.Tests.addTest&quot;</span> <span class="hljs-title">TestFramework</span>.<span class="hljs-title">Expecto</span>
+<a id="L1402"></a><span class="ln">1402</span>            <span class="hljs-title">FullName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;RuntimeBugs.Tests.addTest&quot;</span>; <span class="hljs-title">DisplayName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;addTest&quot;</span>
+<a id="L1403"></a><span class="ln">1403</span>            <span class="hljs-title">NamePath</span> <span class="hljs-symbol">=</span> []
+<a id="L1404"></a><span class="ln">1404</span>            <span class="hljs-title">Origin</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestOrigin</span>.<span class="hljs-title">ReflectionOnly</span>; <span class="hljs-title">Labels</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Framework</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestFramework</span>.<span class="hljs-title">Expecto</span>
+<a id="L1405"></a><span class="ln">1405</span>            <span class="hljs-title">Category</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Unit</span> }
+<a id="L1406"></a><span class="ln">1406</span>        <span class="hljs-keyword">let</span> sidA <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.newId ()
+<a id="L1407"></a><span class="ln">1407</span>        <span class="hljs-keyword">let</span> sidB <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.newId ()
+<a id="L1408"></a><span class="ln">1408</span>        <span class="hljs-keyword">let</span> sidAStr <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sidA
+<a id="L1409"></a><span class="ln">1409</span>        <span class="hljs-keyword">let</span> sidBStr <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sidB
+<a id="L1410"></a><span class="ln">1410</span>  
+<a id="L1411"></a><span class="ln">1411</span>        <span class="hljs-keyword">let</span> m0 <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsModel</span>.initial ()
+<a id="L1412"></a><span class="ln">1412</span>        <span class="hljs-keyword">let</span> m1, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionCreated</span> (mkSnap sidA <span class="hljs-string">&quot;/repo/a&quot;</span>))) m0
+<a id="L1413"></a><span class="ln">1413</span>        <span class="hljs-comment">// A becomes active (a real session-create flow always ends up with</span>
+<a id="L1414"></a><span class="ln">1414</span>        <span class="hljs-comment">// exactly one active session very quickly).</span>
+<a id="L1415"></a><span class="ln">1415</span>        <span class="hljs-keyword">let</span> m2, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionSwitched</span> (<span class="hljs-title">None</span>, sidAStr))) m1
+<a id="L1416"></a><span class="ln">1416</span>        <span class="hljs-comment">// B is created as a pure background session — created, but NEVER</span>
+<a id="L1417"></a><span class="ln">1417</span>        <span class="hljs-comment">// switched to. This is the &quot;hot-reload cohort + live-testing cohort</span>
+<a id="L1418"></a><span class="ln">1418</span>        <span class="hljs-comment">// running side by side&quot; scenario: B&#39;s worker warms up and discovers</span>
+<a id="L1419"></a><span class="ln">1419</span>        <span class="hljs-comment">// its own tests entirely in the background.</span>
+<a id="L1420"></a><span class="ln">1420</span>        <span class="hljs-keyword">let</span> m3, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionCreated</span> (mkSnap sidB <span class="hljs-string">&quot;/repo/b&quot;</span>))) m2
+<a id="L1421"></a><span class="ln">1421</span>  
+<a id="L1422"></a><span class="ln">1422</span>        <span class="hljs-comment">// B&#39;s worker reports warmup-time discovery. A is still Primary/active</span>
+<a id="L1423"></a><span class="ln">1423</span>        <span class="hljs-comment">// throughout — no SessionSwitched to B, ever.</span>
+<a id="L1424"></a><span class="ln">1424</span>        <span class="hljs-keyword">let</span> m4, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestsDiscovered</span> (sidBStr, [<span class="hljs-symbol">|</span> tc <span class="hljs-symbol">|</span>]))) m3
+<a id="L1425"></a><span class="ln">1425</span>  
+<a id="L1426"></a><span class="ln">1426</span>        <span class="hljs-keyword">let</span> bState <span class="hljs-symbol">=</span> (<span class="hljs-title">SageFsModel</span>.cycleForSession sidBStr m4).<span class="hljs-title">TestState</span>
+<a id="L1427"></a><span class="ln">1427</span>        bState.<span class="hljs-title">DiscoveredTests</span>
+<a id="L1428"></a><span class="ln">1428</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.exists (<span class="hljs-keyword">fun</span> t <span class="hljs-symbol">-&gt;</span> t.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> tc.<span class="hljs-title">Id</span>)
+<a id="L1429"></a><span class="ln">1429</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;B&#39;s warmup discovery should populate its OWN cycle without ever being active&quot;</span>
+<a id="L1430"></a><span class="ln">1430</span>  
+<a id="L1431"></a><span class="ln">1431</span>        <span class="hljs-comment">// A&#39;s Primary cycle must stay untouched by B&#39;s background discovery.</span>
+<a id="L1432"></a><span class="ln">1432</span>        m4.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestState</span>.<span class="hljs-title">DiscoveredTests</span>
+<a id="L1433"></a><span class="ln">1433</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.exists (<span class="hljs-keyword">fun</span> t <span class="hljs-symbol">-&gt;</span> t.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> tc.<span class="hljs-title">Id</span>)
+<a id="L1434"></a><span class="ln">1434</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;A&#39;s Primary cycle must not gain B&#39;s discovered test&quot;</span>
+<a id="L1435"></a><span class="ln">1435</span>      };
+<a id="L1436"></a><span class="ln">1436</span>  
+<a id="L1437"></a><span class="ln">1437</span>      test <span class="hljs-string">&quot;cycleOwnedBySession finds a session&#39;s discovery even when the Primary cycle belongs to a DIFFERENT session (the cohort-landing attribution flake)&quot;</span> {
+<a id="L1438"></a><span class="ln">1438</span>        <span class="hljs-comment">// The exact divergence that ERRORED CohortLandingGate on cold CI runners:</span>
+<a id="L1439"></a><span class="ln">1439</span>        <span class="hljs-comment">// the landing verifier reads a background session&#39;s discovery to attribute</span>
+<a id="L1440"></a><span class="ln">1440</span>        <span class="hljs-comment">// and run its tests, but `Sessions.ActiveSessionId` (the session pointer)</span>
+<a id="L1441"></a><span class="ln">1441</span>        <span class="hljs-comment">// and the OWNER of the Primary live-testing cycle can diverge. A</span>
+<a id="L1442"></a><span class="ln">1442</span>        <span class="hljs-comment">// `SessionStopped` of the active session advances the pointer to the next</span>
+<a id="L1443"></a><span class="ln">1443</span>        <span class="hljs-comment">// session while deliberately LEAVING the Primary cycle as the stopped</span>
+<a id="L1444"></a><span class="ln">1444</span>        <span class="hljs-comment">// session&#39;s stale data (see SageFsApp.fs `SessionStopped`). After that,</span>
+<a id="L1445"></a><span class="ln">1445</span>        <span class="hljs-comment">// `cycleForSession B` resolves to Primary (B is now the session-active</span>
+<a id="L1446"></a><span class="ln">1446</span>        <span class="hljs-comment">// one) but Primary is owned by A — so `ownerSessionId &lt;&gt; Some B`, and the</span>
+<a id="L1447"></a><span class="ln">1447</span>        <span class="hljs-comment">// landing verifier&#39;s attribution guard refuses to run (&quot;N of N requested</span>
+<a id="L1448"></a><span class="ln">1448</span>        <span class="hljs-comment">// test(s) are not attributed to session&quot;). `cycleOwnedBySession` keys off</span>
+<a id="L1449"></a><span class="ln">1449</span>        <span class="hljs-comment">// the real data owner, so it finds B&#39;s discovery in B&#39;s own cycle.</span>
+<a id="L1450"></a><span class="ln">1450</span>        <span class="hljs-keyword">let</span> tcA <span class="hljs-symbol">=</span>
+<a id="L1451"></a><span class="ln">1451</span>          { <span class="hljs-title">TestCase</span>.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestId</span>.create <span class="hljs-string">&quot;A.tests&quot;</span> <span class="hljs-title">TestFramework</span>.<span class="hljs-title">Expecto</span>
+<a id="L1452"></a><span class="ln">1452</span>            <span class="hljs-title">FullName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;A.tests&quot;</span>; <span class="hljs-title">DisplayName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;tests&quot;</span>; <span class="hljs-title">NamePath</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Origin</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestOrigin</span>.<span class="hljs-title">ReflectionOnly</span>
+<a id="L1453"></a><span class="ln">1453</span>            <span class="hljs-title">Labels</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Framework</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestFramework</span>.<span class="hljs-title">Expecto</span>; <span class="hljs-title">Category</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Unit</span> }
+<a id="L1454"></a><span class="ln">1454</span>        <span class="hljs-keyword">let</span> tcB <span class="hljs-symbol">=</span>
+<a id="L1455"></a><span class="ln">1455</span>          { <span class="hljs-title">TestCase</span>.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestId</span>.create <span class="hljs-string">&quot;B.tests&quot;</span> <span class="hljs-title">TestFramework</span>.<span class="hljs-title">Expecto</span>
+<a id="L1456"></a><span class="ln">1456</span>            <span class="hljs-title">FullName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;B.tests&quot;</span>; <span class="hljs-title">DisplayName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;tests&quot;</span>; <span class="hljs-title">NamePath</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Origin</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestOrigin</span>.<span class="hljs-title">ReflectionOnly</span>
+<a id="L1457"></a><span class="ln">1457</span>            <span class="hljs-title">Labels</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Framework</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestFramework</span>.<span class="hljs-title">Expecto</span>; <span class="hljs-title">Category</span> <span class="hljs-symbol">=</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Unit</span> }
+<a id="L1458"></a><span class="ln">1458</span>        <span class="hljs-keyword">let</span> sidA <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.newId ()
+<a id="L1459"></a><span class="ln">1459</span>        <span class="hljs-keyword">let</span> sidB <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.newId ()
+<a id="L1460"></a><span class="ln">1460</span>        <span class="hljs-keyword">let</span> sidAStr <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sidA
+<a id="L1461"></a><span class="ln">1461</span>        <span class="hljs-keyword">let</span> sidBStr <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sidB
+<a id="L1462"></a><span class="ln">1462</span>  
+<a id="L1463"></a><span class="ln">1463</span>        <span class="hljs-keyword">let</span> m0 <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsModel</span>.initial ()
+<a id="L1464"></a><span class="ln">1464</span>        <span class="hljs-keyword">let</span> m1, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionCreated</span> (mkSnap sidA <span class="hljs-string">&quot;/repo/a&quot;</span>))) m0
+<a id="L1465"></a><span class="ln">1465</span>        <span class="hljs-keyword">let</span> m2, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionCreated</span> (mkSnap sidB <span class="hljs-string">&quot;/repo/b&quot;</span>))) m1
+<a id="L1466"></a><span class="ln">1466</span>        <span class="hljs-comment">// A becomes active and discovers into Primary (owner = A).</span>
+<a id="L1467"></a><span class="ln">1467</span>        <span class="hljs-keyword">let</span> m3, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">SessionSwitched</span> (<span class="hljs-title">None</span>, sidAStr))) m2
+<a id="L1468"></a><span class="ln">1468</span>        <span class="hljs-keyword">let</span> m4, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestsDiscovered</span> (sidAStr, [<span class="hljs-symbol">|</span> tcA <span class="hljs-symbol">|</span>]))) m3
+<a id="L1469"></a><span class="ln">1469</span>        <span class="hljs-comment">// B discovers in the background (never active) — its discovery lands in</span>
+<a id="L1470"></a><span class="ln">1470</span>        <span class="hljs-comment">// B&#39;s own PerSessionLiveTesting cycle.</span>
+<a id="L1471"></a><span class="ln">1471</span>        <span class="hljs-keyword">let</span> m5, _ <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsUpdate</span>.update (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">TestsDiscovered</span> (sidBStr, [<span class="hljs-symbol">|</span> tcB <span class="hljs-symbol">|</span>]))) m4
+<a id="L1472"></a><span class="ln">1472</span>        <span class="hljs-comment">// The active pointer moves to B without a SessionSwitched (a stop used to</span>
+<a id="L1473"></a><span class="ln">1473</span>        <span class="hljs-comment">// do this by leaving A&#39;s stale data in Primary; a stop now hands Primary to</span>
+<a id="L1474"></a><span class="ln">1474</span>        <span class="hljs-comment">// B, but the pointer and Primary can still diverge, e.g. mid-rebuild).</span>
+<a id="L1475"></a><span class="ln">1475</span>        <span class="hljs-keyword">let</span> final <span class="hljs-symbol">=</span> { m5 <span class="hljs-keyword">with</span> <span class="hljs-title">Sessions</span> <span class="hljs-symbol">=</span> { m5.<span class="hljs-title">Sessions</span> <span class="hljs-keyword">with</span> <span class="hljs-title">ActiveSessionId</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ActiveSession</span>.<span class="hljs-title">Viewing</span> sidB } }
+<a id="L1476"></a><span class="ln">1476</span>  
+<a id="L1477"></a><span class="ln">1477</span>        <span class="hljs-comment">// The divergence is real: Primary is still owned by A even though B is the</span>
+<a id="L1478"></a><span class="ln">1478</span>        <span class="hljs-comment">// active session now.</span>
+<a id="L1479"></a><span class="ln">1479</span>        <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LiveTestState</span>.ownerSessionId final.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestState</span>
+<a id="L1480"></a><span class="ln">1480</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;Primary cycle must still be owned by session A (the divergence)&quot;</span> (<span class="hljs-title">Some</span> sidAStr)
+<a id="L1481"></a><span class="ln">1481</span>  
+<a id="L1482"></a><span class="ln">1482</span>        <span class="hljs-comment">// The OLD resolver (`cycleForSession`) returns the wrong cycle for B — it</span>
+<a id="L1483"></a><span class="ln">1483</span>        <span class="hljs-comment">// hands back Primary (A&#39;s data) because B is the session-active one, so an</span>
+<a id="L1484"></a><span class="ln">1484</span>        <span class="hljs-comment">// attribution check against B fails. This is the flake.</span>
+<a id="L1485"></a><span class="ln">1485</span>        <span class="hljs-keyword">let</span> viaCycleForSession <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsModel</span>.cycleForSession sidBStr final
+<a id="L1486"></a><span class="ln">1486</span>        <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LiveTestState</span>.ownerSessionId viaCycleForSession.<span class="hljs-title">TestState</span>
+<a id="L1487"></a><span class="ln">1487</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.notEqual <span class="hljs-string">&quot;cycleForSession resolves B to the WRONG (A-owned) Primary cycle — the attribution bug&quot;</span> (<span class="hljs-title">Some</span> sidBStr)
+<a id="L1488"></a><span class="ln">1488</span>  
+<a id="L1489"></a><span class="ln">1489</span>        <span class="hljs-comment">// The FIX (`cycleOwnedBySession`) resolves B to B&#39;s own cycle regardless of</span>
+<a id="L1490"></a><span class="ln">1490</span>        <span class="hljs-comment">// the diverged active pointer, so the landing verifier attributes and runs</span>
+<a id="L1491"></a><span class="ln">1491</span>        <span class="hljs-comment">// B&#39;s tests correctly.</span>
+<a id="L1492"></a><span class="ln">1492</span>        <span class="hljs-keyword">let</span> viaOwned <span class="hljs-symbol">=</span> <span class="hljs-title">SageFsModel</span>.cycleOwnedBySession sidBStr final
+<a id="L1493"></a><span class="ln">1493</span>        <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LiveTestState</span>.ownerSessionId viaOwned.<span class="hljs-title">TestState</span>
+<a id="L1494"></a><span class="ln">1494</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;cycleOwnedBySession resolves B to B&#39;s OWN cycle despite the diverged active pointer&quot;</span> (<span class="hljs-title">Some</span> sidBStr)
+<a id="L1495"></a><span class="ln">1495</span>        viaOwned.<span class="hljs-title">TestState</span>.<span class="hljs-title">DiscoveredTests</span>
+<a id="L1496"></a><span class="ln">1496</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.exists (<span class="hljs-keyword">fun</span> t <span class="hljs-symbol">-&gt;</span> t.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> tcB.<span class="hljs-title">Id</span>)
+<a id="L1497"></a><span class="ln">1497</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;cycleOwnedBySession must surface B&#39;s own discovered test&quot;</span>
+<a id="L1498"></a><span class="ln">1498</span>      } ]
+<a id="L1499"></a><span class="ln">1499</span>  
+<a id="L1500"></a><span class="ln">1500</span>  <span class="hljs-comment">/// SessionMap (agent→session) eviction contract. The map previously had no</span>
+<a id="L1501"></a><span class="ln">1501</span>  <span class="hljs-comment">/// TryRemove anywhere: setActiveSessionId was the only write, empty-string</span>
+<a id="L1502"></a><span class="ln">1502</span>  <span class="hljs-comment">/// writes left keys present, stop_session never pruned, and stale agents kept</span>
+<a id="L1503"></a><span class="ln">1503</span>  <span class="hljs-comment">/// claiming &quot;OccupiedBy: X&quot; on live sessions. These tests pin the eviction.</span>
+<a id="L1504"></a><span class="ln">1504</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SessionMapEviction</span> <span class="hljs-symbol">=</span>
+<a id="L1505"></a><span class="ln">1505</span>  
+<a id="L1506"></a><span class="ln">1506</span>    <span class="hljs-keyword">let</span> mkCtx (live<span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span> <span class="hljs-symbol">=</span>
+<a id="L1507"></a><span class="ln">1507</span>      <span class="hljs-keyword">let</span> result <span class="hljs-symbol">=</span> globalActorResult.<span class="hljs-title">Value</span>
+<a id="L1508"></a><span class="ln">1508</span>      { <span class="hljs-title">FrictionStore</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1509"></a><span class="ln">1509</span>        <span class="hljs-title">DiagnosticsChanged</span> <span class="hljs-symbol">=</span> result.<span class="hljs-title">DiagnosticsChanged</span>
+<a id="L1510"></a><span class="ln">1510</span>        <span class="hljs-title">StateChanged</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1511"></a><span class="ln">1511</span>        <span class="hljs-title">SessionOps</span> <span class="hljs-symbol">=</span> {
+<a id="L1512"></a><span class="ln">1512</span>          <span class="hljs-title">CreateSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;new-session&quot;</span>)
+<a id="L1513"></a><span class="ln">1513</span>          <span class="hljs-title">ListSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-string">&quot;No sessions&quot;</span>)
+<a id="L1514"></a><span class="ln">1514</span>          <span class="hljs-title">StopSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;stopped&quot;</span>)
+<a id="L1515"></a><span class="ln">1515</span>          <span class="hljs-title">PurgeSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;purged&quot;</span>)
+<a id="L1516"></a><span class="ln">1516</span>          <span class="hljs-title">RestartSession</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Ok</span> <span class="hljs-string">&quot;restarted&quot;</span>)
+<a id="L1517"></a><span class="ln">1517</span>          <span class="hljs-title">GetProxy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L1518"></a><span class="ln">1518</span>          <span class="hljs-title">GetSessionInfo</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L1519"></a><span class="ln">1519</span>          <span class="hljs-title">GetAllSessions</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(live)
+<a id="L1520"></a><span class="ln">1520</span>          <span class="hljs-title">UpdateSessionStatus</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L1521"></a><span class="ln">1521</span>          <span class="hljs-title">NotifyWorkerDied</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1522"></a><span class="ln">1522</span>          <span class="hljs-title">ClaimRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimRun</span>
+<a id="L1523"></a><span class="ln">1523</span>          <span class="hljs-title">ClaimStop</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">ClaimStop</span>
+<a id="L1524"></a><span class="ln">1524</span>          <span class="hljs-title">AdvanceRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">AdvanceRun</span>
+<a id="L1525"></a><span class="ln">1525</span>          <span class="hljs-title">EndAppRun</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionManagementOps</span>.stub.<span class="hljs-title">EndAppRun</span>
+<a id="L1526"></a><span class="ln">1526</span>          <span class="hljs-title">AwaitReady</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L1527"></a><span class="ln">1527</span>          <span class="hljs-title">SwitchWorkflow</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">SageFsError</span>.<span class="hljs-title">HardResetFailed</span> <span class="hljs-string">&quot;Not available&quot;</span>))
+<a id="L1528"></a><span class="ln">1528</span>          <span class="hljs-title">GetAdoptedCore</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>)
+<a id="L1529"></a><span class="ln">1529</span>          <span class="hljs-title">RefetchLiveTestingState</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(())
+<a id="L1530"></a><span class="ln">1530</span>          <span class="hljs-title">GetWarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">FromResult</span>(<span class="hljs-title">None</span>) }
+<a id="L1531"></a><span class="ln">1531</span>        <span class="hljs-title">SessionMap</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConcurrentDictionary</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span>()
+<a id="L1532"></a><span class="ln">1532</span>        <span class="hljs-title">McpPort</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L1533"></a><span class="ln">1533</span>        <span class="hljs-title">Dispatch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1534"></a><span class="ln">1534</span>        <span class="hljs-title">GetElmModel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1535"></a><span class="ln">1535</span>        <span class="hljs-title">GetElmRegions</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1536"></a><span class="ln">1536</span>        <span class="hljs-title">GetWarmupContext</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1537"></a><span class="ln">1537</span>        <span class="hljs-title">GetFeatureState</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">RecordEval</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1538"></a><span class="ln">1538</span>        <span class="hljs-title">ActivityTracker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AgentActivityTracker</span>.create()
+<a id="L1539"></a><span class="ln">1539</span>        <span class="hljs-title">LiveBindings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1540"></a><span class="ln">1540</span>        <span class="hljs-title">CohortSupport</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">CohortOwners</span>.<span class="hljs-title">Wiring</span>.<span class="hljs-title">Unwired</span>
+<a id="L1541"></a><span class="ln">1541</span>        <span class="hljs-title">GetDaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1542"></a><span class="ln">1542</span>        <span class="hljs-title">GetProcessTelemetry</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span> } <span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>
+<a id="L1543"></a><span class="ln">1543</span>  
+<a id="L1544"></a><span class="ln">1544</span>    <span class="hljs-keyword">let</span> mkInfo id workDir <span class="hljs-symbol">:</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionInfo</span> <span class="hljs-symbol">=</span>
+<a id="L1545"></a><span class="ln">1545</span>      { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id; <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">Projects</span> <span class="hljs-symbol">=</span> []
+<a id="L1546"></a><span class="ln">1546</span>        <span class="hljs-title">WorkingDirectory</span> <span class="hljs-symbol">=</span> workDir; <span class="hljs-title">SolutionRoot</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1547"></a><span class="ln">1547</span>        <span class="hljs-title">Status</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionLifecycleStatus</span>.<span class="hljs-title">Ready</span> { <span class="hljs-title">Pid</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Port</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L1548"></a><span class="ln">1548</span>        <span class="hljs-title">Workflow</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WorkflowTypes</span>.<span class="hljs-title">SessionWorkflow</span>.<span class="hljs-title">Interactive</span>
+<a id="L1549"></a><span class="ln">1549</span>        <span class="hljs-title">CreatedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1550"></a><span class="ln">1550</span>        <span class="hljs-title">LastActivity</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1551"></a><span class="ln">1551</span>        <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L1552"></a><span class="ln">1552</span>        <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []
+<a id="L1553"></a><span class="ln">1553</span>        <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>; <span class="hljs-title">Rebuild</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LastRebuild</span>.<span class="hljs-title">NeverRebuilt</span>; <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionReload</span>.<span class="hljs-title">NoReloadYet</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ReplFreshness</span>.<span class="hljs-title">InSync</span> }
+<a id="L1554"></a><span class="ln">1554</span>  
+<a id="L1555"></a><span class="ln">1555</span>    <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span> testList <span class="hljs-string">&quot;SessionMap eviction&quot;</span> [
+<a id="L1556"></a><span class="ln">1556</span>      test <span class="hljs-string">&quot;setActiveSessionId with empty id removes the agent entry&quot;</span> {
+<a id="L1557"></a><span class="ln">1557</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx []
+<a id="L1558"></a><span class="ln">1558</span>        setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L1559"></a><span class="ln">1559</span>        setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L1560"></a><span class="ln">1560</span>        activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;empty set should clear the mapping&quot;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L1561"></a><span class="ln">1561</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">ContainsKey</span> <span class="hljs-string">&quot;mcp&quot;</span>
+<a id="L1562"></a><span class="ln">1562</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;empty set must not leave an empty-string key present&quot;</span>
+<a id="L1563"></a><span class="ln">1563</span>      }
+<a id="L1564"></a><span class="ln">1564</span>  
+<a id="L1565"></a><span class="ln">1565</span>      test <span class="hljs-string">&quot;setActiveSessionId with a new session overwrites the old mapping&quot;</span> {
+<a id="L1566"></a><span class="ln">1566</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx []
+<a id="L1567"></a><span class="ln">1567</span>        setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L1568"></a><span class="ln">1568</span>        setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;4a120002&quot;</span>
+<a id="L1569"></a><span class="ln">1569</span>        activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;new session should overwrite&quot;</span> <span class="hljs-string">&quot;4a120002&quot;</span>
+<a id="L1570"></a><span class="ln">1570</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">Count</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;exactly one entry remains&quot;</span> <span class="hljs-number">1</span>
+<a id="L1571"></a><span class="ln">1571</span>      }
+<a id="L1572"></a><span class="ln">1572</span>  
+<a id="L1573"></a><span class="ln">1573</span>      testTask <span class="hljs-string">&quot;stopSession removes every agent routed to the stopped session&quot;</span> {
+<a id="L1574"></a><span class="ln">1574</span>        <span class="hljs-keyword">let</span> live <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L1575"></a><span class="ln">1575</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx live
+<a id="L1576"></a><span class="ln">1576</span>        setActiveSessionId ctx <span class="hljs-string">&quot;claude&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L1577"></a><span class="ln">1577</span>        setActiveSessionId ctx <span class="hljs-string">&quot;copilot&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L1578"></a><span class="ln">1578</span>        setActiveSessionId ctx <span class="hljs-string">&quot;cursor&quot;</span> <span class="hljs-string">&quot;4a120002&quot;</span>   <span class="hljs-comment">// another (already-stopped) session</span>
+<a id="L1579"></a><span class="ln">1579</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> stopSession ctx <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L1580"></a><span class="ln">1580</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">TryGetValue</span> <span class="hljs-string">&quot;claude&quot;</span> <span class="hljs-symbol">|&gt;</span> fst
+<a id="L1581"></a><span class="ln">1581</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;claude mapping removed&quot;</span> <span class="hljs-literal">false</span>
+<a id="L1582"></a><span class="ln">1582</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">TryGetValue</span> <span class="hljs-string">&quot;copilot&quot;</span> <span class="hljs-symbol">|&gt;</span> fst
+<a id="L1583"></a><span class="ln">1583</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;copilot mapping removed&quot;</span> <span class="hljs-literal">false</span>
+<a id="L1584"></a><span class="ln">1584</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">TryGetValue</span> <span class="hljs-string">&quot;cursor&quot;</span> <span class="hljs-symbol">|&gt;</span> fst
+<a id="L1585"></a><span class="ln">1585</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;unrelated agent mapping untouched&quot;</span> <span class="hljs-literal">true</span>
+<a id="L1586"></a><span class="ln">1586</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">TryGetValue</span> <span class="hljs-string">&quot;cursor&quot;</span> <span class="hljs-symbol">|&gt;</span> snd
+<a id="L1587"></a><span class="ln">1587</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;unrelated agent still on its session&quot;</span> <span class="hljs-string">&quot;4a120002&quot;</span>
+<a id="L1588"></a><span class="ln">1588</span>      }
+<a id="L1589"></a><span class="ln">1589</span>  
+<a id="L1590"></a><span class="ln">1590</span>      testTask <span class="hljs-string">&quot;listSessions prunes entries pointing at sessions absent from the registry&quot;</span> {
+<a id="L1591"></a><span class="ln">1591</span>        <span class="hljs-keyword">let</span> live <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L1592"></a><span class="ln">1592</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx live
+<a id="L1593"></a><span class="ln">1593</span>        <span class="hljs-comment">// agent1 points at a session the registry no longer has (stopped by any</span>
+<a id="L1594"></a><span class="ln">1594</span>        <span class="hljs-comment">// path — HTTP route, dashboard, worker death); agent2 points at the live one.</span>
+<a id="L1595"></a><span class="ln">1595</span>        ctx.<span class="hljs-title">SessionMap</span>.[<span class="hljs-string">&quot;agent1&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;dead0000&quot;</span>
+<a id="L1596"></a><span class="ln">1596</span>        ctx.<span class="hljs-title">SessionMap</span>.[<span class="hljs-string">&quot;agent2&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L1597"></a><span class="ln">1597</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> listSessions ctx
+<a id="L1598"></a><span class="ln">1598</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">ContainsKey</span> <span class="hljs-string">&quot;agent1&quot;</span>
+<a id="L1599"></a><span class="ln">1599</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;dead-target entry pruned by listSessions&quot;</span>
+<a id="L1600"></a><span class="ln">1600</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">TryGetValue</span> <span class="hljs-string">&quot;agent2&quot;</span> <span class="hljs-symbol">|&gt;</span> fst
+<a id="L1601"></a><span class="ln">1601</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;live-target entry kept&quot;</span> <span class="hljs-literal">true</span>
+<a id="L1602"></a><span class="ln">1602</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">TryGetValue</span> <span class="hljs-string">&quot;agent2&quot;</span> <span class="hljs-symbol">|&gt;</span> snd
+<a id="L1603"></a><span class="ln">1603</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;live-target value intact&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L1604"></a><span class="ln">1604</span>      }
+<a id="L1605"></a><span class="ln">1605</span>  
+<a id="L1606"></a><span class="ln">1606</span>      testTask <span class="hljs-string">&quot;listSessions keeps routing-only agents with no recorded presence&quot;</span> {
+<a id="L1607"></a><span class="ln">1607</span>        <span class="hljs-keyword">let</span> live <span class="hljs-symbol">=</span> [ mkInfo (testSessionId <span class="hljs-string">&quot;5a6e0001&quot;</span>) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L1608"></a><span class="ln">1608</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> mkCtx live
+<a id="L1609"></a><span class="ln">1609</span>        <span class="hljs-comment">// &quot;http&quot; / &quot;cli-integrated&quot; are set by McpServer HTTP routes and never</span>
+<a id="L1610"></a><span class="ln">1610</span>        <span class="hljs-comment">// fire a presence-recording MCP tool call — they must survive pruning.</span>
+<a id="L1611"></a><span class="ln">1611</span>        ctx.<span class="hljs-title">SessionMap</span>.[<span class="hljs-string">&quot;http&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L1612"></a><span class="ln">1612</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> listSessions ctx
+<a id="L1613"></a><span class="ln">1613</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">ContainsKey</span> <span class="hljs-string">&quot;http&quot;</span>
+<a id="L1614"></a><span class="ln">1614</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;routing-only agent with no presence must be kept&quot;</span>
+<a id="L1615"></a><span class="ln">1615</span>      }
+<a id="L1616"></a><span class="ln">1616</span>    ]
+<a id="L1617"></a><span class="ln">1617</span>  
+<a id="L1618"></a><span class="ln">1618</span>  <span class="hljs-comment">/// RED tests for sagefs-multiagent-vision.md &#167;4.1 / &#167;10 Phase 0 item 4:</span>
+<a id="L1619"></a><span class="ln">1619</span>  <span class="hljs-comment">/// &quot;identity is bound to the connection, not declared.&quot; Before this fix,</span>
+<a id="L1620"></a><span class="ln">1620</span>  <span class="hljs-comment">/// SessionMap/ActivityTracker were keyed by the tool call&#39;s self-declared</span>
+<a id="L1621"></a><span class="ln">1621</span>  <span class="hljs-comment">/// `agentName` string, so two MCP connections that both called themselves</span>
+<a id="L1622"></a><span class="ln">1622</span>  <span class="hljs-comment">/// &quot;mcp&quot; collided into ONE presence, and either could clear/evict the</span>
+<a id="L1623"></a><span class="ln">1623</span>  <span class="hljs-comment">/// other&#39;s routing just by matching its name. `memberIdFor` binds the key</span>
+<a id="L1624"></a><span class="ln">1624</span>  <span class="hljs-comment">/// to `currentTransportSessionId` (the ambient AsyncLocal</span>
+<a id="L1625"></a><span class="ln">1625</span>  <span class="hljs-comment">/// McpServer.createServerCaptureFilter sets from the real connection&#39;s</span>
+<a id="L1626"></a><span class="ln">1626</span>  <span class="hljs-comment">/// `IMcpServer.SessionId`) instead, falling back to the plain name only when</span>
+<a id="L1627"></a><span class="ln">1627</span>  <span class="hljs-comment">/// no connection is bound (these tests simulate exactly that binding).</span>
+<a id="L1628"></a><span class="ln">1628</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">IdentityBinding</span> <span class="hljs-symbol">=</span>
+<a id="L1629"></a><span class="ln">1629</span>  
+<a id="L1630"></a><span class="ln">1630</span>    <span class="hljs-comment">/// Run `f` with the ambient transport connection bound to `connId`,</span>
+<a id="L1631"></a><span class="ln">1631</span>    <span class="hljs-comment">/// restoring the ambient value afterwards so tests never leak into each</span>
+<a id="L1632"></a><span class="ln">1632</span>    <span class="hljs-comment">/// other on a reused thread.</span>
+<a id="L1633"></a><span class="ln">1633</span>    <span class="hljs-keyword">let</span> withConnection (connId<span class="hljs-symbol">:</span> string) (f<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> &#39;a) <span class="hljs-symbol">:</span> &#39;a <span class="hljs-symbol">=</span>
+<a id="L1634"></a><span class="ln">1634</span>      <span class="hljs-keyword">let</span> previous <span class="hljs-symbol">=</span> currentTransportSessionId.<span class="hljs-title">Value</span>
+<a id="L1635"></a><span class="ln">1635</span>      currentTransportSessionId.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Some</span> connId
+<a id="L1636"></a><span class="ln">1636</span>      <span class="hljs-keyword">try</span> f ()
+<a id="L1637"></a><span class="ln">1637</span>      <span class="hljs-keyword">finally</span> currentTransportSessionId.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> previous
+<a id="L1638"></a><span class="ln">1638</span>  
+<a id="L1639"></a><span class="ln">1639</span>    <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span> testList <span class="hljs-string">&quot;Identity is bound to the connection&quot;</span> [
+<a id="L1640"></a><span class="ln">1640</span>  
+<a id="L1641"></a><span class="ln">1641</span>      test <span class="hljs-string">&quot;WHY — two connections both naming themselves \&quot;mcp\&quot; are TWO members, not one&quot;</span> {
+<a id="L1642"></a><span class="ln">1642</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> <span class="hljs-title">SessionMapEviction</span>.mkCtx []
+<a id="L1643"></a><span class="ln">1643</span>        withConnection <span class="hljs-string">&quot;conn-A&quot;</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;aaaaaaaa&quot;</span>)
+<a id="L1644"></a><span class="ln">1644</span>        withConnection <span class="hljs-string">&quot;conn-B&quot;</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;bbbbbbbb&quot;</span>)
+<a id="L1645"></a><span class="ln">1645</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">Count</span>
+<a id="L1646"></a><span class="ln">1646</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;two distinct connection-bound entries, despite the identical self-declared name&quot;</span> <span class="hljs-number">2</span>
+<a id="L1647"></a><span class="ln">1647</span>        withConnection <span class="hljs-string">&quot;conn-A&quot;</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span>)
+<a id="L1648"></a><span class="ln">1648</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;conn-A keeps its own session&quot;</span> <span class="hljs-string">&quot;aaaaaaaa&quot;</span>
+<a id="L1649"></a><span class="ln">1649</span>        withConnection <span class="hljs-string">&quot;conn-B&quot;</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span>)
+<a id="L1650"></a><span class="ln">1650</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;conn-B keeps its own session&quot;</span> <span class="hljs-string">&quot;bbbbbbbb&quot;</span>
+<a id="L1651"></a><span class="ln">1651</span>      }
+<a id="L1652"></a><span class="ln">1652</span>  
+<a id="L1653"></a><span class="ln">1653</span>      test <span class="hljs-string">&quot;WHY — a caller cannot evict another connection&#39;s presence by naming itself the same&quot;</span> {
+<a id="L1654"></a><span class="ln">1654</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> <span class="hljs-title">SessionMapEviction</span>.mkCtx []
+<a id="L1655"></a><span class="ln">1655</span>        withConnection <span class="hljs-string">&quot;conn-A&quot;</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;aaaaaaaa&quot;</span>)
+<a id="L1656"></a><span class="ln">1656</span>        <span class="hljs-comment">// conn-B declares the SAME name &quot;mcp&quot; and clears ITS OWN active session —</span>
+<a id="L1657"></a><span class="ln">1657</span>        <span class="hljs-comment">// this must never reach conn-A&#39;s entry.</span>
+<a id="L1658"></a><span class="ln">1658</span>        withConnection <span class="hljs-string">&quot;conn-B&quot;</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> setActiveSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span> <span class="hljs-string">&quot;&quot;</span>)
+<a id="L1659"></a><span class="ln">1659</span>        withConnection <span class="hljs-string">&quot;conn-A&quot;</span> (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> activeSessionId ctx <span class="hljs-string">&quot;mcp&quot;</span>)
+<a id="L1660"></a><span class="ln">1660</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;conn-A&#39;s session survives conn-B&#39;s same-named clear&quot;</span> <span class="hljs-string">&quot;aaaaaaaa&quot;</span>
+<a id="L1661"></a><span class="ln">1661</span>      }
+<a id="L1662"></a><span class="ln">1662</span>  
+<a id="L1663"></a><span class="ln">1663</span>      test <span class="hljs-string">&quot;WHY — an unbound caller (no ambient connection) resolves to its plain name, unchanged&quot;</span> {
+<a id="L1664"></a><span class="ln">1664</span>        <span class="hljs-comment">// Direct in-process calls (the shape of nearly every other test in this</span>
+<a id="L1665"></a><span class="ln">1665</span>        <span class="hljs-comment">// suite) must see EXACTLY the pre-fix behavior: no ambient connection</span>
+<a id="L1666"></a><span class="ln">1666</span>        <span class="hljs-comment">// means the resolved key IS the plain agent name.</span>
+<a id="L1667"></a><span class="ln">1667</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> <span class="hljs-title">SessionMapEviction</span>.mkCtx []
+<a id="L1668"></a><span class="ln">1668</span>        currentTransportSessionId.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">None</span>
+<a id="L1669"></a><span class="ln">1669</span>        setActiveSessionId ctx <span class="hljs-string">&quot;claude&quot;</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L1670"></a><span class="ln">1670</span>        ctx.<span class="hljs-title">SessionMap</span>.<span class="hljs-title">ContainsKey</span> <span class="hljs-string">&quot;claude&quot;</span>
+<a id="L1671"></a><span class="ln">1671</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;unbound calls key by the plain name, exactly as before&quot;</span>
+<a id="L1672"></a><span class="ln">1672</span>      }
+<a id="L1673"></a><span class="ln">1673</span>  
+<a id="L1674"></a><span class="ln">1674</span>      testTask <span class="hljs-string">&quot;WHY — the dashboard tab appears as a Browser member in list_sessions occupancy&quot;</span> {
+<a id="L1675"></a><span class="ln">1675</span>        <span class="hljs-keyword">let</span> sid <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;5a6e0001&quot;</span>
+<a id="L1676"></a><span class="ln">1676</span>        <span class="hljs-keyword">let</span> live <span class="hljs-symbol">=</span> [ <span class="hljs-title">SessionMapEviction</span>.mkInfo (testSessionId sid) <span class="hljs-string">@&quot;C:\Code\Repos\SageFs&quot;</span> ]
+<a id="L1677"></a><span class="ln">1677</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> <span class="hljs-title">SessionMapEviction</span>.mkCtx live
+<a id="L1678"></a><span class="ln">1678</span>        <span class="hljs-keyword">let</span> now <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1679"></a><span class="ln">1679</span>        <span class="hljs-comment">// Simulates Dashboard.fs&#39;s createStreamHandler registering a connected</span>
+<a id="L1680"></a><span class="ln">1680</span>        <span class="hljs-comment">// tab into the SAME ActivityTracker instance MCP occupancy reads.</span>
+<a id="L1681"></a><span class="ln">1681</span>        <span class="hljs-title">AgentActivityTracker</span>.recordToolCall
+<a id="L1682"></a><span class="ln">1682</span>          ctx.<span class="hljs-title">ActivityTracker</span> (<span class="hljs-title">MemberTable</span>.<span class="hljs-title">MemberId</span>.display (<span class="hljs-title">MemberTable</span>.<span class="hljs-title">MemberId</span>.<span class="hljs-title">Browser</span> <span class="hljs-string">&quot;tab-1&quot;</span>))
+<a id="L1683"></a><span class="ln">1683</span>          sid <span class="hljs-title">None</span> <span class="hljs-title">None</span> now
+<a id="L1684"></a><span class="ln">1684</span>        <span class="hljs-keyword">let</span> occupants <span class="hljs-symbol">=</span> occupantsForSession ctx sid
+<a id="L1685"></a><span class="ln">1685</span>        occupants
+<a id="L1686"></a><span class="ln">1686</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> o <span class="hljs-symbol">-&gt;</span> o.<span class="hljs-title">Role</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SessionOperations</span>.<span class="hljs-title">OccupantRole</span>.<span class="hljs-title">Observer</span> <span class="hljs-symbol">&amp;&amp;</span> o.<span class="hljs-title">AgentName</span>.<span class="hljs-title">StartsWith</span> <span class="hljs-string">&quot;browser:&quot;</span>)
+<a id="L1687"></a><span class="ln">1687</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;a dashboard tab shows up as an Observer occupant&quot;</span>
+<a id="L1688"></a><span class="ln">1688</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> listing <span class="hljs-symbol">=</span> listSessions ctx
+<a id="L1689"></a><span class="ln">1689</span>        listing
+<a id="L1690"></a><span class="ln">1690</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;list_sessions occupancy mentions the browser tab&quot;</span> <span class="hljs-string">&quot;browser:tab-1&quot;</span>
+<a id="L1691"></a><span class="ln">1691</span>      }
+<a id="L1692"></a><span class="ln">1692</span>  
+<a id="L1693"></a><span class="ln">1693</span>      test <span class="hljs-string">&quot;WHY — a Browser member and an Mcp member with the same display cannot collide&quot;</span> {
+<a id="L1694"></a><span class="ln">1694</span>        <span class="hljs-keyword">let</span> ctx <span class="hljs-symbol">=</span> <span class="hljs-title">SessionMapEviction</span>.mkCtx []
+<a id="L1695"></a><span class="ln">1695</span>        <span class="hljs-keyword">let</span> now <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>.<span class="hljs-title">UtcNow</span>
+<a id="L1696"></a><span class="ln">1696</span>        <span class="hljs-comment">// A dashboard tab and an MCP connection could both be labeled &quot;mcp&quot; by</span>
+<a id="L1697"></a><span class="ln">1697</span>        <span class="hljs-comment">// coincidence (agentName is caller-controlled prose); MemberId.display</span>
+<a id="L1698"></a><span class="ln">1698</span>        <span class="hljs-comment">// must still keep them apart.</span>
+<a id="L1699"></a><span class="ln">1699</span>        <span class="hljs-title">AgentActivityTracker</span>.recordToolCall
+<a id="L1700"></a><span class="ln">1700</span>          ctx.<span class="hljs-title">ActivityTracker</span> (<span class="hljs-title">MemberTable</span>.<span class="hljs-title">MemberId</span>.display (<span class="hljs-title">MemberTable</span>.<span class="hljs-title">MemberId</span>.<span class="hljs-title">Browser</span> <span class="hljs-string">&quot;mcp&quot;</span>)) <span class="hljs-string">&quot;aaaaaaaa&quot;</span> <span class="hljs-title">None</span> <span class="hljs-title">None</span> now
+<a id="L1701"></a><span class="ln">1701</span>        <span class="hljs-title">AgentActivityTracker</span>.recordToolCall
+<a id="L1702"></a><span class="ln">1702</span>          ctx.<span class="hljs-title">ActivityTracker</span> (<span class="hljs-title">MemberTable</span>.<span class="hljs-title">MemberId</span>.display (<span class="hljs-title">MemberTable</span>.<span class="hljs-title">MemberId</span>.<span class="hljs-title">Mcp</span> <span class="hljs-string">&quot;mcp&quot;</span>)) <span class="hljs-string">&quot;bbbbbbbb&quot;</span> <span class="hljs-title">None</span> <span class="hljs-title">None</span> now
+<a id="L1703"></a><span class="ln">1703</span>        <span class="hljs-title">AgentActivityTracker</span>.getAllPresences ctx.<span class="hljs-title">ActivityTracker</span> <span class="hljs-title">None</span>
+<a id="L1704"></a><span class="ln">1704</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length
+<a id="L1705"></a><span class="ln">1705</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;Browser and Mcp members with the same raw id are distinct&quot;</span> <span class="hljs-number">2</span>
+<a id="L1706"></a><span class="ln">1706</span>      }
+<a id="L1707"></a><span class="ln">1707</span>    ]
+<a id="L1708"></a><span class="ln">1708</span>  
+<a id="L1709"></a><span class="ln">1709</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1710"></a><span class="ln">1710</span>  <span class="hljs-keyword">let</span> sessionIsolationTests <span class="hljs-symbol">=</span> testList <span class="hljs-string">&quot;Session Isolation&quot;</span> [
+<a id="L1711"></a><span class="ln">1711</span>    <span class="hljs-title">McpSessionIsolation</span>.tests
+<a id="L1712"></a><span class="ln">1712</span>    <span class="hljs-title">SessionResolutionByWorkingDir</span>.tests
+<a id="L1713"></a><span class="ln">1713</span>    <span class="hljs-title">WorkingDirDeepMatching</span>.tests
+<a id="L1714"></a><span class="ln">1714</span>    <span class="hljs-title">WorkingDirRoutingPriority</span>.tests
+<a id="L1715"></a><span class="ln">1715</span>    <span class="hljs-title">ResetIsolation</span>.tests
+<a id="L1716"></a><span class="ln">1716</span>    <span class="hljs-title">LiveTestStateIsolation</span>.tests
+<a id="L1717"></a><span class="ln">1717</span>    <span class="hljs-title">SessionCycleIsolation</span>.tests
+<a id="L1718"></a><span class="ln">1718</span>    <span class="hljs-title">SessionMapEviction</span>.tests
+<a id="L1719"></a><span class="ln">1719</span>    <span class="hljs-title">IdentityBinding</span>.tests
+<a id="L1720"></a><span class="ln">1720</span>  ]
+<a id="L1721"></a><span class="ln">1721</span>  
+</pre></body></html>

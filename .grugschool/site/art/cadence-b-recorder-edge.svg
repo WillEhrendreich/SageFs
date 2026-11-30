@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="A recorder keeps its planner pure behind one injected edge and gathers live browser evidence">
+  <title>The recorder's domain is pure and its edges are explicit</title>
+  <desc>A paper-cutout diagram. A standalone recorder box, holding only FSharp.Core and Playwright, contains a pure planner. One plugboard named DemoRuntime carries every side effect: process spawning, sandbox, input, Playwright, editor RPC, ffmpeg, clock and filesystem. Outside it a browser card waits for LoadState.Load, crosses out NetworkIdle because the SSE stream stays open, reads a live bounding box, and separates PageShows presence from PageTextContains text. A step log below fails only on Failed while Skipped stays visible, and an exception net writes a Failed step log before returning nonzero. Grounded in SageFs.Demos/Program.fs, SageFs.Demos/Domain.fs, SageFs.Demos/Actors/Dashboard.fs and SageFs.Demos/SageFs.Demos.fsproj.</desc>
+  <defs>
+    <pattern id="cbrGrit" width="44" height="44" patternUnits="userSpaceOnUse">
+      <circle cx="7" cy="9" r="2" fill="#1a120c" opacity="0.45"/>
+      <circle cx="29" cy="31" r="1.6" fill="#f0e6d2" opacity="0.07"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="900" fill="#2a1d14"/>
+  <rect width="1600" height="900" fill="url(#cbrGrit)"/>
+  <path d="M0 0 H1600 V96 L1510 84 L1380 104 L1220 88 L1030 108 L840 86 L660 106 L470 88 L280 110 L90 90 L0 104 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+  <path d="M0 900 V812 L160 830 L330 808 L510 832 L700 810 L890 834 L1080 808 L1270 830 L1440 806 L1600 826 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+
+  <text x="800" y="148" fill="#f2a33a" font-family="sans-serif" font-size="70.00" font-weight="700" text-anchor="middle">the planner is pure; every side effect sits on one edge</text>
+
+  <!-- standalone recorder box -->
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
+    <path d="M84 232 L612 226 L628 590 L100 596 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M84 232 L612 226 L628 590 L100 596 Z" fill="#3d2c1e"/>
+  </g>
+  <text x="356" y="278" fill="#f0e6d2" font-family="sans-serif" font-size="50.00" font-weight="700" text-anchor="middle">standalone recorder</text>
+  <text x="356" y="308" fill="#cdbfa6" font-family="sans-serif" font-size="32.00" text-anchor="middle">FSharp.Core + Playwright, no SageFs reference</text>
+
+  <!-- grug at a clean desk: neck, shoulders behind the tunic, bent arms with hands, legs in shoes -->
+  <g transform="translate(220 370) scale(.68)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M-15 30 L-15 58 L15 58 L15 30 Z" fill="#c9a06f"/>
+    <path d="M-38 54 Q0 46 38 54 L44 74 L-44 74 Z" fill="#c9a06f"/>
+    <path d="M-26 116 L-30 152 M26 116 L30 152" fill="none" stroke-width="15"/>
+    <path d="M-26 116 L-30 152 M26 116 L30 152" fill="none" stroke="#c9a06f" stroke-width="9"/>
+    <path d="M-46 152 L-18 152 Q-13 158 -20 164 L-48 164 Q-53 158 -46 152 Z" fill="#c9a06f" stroke-width="7"/>
+    <path d="M18 152 L46 152 Q53 158 48 164 L20 164 Q13 158 18 152 Z" fill="#c9a06f" stroke-width="7"/>
+    <path d="M-34 56 L-52 84 L-68 98 M34 56 L52 84 L68 98" fill="none" stroke-width="26"/>
+    <path d="M-34 56 L-52 84 L-68 98 M34 56 L52 84 L68 98" fill="none" stroke="#c9a06f" stroke-width="14"/>
+    <circle cx="-68" cy="98" r="11" fill="#c9a06f" stroke-width="7"/>
+    <circle cx="68" cy="98" r="11" fill="#c9a06f" stroke-width="7"/>
+    <path d="M-34 52 Q0 44 34 52 L44 116 L-44 116 Z" fill="#9cc27f"/>
+    <circle cx="0" cy="-8" r="42" fill="#c9a06f"/>
+    <path d="M-40 -20 Q-34 -66 0 -66 Q34 -66 42 -20 Q24 -36 10 -28 Q0 -42 -12 -28 Q-28 -36 -40 -20 Z" fill="#4a3122"/>
+    <circle cx="-14" cy="-2" r="5" fill="#1a120c"/>
+    <circle cx="14" cy="-2" r="5" fill="#1a120c"/>
+    <path d="M-12 16 Q0 26 12 16" fill="none" stroke-width="5"/>
+  </g>
+  <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
+    <path d="M128 486 L512 480 L518 548 L134 554 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="322" y="522" fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="38.00" font-weight="700" text-anchor="middle">planner: data in, data out</text>
+  <text x="356" y="578" fill="#9cc27f" font-family="sans-serif" font-size="34.00" text-anchor="middle">a check needs no display, daemon or process</text>
+
+  <!-- injected edge plugboard -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M652 242 L796 238 L812 580 L668 584 Z" fill="#1a120c" transform="translate(9 11)"/>
+    <path d="M652 242 L796 238 L812 580 L668 584 Z" fill="#f2a33a"/>
+  </g>
+  <text x="730" y="284" fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="40.00" font-weight="700" text-anchor="middle">DemoRuntime</text>
+  <g fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="28.00">
+    <rect x="674" y="306" width="116" height="34" transform="rotate(-1 732 323)"/>
+    <rect x="676" y="348" width="116" height="34" transform="rotate(1 734 365)"/>
+    <rect x="678" y="390" width="116" height="34" transform="rotate(-1 736 407)"/>
+    <rect x="680" y="432" width="116" height="34" transform="rotate(1 738 449)"/>
+    <rect x="682" y="474" width="116" height="34" transform="rotate(-1 740 491)"/>
+    <rect x="684" y="516" width="116" height="34" transform="rotate(1 742 533)"/>
+  </g>
+  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="28.00" text-anchor="middle">
+    <text x="732" y="328" transform="rotate(-1 732 323)">Spawn</text>
+    <text x="734" y="370" transform="rotate(1 734 365)">Playwright</text>
+    <text x="736" y="412" font-size="24.00" transform="rotate(-1 736 407)">input · sandbox</text>
+    <text x="738" y="454" transform="rotate(1 738 449)">editor RPC</text>
+    <text x="740" y="496" font-size="24.00" transform="rotate(-1 740 491)">ffmpeg · clock</text>
+    <text x="742" y="538" transform="rotate(1 742 533)">filesystem</text>
+  </g>
+  <path d="M628 400 L652 400" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
+  <path d="M812 400 L850 400" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
+
+  <!-- browser card -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M872 232 L1520 226 L1536 590 L888 596 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M872 232 L1520 226 L1536 590 L888 596 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="1204" y="278" fill="#1a120c" font-family="sans-serif" font-size="48.00" font-weight="700" text-anchor="middle">live browser evidence</text>
+  <g stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
+    <path d="M906 300 L1160 298 L1164 358 L910 360 Z" fill="#9cc27f"/>
+    <path d="M1180 300 L1478 298 L1482 358 L1184 360 Z" fill="#cdbfa6"/>
+  </g>
+  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="32.00" font-weight="700" text-anchor="middle">
+    <text x="1035" y="336">LoadState.Load</text>
+    <text x="1331" y="336">NetworkIdle</text>
+  </g>
+  <path d="M1196 314 L1464 346 M1464 314 L1196 346" stroke="#ee7048" stroke-width="8" stroke-linecap="round"/>
+  <text x="1331" y="388" fill="#ee7048" font-family="sans-serif" font-size="30.00" text-anchor="middle">SSE stays open, so idle never comes</text>
+
+  <g stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
+    <path d="M906 412 L1478 408 L1482 468 L910 472 Z" fill="#f2a33a"/>
+  </g>
+  <text x="1194" y="444" fill="#1a120c" font-family="sans-serif" font-size="36.00" font-weight="700" text-anchor="middle">BoundingBoxAsync: measure the live element</text>
+  <text x="1194" y="462" fill="#6e4c30" font-family="sans-serif" font-size="28.00" text-anchor="middle">never guess coordinates</text>
+  <g stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
+    <path d="M906 492 L1218 490 L1222 552 L910 554 Z" fill="#f0e6d2"/>
+    <path d="M1240 492 L1478 490 L1482 552 L1244 554 Z" fill="#9cc27f"/>
+  </g>
+  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="32.00" font-weight="700" text-anchor="middle">
+    <text x="1064" y="526">PageShows</text>
+    <text x="1064" y="546" font-size="26.00" font-weight="400">presence only</text>
+    <text x="1361" y="526">PageTextContains</text>
+    <text x="1361" y="546" font-size="26.00" font-weight="400">the text claim</text>
+  </g>
+  <text x="1204" y="580" fill="#9cc27f" font-family="sans-serif" font-size="32.00" text-anchor="middle">a claim about rendered text needs the text check</text>
+
+  <!-- step log and exception net -->
+  <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
+    <path d="M96 626 L1520 620 L1536 800 L112 806 Z" fill="#1a120c" transform="translate(9 10)"/>
+    <path d="M96 626 L1520 620 L1536 800 L112 806 Z" fill="#6e4c30"/>
+  </g>
+  <text x="808" y="662" fill="#f0e6d2" font-family="sans-serif" font-size="46.00" font-weight="700" text-anchor="middle">the record verdict: fail only on a real Failed step</text>
+  <g stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
+    <path d="M138 690 L512 686 L516 758 L142 762 Z" fill="#ee7048"/>
+    <path d="M548 690 L922 686 L926 758 L552 762 Z" fill="#f2a33a"/>
+    <path d="M958 690 L1332 686 L1336 758 L962 762 Z" fill="#9cc27f"/>
+  </g>
+  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="38.00" font-weight="700" text-anchor="middle">
+    <text x="325" y="726">Failed → 1</text>
+    <text x="737" y="726">Skipped → visible</text>
+    <text x="1147" y="726">no expectation → no fail</text>
+  </g>
+  <g fill="#f0e6d2" font-family="sans-serif" font-size="30.00" text-anchor="middle">
+    <text x="325" y="750">the record stops here</text>
+    <text x="737" y="750">evidence not gathered is not claimed</text>
+    <text x="1147" y="750">forall says every step is not Failed</text>
+  </g>
+  <g transform="rotate(-6 1430 728)">
+    <path d="M1352 700 L1508 696 L1512 764 L1356 768 Z" fill="#1a120c" stroke="#ee7048" stroke-width="7"/>
+    <path d="M1372 716 Q1430 690 1488 716 M1372 748 Q1430 774 1488 748" fill="none" stroke="#cdbfa6" stroke-width="5"/>
+    <text x="1432" y="740" fill="#ee7048" font-family="sans-serif" font-size="32.00" font-weight="700" text-anchor="middle">exception net</text>
+  </g>
+  <text x="808" y="788" fill="#9cc27f" font-family="sans-serif" font-size="32.00" text-anchor="middle">an unhandled exception writes a Failed step log, then returns nonzero</text>
+
+  <text x="800" y="852" fill="#9cc27f" font-family="sans-serif" font-size="40.00" text-anchor="middle">one injected edge, live evidence, and a verdict that names what actually failed</text>
+</svg>

@@ -3,6 +3,9 @@ tier: 5
 requires: daemon-worker-model
 concepts: native-binder-boundary, three-fact-adoption, stale-copy-repair, private-host-root
 covers: SageFs.Core/HostCoreAdoption.fs
+already: You know each session's worker spawns from the daemon's shared host directory.
+learns: This page reads HostCoreAdoption, so you can say which project FSharp.Core a host adopts, why a stale same-version copy is removed, and what a refusal names.
+tools: proof, grill, quiz-why, demon-watch, fit-map
 ---
 
 # core adoption happens before the worker exists
@@ -17,6 +20,11 @@ The dangerous case has the same version. `isStaleCopy` names equal version, diff
 
 `materialize` copies the shared host and substitutes the candidate Core in a fresh per-session root (SageFs.Core/HostCoreAdoption.fs:271#substitutes). Grug leaves the shared directory alone because other workers spawn from it and keep files open.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-core-rewrite.svg" alt="Two FSharp.Core sheets both say version 13.1 while one is thicker; a method-key ledger sits beside a renamed core on a shadow path.">
+  <figcaption>Both cores say 13.1 while one is thicker, so the version string cannot decide.</figcaption>
+</figure>
+
 ## what breaks
 
 A version-only gate waves an older same-version Core into the worker. The failure then appears as a `MissingMethodException` inside the product, with the useful trace in a worker log.
@@ -26,6 +34,11 @@ A bytes-only gate refuses a newer same-version rebuild whose bytes differ from t
 Deleting every older copy removes useful build output beside a good newest candidate. The stale-copy selection acts on the newest candidate first.
 
 Mutating the shared host directory races another spawn and can change the files under a running worker. The private root keeps adoption local to one session.
+
+<figure class="thesis-diagram">
+  <img src="art/hero-sagefs.svg" alt="Three clients feed one daemon; the daemon fans out to a row of workers, and one isolated FSI host sits beyond a jagged process boundary.">
+  <figcaption>Three worker terminals plug into one daemon, and an isolated FSI host sits beyond a jagged process boundary.</figcaption>
+</figure>
 
 ## where it fits
 

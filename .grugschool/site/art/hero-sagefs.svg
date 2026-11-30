@@ -1,0 +1,170 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="One daemon machine, a row of per-session workers, and an isolated FSI host behind a process boundary">
+  <title>SageFs: one daemon, one worker per session, one isolated FSI host</title>
+  <desc>Paper-cut cave machinery. Three client slips feed one daemon machine in the centre; three worker terminals sit in a row beneath it, each plugged into the daemon by an HTTP line; a jagged process boundary on the right holds an isolated FSI host with a lit ember core. Dashed lines carry HTTP and SSE snapshots from the daemon to the clients. Grounded in docs/architecture.md, SageFs/Program.fs, SageFs.Core/SessionManager.fs and SageFs.Host/Program.fs. The left field stays dark for the page headline.</desc>
+  <defs>
+    <pattern id="gritSage" width="44" height="44" patternUnits="userSpaceOnUse">
+      <circle cx="7" cy="9" r="2" fill="#1a120c" opacity="0.45"/>
+      <circle cx="29" cy="31" r="1.6" fill="#f0e6d2" opacity="0.07"/>
+    </pattern>
+    <radialGradient id="torchSage">
+      <stop stop-color="#f2a33a" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#ee7048" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1600" height="900" fill="#2a1d14"/>
+  <rect width="1600" height="900" fill="url(#gritSage)"/>
+  <path d="M0 0 H1600 V92 L1510 80 L1380 100 L1220 84 L1030 104 L840 82 L660 102 L470 84 L280 106 L90 86 L0 100 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+  <path d="M0 900 V812 L160 830 L330 808 L510 832 L700 810 L890 834 L1080 808 L1270 830 L1440 806 L1600 826 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
+
+  <!-- clients: three slips on a rail, the only things above the daemon -->
+  <text x="1180" y="132" fill="#cdbfa6" font-family="sans-serif" font-size="31.06" text-anchor="middle">clients of the daemon</text>
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M900 150 L1080 148 L1084 214 L904 216 Z" fill="#1a120c" transform="translate(8 9)"/>
+    <path d="M1100 148 L1300 146 L1304 212 L1104 214 Z" fill="#1a120c" transform="translate(8 9)"/>
+    <path d="M1320 146 L1460 144 L1464 210 L1324 212 Z" fill="#1a120c" transform="translate(8 9)"/>
+    <path d="M900 150 L1080 148 L1084 214 L904 216 Z" fill="#f0e6d2"/>
+    <path d="M1100 148 L1300 146 L1304 212 L1104 214 Z" fill="#e8dcc4"/>
+    <path d="M1320 146 L1460 144 L1464 210 L1324 212 Z" fill="#f0e6d2"/>
+  </g>
+  <g fill="#1a120c" font-family="sans-serif" font-size="35.29" font-weight="700" text-anchor="middle">
+    <text x="992" y="192">editor</text>
+    <text x="1202" y="190">dashboard</text>
+    <text x="1392" y="188">MCP</text>
+  </g>
+
+  <!-- the one HTTP / SSE line down into the daemon -->
+  <path d="M992 216 L992 290" stroke="#f2a33a" stroke-width="10" stroke-linecap="round" stroke-dasharray="16 12"/>
+  <path d="M992 300 L976 274 L1008 274 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
+  <text x="1012" y="258" fill="#f2a33a" font-family="sans-serif" font-size="28.24" font-weight="700">HTTP + SSE</text>
+
+  <!-- the daemon machine: registry screen, label plate, three sockets -->
+  <ellipse cx="1000" cy="420" rx="232" ry="212" fill="url(#torchSage)"/>
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
+    <path d="M846 560 L858 330 L890 292 L1110 292 L1142 330 L1154 560 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M846 560 L858 330 L890 292 L1110 292 L1142 330 L1154 560 Z" fill="#6e4c30"/>
+    <path d="M826 560 L1174 560 L1186 600 L814 600 Z" fill="#1a120c" transform="translate(8 10)"/>
+    <path d="M826 560 L1174 560 L1186 600 L814 600 Z" fill="#4a3122"/>
+  </g>
+  <path d="M866 348 L872 548 M1134 348 L1128 548" stroke="#9a7048" stroke-width="5" opacity="0.7"/>
+  <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
+    <path d="M886 344 L1114 344 L1108 452 L892 452 Z" fill="#20160f"/>
+  </g>
+  <path d="M886 344 L1114 344 L1108 452 L892 452 Z" fill="none" stroke="#f2a33a" stroke-width="5"/>
+  <g fill="#9cc27f" stroke="#1a120c" stroke-width="3">
+    <rect x="902" y="364" width="18" height="18"/>
+    <rect x="902" y="394" width="18" height="18"/>
+    <rect x="902" y="424" width="18" height="18"/>
+  </g>
+  <g stroke="#f0e6d2" stroke-width="6" stroke-linecap="round">
+    <path d="M934 374 L1078 372"/>
+    <path d="M934 404 L1046 402"/>
+    <path d="M934 434 L1090 432"/>
+  </g>
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M900 476 L1100 474 L1104 528 L904 530 Z" fill="#1a120c" transform="translate(8 9)"/>
+    <path d="M900 476 L1100 474 L1104 528 L904 530 Z" fill="#f2a33a"/>
+  </g>
+  <text x="1002" y="516" fill="#1a120c" font-family="sans-serif" font-size="53.65" font-weight="700" text-anchor="middle">daemon</text>
+  <text x="820" y="430" fill="#cdbfa6" font-family="sans-serif" font-size="32.47" font-weight="700" text-anchor="end">one daemon per machine</text>
+  <g fill="#f2a33a" stroke="#1a120c" stroke-width="5">
+    <circle cx="870" cy="600" r="9"/>
+    <circle cx="1010" cy="600" r="9"/>
+    <circle cx="1150" cy="600" r="9"/>
+  </g>
+
+  <!-- three HTTP lines from the worker row into the daemon's sockets -->
+  <g stroke="#1a120c" stroke-width="18" stroke-linecap="round">
+    <path d="M870 684 L870 610 M1010 684 L1010 610 M1150 684 L1150 610"/>
+  </g>
+  <g stroke="#f2a33a" stroke-width="9" stroke-linecap="round">
+    <path d="M870 684 L870 610 M1010 684 L1010 610 M1150 684 L1150 610"/>
+  </g>
+  <text x="1040" y="666" fill="#f2a33a" font-family="sans-serif" font-size="26.82" font-weight="700">HTTP</text>
+  <text x="790" y="668" fill="#f0e6d2" font-family="sans-serif" font-size="33.88" font-weight="700" text-anchor="end">workers: one per session</text>
+
+  <!-- a row of worker terminals, each carrying its session's loaded project -->
+  <g transform="translate(870 690)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <g fill="#1a120c" stroke="none">
+      <path d="M-56 -6 L52 -10 L58 66 L-50 70 Z" transform="translate(8 10)"/>
+      <path d="M-64 78 L60 74 L66 100 L-58 104 Z" transform="translate(8 10)"/>
+    </g>
+    <path d="M-64 78 L60 74 L66 100 L-58 104 Z" fill="#6e4c30"/>
+    <path d="M-52 -2 L52 -6 L58 70 L-46 74 Z" fill="#6e4c30"/>
+    <path d="M-42 10 L42 6 L46 58 L-38 62 Z" fill="#20160f"/>
+    <g stroke-width="5" stroke-linecap="round">
+      <path d="M-30 24 L26 21" stroke="#f0e6d2"/>
+      <path d="M-30 38 L12 35" stroke="#f2a33a"/>
+      <path d="M-30 50 L32 47" stroke="#f0e6d2"/>
+    </g>
+    <path d="M-54 78 L54 76 L58 98 L-50 100 Z" fill="#f0e6d2" stroke-width="6"/>
+    <text x="2" y="94" fill="#1a120c" stroke="none" font-family="sans-serif" font-size="24.00" font-weight="700" text-anchor="middle">session 1</text>
+  </g>
+  <g transform="translate(1010 690)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <g fill="#1a120c" stroke="none">
+      <path d="M-56 -6 L52 -10 L58 66 L-50 70 Z" transform="translate(8 10)"/>
+      <path d="M-64 78 L60 74 L66 100 L-58 104 Z" transform="translate(8 10)"/>
+    </g>
+    <path d="M-64 78 L60 74 L66 100 L-58 104 Z" fill="#6e4c30"/>
+    <path d="M-52 -2 L52 -6 L58 70 L-46 74 Z" fill="#6e4c30"/>
+    <path d="M-42 10 L42 6 L46 58 L-38 62 Z" fill="#20160f"/>
+    <g stroke-width="5" stroke-linecap="round">
+      <path d="M-30 24 L34 21" stroke="#f0e6d2"/>
+      <path d="M-30 38 L22 35" stroke="#f2a33a"/>
+      <path d="M-30 50 L8 47" stroke="#f0e6d2"/>
+    </g>
+    <path d="M-54 78 L54 76 L58 98 L-50 100 Z" fill="#f0e6d2" stroke-width="6"/>
+    <text x="2" y="94" fill="#1a120c" stroke="none" font-family="sans-serif" font-size="24.00" font-weight="700" text-anchor="middle">session 2</text>
+  </g>
+  <g transform="translate(1150 690)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <g fill="#1a120c" stroke="none">
+      <path d="M-56 -6 L52 -10 L58 66 L-50 70 Z" transform="translate(8 10)"/>
+      <path d="M-64 78 L60 74 L66 100 L-58 104 Z" transform="translate(8 10)"/>
+    </g>
+    <path d="M-64 78 L60 74 L66 100 L-58 104 Z" fill="#6e4c30"/>
+    <path d="M-52 -2 L52 -6 L58 70 L-46 74 Z" fill="#6e4c30"/>
+    <path d="M-42 10 L42 6 L46 58 L-38 62 Z" fill="#20160f"/>
+    <g stroke-width="5" stroke-linecap="round">
+      <path d="M-30 24 L18 21" stroke="#f0e6d2"/>
+      <path d="M-30 38 L36 35" stroke="#f2a33a"/>
+      <path d="M-30 50 L28 47" stroke="#f0e6d2"/>
+    </g>
+    <path d="M-54 78 L54 76 L58 98 L-50 100 Z" fill="#f0e6d2" stroke-width="6"/>
+    <text x="2" y="94" fill="#1a120c" stroke="none" font-family="sans-serif" font-size="24.00" font-weight="700" text-anchor="middle">session 3</text>
+  </g>
+
+  <!-- the process boundary: a jagged seam the worker's eval line crosses -->
+  <path d="M1246 272 L1270 330 L1238 392 L1274 452 L1240 516 L1272 578 L1238 642 L1270 704 L1246 776" fill="none" stroke="#1a120c" stroke-width="30" stroke-linejoin="round"/>
+  <path d="M1246 272 L1270 330 L1238 392 L1274 452 L1240 516 L1272 578 L1238 642 L1270 704 L1246 776" fill="none" stroke="#f0e6d2" stroke-width="5" stroke-dasharray="14 18" opacity="0.45"/>
+  <text x="1258" y="258" fill="#cdbfa6" font-family="sans-serif" font-size="29.65" text-anchor="middle">process boundary</text>
+  <!-- the eval route: the daemon hands work to one worker; that worker runs it in the isolated host -->
+  <g stroke="#1a120c" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M1176 572 L1202 684"/>
+    <path d="M1208 748 L1300 660"/>
+  </g>
+  <g stroke="#f2a33a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M1176 572 L1202 684"/>
+    <path d="M1208 748 L1300 660"/>
+  </g>
+  <path d="M1202 684 L1183 662 L1210 656 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="5"/>
+  <path d="M1300 660 L1289 689 L1271 670 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="5"/>
+  <text x="1220" y="620" fill="#f2a33a" font-family="sans-serif" font-size="28.24" font-weight="700" text-anchor="middle">eval</text>
+
+  <!-- the isolated FSI host: a stone box with a lit ember core -->
+  <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
+    <path d="M1300 700 L1308 470 L1336 436 L1484 436 L1512 470 L1520 700 Z" fill="#1a120c" transform="translate(10 12)"/>
+    <path d="M1300 700 L1308 470 L1336 436 L1484 436 L1512 470 L1520 700 Z" fill="#3a2719"/>
+    <path d="M1284 700 L1536 700 L1548 736 L1272 736 Z" fill="#1a120c" transform="translate(8 10)"/>
+    <path d="M1284 700 L1536 700 L1548 736 L1272 736 Z" fill="#4a3122"/>
+  </g>
+  <path d="M1328 476 L1332 682 M1492 476 L1488 682" stroke="#9a7048" stroke-width="5" opacity="0.65"/>
+  <path d="M1410 500 Q1444 540 1440 584 Q1410 620 1380 584 Q1376 540 1410 500 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M1410 524 Q1430 552 1426 580 Q1410 600 1394 580 Q1390 552 1410 524 Z" fill="#ffd889" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
+  <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+    <path d="M1288 384 L1532 382 L1538 424 L1292 426 Z" fill="#1a120c" transform="translate(8 9)"/>
+    <path d="M1288 384 L1532 382 L1538 424 L1292 426 Z" fill="#f0e6d2"/>
+  </g>
+  <text x="1412" y="414" fill="#1a120c" font-family="sans-serif" font-size="35.29" font-weight="700" text-anchor="middle">isolated FSI host</text>
+  <text x="1410" y="774" fill="#cdbfa6" font-family="sans-serif" font-size="31.06" text-anchor="middle">user code and state stay here</text>
+
+  <text x="800" y="866" fill="#9cc27f" font-family="sans-serif" font-size="33.88" text-anchor="middle">SageFs: one daemon, a worker per session, FSI in its own process</text>
+</svg>

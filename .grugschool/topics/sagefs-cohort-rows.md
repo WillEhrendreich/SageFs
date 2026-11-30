@@ -3,6 +3,9 @@ tier: 5
 requires: present-seats
 concepts: bounded-rows, overflow-line
 covers: SageFs.Core/Features/CohortBoundedView.fs, SageFs.Tests/CohortPanelTests.fs
+already: You know the cohort panel counts present seats, not every member it has seen.
+learns: This page reads the cohort bounded view, so you can say what the row cap hides, why the header keeps the true total, and what the overflow line owes a reader.
+tools: proof, grill, quiz-why, fit-map
 ---
 
 # lists keep the true total and draw a bounded ten
@@ -24,6 +27,11 @@ A cap that also bounds the claim index changes claim resolution. `rowCap` bounds
 ## where it fits
 
 Read `sagefs-cohort-seats` for the header this bound sits under. `sagefs-cohort-owner` keeps the events coming that fill these lists. `sagefs-live-tweaks` holds the same habit for test rectangles: bound the drawing, never the data.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row gets its label, tone and sentence from one exhaustive match; panel presence has three cutouts, with Shown drawing the node, Hidden keeping a reason and Quiet keeping an empty node with a stable id; the test grid uses uniform cells with label thresholds.">
+  <figcaption>Bound the drawing and keep the data. The header still says 43 while the page draws ten and names the overflow.</figcaption>
+</figure>
 
 ## try it
 

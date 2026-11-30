@@ -1,0 +1,3109 @@
+namespace SageFs
+
+#nowarn "3511"
+
+open System
+open System.IO
+open System.Text.Json
+open System.Text.Json.Serialization
+open System.Threading.Tasks
+open System.Xml.Linq
+open SageFs
+open SageFs.AppState
+open SageFs.WarmUp
+open SageFs.Features.CellDependenciesReport
+open SageFs.Utils
+open SageFs.McpSessionRouting
+open SageFs.McpEcho
+open SageFs.McpSessionState
+open SageFs.McpRouteError
+open SageFs.McpAnalysisViews
+
+/// MCP tool implementations — all tools route through SessionManager.
+/// There is no "local embedded session" — every session is a worker.
+module McpTools =
+
+  open System.Threading
+  /// The pure eval write-back decision and its verdict type, abbreviated where this file speaks it.
+  module EvalWriteBack = SageFs.Features.Tweak.EvalWriteBack
+
+  type McpContext = {
+    /// SQLite-backed friction store for durable telemetry persistence.
+    FrictionStore: Features.FrictionSqlite.FrictionStore option
+    DiagnosticsChanged: IEvent<Features.DiagnosticsStore.T>
+    /// Fires serialized JSON whenever the Elm model changes.
+    StateChanged: IEvent<string> option
+    SessionOps: SessionManagementOps
+    /// Per-connection session tracking, keyed by bound MemberId.
+    SessionMap: Collections.Concurrent.ConcurrentDictionary<string, string>
+    /// MCP port for status display.
+    McpPort: int
+    /// Elm loop dispatch function (daemon mode).
+    Dispatch: (SageFsMsg -> unit) option
+    /// Read the current Elm model (daemon mode).
+    GetElmModel: (unit -> SageFsModel) option
+    /// Read the current render regions (daemon mode).
+    GetElmRegions: (unit -> RenderRegion list) option
+    /// Fetch warmup context for a session (daemon mode).
+    GetWarmupContext: (string -> Threading.Tasks.Task<WarmupContext option>) option
+    /// Read the current feature push state (eval history, bindings, timeline).
+    GetFeatureState: (unit -> Features.FeatureHooks.FeaturePushState) option
+    /// Write counterpart to GetFeatureState: the daemon wires it to the same ref
+    /// `/exec` writes, so pure-MCP evals populate get_recent_fsi_events. None in tests.
+    RecordEval: (string -> string -> int64 -> unit) option
+    /// In-memory agent activity tracker for multi-agent coordination.
+    ActivityTracker: AgentActivityTracker.Tracker
+    /// The live-bindings store, the pane's notes and the config's walk mode. Each successful eval pulls the session's live
+    /// values into it (the daemon wires it; None in tests).
+    LiveBindings: Features.LiveBindingsPane.Hub option
+    /// The cohort owners, ONE PER SCOPE, and the daemon's OWN scope's owner beside them.
+    /// Why one field rather than two, and who reads it: `CohortOwnerResolution.fs`.
+    CohortSupport: Features.CohortOwners.Wiring
+    GetDaemonHealth: unit -> Features.HealthSnapshot option
+    GetProcessTelemetry: unit -> SageFs.Server.DaemonTelemetry.Snapshot option
+  }
+  /// Which cohort a caller is asking about — see `CohortOwnerResolution.fs` for why.
+  let cohortOwnerFor (ctx: McpContext) (wd: string option) =
+    CohortOwnerResolution.ownerFor ctx.CohortSupport wd
+
+  // Who is calling, bound per call by the request filter (McpAmbientCaller.fs, out of this file's line budget). These are the
+  // same objects under the names the filter and the tests already use.
+  let currentTransportSessionId = McpAmbientCaller.currentTransportSessionId
+  let currentCapability = McpAmbientCaller.currentCapability
+  let currentClientKeyMember = McpAmbientCaller.currentClientKeyMember
+  let currentOperatorClaim = McpAmbientCaller.currentOperatorClaim
+
+  /// The daemon's one capability table and identity policy. The policy is `SAGEFS_IDENTITY_POLICY`:
+  /// unset is `ConnectionsAllowed` (nothing existing changes), and a value that is set but unreadable
+  /// is `TokenRequired`, so a typo cannot open the door the setting was meant to shut.
+  let capabilityStore = CapabilityStore(Capability.CapabilityTransport.policyFromEnvironment Environment.GetEnvironmentVariable)
+
+  /// The BOUND identity for a self-declared agent name, never the name itself (`McpAmbientCaller.memberIdFor` says how).
+  let memberIdFor (agentName: string) : MemberTable.MemberId = McpAmbientCaller.memberIdFor agentName
+
+  /// The resolved routing/presence key for a self-declared agent name — see
+  /// `memberIdFor`. This is what SessionMap and ActivityTracker are keyed by,
+  /// NOT the raw agentName.
+  let resolvedKey (agentName: string) : string =
+    MemberTable.MemberId.display (memberIdFor agentName)
+
+  /// Get the active session ID for a specific agent/client.
+  let activeSessionId (ctx: McpContext) (agent: string) =
+    match ctx.SessionMap.TryGetValue(resolvedKey agent) with
+    | true, sid -> sid
+    | _ -> ""
+
+  let featureStateForSession (ctx: McpContext) sessionId =
+    match currentTransportSessionId.Value with
+    | Some _ ->
+      match featureStates.TryGetValue sessionId with
+      | true, state -> Some state.Value
+      | false, _ ->
+        let state = ref Features.FeatureHooks.FeaturePushState.empty
+        featureStates.TryAdd(sessionId, state) |> ignore
+        Some state.Value
+    | None ->
+      ctx.GetFeatureState |> Option.map (fun getState -> getState ())
+
+  let featureStateForCaller (ctx: McpContext) =
+    let key =
+      match currentTransportSessionId.Value with
+      | Some _ -> resolvedKey "mcp"
+      | None -> "mcp"
+    match ctx.SessionMap.TryGetValue key with
+    | true, sessionId -> featureStateForSession ctx sessionId
+    | false, _ -> ctx.GetFeatureState |> Option.map (fun getState -> getState ())
+
+  /// Record an eval into the store of the session it ran in, whichever door it came through. The
+  /// analysis tools read that store, so an eval that only reached the global one (an editor's `/exec`,
+  /// which has no MCP connection bound) was invisible to them. A call with no connection bound is the
+  /// `/exec` door, and it also feeds the global store, which the dashboard's push reads.
+  let recordEvalForSession (ctx: McpContext) sessionId code result durationMs (cost: EvalCost) =
+    let state = featureStates.GetOrAdd(sessionId, fun _ -> ref Features.FeatureHooks.FeaturePushState.empty)
+    state.Value <- Features.FeatureHooks.recordEvalWithCost code result durationMs cost state.Value
+    match currentTransportSessionId.Value with
+    | Some _ -> ()
+    | None -> ctx.RecordEval |> Option.iter (fun record -> record code result durationMs)
+
+  /// Set the active session ID for a specific agent/client.
+  /// An empty session id CLEARS the agent's mapping instead of storing an
+  /// empty-string entry — the old unconditional write left the key present,
+  /// so dead-session references accumulated in the map forever.
+  let setActiveSessionId (ctx: McpContext) (agent: string) (sid: string) =
+    let key = resolvedKey agent
+    match sid with
+    | "" -> ctx.SessionMap.TryRemove(key) |> ignore
+    | _ -> ctx.SessionMap.[key] <- sid
+
+  /// Remove every agent→session entry that points at the given session id.
+  /// Called when a session is stopped or purged so references to a dead
+  /// session do not linger in SessionMap (previously there was no TryRemove
+  /// anywhere — setActiveSessionId was the only write).
+  let evictSessionEntries (ctx: McpContext) (sessionId: string) =
+    ctx.SessionMap
+    |> Seq.iter (fun kv ->
+      if kv.Value = sessionId then
+        ctx.SessionMap.TryRemove(kv.Key) |> ignore)
+
+  /// Staleness horizon for SessionMap occupancy claims. Matches the
+  /// AgentActivityTracker cleanup window (DaemonMode's periodic sweep evicts
+  /// agents idle longer than this): an agent that has not recorded a tool
+  /// call in this long is treated as gone.
+  let private staleAgentTimeout = Timeouts.agentPresenceEviction
+
+  /// Opportunistic SessionMap eviction, run at the reads that surface
+  /// occupancy (list_sessions / get_fsi_status) so the map converges no
+  /// matter which path stopped the session (MCP tool, HTTP route, dashboard,
+  /// worker death):
+  ///  - dead-target entries: mapping points at a session not in the live
+  ///    registry (stopped/purged) → removed.
+  ///  - stale agents: the agent's tracked presence (AgentActivityTracker)
+  ///    is older than staleAgentTimeout → removed, so a dead/disconnected
+  ///    agent stops claiming "OccupiedBy: X" on sessions it no longer uses.
+  /// Agents with no recorded presence are kept — they may be legitimate
+  /// routing-only clients (e.g. the "http"/"cli-integrated" aliases) that
+  /// never fire a presence-recording tool call. `exemptAgent` (the caller,
+  /// provably alive mid-call) is never pruned.
+  let pruneSessionMap
+    (ctx: McpContext)
+    (liveSessionIds: Set<string> option)
+    (exemptAgent: string option)
+    (now: DateTime) =
+    // exemptAgent arrives as a caller-declared name; SessionMap/ActivityTracker
+    // are keyed by the resolved (connection-bound) key — resolve once so the
+    // comparison below compares like with like.
+    let exemptKey = exemptAgent |> Option.map resolvedKey
+    ctx.SessionMap
+    |> Seq.iter (fun kv ->
+      let targetDead =
+        match liveSessionIds with
+        | Some live -> not (live.Contains kv.Value)
+        | None -> false
+      let agentStale =
+        exemptKey <> Some kv.Key
+        && (match AgentActivityTracker.getPresence ctx.ActivityTracker kv.Key with
+            | Some presence -> SessionOperations.AgentPresence.isStale now staleAgentTimeout presence
+            | None -> false)
+      if targetDead || agentStale then
+        ctx.SessionMap.TryRemove(kv.Key) |> ignore)
+
+  /// Occupancy for one session, read from ActivityTracker — the ONE store
+  /// shared with the dashboard (DaemonMode.fs threads the same Tracker
+  /// instance into both McpContext.ActivityTracker and
+  /// DashboardInfra.ActivityTracker) — never from SessionMap, which is
+  /// MCP-routing-only and has no notion of a browser tab. A dashboard tab
+  /// viewing a session therefore appears here as a Browser member exactly
+  /// like an MCP agent does.
+  let occupantsForSession (ctx: McpContext) (sessionId: string) : SessionOperations.SessionOccupancy list =
+    AgentActivityTracker.getActivePresences ctx.ActivityTracker (Some sessionId) staleAgentTimeout DateTime.UtcNow
+    |> List.map (fun p -> ({ AgentName = p.AgentName; Role = p.Role } : SessionOperations.SessionOccupancy))
+
+  /// The daemon's session reaper (`SessionReaper`): the one `list_sessions` reads and the daemon's housekeeping tick sweeps with.
+  /// Its clock starts when the daemon first touches it, which is no earlier than the daemon's start, so a restart can only
+  /// delay a stop. Zero `SAGEFS_ABANDONED_SESSION_HOURS` turns it off.
+  let sessionReaper : SessionReaper.Reaper =
+    SessionReaper.Reaper(DateTime.UtcNow, SessionReaper.Bound.ofTimeSpan Timeouts.abandonedSessionBound)
+
+  /// The owner ledger as the reaper reads it: who made each session, by connection.
+  let reaperMakers () : SessionReaper.Maker list =
+    HygieneService.OwnerLedger.read DaemonState.SageFsDir
+    |> List.map (fun r -> ({ SessionId = r.SessionId; AgentName = r.AgentName; ConnectionId = r.ConnectionId } : SessionReaper.Maker))
+
+  /// Whether a connection is still around: the same question hygiene asks, of the same tracker.
+  let reaperIsConnected (tracker: AgentActivityTracker.Tracker) (connectionId: string) : bool =
+    AgentActivityTracker.getPresence tracker connectionId |> Option.isSome
+
+  /// Sessions whose rebuild was requested through a tool and whose restart call has not answered yet,
+  /// with when it was asked for. The manager records a rebuild as in progress a moment AFTER the request
+  /// is posted, and a status call that lands in that moment would read a session with no rebuild running.
+  /// Whoever asks to wait on such a session is waiting on the rebuild they just asked for: the park is
+  /// queued behind the request, so by the time it is looked at the rebuild is on the record.
+  let rebuildsRequested =
+    Collections.Concurrent.ConcurrentDictionary<string, DateTime>()
+
+  // Session working-directory routing/matching helpers moved to
+  // SageFs/McpSessionRouting.fs (pure, testable; roast-8 §2 god-file split).
+  // Re-exposed via `open SageFs.McpSessionRouting` above so call sites here are
+  // unchanged: normalizePath, sessionsMatchingWorkingDir[Deep[With]],
+  // crossesCheckoutBoundaryWith, formatExistingSessionsHint,
+  // resolveSessionByWorkingDir, formatWorkingDirectoryAmbiguity.
+
+  /// Notify the Elm loop of an event (fire-and-forget, no-op if no dispatch).
+  let notifyElm (ctx: McpContext) (event: TuiEvent) =
+    ctx.Dispatch
+    |> Option.iter (fun dispatch ->
+      dispatch (SageFsMsg.Event event))
+
+  // RouteError (routeToSession's failure channel) + its pure classifiers
+  // (routeErrorMessage, routeErrorIsTransportFailure, routeErrorToSageFsError,
+  // innermostException, tryMapTransportFailure) moved to SageFs/McpRouteError.fs
+  // (roast-8 §2 god-file split), re-exposed via `open SageFs.McpRouteError`
+  // above so routeToSession and its consumers here are unchanged.
+
+  /// Route a WorkerMessage to a specific session via proxy, abandoning the
+  /// worker call when `cancellation` fires. A cancelled call is re-raised as an
+  /// OperationCanceledException and is never mapped to a transport failure, so
+  /// it cannot mark the session Faulted or tell the SessionManager the worker
+  /// died: abandoning a call says nothing about the worker.
+  let routeToSessionWithin
+    (ctx: McpContext)
+    (cancellation: System.Threading.CancellationToken)
+    (sessionId: string)
+    (msg: WorkerProtocol.SessionId -> WorkerProtocol.WorkerMessage)
+    (retryOnTransportFailure: bool)
+    : Task<Result<WorkerProtocol.WorkerResponse, RouteError>> =
+    task {
+      match WorkerProtocol.SessionId.validate sessionId with
+      | Error e -> return Error (Message (sprintf "Invalid session ID: %s" e))
+      | Ok validId ->
+        let! proxy = ctx.SessionOps.GetProxy validId
+        match proxy with
+        | None ->
+          let! info = ctx.SessionOps.GetSessionInfo validId
+          match info with
+          | Some i when (match i.Status with
+                         | WorkerProtocol.SessionLifecycleStatus.Starting _
+                         | WorkerProtocol.SessionLifecycleStatus.Restarting _ -> true
+                         | _ -> false) ->
+            return Result.Error (Message (formatSessionResolution (WarmingUp (sessionId, i.Status))))
+          | _ ->
+            return Result.Error (Message (sprintf "Session '%s' not found" sessionId))
+        | Some send ->
+          let replyId = WorkerProtocol.SessionId.newId()
+          try
+            let! response = Async.StartAsTask(send (msg replyId), cancellationToken = cancellation)
+            return Result.Ok response
+          with
+          | :? OperationCanceledException as cancellation ->
+            return raise cancellation
+          | ex ->
+            // A dropped read-only reply is not a dead worker. Retry once; side effects never retry.
+            let! retried = task {
+              if not retryOnTransportFailure then return None
+              else
+                let! outcome = (async { return! Async.AwaitTask(send (msg (WorkerProtocol.SessionId.newId ())) |> Async.StartAsTask) } |> Async.Catch |> Async.StartAsTask)
+                match outcome with
+                | Choice1Of2 response -> return Some (Result.Ok response)
+                | Choice2Of2 _ -> return None
+            }
+            match retried with
+            | Some ok -> return ok
+            | None ->
+              match tryMapTransportFailure sessionId ex with
+              | Some transportError ->
+                // A transport failure while the manager is deliberately respawning is
+                // expected; only the restart owner may fault that session.
+                let! info = ctx.SessionOps.GetSessionInfo validId
+                match info with
+                | Some i when (match i.Status with WorkerProtocol.SessionLifecycleStatus.Restarting WorkerProtocol.PreviousWorker.ColdStart -> true | _ -> false) ->
+                  return Error (RestartInProgress (sprintf "Session '%s' is %s — transport is temporarily unavailable by design. Call get_session_status with wait_seconds=60 to wait for it; do NOT retry hard_reset_fsi_session or create a new session." sessionId (WorkerProtocol.SessionLifecycleStatus.label i.Status)))
+                | _ ->
+                  // A broken reply is not a dead worker: probe before destroying its state.
+                  let! _ = McpWorkerLiveness.markIfDead ctx.SessionOps validId (routeErrorMessage transportError)
+                  return Result.Error transportError
+              | None ->
+                return raise ex
+    }
+
+  /// Route a WorkerMessage to a specific session via proxy.
+  let routeToSession (ctx: McpContext) (sessionId: string) (msg: WorkerProtocol.SessionId -> WorkerProtocol.WorkerMessage) =
+    routeToSessionWithin ctx System.Threading.CancellationToken.None sessionId msg false
+
+  /// A read-only status query: one dropped reply is not a dead worker, so retry once.
+  let routeStatusQuery (ctx: McpContext) (sessionId: string) (msg: WorkerProtocol.SessionId -> WorkerProtocol.WorkerMessage) =
+    routeToSessionWithin ctx System.Threading.CancellationToken.None sessionId msg true
+
+  /// Route to the active session or the specified session.
+  /// When no agent mapping exists, resolves by the caller's working directory.
+  /// Returns a typed SessionResolution — never a lying string.
+  let resolveSessionId (ctx: McpContext) (agent: string) (sessionId: string option) (workingDirectory: string option) : Task<SessionResolution> =
+    task {
+      match sessionId with
+      | Some sid ->
+        match classifyExplicitSessionId sid with
+        | Error refusal -> return refusal
+        | Ok validId ->
+          let! proxy = ctx.SessionOps.GetProxy validId
+          match proxy with
+          | Some _ -> return Routable sid
+          | None ->
+            let! info = ctx.SessionOps.GetSessionInfo validId
+            match info with
+            // The session EXISTS but has no proxy yet, so it is warming up,
+            // unroutable, or faulted — not gone. `classifySessionAvailability`
+            // takes the option, so pass `info` whole rather than the unwrapped
+            // value.
+            | Some _ -> return classifySessionAvailability info false
+            | None ->
+              // Recovery from a dead session id is a POLICY, extracted to
+              // `StaleSessionRecovery` (several honest outcomes, and this file
+              // is a 4,400-line hub). A client that outlived a daemon restart
+              // used to be bricked here: the no-id branch resolved by working
+              // directory and re-bound, this branch checked only the given id.
+              let! sessions = ctx.SessionOps.GetAllSessions()
+              let candidatesFor wd =
+                sessionsMatchingWorkingDirDeep sessions wd
+                |> List.map (fun s -> s.Id)
+
+              match StaleSessionRecovery.decide sid workingDirectory candidatesFor with
+              | StaleSessionRecovery.Recovery.ReBind(matchedId, why) ->
+                setActiveSessionId ctx agent matchedId
+                Log.info "session '%s' is gone; re-bound to '%s' (%s)" sid matchedId why
+                return Routable matchedId
+              | StaleSessionRecovery.Recovery.Gone why -> return Gone why
+
+      | None ->
+        let! candidateResult =
+          task {
+            match workingDirectory with
+            | Some wd when not (System.String.IsNullOrWhiteSpace wd) ->
+              let! sessions = ctx.SessionOps.GetAllSessions()
+              match sessionsMatchingWorkingDirDeep sessions wd with
+              | [ matched ] ->
+                let matchedId = WorkerProtocol.SessionId.value matched.Id
+                setActiveSessionId ctx agent matchedId
+                return Ok matchedId
+              | [] ->
+                return Error (sprintf "%s '%s'. Running sessions: %s. Use get_available_projects, then create_project_session, create_solution_session, or create_bare_session for that directory, or switch_session to an existing matching session." McpSessionRouting.noSessionMatchesWorkingDirectoryOpener wd (formatExistingSessionsHint sessions))
+              | matches ->
+                return Error (formatWorkingDirectoryAmbiguity "Multiple sessions match workingDirectory" (DirPath wd) matches)
+            | _ ->
+              return Ok (activeSessionId ctx agent)
+          }
+        match candidateResult with
+        | Error msg -> return Gone msg
+        | Ok candidate when candidate <> "" ->
+          let validCandidate = toSessionId candidate
+          let! proxy = ctx.SessionOps.GetProxy validCandidate
+          match proxy with
+          | Some _ -> return Routable candidate
+          | None ->
+            let! info = ctx.SessionOps.GetSessionInfo validCandidate
+            match info with
+            | Some i when (match i.Status with
+                           | WorkerProtocol.SessionLifecycleStatus.Starting _
+                           | WorkerProtocol.SessionLifecycleStatus.Restarting _ -> true
+                           | _ -> false) ->
+              // issue #140: do NOT clear the mapping here. The candidate came
+              // from an earlier deliberate switch_session (or create_session);
+              // it still IS the session the agent wants, just not routable
+              // yet. Clearing it made an unrelated, unrouted status read
+              // (e.g. a no-arg get_fsi_status poll) silently undo the switch:
+              // once warmup finished, the next unrouted call had nothing
+              // cached and fell back to workingDirectory/registry guessing,
+              // which is ambiguous whenever two sessions share a directory —
+              // exactly the "switch_session called during warmup does not
+              // take effect" repro.
+              return WarmingUp (candidate, i.Status)
+            | Some i when (match i.Status with
+                           | WorkerProtocol.SessionLifecycleStatus.Faulted _
+                           | WorkerProtocol.SessionLifecycleStatus.Stopped -> true
+                           | _ -> false) ->
+              // Same reasoning, and it matters for recovery too:
+              // reset_fsi_session/hard_reset_fsi_session resolve with no
+              // explicit sessionId and rely on this exact mapping surviving
+              // a Faulted classification to know which session to recover.
+              return FaultedSession (candidate, FaultCause.ofStatus i.Status)
+            | Some i ->
+              // Unroutable is transient (worker mid-restart) — same reasoning.
+              return Unroutable (candidate, i.Status)
+            | None ->
+              // The session record itself is gone from the registry (stopped
+              // and purged by any path) — nothing left to route to, so this
+              // IS the one case where the mapping must be cleared.
+              setActiveSessionId ctx agent ""
+              return Gone "Session is no longer running. Use get_available_projects, then create_project_session, create_solution_session, or create_bare_session to start a new one."
+        | Ok _ ->
+          let! sessions = ctx.SessionOps.GetAllSessions()
+          let currentDir = Environment.CurrentDirectory
+          let currentDirMatches = sessionsMatchingWorkingDir sessions currentDir
+          match currentDirMatches with
+          | [ currentDirSession ] ->
+            let sid = WorkerProtocol.SessionId.value currentDirSession.Id
+            setActiveSessionId ctx agent sid
+            let! proxy = ctx.SessionOps.GetProxy (toSessionId sid)
+            match proxy with
+            | Some _ -> return Routable sid
+            | None ->
+              let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+              return classifySessionAvailability info false
+          | _ :: _ :: _ as matches ->
+            return Gone (formatWorkingDirectoryAmbiguity "Multiple sessions match the current working directory" (DirPath currentDir) matches)
+          | [] ->
+            match sessions with
+            | [ singleSession ] ->
+              let sid = WorkerProtocol.SessionId.value singleSession.Id
+              setActiveSessionId ctx agent sid
+              let! proxy = ctx.SessionOps.GetProxy (toSessionId sid)
+              match proxy with
+              | Some _ -> return Routable sid
+              | None ->
+                let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+                return classifySessionAvailability info false
+            | _ ->
+              return Gone (sprintf "%s Use get_available_projects, then create_project_session, create_solution_session, or create_bare_session to create one first." McpSessionRouting.noSessionAnywhereOpener)
+    }
+
+  /// Helper: run a function with the resolved session ID, or return the error message.
+  let withSession (ctx: McpContext) (agent: string) (sessionId: string option) (workingDirectory: string option) (f: string -> Task<string>) : Task<string> =
+    task {
+      let! resolution = resolveSessionId ctx agent sessionId workingDirectory
+      match routed resolution with
+      | Ok sid -> return! f sid
+      | Error refusal -> return sprintf "Error: %s" (SageFsError.describeForAgent refusal)
+    }
+
+  /// Result-returning sibling of withSession — see withSessionWdResult's doc.
+  let withSessionResult (ctx: McpContext) (agent: string) (sessionId: string option) (workingDirectory: string option) (f: string -> Task<Result<string, SageFsError>>) : Task<Result<string, SageFsError>> =
+    task {
+      let! resolution = resolveSessionId ctx agent sessionId workingDirectory
+      match resolution with
+      | Routable sid -> return! f sid
+      | other -> return Error (SageFsError.SessionNotRoutable (formatSessionResolution other))
+    }
+
+  /// Recovery variant for tools that must be able to reach a session that
+  /// needs recovery even when its worker proxy is not installed:
+  /// reset_fsi_session and hard_reset_fsi_session are exactly how an agent
+  /// recovers from Faulted, so FaultedSession routes through to the handler
+  /// (which re-spawns via SessionManager). Unroutable (status Ready/Evaluating/
+  /// Building but no proxy — the transitional window where the registry is
+  /// ahead of proxy installation) also routes through: the reset path goes via
+  /// SessionManagementOps, not the worker proxy, so it does not need the proxy;
+  /// a rebuild=false reset on a proxy-less session fails gracefully through the
+  /// transport-error path.
+  /// ONLY WarmingUp (Starting/Restarting) blocks — restarting a session that is
+  /// already restarting is the bug we are preventing.
+  let withSessionAllowFaulted (ctx: McpContext) (agent: string) (sessionId: string option) (workingDirectory: string option) (f: string -> Task<string>) : Task<string> =
+    task {
+      let! resolution = resolveSessionId ctx agent sessionId workingDirectory
+      match resolution with
+      | FaultedSession (sid, _) -> return! f sid
+      | Unroutable (sid, _) -> return! f sid
+      | other ->
+        match routed other with
+        | Ok sid -> return! f sid
+        | Error refusal -> return sprintf "Error: %s" (SageFsError.describeForAgent refusal)
+    }
+
+  /// Result-returning sibling of withSessionAllowFaulted — see
+  /// withSessionWdResult's doc.
+  let withSessionAllowFaultedResult (ctx: McpContext) (agent: string) (sessionId: string option) (workingDirectory: string option) (f: string -> Task<Result<string, SageFsError>>) : Task<Result<string, SageFsError>> =
+    task {
+      let! resolution = resolveSessionId ctx agent sessionId workingDirectory
+      match resolution with
+      | Routable sid -> return! f sid
+      | FaultedSession (sid, _) -> return! f sid
+      | Unroutable (sid, _) -> return! f sid
+      | other -> return Error (SageFsError.SessionNotRoutable (formatSessionResolution other))
+    }
+
+  /// `withSessionWd` for a body that answers with an `EchoResult`: a session that did not resolve is the typed refusal
+  /// (`routed`), so the client gets its case and its next step.
+  let withSessionWdEcho (ctx: McpContext) (agent: string) (target: RouteTarget) (f: string -> Task<EchoResult>) : Task<EchoResult> =
+    task {
+      let! resolution = resolveSessionId ctx agent None (RouteTarget.toOption target)
+      match routed resolution with
+      | Ok sid -> return! f sid
+      | Error refusal -> return EchoResult.Failed refusal
+    }
+
+  /// Overload without sessionId parameter (uses None).
+  let withSessionWd (ctx: McpContext) (agent: string) (target: RouteTarget) (f: string -> Task<string>) : Task<string> =
+    withSession ctx agent None (RouteTarget.toOption target) f
+
+  /// Result-returning sibling of withSessionWd, for callers (the plain HTTP
+  /// surface) that need to branch on success/failure structurally instead of
+  /// string-sniffing a formatted "Error: ..." prefix. A resolution failure
+  /// becomes SessionNotRoutable carrying the exact same message
+  /// formatSessionResolution already produces — no information lost, just
+  /// not flattened to a bare string before the caller ever sees it.
+  let withSessionWdResult (ctx: McpContext) (agent: string) (target: RouteTarget) (f: string -> Task<Result<string, SageFsError>>) : Task<Result<string, SageFsError>> =
+    task {
+      let! resolution = resolveSessionId ctx agent None (RouteTarget.toOption target)
+      match resolution with
+      | Routable sid -> return! f sid
+      | other -> return Error (SageFsError.SessionNotRoutable (formatSessionResolution other))
+    }
+
+  /// Classify a session-routing outcome into a `SageFsError` for FRICTION
+  /// telemetry — never by scanning `formatSessionResolution`'s rendered
+  /// guidance text. Each non-Routable `SessionResolution` case is matched by
+  /// its own constructor tag; `Gone`'s ambiguous-vs-missing split (the two
+  /// conditions `formatWorkingDirectoryAmbiguity` and the plain "no sessions
+  /// match" message both collapse into `Gone` upstream) is resolved the same
+  /// structural way `resolveSessionId` itself resolves it — by re-checking
+  /// the session registry for how many sessions actually match — not by
+  /// re-parsing the `Gone` message. This is purely additive: it calls only
+  /// read-only registry lookups and never touches `resolveSessionId`,
+  /// `SessionNotRoutable`, or any of the `*Result` functions the HTTP
+  /// surface (McpServer.fs) already depends on, so their behavior is
+  /// unchanged. Used only by the MCP tool surface's friction recorder.
+  let sessionRoutingError
+      (ctx: McpContext) (sessionId: string option) (workingDirectory: string option)
+      (resolution: SessionResolution)
+      : Task<SageFsError option> =
+    task {
+      match resolution with
+      | Gone _ ->
+        match sessionId with
+        | Some sid -> return Some (SageFsError.SessionNotFound sid)
+        | None ->
+          match workingDirectory with
+          | Some wd when not (System.String.IsNullOrWhiteSpace wd) ->
+            let! sessions = ctx.SessionOps.GetAllSessions()
+            match sessionsMatchingWorkingDirDeep sessions wd with
+            | _ :: _ :: _ as matches ->
+              return Some (SageFsError.AmbiguousSessions (matches |> List.map (fun s -> WorkerProtocol.SessionId.value s.Id)))
+            | _ -> return Some SageFsError.NoActiveSessions
+          | _ -> return Some SageFsError.NoActiveSessions
+      | other -> return routingErrorOf other
+    }
+
+  let setSnapshotStatus (ctx: McpContext) (sid: string) (status: WorkerProtocol.SessionLifecycleStatus) =
+    ctx.SessionOps.UpdateSessionStatus (toSessionId sid) status
+
+  /// The status to show while a caller-driven reset (reset / hard-reset
+  /// rebuild=false) runs. It does NOT respawn the worker, so its pid and port
+  /// carry forward. A session with no worker (Faulted) has none to carry, and a
+  /// made-up pid would be a worker that never existed, so its status stands.
+  let private withCarriedWorker (build: WorkerProtocol.WorkerHandle -> WorkerProtocol.SessionLifecycleStatus) (status: WorkerProtocol.SessionLifecycleStatus) =
+    match WorkerProtocol.SessionLifecycleStatus.workerPid status with
+    | Some pid -> build { Pid = pid; Port = WorkerProtocol.SessionLifecycleStatus.workerPort status }
+    | None -> status
+
+  let private startingWhileReset = withCarriedWorker WorkerProtocol.SessionLifecycleStatus.Starting
+  let private readyAfterReset = withCarriedWorker WorkerProtocol.SessionLifecycleStatus.Ready
+
+  /// What the gate resolved for a tool call. `NotResolved` for a tool that
+  /// needs no session (monitoring, cohort tools) or was refused before any
+  /// session was looked up.
+  [<RequireQualifiedAccess>]
+  type GateResolution =
+    | NotResolved
+    | Resolved of SessionResolution
+
+  /// What the gate admitted: the call as the tool body will receive it, and the
+  /// session the gate resolved for it.
+  type GateAdmission =
+    { ToolName: string
+      SessionId: string option
+      WorkingDirectory: string option
+      Resolution: GateResolution }
+
+  /// What the gate's status probe learned from the worker.
+  [<RequireQualifiedAccess>]
+  type GateProbe =
+    /// The worker answered, and this is its state.
+    | Answered of SessionState
+    /// The worker answered, and its FSI host is dead. The state alone (Faulted) would hide why.
+    | HostCrashed of HostCrash
+    /// The worker did not answer within `bound`: it is busy or hung.
+    | TimedOut of bound: TimeSpan
+
+  /// Ask the worker for its status, waiting at most `bound`. Only the worker
+  /// can say whether an eval is running (the registry maps Ready and Evaluating
+  /// to one state). A probe that runs out of time is abandoned, not reported as
+  /// a worker failure: it neither marks the session Faulted nor tells the
+  /// SessionManager the worker died.
+  let probeSessionState (ctx: McpContext) (sessionId: string) (bound: TimeSpan) : Task<GateProbe> =
+    task {
+      use abandon = new System.Threading.CancellationTokenSource()
+      let probe =
+        routeToSessionWithin ctx abandon.Token sessionId
+          (fun replyId -> WorkerProtocol.WorkerMessage.GetStatus (WorkerProtocol.SessionId.value replyId)) true
+      let! first = Task.WhenAny(probe :> Task, Task.Delay(bound, abandon.Token))
+      abandon.Cancel()
+      match obj.ReferenceEquals(first, probe) with
+      | true ->
+        let! routeResult = probe
+        return
+          match routeResult with
+          | Ok (WorkerProtocol.WorkerResponse.StatusResult(_, { Status = WorkerProtocol.SessionStatus.HostCrashed crash })) ->
+            GateProbe.HostCrashed crash
+          | Ok (WorkerProtocol.WorkerResponse.StatusResult(_, snapshot)) ->
+            GateProbe.Answered (WorkerProtocol.SessionStatus.toSessionState snapshot.Status)
+          | _ -> GateProbe.Answered SessionState.Faulted
+      | false ->
+        // The abandoned call was cancelled above; observe how it ends so it
+        // cannot surface later as an unobserved task exception.
+        probe.ContinueWith((fun (finished: Task) -> finished.Exception |> ignore), TaskContinuationOptions.OnlyOnFaulted)
+        |> ignore
+        return GateProbe.TimedOut bound
+    }
+
+  /// Check tool availability against the session's live state. An unanswerable probe, or a state saying a
+  /// replacement is on its way, PARKS on the manager's AwaitReady (the wait get_session_status gives, for a
+  /// rebuild's own bound) before anything is refused — refusing drops a live request for a worker seconds away.
+  /// `AwaitReady` Ok IS Ready, so the post-wait state comes from that answer and is never re-probed: the worker's
+  /// status LAGS the manager's, and re-probing would refuse on the lag rather than the fact. One wait only, and one
+  /// that does not deliver reports the refusal or timeout the caller had without it, tool named exactly as before.
+  let private requireToolFor (ctx: McpContext) (sessionId: string) (toolName: string) (bound: TimeSpan) : Task<Result<unit, string>> =
+    task {
+      let! probe = probeSessionState ctx sessionId bound
+      match probe with
+      | GateProbe.Answered state when state = SessionState.WarmingUp ->
+        match! ctx.SessionOps.AwaitReady (toSessionId sessionId) Timeouts.rebuildReadyWait with
+        | Result.Ok () ->
+          return
+            Affordances.checkToolAvailability SessionState.Ready toolName
+            |> Result.mapError SageFsError.describeForAgent
+        // The wait did not deliver Ready. Judge the state the probe already had, so a refusal still names the tool
+        // and the state exactly as it did before this wait existed — parking widens what a caller can DO, never
+        // narrows what it is TOLD.
+        | Result.Error _ ->
+          return
+            Affordances.checkToolAvailability state toolName
+            |> Result.mapError SageFsError.describeForAgent
+      | GateProbe.Answered state ->
+        return
+          Affordances.checkToolAvailability state toolName
+          |> Result.mapError SageFsError.describeForAgent
+      // The tools a crashed session still offers (a reset) pass; every other is refused with the crash, not with
+      // the generic wait-for-Ready advice, which would be false.
+      | GateProbe.HostCrashed crash ->
+        return
+          Affordances.checkToolAvailability SessionState.Faulted toolName
+          |> Result.mapError (fun _ -> SageFsError.describeForAgent (SageFsError.FsiHostCrashed crash))
+      | GateProbe.TimedOut waited ->
+        // No worker answered inside the bound — that is what a swap looks like from out here. Wait for the
+        // replacement rather than telling the caller its request ran out of time.
+        match! ctx.SessionOps.AwaitReady (toSessionId sessionId) Timeouts.rebuildReadyWait with
+        | Result.Ok () ->
+          return
+            Affordances.checkToolAvailability SessionState.Ready toolName
+            |> Result.mapError SageFsError.describeForAgent
+        // The wait itself failed: report the timeout this caller would have got before the wait existed, so the
+        // message names what actually ran out of time rather than a session error the caller cannot act on.
+        | Result.Error _ ->
+          return Error (SageFsError.describeForAgent (SageFsError.WorkerTimeout (sessionId, "status check", waited.TotalSeconds)))
+    }
+
+  /// Check tool availability against the session's live state.
+  let requireTool (ctx: McpContext) (sessionId: string) (toolName: string) (bound: TimeSpan) : Task<Result<unit, string>> =
+    requireToolFor ctx sessionId toolName bound
+
+  /// THE AUTHORITY GATE over the WHOLE tool surface, resolved against the caller's BOUND identity
+  /// (`memberIdFor agent`, never a self-declared role argument) and the owner's published frame.
+  ///
+  /// The gate itself, and the reasoning behind it — including WHY a role is not a sandbox — live in
+  /// `ToolAuthorityGate.fs`. This is the call site; it belongs here because it needs `McpContext`.
+  let private checkToolAuthorityGate (ctx: McpContext) (agent: string) (workingDirectory: string option) (toolName: string) : Result<unit, string> =
+    let who = memberIdFor agent
+    // The cohort the CALL ACTS IN (the tool's `working_directory`; the daemon's own only when it names none):
+    // membership is per cohort, so reading the daemon's refused a member of any other repository. 097c260d.
+    let owner = cohortOwnerFor ctx workingDirectory
+    let actedIn = owner |> Option.map (fun o -> Scope.label o.Scope) |> Option.defaultValue ""
+    match ToolAuthorityGate.decideIn actedIn who (ToolAuthorityGate.authorityOf owner who) toolName with
+    | ToolAuthorityGate.Decision.Admitted -> Ok ()
+    | ToolAuthorityGate.Decision.Refused(reason, _) -> Error reason
+
+  /// What `McpSessionAccess.refusal` looks up: a session's record and a member's authority in the cohort that owns a directory.
+  let sessionAccessLookups (ctx: McpContext) : McpSessionAccess.Lookups =
+    { SessionInfo =
+        fun sessionId ->
+          match WorkerProtocol.SessionId.validate sessionId with
+          | Ok valid -> ctx.SessionOps.GetSessionInfo valid
+          | Error _ -> Task.FromResult None
+      AuthorityIn =
+        fun workingDirectory who ->
+          match cohortOwnerFor ctx (Some workingDirectory) with
+          | Some owner -> Affordances.authorityOfMember who (owner.ReadFrame())
+          | None -> Cohort.Authority.Anonymous }
+
+  /// `McpSessionAccess.refusal` for the call running on this async flow.
+  let sessionAccessRefusalForCall (ctx: McpContext) (action: SessionAction) (sessionId: string) : Task<SageFsError option> =
+    McpSessionAccess.refusal (sessionAccessLookups ctx) (McpAmbientCaller.operatorOnThisCall ()) (McpAmbientCaller.boundMemberOfCall ()) action sessionId
+
+  /// The identity layer of the gate, ahead of the cohort's role check and the session-state
+  /// gate (a call must pass all three): who is calling, and may that caller call this tool at all.
+  ///   - A call that presented a member token is held to the token's role: a tool outside the
+  ///     role's tool classes is refused, naming the role, the tool and what to do about it.
+  ///   - A call with no token is a plain member under `ConnectionsAllowed`, as it always was.
+  ///     Under `TokenRequired` it may read status, and the conductor on its own connection may
+  ///     act (so it can mint); everyone else is refused and told how to get a token.
+  let private checkIdentityGate (store: CapabilityStore) (ctx: McpContext) (agent: string) (workingDirectory: string option) (toolName: string) : Result<unit, string> =
+    match currentCapability.Value with
+    | Some capability ->
+      Capability.admitTool capability.Grant toolName
+      |> Result.mapError (CohortErrorMapping.toolRefusalToSageFsError >> SageFsError.describeForAgent)
+    | None ->
+      match store.Policy with
+      | Capability.IdentityPolicy.ConnectionsAllowed -> Ok ()
+      | Capability.IdentityPolicy.TokenRequired ->
+        let authority, seat =
+          match cohortOwnerFor ctx workingDirectory with
+          | Some owner ->
+            let frame = owner.ReadFrame()
+            let seat = match frame.Conductor with | Cohort.ConductorBinding.NeverBound -> Capability.ConductorSeat.NotBoundYet | _ -> Capability.ConductorSeat.Bound
+            Affordances.authorityOfMember (memberIdFor agent) frame, seat
+          | None -> Cohort.Authority.Anonymous, Capability.ConductorSeat.Bound
+        Capability.admitTokenless Capability.IdentityPolicy.TokenRequired seat authority toolName
+        |> Result.mapError (CohortErrorMapping.policyRefusalToSageFsError >> SageFsError.describeForAgent)
+
+  /// ── Affordance call gate ─────────────────────────────────────────────────
+  ///
+  /// Structural enforcement point for the affordance model. The MCP server's
+  /// CallToolFilter runs this BEFORE any `[<McpServerTool>]` body executes, so a
+  /// tool that is not available in the CURRENT session state is rejected with a
+  /// structured error instead of executing.
+  ///
+  /// Classification comes only from `Affordances.toolGate`:
+  ///   - AlwaysAvailable — no session-state dependence; callable in every state
+  ///     and before any session exists (monitoring, session listing, telemetry).
+  ///   - StateGated      — availability is derived from `availableTools` for the
+  ///     state of the session the call would actually act on. `sessionId` /
+  ///     `workingDirectory` mirror the routing inputs the tool body will use, so
+  ///     the gate evaluates the SAME session the tool would target.
+  ///   - undeclared      — fails closed (ToolNotAvailable).
+  ///
+  /// EVERY tool also passes `RouteGate.admit` (a bound token acts only on the session or checkout it is
+  /// bound to) and `checkToolAuthorityGate` (a role dimension the session-state gate has no concept of).
+  /// They compose by INTERSECTION, never union: a failure in any refuses the call. The session registry
+  /// is also confined to the binding underneath every tool body (`RouteGate.confine`, wired in `mkContext`).
+  /// `admitToolCallWithin` is the gate itself; it returns what it resolved, so the tool body need not resolve a second time.
+  let admitToolCallWithinStore
+    (store: CapabilityStore)
+    (probeBound: TimeSpan)
+    (ctx: McpContext)
+    (agent: string)
+    (sessionId: string option)
+    (workingDirectory: string option)
+    (toolName: string)
+    : Task<Result<GateAdmission, string>> =
+    let admission (resolution: GateResolution) : GateAdmission =
+      { ToolName = toolName; SessionId = sessionId; WorkingDirectory = workingDirectory; Resolution = resolution }
+    let allowedIn (state: SessionState) =
+      Affordances.checkToolCallAllowed state toolName |> Result.mapError SageFsError.describeForAgent
+    task {
+      match checkIdentityGate store ctx agent workingDirectory toolName with
+      | Error message -> return Error message
+      | Ok () ->
+      match! RouteGate.admit ctx.SessionOps RouteGate.productionWithin (RouteGate.routeOf currentCapability.Value) toolName sessionId workingDirectory with
+      | Error message -> return Error message
+      | Ok () ->
+      match checkToolAuthorityGate ctx agent workingDirectory toolName with
+      | Error message -> return Error message
+      | Ok () ->
+      match Affordances.toolGate toolName with
+      | Some Affordances.ToolGate.AlwaysAvailable ->
+        return Ok (admission GateResolution.NotResolved)
+      | Some Affordances.ToolGate.StateGated ->
+        let! resolution = resolveSessionId ctx agent sessionId workingDirectory
+        // The four guarded tools that route to a session (reset, hard reset, switch workflow, stop app) are refused here
+        // when another member made it. `stop_session` is checked in its own body, because its gate class lets it reach a
+        // session that never became ready.
+        let! refusal =
+          match Affordances.ToolName.tryParse toolName |> Option.bind SessionAction.ofTool, resolution with
+          | Some action, (Routable sid | WarmingUp (sid, _) | Unroutable (sid, _) | FaultedSession (sid, _)) -> sessionAccessRefusalForCall ctx action sid // faulted still holds another's state
+          | Some _, (InvalidSessionId _ | Gone _)
+          | None, (Routable _ | WarmingUp _ | Unroutable _ | FaultedSession _ | InvalidSessionId _ | Gone _) -> Task.FromResult None
+        match refusal with
+        | Some error -> return Error(SageFsError.describeForAgent error)
+        | None ->
+        let! verdict =
+          match resolution with
+          // Worker-authoritative state for the routable session.
+          | Routable sid -> requireTool ctx sid toolName probeBound
+          // Mid-swap, and the whole of "discovery still drops a request that finds no worker": the session exists,
+          // it is merely not serving yet. Wait for the replacement, then judge the state the wait released. If the
+          // wait does not deliver, fall through to routing's own verdict — widening what a caller can DO without
+          // changing what a refusal SAYS.
+          | WarmingUp (sid, status) ->
+            task {
+              match! ctx.SessionOps.AwaitReady (toSessionId sid) Timeouts.rebuildReadyWait with
+              | Result.Ok () -> return allowedIn SessionState.Ready
+              // The wait did not deliver Ready: fall back to the state routing already had, so the refusal
+              // still names the tool and the state exactly as it did before this wait existed.
+              | Result.Error _ ->
+                return allowedIn (WorkerProtocol.SessionLifecycleStatus.toSessionState status)
+            }
+          | Unroutable (_, status) ->
+            Task.FromResult (allowedIn (WorkerProtocol.SessionLifecycleStatus.toSessionState status))
+          | FaultedSession _ -> Task.FromResult (allowedIn SessionState.Faulted)
+          // No session reachable: code tools are refused with the routing reason, not "wait for Ready".
+          | Gone message ->
+            Task.FromResult (allowedIn SessionState.Uninitialized |> Result.mapError (fun _ -> message))
+          // Not a session at all: the same refusal shape as Gone, carrying the
+          // argument's own guidance instead of a session state.
+          | InvalidSessionId _ -> Task.FromResult (allowedIn SessionState.Uninitialized |> Result.mapError (fun _ -> formatSessionResolution resolution))
+        return verdict |> Result.map (fun () -> admission (GateResolution.Resolved resolution))
+      | None ->
+        return allowedIn SessionState.Uninitialized |> Result.map (fun () -> admission GateResolution.NotResolved)
+    }
+
+  /// The gate over the daemon's own capability table and identity policy.
+  let admitToolCallWithin (probeBound: TimeSpan) (ctx: McpContext) (agent: string) (sessionId: string option) (workingDirectory: string option) (toolName: string) =
+    admitToolCallWithinStore capabilityStore probeBound ctx agent sessionId workingDirectory toolName
+
+  /// The gate, answering only whether the call may run.
+  let enforceToolCallGate
+    (ctx: McpContext)
+    (agent: string)
+    (sessionId: string option)
+    (workingDirectory: string option)
+    (toolName: string)
+    : Task<Result<unit, string>> =
+    task {
+      let! verdict = admitToolCallWithin Timeouts.gateStatusProbe ctx agent sessionId workingDirectory toolName
+      return verdict |> Result.map ignore
+    }
+
+  /// The admission for the tool call running on this async flow, set by
+  /// `runAdmitted` around the tool body and cleared after it.
+  let private currentAdmission = new System.Threading.AsyncLocal<GateAdmission option>()
+
+  /// Run a tool body with the gate's admission in scope, so `resolveAdmitted`
+  /// can hand it the session the gate already resolved.
+  let runAdmitted (admission: GateAdmission) (run: unit -> Task<'a>) : Task<'a> =
+    task {
+      currentAdmission.Value <- Some admission
+      try
+        return! run ()
+      finally
+        currentAdmission.Value <- None
+    }
+
+  /// The session a tool body should use. When the gate resolved this same call
+  /// (same tool, same session id and working directory), that resolution is
+  /// returned as it is; anything else resolves now, as it always did.
+  let resolveAdmitted
+    (ctx: McpContext)
+    (toolName: string)
+    (agent: string)
+    (sessionId: string option)
+    (workingDirectory: string option)
+    : Task<SessionResolution> =
+    match currentAdmission.Value with
+    | Some { ToolName = admittedTool
+             SessionId = admittedSession
+             WorkingDirectory = admittedDirectory
+             Resolution = GateResolution.Resolved resolution }
+      when admittedTool = toolName && admittedSession = sessionId && admittedDirectory = workingDirectory ->
+      Task.FromResult resolution
+    | _ -> resolveSessionId ctx agent sessionId workingDirectory
+
+  /// Look up the workflow for a session from the Elm model.
+  /// Falls back to Interactive (identity for enhancement) when the model is unavailable.
+  let getWorkflowForSession (ctx: McpContext) (sid: string) : WorkflowTypes.SessionWorkflow =
+    match ctx.GetElmModel with
+    | Some getModel ->
+      let model = getModel()
+      match model.SessionContext with
+      | Some sc when sc.SessionId = sid -> sc.Workflow
+      | _ -> WorkflowTypes.SessionWorkflow.Interactive
+    | None -> WorkflowTypes.SessionWorkflow.Interactive
+
+  /// Format a WorkerResponse.EvalResult for display, with workflow-aware error enhancement.
+  let formatWorkerEvalResult (workflow: WorkflowTypes.SessionWorkflow) (response: WorkerProtocol.WorkerResponse) : string =
+    match response with
+    | WorkerProtocol.WorkerResponse.EvalResult(_, result, diags, metadata) ->
+      let diagStr =
+        match List.isEmpty diags with
+        | true -> ""
+        | false ->
+          diags
+          |> List.map (fun d ->
+            // Include the (line,col) span so an agent can make a surgical edit
+            // instead of re-reading the whole snippet (dogfood finding F4 — the
+            // text path dropped the span check_fsharp_code already shows). Omit
+            // it only when there is no real position (StartLine 0).
+            let sev = Features.Diagnostics.DiagnosticSeverity.label d.Severity
+            match d.StartLine with
+            | line when line > 0 -> sprintf "  [%s] (%d,%d) %s" sev line d.StartColumn d.Message
+            | _ -> sprintf "  [%s] %s" sev d.Message)
+          |> String.concat "\n"
+          |> sprintf "\nDiagnostics:\n%s"
+      match result with
+      | Ok output ->
+        // issue #143: raw ANSI escape codes (e.g. from Expecto's colored
+        // console logger, or any printfn'd color) are noise to a human
+        // reading this and actively corrupt an agent trying to parse the
+        // result — strip them at the one place every eval-returning tool's
+        // text output already funnels through.
+        sprintf "%s%s" (EvalReply.withCost metadata (sprintf "%s%s" Features.CellDependencyGraph.McpResultPrefix (stripAnsi output))) diagStr
+      | Error err ->
+        let errText = SageFsError.describeForAgent err
+        // A typed crash already says what to do; guessing at its text would add the wrong advice.
+        let suggestion = match err with SageFsError.FsiHostCrashed _ -> "" | _ -> errText |> ErrorMessages.categorize |> ErrorMessages.getSuggestion
+        let enhanced = WorkflowErrorContext.enhance workflow errText suggestion
+        match String.IsNullOrEmpty enhanced with
+        | true -> sprintf "%s%s" (EvalReply.withCost metadata (sprintf "Error: %s" errText)) diagStr
+        | false -> sprintf "%s%s" (EvalReply.withCost metadata (sprintf "Error: %s\n%s" errText enhanced)) diagStr
+    | WorkerProtocol.WorkerResponse.WorkerError err ->
+      sprintf "Error: %s" (SageFsError.describeForAgent err)
+    | other ->
+      sprintf "Unexpected response: %A" other
+
+  /// Who reads an eval's text. Agents get the framed channel (prefix, verdict,
+  /// banner); editors get the worker's own value, so nothing is stripped downstream.
+  type OutputFormat =
+    | Text  // agents: framed MCP text
+    | Json  // agents: structured data
+    | Editor // editors: the raw value, framed by nothing
+
+  /// Adjust diagnostic line/column numbers in a WorkerResponse by preprocessing offsets.
+  let adjustResponseDiagnostics (lineOffset: int) (colOffset: int) (response: WorkerProtocol.WorkerResponse) =
+    match lineOffset, colOffset with
+    | 0, 0 -> response
+    | _ ->
+      match response with
+      | WorkerProtocol.WorkerResponse.EvalResult(rid, result, diags, meta) ->
+        let adjusted =
+          diags |> List.map (fun d ->
+            { d with
+                StartLine = Middleware.CompilationContext.mapDiagnosticLine lineOffset d.StartLine
+                StartColumn = Middleware.CompilationContext.mapDiagnosticColumn colOffset d.StartColumn
+                EndLine = Middleware.CompilationContext.mapDiagnosticLine lineOffset d.EndLine
+                EndColumn = Middleware.CompilationContext.mapDiagnosticColumn colOffset d.EndColumn })
+        WorkerProtocol.WorkerResponse.EvalResult(rid, result, adjusted, meta)
+      | other -> other
+
+  /// Outcome of running code through /exec's pipeline: distinguishes an eval
+  /// that ran and failed (a compile/runtime error — the request WAS
+  /// processed, its text lives in the formatted output) from an eval that
+  /// never ran at all because the session couldn't be routed to or the
+  /// worker couldn't be reached. `Evaluated` keeps the truthful-200 contract
+  /// (client code is wrong, not SageFs); `InfraFailure` carries the
+  /// `SageFsError` the algebra already classifies (SessionNotRoutable,
+  /// WorkerCommunicationFailed, ...) so a caller — and /exec's HTTP status —
+  /// can tell "your code is wrong" from "SageFs itself is unreachable"
+  /// instead of both being flattened into the same success=false shape.
+  type EvalExecOutcome =
+    | Evaluated of failed: bool
+    | InfraFailure of SageFsError
+
+  module EvalExecOutcome =
+    /// Combine outcomes from statements evaluated in sequence within one
+    /// call: an infra failure anywhere means nothing after it could have
+    /// run against a session that was never reachable, so it wins outright;
+    /// otherwise failures accumulate the way the old bool flag did.
+    let combine (a: EvalExecOutcome) (b: EvalExecOutcome) : EvalExecOutcome =
+      match a, b with
+      | InfraFailure _, _ -> a
+      | _, InfraFailure _ -> b
+      | Evaluated f1, Evaluated f2 -> Evaluated (f1 || f2)
+
+  /// Evaluate a single FSI statement, dispatch Elm events, return formatted output.
+  /// Returns (formatted text, outcome, diagnostics with spans, the
+  /// classified `SageFsError` when this statement failed). The last two
+  /// elements exist so `evalFSharpCodeWithOutcome` can hand `send_fsharp_code`
+  /// structured content instead of re-parsing `formatted` (roast-7 §2) —
+  /// every branch below already has `diags`/`err` in hand from the same
+  /// match that built `formatted`, so this costs nothing new to compute.
+  let private evalSingleStatement (ctx: McpContext) (sid: string) (format: OutputFormat) (lineOffset: int) (colOffset: int) (asked: System.TimeSpan) (left: System.TimeSpan) (statement: string) : Task<string * EvalExecOutcome * WorkerProtocol.WorkerDiagnostic list * SageFsError option * EvalCost> = task {
+    notifyElm ctx (TuiEvent.EvalStarted (sid, statement))
+    let workflow = getWorkflowForSession ctx sid
+    let! routeResult, note = EvalWait.reply asked left Timeouts.evalCancelAnswer Message
+                               (fun requestId -> routeToSession ctx sid (fun _ -> WorkerProtocol.WorkerMessage.EvalCode(statement, requestId)))
+                               (fun requestId -> routeToSession ctx sid (fun _ -> WorkerProtocol.WorkerMessage.CancelEvalRequest requestId) :> Task)
+    return
+      match routeResult with
+      | Ok rawResponse ->
+        let response = adjustResponseDiagnostics lineOffset colOffset rawResponse
+        let formatted =
+          match format with
+          | Json -> McpAdapter.formatWorkerEvalResultJson response
+          | Text -> note + formatWorkerEvalResult workflow response
+          | Editor -> note + EvalEditorOutput.render workflow response
+        match response with
+        | WorkerProtocol.WorkerResponse.EvalResult(_, Ok _, diags, metadata) ->
+          // A successful eval proves the session can still function.
+          // If a previous TypeLoadException was recorded, clear it — the session recovered.
+          match typeIdentityDiagnostics.TryRemove(sid) with
+          | true, _ -> Log.info "Session %s recovered from TypeLoadException (successful eval cleared the diagnostic)" sid
+          | false, _ -> ()
+          notifyElm ctx (
+            TuiEvent.EvalCompleted (sid, formatted, diags |> List.map WorkerProtocol.WorkerDiagnostic.toDiagnostic))
+          match metadata |> Map.tryFind "liveTestHookResult" with
+          | Some json ->
+            try
+              let hookResult =
+                WorkerProtocol.Serialization.deserialize<Features.LiveTesting.LiveTestHookResultDto> json
+              match List.isEmpty hookResult.DetectedProviders with
+              | false -> notifyElm ctx (TuiEvent.ProvidersDetected hookResult.DetectedProviders)
+              | true -> ()
+              match Array.isEmpty hookResult.DiscoveredTests with
+              | false -> notifyElm ctx (TuiEvent.TestsDiscovered (sid, hookResult.DiscoveredTests))
+              | true -> ()
+              match Array.isEmpty hookResult.AffectedTestIds with
+              | false -> notifyElm ctx (TuiEvent.AffectedTestsComputed (hookResult.AffectedTestIds, hookResult.ChangedSymbolNames |> Array.toList))
+              | true -> ()
+            with ex -> Log.warn "Failed to deserialize hook result: %s\n%s" ex.Message (ex.StackTrace |> Option.ofObj |> Option.defaultValue "")
+          | None -> ()
+          // Live bound-value snapshot → adaptive live-bindings store (dashboard
+          // watch window). Pulled AFTER the eval reply, never attached to it
+          // (roast-4 #2) — fire-and-forget so a slow or failed reflection
+          // walk can never delay this eval's result to the caller.
+          match ctx.LiveBindings with
+          | Some hub ->
+            let ask : Features.LiveBindingsPane.Feed.Ask =
+              fun message ->
+                async {
+                  match! routeToSession ctx sid (fun _ -> message) |> Async.AwaitTask with
+                  | Ok response -> return Result.Ok response
+                  | Error routeError -> return Result.Error(routeErrorToSageFsError sid routeError)
+                }
+            Async.Start (Features.LiveBindingsPane.Feed.pull ask hub.Adaptive hub.Notes sid (fun () -> hub.ConfiguredWalk sid))
+          | None -> ()
+          match metadata |> Map.tryFind "assemblyLoadErrors" with
+          | Some json ->
+            try
+              let errors =
+                WorkerProtocol.Serialization.deserialize<Features.LiveTesting.AssemblyLoadError list> json
+              match List.isEmpty errors with
+              | false -> notifyElm ctx (TuiEvent.AssemblyLoadFailed errors)
+              | true -> ()
+            with ex -> Log.warn "Failed to deserialize assembly load errors: %s\n%s" ex.Message (ex.StackTrace |> Option.ofObj |> Option.defaultValue "")
+          | None -> ()
+          // Success — the typed Ok outcome, not string sniffing, decides truth.
+          (formatted, Evaluated false, diags, None, EvalReply.costOf metadata)
+        | WorkerProtocol.WorkerResponse.EvalResult(_, Error err, diags, metadata) ->
+          let errText = SageFsError.describe err
+          // Track TypeLoadException so targeted_verify can flag the session as compromised.
+          match ErrorMessages.categorize errText with
+          | ErrorMessages.ErrorCategory.TypeLoad ->
+            typeIdentityDiagnostics.[sid] <- errText
+            Log.warn "TypeLoadException detected for session %s — type identity compromised" sid
+          | _ -> ()
+          notifyElm ctx (
+            TuiEvent.EvalFailed (sid, errText))
+          // The eval RAN — it's a compile/runtime failure in the user's code,
+          // not an infra failure. Keeps the truthful-200 contract: /exec
+          // stays 200 with the error text in `result`.
+          (formatted, Evaluated true, diags, Some err, EvalReply.costOf metadata)
+        | WorkerProtocol.WorkerResponse.WorkerError err ->
+          // The worker replied but could not run the eval at all (e.g. still
+          // starting up) — this already IS a classified SageFsError, so
+          // route it through the algebra instead of flattening it to a bool.
+          notifyElm ctx (TuiEvent.EvalFailed (sid, SageFsError.describe err))
+          (formatted, InfraFailure err, [], Some err, EvalCost.unmeasured)
+        // Every case an eval can get is matched above; anything else is a protocol mix-up, never a clean eval.
+        | other ->
+          let err = McpToolRefusals.unexpectedEvalAnswer sid other
+          notifyElm ctx (TuiEvent.EvalFailed (sid, SageFsError.describe err))
+          (sprintf "Error: %s" (SageFsError.describeForAgent err), InfraFailure err, [], Some err, EvalCost.unmeasured)
+      | Error msg ->
+        let err = routeErrorToSageFsError sid msg
+        notifyElm ctx (TuiEvent.EvalFailed (sid, routeErrorMessage msg))
+        (sprintf "Error: %s" (routeErrorMessage msg), InfraFailure err, [], Some err, EvalCost.unmeasured)
+  }
+
+  /// Evaluate F# code. Returns (formatted output, outcome, diagnostics with
+  /// spans, the last classified `SageFsError` if any statement failed,
+  /// the write-back verdict) —
+  /// `Evaluated failed` when the code ran (a compile/runtime failure still
+  /// counts as ran: /exec keeps its truthful-200 contract), `InfraFailure
+  /// err` when it never ran because the session/worker was unreachable. The
+  /// distinction comes from the typed worker outcome, never string
+  /// sniffing. The diagnostics and the error let `send_fsharp_code` return
+  /// structured content (roast-7 §2) without re-deriving it from `output`.
+  /// Most callers use `sendFSharpCode` (string-only view).
+  let evalFSharpCodeWithOutcome
+      (ctx: McpContext) (agentName: string) (code: string) (format: OutputFormat)
+      (sessionId: string option) (workingDirectory: string option)
+      (filePath: string option) (evalMode: string option) (blockStartLine: int option)
+      (intent: string option) (limit: EvalLimit)
+      : Task<string * EvalExecOutcome * WorkerProtocol.WorkerDiagnostic list * SageFsError option * ReplFreshness * EvalWriteBack.WriteBack> =
+    task {
+      // The session the gate already resolved for this very call, if any.
+      let! resolution = resolveAdmitted ctx "send_fsharp_code" agentName sessionId workingDirectory
+      match resolution with
+      | Routable sid ->
+        return! task {
+          let state =
+            compilationStates.GetOrAdd(sid, fun _ -> Middleware.CompilationContext.CompilationState.empty)
+
+          let! fileStructure, updatedCache =
+            match filePath with
+            | Some fp -> task {
+              try
+                let! fs, cache =
+                  Middleware.CompilationContext.parseFileStructureCached fp code state.FileCache
+                return Some fs, cache
+              with
+              | :? System.OperationCanceledException as ex ->
+                return raise ex
+              | exn ->
+                Log.debug "CompilationContext parse failed for %s: %s" fp exn.Message
+                return None, state.FileCache
+              }
+            | None -> Task.FromResult(None, state.FileCache)
+
+          let parsedMode = Middleware.CompilationContext.EvalMode.parse evalMode
+          let preprocessed, updatedModules =
+            Middleware.CompilationContext.preprocessForFsi
+              fileStructure parsedMode blockStartLine state.EvaluatedModules code
+
+          // Note: concurrent MCP calls for the same session could race here.
+          // Blast radius is small — lost cache entry means one extra ~7ms parse,
+          // lost EvaluatedModules entry means unnecessary `open` or duplicate module error.
+          // Acceptable since evals are effectively serialized per session by the FSI lock.
+          compilationStates.[sid] <- { state with EvaluatedModules = updatedModules; FileCache = updatedCache }
+
+          let statements = McpAdapter.splitStatements preprocessed.Code
+          Instrumentation.fsiEvals.Add(1L)
+          Instrumentation.fsiStatements.Add(int64 statements.Length)
+          let span = Instrumentation.startSpan Instrumentation.mcpSource "fsi.eval"
+                       ["fsi.agent.name", box agentName; "fsi.statement.count", box statements.Length; "fsi.session.id", box sid]
+          // Record agent activity for multi-agent coordination — keyed by the
+          // BOUND connection, not the self-declared agentName (memberIdFor).
+          // recordMemberActivity (not recordToolCall) so Role is derived from
+          // the MemberId case itself, never by re-classifying the resolved
+          // key's text (Phase 0 item 4 of sagefs-multiagent-vision.md §10).
+          AgentActivityTracker.recordMemberActivity ctx.ActivityTracker (memberIdFor agentName) sid filePath intent DateTime.UtcNow
+
+          let evalSw = System.Diagnostics.Stopwatch.StartNew()
+          let! progress =
+            statements
+            |> List.fold
+              (fun (earlier: Task<EvalProgress<EvalExecOutcome>>) statement ->
+                task {
+                  let! sofar = earlier
+                  let! output, stmtOutcome, diags, errOpt, cost = evalSingleStatement ctx sid format preprocessed.LineOffset preprocessed.ColumnOffset (EvalLimit.span limit) (EvalLimit.span limit - evalSw.Elapsed) statement
+                  return EvalProgress.add EvalExecOutcome.combine output stmtOutcome diags errOpt cost sofar
+                })
+              (Task.FromResult (EvalProgress.start (Evaluated false)))
+          let allOutputs, outcome, allDiags = progress.Outputs, progress.Outcome, progress.Diagnostics
+          let lastError, totalCost = EvalProgress.lastError progress, progress.Cost
+
+          let finalOutput =
+            match format with
+            | Json when statements.Length > 1 ->
+              let items = List.rev allOutputs |> List.map (fun s -> s) |> String.concat ","
+              sprintf "[%s]" items
+            | _ when statements.Length > 1 ->
+              String.concat "\n\n" (List.rev allOutputs)
+            | _ -> allOutputs |> List.tryHead |> Option.defaultValue ""
+
+          evalSw.Stop()
+          // Record the eval into the shared feature push-state history so the
+          // pure-MCP path feeds get_recent_fsi_events/filmstrip/impact_forecast,
+          // exactly as the /exec bridge already does (roast-7 §2/§3). None in
+          // tests. Uses the raw finalOutput (not the advisory-enriched text) to
+          // match what /exec stores.
+          recordEvalForSession ctx sid code finalOutput evalSw.ElapsedMilliseconds totalCost
+          Instrumentation.succeedSpan span
+          // Compute file-overlap advisory AFTER caching raw output
+          let enrichedOutput =
+            match format, filePath with
+            | Editor, Some _ | Editor, None | Json, Some _ | Json, None | Text, None -> finalOutput
+            | Text, Some fp ->
+              let presences = AgentActivityTracker.getActivePresences ctx.ActivityTracker (Some sid) Timeouts.agentPresenceEviction DateTime.UtcNow
+              let advisories = SessionOperations.FileOverlapAdvisory.compute (resolvedKey agentName) [fp] presences
+              SessionOperations.CoordinationEnrichment.enrichEvalWithAdvisories advisories finalOutput
+          // Eval write-back (roadmap "A REPL eval changes the running app", the write-to-source
+          // slice): a successful eval that named its file and block is spliced back into that file
+          // through the tweak door's per-file lock and its journal-before-rename, so the existing
+          // watcher -> plan -> build -> delta pipeline delivers it — no new delivery path. Decided
+          // here, before the freshness lines, so the verdict reads with the eval's own output; a
+          // failed eval writes nothing and says why.
+          let! writeBack =
+            match outcome with
+            | Evaluated false -> EvalWriteBackWire.persist (fun () -> ctx.SessionOps.GetSessionInfo (toSessionId sid)) sid filePath blockStartLine code
+            | Evaluated true -> Task.FromResult(EvalWriteBack.WriteBack.NotPersisted "the eval failed, so nothing was written back")
+            | InfraFailure _ -> Task.FromResult(EvalWriteBack.WriteBack.NotPersisted "the eval never ran (SageFs could not reach the session), so nothing was written back")
+          // The verdict joins the text only when the call named a file_path, i.e. asked for a write; a plain eval's text is its own output. JSON stays JSON
+          // (structuredContent carries the verdict as a field either way), exactly as the freshness banner is handled below.
+          let enrichedOutput =
+            match format, filePath with
+            | Text, Some _ -> enrichedOutput + Environment.NewLine + EvalWriteBack.WriteBack.describe writeBack
+            | Text, None | Json, Some _ | Json, None | Editor, Some _ | Editor, None -> enrichedOutput
+          // Said after the result when the REPL runs the build from before a patch the app took. JSON is data and keeps its shape.
+          let! freshness = SessionStatusPayload.replFreshnessOf ctx.SessionOps sid
+          let shown = match format with | Text -> ReplFreshness.annotate freshness enrichedOutput | Json | Editor -> enrichedOutput
+          return (shown, outcome, allDiags, lastError, freshness, writeBack)
+        }
+      | other ->
+        let err = SageFsError.SessionNotRoutable (formatSessionResolution other)
+        return (sprintf "Error: %s" (formatSessionResolution other), InfraFailure err, [], Some err, ReplFreshness.Unknown FreshnessUnknown.NotRead, EvalWriteBack.WriteBack.NotPersisted "the eval never ran (the session did not resolve), so nothing was written back")
+    }
+
+  /// String-only view of evalFSharpCodeWithOutcome — keeps existing callers.
+  let sendFSharpCode
+      (ctx: McpContext) (agentName: string) (code: string) (format: OutputFormat)
+      (sessionId: string option) (workingDirectory: string option)
+      (filePath: string option) (evalMode: string option) (blockStartLine: int option)
+      (intent: string option)
+      : Task<string> =
+    task {
+      let! output, _, _, _, _, _ = evalFSharpCodeWithOutcome ctx agentName code format sessionId workingDirectory filePath evalMode blockStartLine intent (EvalLimit.Default Timeouts.evalCall)
+      return output
+    }
+
+  /// Real recent-eval history for the resolved session (roast-7 §3a/§16
+  /// item 3) — this used to be hardcoded to "Recent events: none recorded"
+  /// regardless of what actually happened, even though `send_fsharp_code`'s
+  /// own tool description tells agents to call this "if the return value is
+  /// ambiguous". Reads the same `FeaturePushState.EvalHistory` the
+  /// dashboard filmstrip and `plan_ripple`/`impact_forecast` already read
+  /// (`Features.FeatureHooks.recentEvals`) — never a hardcoded string.
+  ///
+  /// Both write paths now feed this history: the daemon's `/exec` HTTP bridge
+  /// (McpServer.fs, CLI-integrated client) AND the pure-MCP `send_fsharp_code`
+  /// path, which records via `McpContext.RecordEval` — the write counterpart to
+  /// GetFeatureState, wired to the same `FeaturePushState ref` (roast-7 §2/§3
+  /// follow-up, the gap this comment used to describe). This function is honest
+  /// either way: real events when they exist, a plain "no events yet" when they
+  /// do not — never a lie.
+  let getRecentEvents (ctx: McpContext) (agent: string) (count: int) (workingDirectory: string option) : Task<string> =
+    withSessionWd ctx agent (RouteTarget.ofOption workingDirectory) (fun sid -> task {
+      match featureStateForSession ctx sid with
+      | None ->
+        return "Feature state not available — no active session."
+      | Some state ->
+        match Features.FeatureHooks.recentEvals count state with
+        | [] ->
+          return "No FSI events recorded yet for this session."
+        | events ->
+          let lines =
+            events
+            |> List.map (fun (e: Features.FeatureHooks.EvalHistoryEntry) ->
+              let kind =
+                match e.Result.StartsWith("Error:", StringComparison.Ordinal) with
+                | true -> "Error"
+                | false -> "Eval"
+              sprintf "[%s] #%d (%dms) %s: %s -> %s"
+                (e.Timestamp.ToString("HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture))
+                e.CellIndex e.DurationMs kind
+                (McpAdapter.previewLine 120 e.Code)
+                (McpAdapter.previewLine 200 e.Result))
+          return sprintf "Recent events (%d, oldest first):\n%s" events.Length (String.concat "\n" lines)
+    })
+
+  /// Render a non-Routable resolution (WarmingUp, Unroutable, or
+  /// FaultedSession) as get_fsi_status's structured JSON. Shared by the
+  /// top-level resolution match AND by the Routable branch's own transport-
+  /// failure fallback, so a session that is ACTUALLY Faulted (per the
+  /// registry) is reported as Faulted — with its real faultReason — no
+  /// matter which path noticed. Before this was shared, a Routable session
+  /// whose worker died between the proxy lookup and the GetStatus call fell
+  /// through to a bare "Error getting status: ..." string that hid a
+  /// faultReason the registry already had, which is exactly the disagreement
+  /// three onboarding trials hit (2026-09-22): get_fsi_status reading
+  /// "Starting" while /api/sessions and the daemon log already knew Failed.
+  /// INVARIANT: called only with WarmingUp / Unroutable / FaultedSession —
+  /// Routable and Gone are handled by their own callers and never reach here.
+  let internal renderWarmingOrFaulted (ctx: McpContext) (resolution: SessionResolution) : Task<string> =
+    task {
+      match resolution with
+      | WarmingUp (sid, status) | Unroutable (sid, status) ->
+        let availableTools = Affordances.availableTools SessionState.WarmingUp
+        let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+        let elapsedSeconds =
+          info |> Option.map (fun i -> (DateTime.UtcNow - i.CreatedAt).TotalSeconds)
+        let! progress = ctx.SessionOps.GetWarmupProgress (toSessionId sid)
+        return
+          Json.serialize Json.standard
+            {| state = "Rebuilding"
+               sessionId = sid
+               status = WorkerProtocol.SessionLifecycleStatus.label status
+               message = formatSessionResolution resolution
+               elapsedSeconds = elapsedSeconds
+               // The worst-case wall clock a warming session can take: the
+               // pre-port phase's absolute ceiling (Timeouts.warmupAbsoluteMax
+               // — silence trips it sooner, at warmupInactivityLimit since
+               // the last WARMUP_PROGRESS= line) plus the post-port
+               // ready-poll's own bound.
+               boundSeconds = Timeouts.warmupAbsoluteMax.TotalSeconds + Timeouts.warmupReadyPollMax.TotalSeconds
+               inactivityBoundSeconds = Timeouts.warmupInactivityLimit.TotalSeconds
+               // The tier the waits above are scaled for: on a slow machine a longer wait is expected, and the
+               // progress text says so while a start is running.
+               machineTier = MachineTier.toString Timeouts.machineTier
+               progress = progress
+               available = availableTools |}
+      | FaultedSession (sid, cause) ->
+        let availableTools = Affordances.availableTools SessionState.Faulted
+        return
+          Json.serialize Json.standard
+            {| state = SessionStatusPayload.stateLabelOf SessionState.Faulted
+               sessionId = sid
+               machineTier = MachineTier.toString Timeouts.machineTier
+               faultReason = FaultCause.describe cause
+               message = formatSessionResolution resolution
+               available = availableTools |}
+      | Routable sid ->
+        // Defensive only — see INVARIANT above. Never expected in practice.
+        return Json.serialize Json.standard {| state = "Rebuilding"; sessionId = sid; message = "" |}
+      | Gone _ | InvalidSessionId _ ->
+        return Json.serialize Json.standard {| state = "NoSession"; message = formatSessionResolution resolution |}
+    }
+
+  let getDaemonStatus (ctx: McpContext) : Task<string> =
+    task {
+      let machineMemory = SageFs.Features.MachineMemory.current ()
+      let health = ctx.GetDaemonHealth ()
+      let telemetry = ctx.GetProcessTelemetry ()
+      let leases = SageFs.Features.LeaseWatch.snapshot ()
+      let anomalyRows =
+        health
+        |> Option.bind (fun h -> Some h.Anomalies)
+        |> Option.defaultValue []
+        |> List.choose (fun verdict ->
+          SageFs.Features.HealthAnomaly.evidenceOf verdict
+          |> Option.map (fun evidence ->
+            {| signal = SageFs.Features.HealthAnomaly.signalName evidence.Signal
+               state = SageFs.Features.HealthAnomaly.verdictName verdict
+               message = SageFs.Features.HealthAnomaly.describe verdict |> Option.defaultValue ""
+               observedValue = evidence.ObservedValue
+               baselineMean = evidence.BaselineMean
+               baselineStdDev = evidence.BaselineStdDev
+               deviationInSigmas = evidence.DeviationInSigmas
+               sustainedForSeconds = evidence.SustainedFor.TotalSeconds
+               samplesSustained = evidence.SamplesSustained |}))
+      let sessionSummaries =
+        health |> Option.map (fun h -> h.SessionSummaries) |> Option.defaultValue []
+      let countStatus status =
+        sessionSummaries |> List.filter (fun session -> session.Status = status) |> List.length
+      let payload = {|
+        state = "Ready"
+        scope = "Daemon"
+        daemonVersion = health |> Option.map (fun h -> h.Version) |> Option.defaultValue SageFs.Server.DaemonInfo.version
+        coreVersion = SageFs.Features.FrictionTelemetryTypes.SageFsVersion.current ()
+        daemonPid = health |> Option.map (fun h -> h.DaemonPid) |> Option.defaultValue Environment.ProcessId
+        mcpPort = health |> Option.map (fun h -> h.DaemonPort) |> Option.defaultValue ctx.McpPort
+        uptimeSeconds =
+          health |> Option.map (fun h -> h.Uptime.TotalSeconds) |> Option.defaultValue 0.0
+        overall = health |> Option.map (fun h -> SageFs.Features.DaemonHealth.healthLabel (SageFs.Features.DaemonHealth.overallStatus h)) |> Option.defaultValue "Unknown"
+        componentFailures = health |> Option.map (fun h -> SageFs.Features.ComponentWatch.wire h.ComponentFailures) |> Option.defaultValue Array.empty
+        memoryPressure =
+          health |> Option.map (fun h -> SageFs.MemoryPressure.describe h.MemoryPressure) |> Option.defaultValue (SageFs.MemoryPressure.describe SageFs.MemoryPressure.Normal)
+        memoryPressureNote = health |> Option.map (fun h -> SageFs.MemoryPressure.explainWith h.MemoryPressure (SageFs.Features.MemoryPressureWatch.noteFor h.MemoryPressure)) |> Option.defaultValue ""
+        machineMemory =
+          {| totalBytes = machineMemory.TotalBytes
+             availableBytes = machineMemory.AvailableBytes |}
+        daemonHeldBytes = health |> Option.map (fun h -> int64 h.MemoryMB * 1_048_576L) |> Option.defaultValue 0L
+        aggregateResidentBytes = telemetry |> Option.map (fun t -> t.AggregateResidentBytes) |> Option.defaultValue 0L
+        aggregateCpuPercent = telemetry |> Option.map (fun t -> t.AggregateCpuPercent) |> Option.defaultValue 0.0
+        telemetrySampledAt = telemetry |> Option.map (fun t -> t.SampledAt) |> Option.defaultValue DateTimeOffset.UtcNow
+        processes = telemetry |> Option.map (fun t -> t.Processes) |> Option.defaultValue []
+        sessions = {|
+          total = sessionSummaries |> List.length
+          ready = countStatus SageFs.Features.SessionHealthStatus.Ready
+          evaluating = countStatus SageFs.Features.SessionHealthStatus.Evaluating
+          warmingUp = countStatus SageFs.Features.SessionHealthStatus.WarmingUp
+          faulted = countStatus SageFs.Features.SessionHealthStatus.Faulted
+          stopped = countStatus SageFs.Features.SessionHealthStatus.Stopped
+        |}
+        leases = {| activeCount = leases.ActiveCount
+                    queueDepth = leases.QueueDepth
+                    active = leases.Active
+                    queue = leases.Queue |}
+        hatch = SageFs.Features.HatchWire.section (SageFs.Features.HatchWatch.snapshot ())
+        anomalies = anomalyRows
+        available = SageFs.Affordances.availableTools SageFs.SessionState.Uninitialized
+      |}
+      return Json.serialize Json.standard payload
+    }
+
+  /// Take a lease for the bound MCP connection under the name and working directory the caller gave.
+  /// Two sub-agents on one connection that give different names are two holders.
+  let acquireWorkLease (agentName: string) (workingDirectory: string) (kind: SageFs.ExpensiveWorkLease.Kind) : string =
+    let holder = SageFs.ExpensiveWorkLease.Holder.make (resolvedKey "mcp") agentName workingDirectory
+    let decision = SageFs.Features.LeaseWatch.request holder kind
+    SageFs.McpLeaseWire.decisionJson DateTimeOffset.UtcNow holder kind decision
+
+  /// Release a lease by id. Only the connection that holds it can: the id is the capability.
+  let releaseWorkLease (leaseId: string) : Result<string, SageFsError> =
+    match String.IsNullOrWhiteSpace leaseId with
+    | true -> Error (SageFsError.JsonParseError("release_work_lease", "lease_id is required"))
+    | false ->
+      let id = SageFs.ExpensiveWorkLease.LeaseId.ofWire leaseId
+      match SageFs.Features.LeaseWatch.releaseOwned (resolvedKey "mcp") id with
+      | SageFs.ExpensiveWorkLease.ReleaseOutcome.Released -> Ok "released"
+      | SageFs.ExpensiveWorkLease.ReleaseOutcome.AlreadyGone -> Ok "already_gone_or_not_owned"
+
+  /// The worker's own warmup report for a session: when it loaded the build it runs, and which assemblies. None when the worker
+  /// cannot answer, which the source state then says as Unknown.
+  let warmupOf (ctx: McpContext) (sid: string) : Task<WarmupContext option> =
+    task {
+      match ctx.GetWarmupContext with
+      | None -> return None
+      | Some get ->
+        try return! get sid
+        with _ -> return None
+    }
+
+  let private sessionStatusPayload
+    (ctx: McpContext)
+    (agent: string)
+    (sessionId: string option)
+    (workingDirectory: string option)
+    : Task<string> =
+    task {
+      let! resolution = resolveSessionId ctx agent sessionId workingDirectory
+      match resolution with
+      | Gone _ | InvalidSessionId _ ->
+        // `lifecycle` is in EVERY shape, so polling for it sees "not this one yet", not a crash.
+        return Json.serialize Json.standard (
+          {| state = "NoSession"; scope = "Session"; lifecycle = "NoSession"; message = formatSessionResolution resolution |})
+      | WarmingUp (sid, status) | Unroutable (sid, status) ->
+        let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+        let targets = info |> Option.bind (fun value -> SessionProjectTarget.tryCreateMany value.Projects |> Result.toOption) |> Option.defaultValue []
+        return Json.serialize Json.standard (
+          {| state = SessionStatusPayload.stateLabelOf SessionState.WarmingUp
+             scope = "Session"
+             sessionId = sid
+             lifecycle = WorkerProtocol.SessionLifecycleStatus.label status
+             target = targets |> List.map SessionProjectTarget.toWire
+             loadedProjects = info |> Option.map (fun value -> value.ProjectRoles |> List.map _.Path) |> Option.defaultValue []
+             workerPid = WorkerProtocol.SessionLifecycleStatus.workerPid status
+             workerPort = WorkerProtocol.SessionLifecycleStatus.workerPort status; coreAdoption = SessionStatusPayload.coreAdoptionJson (HostCoreAdoption.noteFor sid); health = SessionStatusPayload.healthOfInfo info status
+             lastRestart = SessionStatusPayload.lastRestartJson (SessionStatusPayload.lastRestartOfSession info None)
+             lastReload = SessionReload.toWire (SessionStatusPayload.lastReloadOfSession info)
+             replFreshness = ReplFreshness.toWire (SessionStatusPayload.replFreshnessOfSession info)
+             // No worker to ask, so a rebuild in progress is what this shape can say about the source.
+             sourceState = SourceState.toWire (SourceStateProbe.ofSessionRecord info SourceStateProbe.WarmupReading.NotReported)
+             available = SageFs.Affordances.availableTools SageFs.SessionState.WarmingUp |})
+      | FaultedSession (sid, cause) ->
+        let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+        let targets = info |> Option.bind (fun value -> SessionProjectTarget.tryCreateMany value.Projects |> Result.toOption) |> Option.defaultValue []
+        return Json.serialize Json.standard (
+          {| state = SessionStatusPayload.stateLabelOf SessionState.Faulted
+             scope = "Session"
+             sessionId = sid
+             lifecycle = "Faulted"
+             faultReason = FaultCause.describe cause; coreAdoption = SessionStatusPayload.coreAdoptionJson (HostCoreAdoption.noteFor sid); health = info |> Option.map (fun i -> SessionStatusPayload.healthOfInfo (Some i) i.Status) |> Option.defaultWith (fun () -> SessionHealth.toJson (SessionHealth.Failed (FaultCause.describe cause)))
+             target = targets |> List.map SessionProjectTarget.toWire
+             loadedProjects = info |> Option.map (fun value -> value.ProjectRoles |> List.map _.Path) |> Option.defaultValue []
+             lastRestart = SessionStatusPayload.lastRestartJson (SessionStatusPayload.lastRestartOfSession info None)
+             lastReload = SessionReload.toWire (SessionStatusPayload.lastReloadOfSession info)
+             replFreshness = ReplFreshness.toWire (SessionStatusPayload.replFreshnessOfSession info)
+             sourceState = SourceState.toWire (SourceStateProbe.ofSessionRecord info SourceStateProbe.WarmupReading.NotReported)
+             available = SageFs.Affordances.availableTools SageFs.SessionState.Faulted |})
+      | Routable sid ->
+        let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+        let! routeResult =
+          routeStatusQuery ctx sid (fun replyId -> WorkerProtocol.WorkerMessage.GetStatus (WorkerProtocol.SessionId.value replyId))
+        match info, routeResult with
+        | Some sessionInfo, Ok (WorkerProtocol.WorkerResponse.StatusResult(_, snapshot)) ->
+          let targets = SessionProjectTarget.tryCreateMany sessionInfo.Projects |> Result.defaultValue []
+          let reconciliation =
+            SageFs.ProjectResolution.reconcile targets sessionInfo.ProjectRoles.Length sessionInfo.Status snapshot.Status
+          let reconciledStatus =
+            match reconciliation with
+            | SageFs.ProjectResolution.ReconciledStatus.Reconciled status -> status
+            | SageFs.ProjectResolution.ReconciledStatus.NotYetEarned current -> current
+          // Agents compare list_sessions with this status before trusting the
+          // REPL, so the registry follows the live worker when they differ.
+          match reconciliation with
+          | SageFs.ProjectResolution.ReconciledStatus.Reconciled status when sessionInfo.Status <> status ->
+            do! ctx.SessionOps.UpdateSessionStatus (toSessionId sid) status
+          | _ -> ()
+          let! warmup =
+            match ctx.GetWarmupContext with
+            | Some getCtx -> getCtx sid
+            | None -> Task.FromResult None
+          let health = SessionHealth.ofSession { sessionInfo with Status = reconciledStatus } warmup |> SilentHost.healthOf sid reconciledStatus
+          // ONE reconciled status drives the top-level state AND the
+          // lifecycle. The old code hard-coded `state = "Ready"` while
+          // lifecycle, loadedProjects and health came from the reconciled
+          // status, so a warming session reported "Ready" beside
+          // "lifecycle: Starting" and "loadedProjects: []" — an agent gating
+          // on `state == Ready` walked straight into a session that was not
+          // loaded. Dogfooded live: the exact contradiction the roast reported.
+          return SessionStatusPayload.serialize
+            { SessionState = WorkerProtocol.SessionLifecycleStatus.toSessionState reconciledStatus
+              SessionId = sid
+              Target = targets
+              LoadedProjects = sessionInfo.ProjectRoles |> List.map _.Path
+              ReconciledStatus = reconciledStatus
+              Workflow = sessionInfo.Workflow
+              CoreVersion = snapshot.CoreVersion
+              EvalCount = snapshot.EvalCount
+              AverageDurationMs = snapshot.AvgDurationMs
+              Health = SessionHealth.toJson health
+              // The hard-reset tool answers "initiated" and points here for the
+              // result. Without this a failed rebuild was recorded and then
+              // never shown, so it read exactly like one still running.
+              LastRestart = SessionStatusPayload.lastRestartOfSession info (Some snapshot.CoreVersion)
+              LastReload = sessionInfo.Reload; ReplFreshness = sessionInfo.Freshness
+              SourceState = SourceStateProbe.ofSession sessionInfo (SourceStateProbe.WarmupReading.ofFetch warmup); CoreAdoption = HostCoreAdoption.noteFor sid }
+        | _, _ ->
+          return! renderWarmingOrFaulted ctx resolution
+    }
+
+  /// Park on AwaitReady when the session is on its way to Ready, for at most
+  /// `requested`. A session that is Ready, Faulted or Stopped, one that does
+  /// not exist, and a request for no wait all return at once.
+  let private awaitWarmingSession
+    (ctx: McpContext)
+    (agent: string)
+    (sessionId: string option)
+    (workingDirectory: string option)
+    (requested: TimeSpan)
+    : Task<SessionStatusPayload.WaitReport> =
+    task {
+      match requested > TimeSpan.Zero with
+      | false -> return SessionStatusPayload.StatusWait.notWaited
+      | true ->
+        let! resolution = resolveSessionId ctx agent sessionId workingDirectory
+        let target =
+          match resolution with
+          | Routable sid
+          | WarmingUp (sid, _)
+          | Unroutable (sid, _)
+          | FaultedSession (sid, _) -> Some sid
+          | InvalidSessionId _ | Gone _ -> None
+        match target with
+        | None -> return SessionStatusPayload.StatusWait.notWaited
+        | Some sid ->
+          let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+          let plan =
+            match rebuildsRequested.ContainsKey sid with
+            // The restart is posted ahead of this park, so the rebuild is on the record when it is looked at.
+            | true -> Some SessionStatusPayload.WaitPlan.Park
+            | false -> info |> Option.map (fun i -> SessionStatusPayload.StatusWait.planFor i.Status i.Rebuild)
+          match plan with
+          | Some SessionStatusPayload.WaitPlan.Park ->
+            let clock = System.Diagnostics.Stopwatch.StartNew()
+            let! answer = ctx.SessionOps.AwaitReady (toSessionId sid) requested
+            return
+              ({ Outcome = SessionStatusPayload.StatusWait.ofAwaitReady answer
+                 WaitedMs = clock.ElapsedMilliseconds } : SessionStatusPayload.WaitReport)
+          | Some SessionStatusPayload.WaitPlan.DoNotPark
+          | None -> return SessionStatusPayload.StatusWait.notWaited
+    }
+
+  /// get_session_status with an optional wait: a session that is Starting,
+  /// Building or Restarting parks the call on the SessionManager's AwaitReady
+  /// for up to `waitSeconds` (clamped to 0..Timeouts.statusWaitCap), then the
+  /// normal payload is read, with a `wait` field saying what the wait did.
+  let getSessionStatusAwaiting
+    (ctx: McpContext)
+    (agent: string)
+    (sessionId: string option)
+    (workingDirectory: string option)
+    (waitSeconds: int)
+    : Task<string> =
+    task {
+      let! report =
+        awaitWarmingSession ctx agent sessionId workingDirectory
+          (SessionStatusPayload.StatusWait.clampSeconds waitSeconds)
+      let! payload = sessionStatusPayload ctx agent sessionId workingDirectory
+      return SessionStatusPayload.StatusWait.withReport report payload
+    }
+
+  /// get_session_status without a wait.
+  let getSessionStatus
+    (ctx: McpContext)
+    (agent: string)
+    (sessionId: string option)
+    (workingDirectory: string option)
+    : Task<string> =
+    getSessionStatusAwaiting ctx agent sessionId workingDirectory 0
+
+  let getStartupInfo (ctx: McpContext) (agent: string) (workingDirectory: string option) : Task<string> =
+    withSessionWd ctx agent (RouteTarget.ofOption workingDirectory) (fun sid -> task {
+      let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+      match info with
+      | Some sessionInfo ->
+        let header =
+          sprintf "📋 Startup Information:\n- Session: %s\n- Working Directory: %s\n- Projects: %s\n- MCP Port: %d\n- Status: %s"
+            sid
+            sessionInfo.WorkingDirectory
+            (match sessionInfo.Projects.IsEmpty with
+             | true -> "None"
+             | false -> String.concat ", " (sessionInfo.Projects |> List.map Path.GetFileName))
+            ctx.McpPort
+            (WorkerProtocol.SessionLifecycleStatus.label sessionInfo.Status)
+        // Fetch and append warmup detail
+        let! warmupDetail =
+          match ctx.GetWarmupContext with
+          | Some getCtx ->
+            task {
+              let! wCtx = getCtx sid
+              match wCtx with
+              | Some warmup ->
+                let sessionCtx : SessionContext = {
+                  SessionId = sid
+                  ProjectNames = sessionInfo.Projects
+                  WorkingDir = sessionInfo.WorkingDirectory
+                  Status = WorkerProtocol.SessionLifecycleStatus.label sessionInfo.Status
+                  Warmup = warmup
+                  // Empty on purpose: staleness is `SourceState`, read off the disk when asked (see DaemonMode.fs).
+                  FileStatuses = []
+                  Workflow = sessionInfo.Workflow
+                  AutoOpenNamespaces = DirectoryConfig.autoOpenNamespacesForDirectory sessionInfo.WorkingDirectory
+                }
+                return sprintf "\n\n%s" (McpAdapter.formatWarmupDetailForLlm sessionCtx)
+              | None -> return ""
+            }
+          | None -> Task.FromResult("")
+        return header + warmupDetail
+      | None ->
+        return "SageFs startup information not available yet — session is still initializing"
+    })
+
+  /// Recursively find `.fsproj` under `root`, PRUNING noise directories
+  /// (`McpAdapter.projectNoiseSegments`) so the walk never descends into build
+  /// output or the per-agent worktrees under `.claude/worktrees` — each a full
+  /// checkout that otherwise multiplies every project into a 1,600-path firehose
+  /// (dogfood finding, 2026-09-14). Per-directory IO errors are swallowed so one
+  /// unreadable subtree can't fail the whole discovery.
+  let rec private walkProjectFiles (root: string) : string seq =
+    seq {
+      let files = try Directory.EnumerateFiles(root, "*.fsproj") |> Seq.toArray with _ -> [||]
+      yield! files
+      let subdirs = try Directory.EnumerateDirectories root |> Seq.toArray with _ -> [||]
+      for d in subdirs do
+        let name = Path.GetFileName(d.TrimEnd('/', '\\'))
+        if not (McpAdapter.projectNoiseSegments.Contains name) then
+          yield! walkProjectFiles d
+    }
+
+  /// How many projects to surface to an agent before summarizing the rest — a
+  /// list-style result must fit an agent's context (dogfood finding: the old
+  /// unbounded result overflowed it even under the 256 KiB tool-output cap).
+  let availableProjectsDisplayCap = 40
+
+  let getAvailableProjects (ctx: McpContext) (_agent: string) (workingDirectory: string option) : Task<string> =
+    task {
+      // Resolve working directory without requiring a session.
+      // Try: explicit working_directory → active session's directory → Environment.CurrentDirectory
+      let! workingDir = task {
+        match workingDirectory with
+        | Some wd when not (String.IsNullOrWhiteSpace wd) -> return wd
+        | _ ->
+          // Try to get the working directory from any active session, but don't fail if none exists
+          let! sessions = ctx.SessionOps.GetAllSessions()
+          match sessions with
+          | [ single ] -> return single.WorkingDirectory
+          | _ -> return Environment.CurrentDirectory
+      }
+
+      match Directory.Exists workingDir with
+      | false ->
+        return sprintf "Directory '%s' does not exist. Pass an existing directory as working_directory (an absolute path is safest)." workingDir
+      | true ->
+      let shownProjects, totalProjects =
+        try
+          walkProjectFiles workingDir
+          |> Seq.filter McpAdapter.isProjectFile
+          |> Seq.map (fun p -> Path.GetRelativePath(workingDir, p))
+          |> McpAdapter.selectProjectsForDisplay availableProjectsDisplayCap
+        with
+        | :? System.OperationCanceledException -> reraise()
+        | _ -> [||], 0
+
+      let solutions =
+        try
+          Directory.EnumerateFiles workingDir
+          |> Seq.filter McpAdapter.isSolutionFile
+          |> Seq.map Path.GetFileName
+          |> Seq.toArray
+        with
+        | :? System.OperationCanceledException -> reraise()
+        | _ -> [||]
+
+      return McpAdapter.formatAvailableProjects workingDir shownProjects solutions (totalProjects - shownProjects.Length)
+    }
+
+  let loadFSharpScript (ctx: McpContext) (agentName: string) (filePath: string) (sessionId: string option) (workingDirectory: string option) : Task<string> =
+    withSession ctx agentName sessionId workingDirectory (fun sid -> task {
+      let! routeResult =
+        routeToSession ctx sid
+          (fun replyId -> WorkerProtocol.WorkerMessage.LoadScript(filePath, WorkerProtocol.SessionId.value replyId))
+      return
+        match routeResult with
+        | Ok (WorkerProtocol.WorkerResponse.ScriptLoaded(_, Ok msg)) -> msg
+        | Ok (WorkerProtocol.WorkerResponse.ScriptLoaded(_, Error err)) ->
+          sprintf "Error: %s" (SageFsError.describeForAgent err)
+        | Ok (WorkerProtocol.WorkerResponse.WorkerError err) ->
+          sprintf "Error: %s" (SageFsError.describeForAgent err)
+        | Ok other -> sprintf "Unexpected response: %A" other
+        | Error msg -> sprintf "Error: %s" (routeErrorMessage msg)
+    })
+
+  /// Result-returning sibling of loadFSharpScript. ScriptLoaded's own Error
+  /// case and WorkerError already carry a real SageFsError — this just stops
+  /// throwing that structure away by formatting it into "Error: ..." text
+  /// for a caller that is only going to check the prefix and discard the rest.
+  let loadFSharpScriptResult (ctx: McpContext) (agentName: string) (filePath: string) (sessionId: string option) (workingDirectory: string option) : Task<Result<string, SageFsError>> =
+    withSessionResult ctx agentName sessionId workingDirectory (fun sid -> task {
+      let! routeResult =
+        routeToSession ctx sid
+          (fun replyId -> WorkerProtocol.WorkerMessage.LoadScript(filePath, WorkerProtocol.SessionId.value replyId))
+      return
+        match routeResult with
+        | Ok (WorkerProtocol.WorkerResponse.ScriptLoaded(_, Ok msg)) ->
+          // issue #143: this is the same raw FSI-captured output as
+          // send_fsharp_code's EvalResult (LoadScript evaluates a #load
+          // directive through the same Eval path) — it never routed through
+          // formatWorkerEvalResult's stripAnsi, so it was a second leak.
+          Ok (stripAnsi msg)
+        | Ok (WorkerProtocol.WorkerResponse.ScriptLoaded(_, Error err)) -> Error err
+        | Ok (WorkerProtocol.WorkerResponse.WorkerError err) -> Error err
+        | Ok other -> Ok (sprintf "Unexpected response: %A" other)
+        | Error msg -> Error (SageFsError.ScriptLoadFailed (routeErrorMessage msg))
+    })
+
+  /// The side effects a caller-driven reset owes the moment its reset resolves Ok — including the one rule every in-worker reset path follows: ask the worker for the session's discovery and maps again.
+  let private resetResolvedOk (ctx: McpContext) (sid: string) (previousStatus: WorkerProtocol.SessionLifecycleStatus) : Task<unit> =
+    task {
+      do! setSnapshotStatus ctx sid (readyAfterReset previousStatus)
+      compilationStates.TryRemove(sid) |> ignore
+      notifyElm ctx (TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Running))
+      do! ctx.SessionOps.RefetchLiveTestingState (toSessionId sid)
+    }
+
+  let resetSession (ctx: McpContext) (agent: string) (sessionId: string option) (workingDirectory: string option) : Task<string> =
+    withSessionAllowFaulted ctx agent sessionId workingDirectory (fun sid -> task {
+      let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+      let previousStatus =
+        info
+        |> Option.map (fun sessionInfo -> sessionInfo.Status)
+        |> Option.defaultValue (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.Unexplained WorkerProtocol.FaultOrigin.NotRecorded))
+      do! setSnapshotStatus ctx sid (startingWhileReset previousStatus)
+      notifyElm ctx (TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Starting))
+      let! routeResult =
+        task {
+          try
+            let resetTask =
+              routeToSession ctx sid
+                (fun replyId -> WorkerProtocol.WorkerMessage.ResetSession (WorkerProtocol.SessionId.value replyId))
+            return! resetTask.WaitAsync(Timeouts.softResetCancellation)
+          with
+          | :? OperationCanceledException ->
+            return Result.Error (Message (sprintf "Session '%s' did not respond to reset after %A. The session may be stuck. Try recovery: use stop_session followed by one of the explicit create tools (create_project_session, create_solution_session, create_bare_session) to force a fresh start." sid Timeouts.softResetCancellation))
+        }
+      match routeResult with
+      | Ok (WorkerProtocol.WorkerResponse.ResetResult(_, Ok ())) ->
+        do! resetResolvedOk ctx sid previousStatus
+        // Pushback: resetting a healthy (Ready) session destroys live REPL
+        // definitions — say so explicitly. Faulted/Starting sessions have
+        // nothing to lose, so no warning.
+        let warning =
+          match previousStatus with
+          | WorkerProtocol.SessionLifecycleStatus.Ready _ -> "⚠️ NOTE: resetting clears all REPL definitions and evaluation history. "
+          | _ -> ""
+        return sprintf "%sSession reset successfully. All previous definitions have been cleared." warning
+      | Ok (WorkerProtocol.WorkerResponse.ResetResult(_, Error err)) ->
+        do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.report (SageFsError.describe err)))
+        notifyElm ctx (TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Faulted (SageFsError.describe err)))
+        return sprintf "Error: %s" (SageFsError.describeForAgent err)
+      | Ok other ->
+        do! setSnapshotStatus ctx sid previousStatus
+        return sprintf "Unexpected response: %A" other
+      | Error msg ->
+        let err = routeErrorMessage msg
+        match routeErrorIsTransportFailure msg with
+        | true ->
+          do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.report err))
+          notifyElm ctx (
+            TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Faulted err))
+        | false ->
+          do! setSnapshotStatus ctx sid previousStatus
+        return sprintf "Error: %s" err
+    })
+
+  /// Result-returning sibling of resetSession. Same side effects (status
+  /// writes, notifyElm) — only the return value stops being a formatted
+  /// "Error: ..."/"...NOTE: ..." string a caller has to sniff a prefix off.
+  let resetSessionResult (ctx: McpContext) (agent: string) (sessionId: string option) (workingDirectory: string option) : Task<Result<string, SageFsError>> =
+    withSessionAllowFaultedResult ctx agent sessionId workingDirectory (fun sid -> task {
+      let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+      let previousStatus =
+        info
+        |> Option.map (fun sessionInfo -> sessionInfo.Status)
+        |> Option.defaultValue (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.Unexplained WorkerProtocol.FaultOrigin.NotRecorded))
+      do! setSnapshotStatus ctx sid (startingWhileReset previousStatus)
+      notifyElm ctx (TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Starting))
+      let! routeResult =
+        task {
+          try
+            let resetTask =
+              routeToSession ctx sid
+                (fun replyId -> WorkerProtocol.WorkerMessage.ResetSession (WorkerProtocol.SessionId.value replyId))
+            return! resetTask.WaitAsync(Timeouts.softResetCancellation)
+          with
+          | :? OperationCanceledException ->
+            return Result.Error (Message (sprintf "Session '%s' did not respond to reset after %A. The session may be stuck. Try recovery: use stop_session followed by one of the explicit create tools (create_project_session, create_solution_session, create_bare_session) to force a fresh start." sid Timeouts.softResetCancellation))
+        }
+      match routeResult with
+      | Ok (WorkerProtocol.WorkerResponse.ResetResult(_, Ok ())) ->
+        do! resetResolvedOk ctx sid previousStatus
+        let warning =
+          match previousStatus with
+          | WorkerProtocol.SessionLifecycleStatus.Ready _ -> "⚠️ NOTE: resetting clears all REPL definitions and evaluation history. "
+          | _ -> ""
+        return Ok (sprintf "%sSession reset successfully. All previous definitions have been cleared." warning)
+      | Ok (WorkerProtocol.WorkerResponse.ResetResult(_, Error err)) ->
+        do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.report (SageFsError.describe err)))
+        notifyElm ctx (TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Faulted (SageFsError.describe err)))
+        return Error err
+      | Ok other ->
+        do! setSnapshotStatus ctx sid previousStatus
+        return Ok (sprintf "Unexpected response: %A" other)
+      | Error msg ->
+        let reason = routeErrorMessage msg
+        match routeErrorIsTransportFailure msg with
+        | true ->
+          do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.report reason))
+          notifyElm ctx (
+            TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Faulted reason))
+          return Error (SageFsError.WorkerCommunicationFailed (sid, reason))
+        | false ->
+          do! setSnapshotStatus ctx sid previousStatus
+          return Error (SageFsError.ResetFailed reason)
+    })
+
+  let checkFSharpCode (ctx: McpContext) (agent: string) (code: string) (sessionId: string option) (workingDirectory: string option) : Task<string> =
+    withSession ctx agent sessionId workingDirectory (fun sid -> task {
+      let! routeResult =
+        routeToSession ctx sid
+          (fun replyId -> WorkerProtocol.WorkerMessage.CheckCode(code, WorkerProtocol.SessionId.value replyId))
+      let! freshness = SessionStatusPayload.replFreshnessOf ctx.SessionOps sid
+      let report =
+        match routeResult with
+        | Ok (WorkerProtocol.WorkerResponse.CheckResult(_, diags)) ->
+          match List.isEmpty diags with
+          | true -> "No errors found."
+          | false ->
+            let lines =
+              diags
+              |> List.map (fun d ->
+                sprintf "[%s] (%d,%d) %s"
+                  (Features.Diagnostics.DiagnosticSeverity.label d.Severity)
+                  d.StartLine d.StartColumn
+                  d.Message)
+            let remediation =
+              diags
+              |> List.tryHead
+              |> Option.map (fun d ->
+                SageFs.ErrorMessages.getSuggestion (SageFs.ErrorMessages.categorizeByNumber (Some d.ErrorNumber) d.Message))
+              |> Option.defaultValue ""
+            String.concat "\n" lines + "\n\n" + remediation
+        | Ok other -> sprintf "Unexpected response: %A" other
+        | Error msg -> sprintf "Error: %s" (routeErrorMessage msg)
+      return ReplFreshness.annotate freshness report
+    })
+
+  /// What a rebuild=true hard reset answers straight away; the outcome lands in
+  /// get_session_status (`lastRestart`) when the build finishes.
+  let private rebuildInitiatedMessage =
+    "Hard reset initiated — building first; the current worker keeps serving until the new build is ready. Call get_session_status with wait_seconds=60 to wait for the rebuild's outcome (no polling); the reply says what the rebuild did."
+
+  /// The source state a rebuild=false reset has to decide on — the same edge
+  /// `get_session_status` and the session list already use
+  /// (`SourceStateProbe.ofSessionRecord`), so the tool decides with the same
+  /// evidence it already reports and cannot disagree with the status it prints.
+  let private sourceStateOfSession
+    (ctx: McpContext)
+    (sid: string)
+    : Task<SourceState> = task {
+      let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+      let! warmup = warmupOf ctx sid
+      return SourceStateProbe.ofSessionRecord info (SourceStateProbe.WarmupReading.ofFetch warmup)
+    }
+
+  /// What rebuild=false must actually do, given what it would leave serving, and
+  /// the notice the reply carries when that is a build.
+  ///
+  /// THE PREMISE: a respawn replaces only the worker PROCESS. It re-runs
+  /// `ActorCreation`, whose first real step is `ShadowCopy.shadowCopySolution`
+  /// (SageFs/Core/ActorCreation.fs:123-124), and that COPIES the project's
+  /// existing build output and loads those bytes. So the build output is what a
+  /// session serves, and a respawn serves current code only if that output is
+  /// already current. `Stale` is the POSITIVE finding that it is not, and the
+  /// only one available — nothing else may stand in for it, which is what the
+  /// old flat "is it InSync?" rule did by treating every non-InSync state alike.
+  ///
+  /// Hence the split. `Unknown NoProjectLoaded` and
+  /// `Unknown LoadTimeNotReported` RESPAWN: neither is a reading of a build at
+  /// all — one says the session loaded no project, so there are no build bytes
+  /// to re-copy out of date, and the other says no worker report exists to
+  /// compare. Charging a caller who explicitly said "do not rebuild" for a build,
+  /// on evidence that does not exist, is what this arms off.
+  /// `Unknown NotAssessed`, `Unreadable` and `NotInspectable` keep building:
+  /// those DO describe a session with a build whose currency nobody could
+  /// establish, which is silence about the BUILD rather than proof there is
+  /// none. `Rebuilding` keeps building because restarting the worker under a live
+  /// rebuild is the race, not because any source read found anything.
+  let private respawnPlanAndNotice (state: SourceState) : SageFs.RestartPlan * string =
+    let build notice = RestartPlan.Rebuild GranularRestart.RestartSubject.Worker, notice
+    let respawn = RestartPlan.RespawnOnly, ""
+    match state with
+    | SourceState.Stale _ ->
+      build (sprintf
+        "Rebuilt instead of respawning: the files on disk are ahead of the build this session runs, and a respawn replaces only the worker PROCESS — it re-copies that same build output (SageFs/Core/ActorCreation.fs, ShadowCopy.shadowCopySolution), so it would have served the OLD code while reporting success. %s"
+        (SourceState.describe state))
+    | SourceState.Rebuilding _ ->
+      build (sprintf
+        "Rebuilt instead of respawning: a rebuild was ALREADY IN PROGRESS, and this reset would have restarted the worker under it. %s"
+        (SourceState.describe state))
+    | SourceState.Unknown UnknownReason.NoProjectLoaded
+    | SourceState.Unknown (UnknownReason.LoadTimeNotReported _) -> respawn
+    | SourceState.Unknown (UnknownReason.NotAssessed)
+    | SourceState.Unknown (UnknownReason.Unreadable _)
+    | SourceState.Unknown (UnknownReason.NotInspectable _) ->
+      build (sprintf
+        "Rebuilt instead of respawning: nothing could say whether this session's build is current — %s A respawn re-copies the existing build output (SageFs/Core/ActorCreation.fs, ShadowCopy.shadowCopySolution), so this builds because the source state is unknown, NOT because stale code was found."
+        (SourceState.describe state))
+    | SourceState.InSync _ -> respawn
+
+  /// One decision, one code path, so the text tool and the Result tool cannot
+  /// drift: the plan a rebuild=false reset really asks for, and the notice that
+  /// plan earns — decided together, so the reply can never explain a plan other
+  /// than the one asked for.
+  let private planForRespawn (ctx: McpContext) (sid: string) : Task<SageFs.RestartPlan * string> = task {
+    let! state = sourceStateOfSession ctx sid
+    return respawnPlanAndNotice state
+  }
+
+  /// Starts a rebuild=true hard reset in the background. The text tool and the
+  /// Result tool each carried their own copy of this, so a fix had to land twice.
+  ///
+  /// Fire-and-forget: the build runs in the background so the MCP call doesn't
+  /// time out; get_session_status reports progress and the outcome.
+  ///
+  /// The SessionManager mailbox is the single owner of the session registry,
+  /// restart coalescing AND the record of what the rebuild did (`Info.Rebuild`),
+  /// so the dashboard button, the live-testing effect and app-run get the same
+  /// record this tool does. It rejects a second hard reset while a rebuild is in
+  /// flight (a refusal is not an outcome: the record of the rebuild that IS
+  /// running is left alone), keeps the live worker serving through a build-first
+  /// rebuild, and marks a cold restart Restarting itself. So this tool writes NO
+  /// session status and keeps no outcome of its own.
+  let private startTrackedRebuild (ctx: McpContext) (sid: string) : unit =
+    compilationStates.TryRemove(sid) |> ignore
+    typeIdentityDiagnostics.TryRemove(sid) |> ignore
+    notifyElm ctx (
+      TuiEvent.WarmupProgress (toSessionId sid, 1, 4, "Building project..."))
+    rebuildsRequested[sid] <- DateTime.UtcNow
+    task {
+      let! threw =
+        task {
+          try
+            let! _ = ctx.SessionOps.RestartSession (toSessionId sid) (RestartPlan.Rebuild GranularRestart.RestartSubject.Worker)
+            return None
+          with ex -> return Some ex
+        }
+      rebuildsRequested.TryRemove sid |> ignore
+      let! after = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+      let display =
+        match threw, after |> Option.map (fun info -> info, info.Rebuild) with
+        // The owner never saw this call, so it recorded nothing: say what threw.
+        | Some ex, _ -> SessionDisplayStatus.Faulted (SageFsError.describe (SageFsError.Unexpected ex))
+        | None, Some (_, LastRebuild.Latest (RebuildOutcome.FailedNotServing (error, _))) -> SessionDisplayStatus.Faulted (SageFsError.describe error)
+        | None, Some (info, _) -> SessionDisplay.displayStatus DateTime.UtcNow info
+        | None, None -> SessionDisplayStatus.Faulted "Session is no longer registered"
+      notifyElm ctx (TuiEvent.SessionStatusChanged (sid, display))
+    } |> ignore
+
+  let hardResetSession (ctx: McpContext) (agent: string) (rebuild: bool) (sessionId: string option) (workingDirectory: string option) : Task<string> =
+    withSessionAllowFaulted ctx agent sessionId workingDirectory (fun sid -> task {
+      match rebuild with
+      | true ->
+        startTrackedRebuild ctx sid
+        return rebuildInitiatedMessage
+      | false ->
+        // A hard reset without a rebuild must still replace the worker
+        // PROCESS: an in-process FSI rebuild keeps whatever the worker's
+        // Default load context already has loaded (the project's own
+        // assemblies included), so new code built since the last spawn was
+        // never picked up — the reply claimed "re-copied assemblies" while
+        // reusing the stale ones. spawnFirst is the only thing that replaces
+        // them. The owner decides Ready/Faulted/pid the same way the
+        // rebuild=true path does, so this call writes no session status.
+        //
+        // But replacing the process is not the same as picking up the edit:
+        // the replacement re-copies the build output (see
+        // `sourceStateOfSession`), so a respawn is only honest while
+        // the build already matches the sources. `planForRespawn` decides that
+        // once, for both this tool and its Result sibling, returning the plan
+        // and the reason together — and it upgrades to the rebuild only when a
+        // respawn really would serve code older than the files, or when one is
+        // already running. The caller is told which it paid for rather than
+        // being handed a success that hides the cost.
+        compilationStates.TryRemove(sid) |> ignore
+        typeIdentityDiagnostics.TryRemove(sid) |> ignore
+        let! asked, notice = planForRespawn ctx sid
+        let! result =
+          task {
+            try return! ctx.SessionOps.RestartSession (toSessionId sid) asked
+            with ex -> return Error (SageFsError.Unexpected ex)
+          }
+        match result with
+        | Ok msg ->
+          notifyElm ctx (
+            TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Running))
+          let head =
+            match notice with
+            | "" -> "⚠️ NOTE: hard reset restarts the session and clears all REPL definitions. "
+            | _ -> sprintf "⚠️ NOTE: hard reset restarts the session and clears all REPL definitions. %s " notice
+          return head + msg
+        | Error err ->
+          notifyElm ctx (
+            TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Faulted (SageFsError.describe err)))
+          return sprintf "Error: %s" (SageFsError.describeForAgent err)
+    })
+
+  /// Result-returning sibling of hardResetSession. rebuild=true's own reply
+  /// is unconditionally informational (the real outcome lands later via
+  /// get_fsi_status, same as before) — only rebuild=false's Error err, which
+  /// already carries a real SageFsError, stops being flattened into text.
+  let hardResetSessionResult (ctx: McpContext) (agent: string) (rebuild: bool) (sessionId: string option) (workingDirectory: string option) : Task<Result<string, SageFsError>> =
+    withSessionAllowFaultedResult ctx agent sessionId workingDirectory (fun sid -> task {
+      match rebuild with
+      | true ->
+        startTrackedRebuild ctx sid
+        return Ok rebuildInitiatedMessage
+      | false ->
+        // The same `planForRespawn` decision the text tool uses, so the two
+        // surfaces cannot disagree about what a rebuild=false reset costs or
+        // whether it would have served stale code.
+        compilationStates.TryRemove(sid) |> ignore
+        typeIdentityDiagnostics.TryRemove(sid) |> ignore
+        let! asked, notice = planForRespawn ctx sid
+        let! result =
+          task {
+            try return! ctx.SessionOps.RestartSession (toSessionId sid) asked
+            with ex -> return Error (SageFsError.Unexpected ex)
+          }
+        match result with
+        | Ok msg ->
+          notifyElm ctx (
+            TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Running))
+          let head =
+            match notice with
+            | "" -> "⚠️ NOTE: hard reset restarts the session and clears all REPL definitions. "
+            | _ -> sprintf "⚠️ NOTE: hard reset restarts the session and clears all REPL definitions. %s " notice
+          return Ok (head + msg)
+        | Error err ->
+          notifyElm ctx (
+            TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Faulted (SageFsError.describe err)))
+          return Error err
+    })
+
+  let cancelEval (ctx: McpContext) (agent: string) (workingDirectory: string option) : Task<string> =
+    withSessionWd ctx agent (RouteTarget.ofOption workingDirectory) (fun sid -> task {
+      let! routeResult =
+        routeToSession ctx sid
+          (fun _ -> WorkerProtocol.WorkerMessage.CancelEval)
+      return
+        match routeResult with
+        | Ok (WorkerProtocol.WorkerResponse.EvalCancelled true) ->
+          notifyElm ctx (TuiEvent.EvalCancelled sid)
+          "Evaluation cancelled."
+        | Ok (WorkerProtocol.WorkerResponse.EvalCancelled false) ->
+          "No evaluation in progress."
+        | Ok other -> sprintf "Unexpected response: %A" other
+        | Error msg -> sprintf "Error: %s" (routeErrorMessage msg)
+    })
+
+  /// Result-returning sibling of cancelEval, for callers that branch on
+  /// success/failure structurally (the plain HTTP surface) instead of
+  /// string-sniffing. Carries routeToSession's own Result straight through
+  /// instead of formatting it into a display string and then re-parsing
+  /// that string's prefix one layer up.
+  let cancelEvalResult (ctx: McpContext) (agent: string) (workingDirectory: string option) : Task<Result<string, SageFsError>> =
+    withSessionWdResult ctx agent (RouteTarget.ofOption workingDirectory) (fun sid -> task {
+      let! routeResult =
+        routeToSession ctx sid
+          (fun _ -> WorkerProtocol.WorkerMessage.CancelEval)
+      return
+        match routeResult with
+        | Ok (WorkerProtocol.WorkerResponse.EvalCancelled true) ->
+          notifyElm ctx (TuiEvent.EvalCancelled sid)
+          Ok "Evaluation cancelled."
+        | Ok (WorkerProtocol.WorkerResponse.EvalCancelled false) ->
+          Ok "No evaluation in progress."
+        | Ok other -> Ok (sprintf "Unexpected response: %A" other)
+        | Error msg -> Error (SageFsError.CancelFailed (routeErrorMessage msg))
+    })
+
+  // The completions routes (completionAnswerOf, getCompletionsLimited, getCompletionsItems, exploreQualifiedName,
+  // exploreNamespace) live in McpCompletions.fs, out of this file's line budget.
+
+  // ── Session Management Operations ──────────────────────────────
+
+  /// Pure helper: given package references and the current workflow, format
+  /// a non-blocking hint suggesting the user switch to HotReload if detection
+  /// finds web packages. Returns None when no suggestion applies.
+  /// Decoupled from .fsproj reading for testability — callers provide the list.
+  let formatDetectionHint (packageRefs: string list) (currentWorkflow: WorkflowTypes.SessionWorkflow) : string option =
+    match currentWorkflow with
+    // Interactive and LiveTesting are both non-hot-reload, so a detected web
+    // project is worth a hot-reload nudge in either.
+    | WorkflowTypes.SessionWorkflow.Interactive
+    | WorkflowTypes.SessionWorkflow.LiveTesting ->
+      match WorkflowTypes.WorkflowDetection.suggest packageRefs with
+      | Some suggestion ->
+        let pkgs = suggestion.DetectedPackages |> String.concat ", "
+        Some (
+          sprintf
+            "💡 Detected web packages (%s). Consider switching to Live workflow for hot reload: use switch_workflow tool with target='live'"
+            pkgs)
+      | None -> None
+    | WorkflowTypes.SessionWorkflow.HotReload _ -> None
+
+  /// Read classification markers from a .fsproj: its PackageReference Include
+  /// values, PLUS the SDK attribute and FrameworkReference includes that
+  /// `WorkflowTypes.ProjectFileMarkers` extracts.
+  ///
+  /// The project-file markers are what let this see a plain ASP.NET Core /
+  /// Minimal API / Oxpecker project at all — those reach ASP.NET through
+  /// `Sdk="Microsoft.NET.Sdk.Web"` and a FrameworkReference and have no web
+  /// PackageReference, so a package-only read reported them as non-web and the
+  /// user was never offered the hot-reload workflow.
+  ///
+  /// Returns [] on any IO or parse error (non-blocking best-effort).
+  let private readFsprojPackageRefs (path: string) : string list =
+    let packageRefs =
+      try
+        let doc = XDocument.Load(path)
+        doc.Descendants(XName.Get("PackageReference"))
+        |> Seq.choose (fun el ->
+          match el.Attribute(XName.Get("Include")) with
+          | null -> None
+          | a -> Some a.Value)
+        |> Seq.toList
+      with _ -> []
+    // Paket-managed projects (the SAFE stack template among them) carry no
+    // <PackageReference> at all — their packages live in a sibling
+    // paket.references — so a package-element-only read sees nothing.
+    packageRefs
+    @ WorkflowTypes.PaketReferences.readForProject path
+    @ WorkflowTypes.ProjectFileMarkers.read path
+
+  let createSession (ctx: McpContext) (agent: string) (targets: SessionProjectTarget list) (workingDir: string) (workflowRaw: string) : Task<EchoResult> =
+    task {
+      match SessionProjectTarget.validate targets |> Result.map (fun () -> SessionProjectTarget.resolveAgainst workingDir targets) with
+      | Error reason -> return EchoResult.Failed (McpToolRefusals.targetsInvalid reason)
+      | Ok targets ->
+      match SessionPathValidation.validateSessionCreateRequest workingDir (SessionProjectTarget.paths targets) with
+      | Error err -> return EchoResult.Failed err
+      | Ok () ->
+      match CreateSessionUx.parseCreateSessionWorkflow workflowRaw with
+      | Error _ -> return EchoResult.Failed (McpToolRefusals.unknownWorkflow workflowRaw)
+      | Ok workflow ->
+      let! existing = ctx.SessionOps.GetAllSessions()
+      let duplicates =
+        existing
+        |> List.filter (fun s -> CreateSessionUx.isExactDuplicateSession (SessionProjectTarget.paths targets) workingDir s.Projects s.WorkingDirectory)
+      match duplicates with
+      | dup :: _ -> return EchoResult.Failed (SageFsError.DuplicateSession(WorkerProtocol.SessionId.value dup.Id, workingDir))
+      | [] ->
+      let! result = ctx.SessionOps.CreateSession targets workingDir workflow
+      ctx.Dispatch |> Option.iter (fun d -> d (SageFsMsg.Editor EditorAction.ListSessions))
+      match result with
+      | Result.Ok sid ->
+        setActiveSessionId ctx agent sid
+        SessionOwners.claim (memberIdFor agent) sid
+        // So a worktree left behind can say which connection made it (the connection is the identity).
+        HygieneService.OwnerLedger.recordCreation DaemonState.SageFsDir ctx.ActivityTracker { Connection = resolvedKey agent; FallbackName = agent; Session = sid; Directory = workingDir }
+        let perProject =
+          targets
+          |> List.choose (function
+            | SessionProjectTarget.Project path -> Some(path, readFsprojPackageRefs path)
+            | SessionProjectTarget.Solution _
+            | SessionProjectTarget.Bare -> None)
+        let packageRefs = perProject |> List.map snd |> WorkflowTypes.WorkflowDetection.extractPackageNames
+        let lines =
+          Option.toList (formatDetectionHint packageRefs workflow)
+          @ ProjectCompatibility.formatToolchainAdvisories perProject @ CreateSessionUx.hostHintsOfTargets workingDir targets
+        let hint = match lines with [] -> None | ls -> Some(String.concat "\n\n" ls)
+        return
+          EchoResult.Answered (
+            CreateSessionUx.formatCreateSessionReply sid targets hint
+            |> SessionPathValidation.SessionRootNotice.appendTo (SessionPathValidation.noticeForUser workingDir))
+      | Result.Error err -> return EchoResult.Failed err
+    }
+
+  /// List all active sessions with occupancy information.
+  let listSessions (ctx: McpContext) : Task<string> =
+    task {
+      let! sessions = ctx.SessionOps.GetAllSessions()
+      // Prune SessionMap against the live registry before reporting occupancy:
+      // a stopped/purged session (by ANY path) must not keep its agents listed
+      // as occupants, and stale agents must not claim live sessions forever.
+      let liveIds = sessions |> List.map (fun s -> WorkerProtocol.SessionId.value s.Id) |> Set.ofList
+      pruneSessionMap ctx (Some liveIds) None DateTime.UtcNow
+      let occupancyMap =
+        sessions
+        |> List.map (fun s ->
+          let sid = WorkerProtocol.SessionId.value s.Id
+          sid, occupantsForSession ctx sid)
+        |> Map.ofList
+      // Each session's source line is read off the disk and the worker's own warmup report, all sessions at once.
+      let! sources = SourceStateProbe.readAll (warmupOf ctx) sessions
+      // What the daemon's reaper makes of each agent-made session, so a person sees what would be stopped before it is.
+      let now = System.DateTime.UtcNow
+      let owners =
+        sessionReaper.Assess(now, reaperMakers (), reaperIsConnected ctx.ActivityTracker, sessions)
+        |> List.map (fun a -> a.SessionId, SessionReaper.Assessment.listLine a)
+        |> Map.ofList
+      let listed = SourceStateProbe.formatSessionListWithOwners now (Some occupancyMap) sources owners sessions
+      // Sessions the reaper stopped, newest first, so a session that vanished is explained where a person looks.
+      match sessionReaper.Reaped with
+      | [] -> return listed
+      | reaped -> return listed + "\n\n" + (reaped |> List.map SessionReaper.ReapedSession.describe |> String.concat "\n")
+    }
+
+  /// Stop a session by ID: the text to show, and the named failure when the stop did not happen.
+  let stopSession (ctx: McpContext) (sessionId: string) : Task<string * SageFsError option> =
+    task {
+      let! result = ctx.SessionOps.StopSession sessionId
+      ctx.Dispatch |> Option.iter (fun d -> d (SageFsMsg.Editor EditorAction.ListSessions))
+      match result with
+      | Result.Ok msg ->
+        // Release every agent routed to the session so it no longer claims occupancy.
+        evictSessionEntries ctx sessionId
+        releaseSessionState sessionId
+        return msg, None
+      | Result.Error err -> return SageFsError.describeForAgent err, Some err
+    }
+
+  /// `stop_session`'s answer: a session another member made is refused (`sessionAccessRefusal`, the one rule the other four
+  /// guarded calls share), with the reason and the next action, so the tool answers `isError`.
+  let stopSessionOutcome (ctx: McpContext) (sessionId: string) : Task<string * SageFsError option> =
+    task {
+      match! sessionAccessRefusalForCall ctx SessionAction.Stop sessionId with
+      | Some refusal -> return SageFsError.describeForAgent refusal, Some refusal
+      | None -> return! stopSession ctx sessionId
+    }
+
+  /// Switch the active session for a specific agent. Validates the target exists.
+  let switchSession (ctx: McpContext) (agent: string) (sessionId: string) : Task<EchoResult> =
+    task {
+      match WorkerProtocol.SessionId.validate sessionId with
+      | Error e -> return EchoResult.Failed (McpToolRefusals.invalidSessionId e)
+      | Ok validId ->
+        let! info = ctx.SessionOps.GetSessionInfo validId
+        match info with
+        | Some sessionInfo ->
+          let _prev = activeSessionId ctx agent
+          setActiveSessionId ctx agent sessionId
+          // Also move the daemon-global active session, so session-less calls
+          // (e.g. GET /api/live-testing/status with no ?session=) follow the
+          // switch instead of staying on whatever session was last created.
+          // Mirrors the create path's SessionSwitched dispatch; the handler
+          // also parks/promotes the per-session live-testing state.
+          match ctx.Dispatch with
+          | Some dispatch -> dispatch (SageFsMsg.Event (TuiEvent.SessionSwitched(None, sessionId)))
+          | None -> ()
+          // issue #140: the switch itself is unconditional and durable now
+          // (resolveSessionId no longer discards it while the target is
+          // warming up) — but say so honestly rather than implying the
+          // session is immediately usable. Silently doing nothing was the
+          // old bug; claiming readiness would be a new one.
+          let warmupNote =
+            match sessionInfo.Status with
+            | WorkerProtocol.SessionLifecycleStatus.Starting _
+            | WorkerProtocol.SessionLifecycleStatus.Restarting _ ->
+              sprintf " — still warming up (%s). The switch holds: poll get_session_status until it reports Ready before send_fsharp_code." (WorkerProtocol.SessionLifecycleStatus.label sessionInfo.Status)
+            | _ -> ""
+          return EchoResult.Answered (sprintf "Switched to session '%s'%s" sessionId warmupNote)
+        | None -> return EchoResult.Failed (SageFsError.SessionNotFound sessionId)
+    }
+
+  // ── Workflow Switching ──────────────────────────────────────────
+
+  /// Switch the workflow mode of a session (Interactive ↔ HotReload).
+  /// Creates a new session with the target workflow and stops the old one.
+  let switchWorkflow
+    (ctx: McpContext)
+    (agent: string)
+    (workingDirectory: string option)
+    (targetStr: string)
+    (dryRun: bool)
+    : Task<EchoResult> =
+    task {
+      // 1. Parse target workflow — one alias table (WorkflowTypes.tryOfString),
+      // shared with ofString, so create and switch never disagree on spellings.
+      let targetOpt = WorkflowTypes.SessionWorkflow.tryOfString targetStr
+      match targetOpt with
+      | None -> return EchoResult.Failed (McpToolRefusals.unknownWorkflow targetStr)
+      | Some target ->
+      // 2. Resolve session from working directory
+      let! resolution = resolveSessionId ctx agent None workingDirectory
+      match routed resolution with
+      | Error refusal -> return EchoResult.Failed refusal
+      | Ok sid ->
+      // 3. Get session info for current workflow
+      let validId = toSessionId sid
+      let! info = ctx.SessionOps.GetSessionInfo validId
+      match info with
+      | None -> return EchoResult.Failed (SageFsError.SessionNotFound sid)
+      | Some sessionInfo ->
+      let current = sessionInfo.Workflow
+      let cost = WorkflowTypes.TransitionCost.compute 0 0
+      let prevLabel = WorkflowTypes.SessionWorkflow.label current
+      let targetLabel = WorkflowTypes.SessionWorkflow.label target
+      let serializeOutcome outcome =
+        match outcome with
+        | WorkflowTypes.WorkflowSwitchOutcome.AlreadyActive (c, msg) ->
+          Json.serialize (Json.indented Json.standard)
+            {| Outcome = "alreadyActive"
+               PreviousWorkflow = prevLabel
+               TargetWorkflow = targetLabel
+               Cost = c; Switched = false
+               NewSessionId = (None: string option)
+               Message = msg |}
+        | WorkflowTypes.WorkflowSwitchOutcome.DryRunPreview (c, msg) ->
+          Json.serialize (Json.indented Json.standard)
+            {| Outcome = "dryRunPreview"
+               PreviousWorkflow = prevLabel
+               TargetWorkflow = targetLabel
+               Cost = c; Switched = false
+               NewSessionId = (None: string option)
+               Message = msg |}
+        | WorkflowTypes.WorkflowSwitchOutcome.Executed (_, _, c, sid, msg) ->
+          Json.serialize (Json.indented Json.standard)
+            {| Outcome = "executed"
+               PreviousWorkflow = prevLabel
+               TargetWorkflow = targetLabel
+               Cost = c; Switched = true
+               NewSessionId = Some sid
+               Message = msg |}
+      // 4. If same workflow kind, no-op
+      match WorkflowTypes.SessionWorkflow.label current = WorkflowTypes.SessionWorkflow.label target with
+      | true ->
+        let outcome = WorkflowTypes.WorkflowSwitchOutcome.alreadyInWorkflow current cost
+        return EchoResult.Answered (serializeOutcome outcome)
+      | false ->
+      // 5. If dry run, return preview only
+      match dryRun with
+      | true ->
+        let outcome = WorkflowTypes.WorkflowSwitchOutcome.preview current target cost
+        return EchoResult.Answered (serializeOutcome outcome)
+      | false ->
+      // 6. Execute through the daemon's own switch: it restarts THIS session id spawn-first into
+      // the target workflow. Creating a second session here hit the duplicate-session guard.
+      let! switchResult = ctx.SessionOps.SwitchWorkflow sid target
+      ctx.Dispatch |> Option.iter (fun d -> d (SageFsMsg.Editor EditorAction.ListSessions))
+      match switchResult with
+      | Result.Error err -> return EchoResult.Failed err
+      | Result.Ok _ -> return EchoResult.Answered (serializeOutcome (WorkflowTypes.WorkflowSwitchOutcome.switched current target cost sid))
+    }
+
+  // ── Elm State Query ──────────────────────────────────────────────
+
+  let formatRegionFlags (flags: RegionFlags) =
+    [ if flags.HasFlag RegionFlags.Focusable then "focusable"
+      if flags.HasFlag RegionFlags.Scrollable then "scrollable"
+      if flags.HasFlag RegionFlags.LiveUpdate then "live"
+      if flags.HasFlag RegionFlags.Clickable then "clickable"
+      if flags.HasFlag RegionFlags.Collapsible then "collapsible" ]
+    |> String.concat ", "
+
+  /// Get current Elm render regions (daemon mode only).
+  let getElmState (ctx: McpContext) : Task<string> =
+    task {
+      match ctx.GetElmRegions with
+      | None ->
+        return "Elm state not available — Elm loop not started."
+      | Some getRegions ->
+        let regions = getRegions ()
+        match regions.IsEmpty with
+        | true ->
+          return "No render regions available."
+        | false ->
+          return
+            regions
+            |> List.map (fun r ->
+              let header =
+                sprintf "── %s [%s] ──" r.Id (formatRegionFlags r.Flags)
+              match String.IsNullOrWhiteSpace r.Content with
+              | true -> header
+              | false -> sprintf "%s\n%s" header r.Content)
+            |> String.concat "\n\n"
+    }
+
+  // ── Live Testing MCP Tools ──────────────────────────────────
+
+  let rec getLiveTestStatus (ctx: McpContext) (agentName: string) (fileFilter: string option) : Task<string> =
+    getLiveTestStatusForSession ctx agentName fileFilter None
+
+  /// Like `getLiveTestStatus`, but `targetSession` (when given) reads that
+  /// session's OWN live-testing cycle via `SageFsModel.cycleForSession`
+  /// (Primary when it's the active session, its own `PerSessionLiveTesting`
+  /// entry otherwise) instead of always resolving "the" active session —
+  /// the read-side half of the roast UX-6 keystone: a background session's
+  /// warmup-discovered tests are observable without ever switching to it.
+  and getLiveTestStatusForSession
+    (ctx: McpContext)
+    (agentName: string)
+    (fileFilter: string option)
+    (targetSession: string option)
+    : Task<string> =
+    task {
+      match ctx.GetElmModel with
+      | None -> return "Live testing not available — Elm loop not started."
+      | Some getModel ->
+        let model = getModel ()
+        // Prefer an explicit target session; otherwise the per-client session
+        // from SessionMap; otherwise fall back to the global active session.
+        // This prevents session A's tests from bleeding into session B's view
+        // when the daemon-global active session differs from the calling
+        // client's current session (or from the explicitly requested one).
+        let activeId =
+          match targetSession with
+          | Some sid when sid <> "" -> sid
+          | _ ->
+            let perClient = activeSessionId ctx agentName
+            match perClient <> "" with
+            | true -> perClient
+            | false ->
+              ActiveSession.sessionId model.Sessions.ActiveSessionId
+              |> Option.map WorkerProtocol.SessionId.value
+              |> Option.defaultValue ""
+        return LiveTestStatusView.render activeId (SageFsModel.cycleForSession activeId model) fileFilter
+    }
+
+  let rec setLiveTesting (ctx: McpContext) (enabled: bool) : Task<string> =
+    setLiveTestingForSession ctx enabled None
+
+  /// Like `setLiveTesting`, but `targetSession` (when given) activates
+  /// exactly THAT session's own cycle (`EnableLiveTestingForSession`/
+  /// `DisableLiveTestingForSession` — auto-vivifying a `PerSessionLiveTesting`
+  /// entry when it's not Primary) instead of always the Primary/active
+  /// session — the write-side half of the roast UX-6 keystone: a background
+  /// session can be enabled without ever switching to it first.
+  and setLiveTestingForSession (ctx: McpContext) (enabled: bool) (targetSession: string option) : Task<string> =
+    task {
+      match ctx.Dispatch with
+      | None -> return "Cannot set live testing — Elm loop not started."
+      | Some dispatch ->
+        let msg =
+          match enabled, targetSession with
+          | true, Some sid when sid <> "" -> SageFsMsg.EnableLiveTestingForSession sid
+          | false, Some sid when sid <> "" -> SageFsMsg.DisableLiveTestingForSession sid
+          | true, _ -> SageFsMsg.EnableLiveTesting
+          | false, _ -> SageFsMsg.DisableLiveTesting
+        dispatch msg
+        match enabled with
+        | false ->
+          return "Live testing disabled."
+        | true ->
+          match ctx.GetElmModel with
+          | Some getModel ->
+            let model = getModel ()
+            let activeId =
+              match targetSession with
+              | Some sid when sid <> "" -> sid
+              | _ ->
+                ActiveSession.sessionId model.Sessions.ActiveSessionId
+                |> Option.map WorkerProtocol.SessionId.value
+                |> Option.defaultValue ""
+            let state = (SageFsModel.cycleForSession activeId model).TestState
+            let discovered = state.DiscoveredTests.Length
+            match discovered > 0 with
+            | true ->
+              return sprintf "Live testing enabled. %d tests already discovered. Confirm DiscoveryState with GET /api/live-testing/status?session=ID (an MCP client uses list_tests)." discovered
+            | false ->
+              return "Live testing enabled. Initial discovery now runs asynchronously. Confirm DiscoveryState with GET /api/live-testing/status?session=ID (an MCP client uses list_tests)."
+          | None ->
+            return "Live testing enabled. Initial discovery now runs asynchronously. Confirm DiscoveryState with GET /api/live-testing/status?session=ID (an MCP client uses list_tests)."
+    }
+
+  let setRunPolicy (ctx: McpContext) (category: string) (policy: string) : Task<string> =
+    let cat =
+      match category.ToLowerInvariant() with
+      | "unit" -> Some Features.LiveTesting.TestCategory.Unit
+      | "integration" -> Some Features.LiveTesting.TestCategory.Integration
+      | "browser" -> Some Features.LiveTesting.TestCategory.Browser
+      | "benchmark" -> Some Features.LiveTesting.TestCategory.Benchmark
+      | "architecture" -> Some Features.LiveTesting.TestCategory.Architecture
+      | "property" -> Some Features.LiveTesting.TestCategory.Property
+      | other -> Some (Features.LiveTesting.TestCategory.Custom other)
+    let pol =
+      match policy.ToLowerInvariant() with
+      | "oneverychange" | "every" -> Some Features.LiveTesting.RunPolicy.OnEveryChange
+      | "onsaveonly" | "save" -> Some Features.LiveTesting.RunPolicy.OnSaveOnly
+      | "ondemand" | "demand" -> Some Features.LiveTesting.RunPolicy.OnDemand
+      | "disabled" | "off" -> Some Features.LiveTesting.RunPolicy.Disabled
+      | _ -> None
+    task {
+      match ctx.Dispatch with
+      | None -> return "Cannot set policy — Elm loop not started."
+      | Some dispatch ->
+        match cat, pol with
+        | Some c, Some p ->
+          dispatch (SageFsMsg.Event (TuiEvent.RunPolicyChanged (c, p)))
+          return sprintf "Set %s policy to %A." category p
+        | None, _ -> return sprintf "Unknown category: %s. Valid: unit, integration, browser, benchmark, architecture, property." category
+        | _, None -> return sprintf "Unknown policy: %s. Valid: every, save, demand, disabled." policy
+    }
+
+  let markAllTestsStale (ctx: McpContext) : Task<string> =
+    task {
+      match ctx.Dispatch with
+      | None -> return "Cannot mark tests stale — Elm loop not started."
+      | Some dispatch ->
+        dispatch SageFsMsg.MarkAllTestsStale
+        match ctx.GetElmModel with
+        | Some getModel ->
+          let count = (getModel ()).LiveTesting.TestState.DiscoveredTests.Length
+          return sprintf "All %d test results marked stale." count
+        | None ->
+          return "All test results marked stale."
+    }
+
+  let setTestTimeouts(_ctx: McpContext) (perTestSeconds: float option) (stallWindowSeconds: float option) : Task<string> =
+    task {
+      let mutable error = None
+      let parts = System.Collections.Generic.List<string>()
+      match perTestSeconds with
+      | Some s when s > 0.0 ->
+        Timeouts.setPerTestTimeout (TimeSpan.FromSeconds s)
+        parts.Add (sprintf "Per-test timeout: %.1fs" s)
+      | Some s -> error <- Some (sprintf "Invalid per-test timeout: %.1f (must be > 0)" s)
+      | None -> ()
+      match stallWindowSeconds with
+      | Some s when s > 0.0 ->
+        Timeouts.setTestRunStallWindow (TimeSpan.FromSeconds s)
+        parts.Add (sprintf "Test-run stall window: %.1fs" s)
+      | Some s -> error <- Some (sprintf "Invalid test-run stall window: %.1f (must be > 0)" s)
+      | None -> ()
+      match error with
+      | Some e -> return e
+      | None ->
+        match parts.Count with
+        | 0 ->
+          return sprintf "Current timeouts — per-test: %.1fs, test-run stall window: %.1fs. Provide per_test_seconds and/or stall_window_seconds to change."
+            (Timeouts.perTestDefault().TotalSeconds) (Timeouts.testRunStallWindow().TotalSeconds)
+        | _ ->
+          parts.Add (sprintf "(effective immediately for next test run)")
+          return parts |> Seq.toList |> String.concat ". "
+    }
+
+  let getTestTrace (ctx: McpContext) : Task<string> =
+    match ctx.GetElmModel with
+    | None -> Task.FromResult "Test trace not available — Elm loop not started."
+    | Some getModel ->
+      let model = getModel ()
+      let state = model.LiveTesting.TestState
+      let activeId =
+        ActiveSession.sessionId model.Sessions.ActiveSessionId
+        |> Option.map WorkerProtocol.SessionId.value
+        |> Option.defaultValue ""
+      let sessionEntries =
+        Features.LiveTesting.LiveTestState.statusEntriesForSession activeId state
+      let summary =
+        Features.LiveTesting.TestSummary.fromStatuses
+          state.Activation (sessionEntries |> Array.map (fun e -> e.Status))
+      let timing = model.LiveTesting.LastTiming
+      let isActive = state.Activation = Features.LiveTesting.LiveTestingActivation.Active
+      let discoveryState = Features.LiveTesting.LiveTestState.discoveryState state
+      let discoveryRequiresEval = Features.LiveTesting.LiveTestState.requiresPrimingEval state
+      let lastDecision =
+        state.LastDecision
+        |> Option.map Features.LiveTesting.LiveTestingDecision.toWireModel
+      let resp = {|
+        Enabled = isActive
+        IsRunning = Features.LiveTesting.TestRunPhase.isAnyRunning state.RunPhases
+        History = state.History
+        Summary = summary
+        DiscoveryState = Features.LiveTesting.LiveTestDiscoveryState.toWireValue discoveryState
+        DiscoveryHint = Features.LiveTesting.LiveTestState.discoveryHint state
+        DiscoveryRequiresEval = discoveryRequiresEval
+        LastDiscoveryTime =
+          match state.LastDiscoveryTime > System.DateTimeOffset.MinValue with
+          | true -> Some state.LastDiscoveryTime
+          | false -> None
+        LastDecision = lastDecision
+        Timing = timing |> Option.map Features.LiveTesting.TestCycleTiming.toStatusBar |> Option.defaultValue "no timing yet"
+        Providers = state.DetectedProviders |> List.map (fun p ->
+          match p with
+          | Features.LiveTesting.ProviderDescription.AttributeBased a -> SageFs.TestFramework.toString a.Name
+          | Features.LiveTesting.ProviderDescription.Custom c -> SageFs.TestFramework.toString c.Name)
+        Policies = state.RunPolicies |> Map.toList |> List.map (fun (c, p) -> sprintf "%A: %A" c p)
+        Hint = match isActive with
+               | true -> None
+               | false -> Some (Features.LiveTesting.LiveTestDiscoveryState.hint Features.LiveTesting.LiveTestDiscoveryState.Disabled)
+      |}
+      Task.FromResult (Json.serialize Json.standard resp)
+
+  let explainTestRun (ctx: McpContext) (testName: string) : Task<string> =
+    task {
+      match ctx.GetElmModel with
+      | None -> return "Explain not available — Elm loop not started."
+      | Some getModel ->
+        let model = getModel ()
+        let graph = model.LiveTesting.DepGraph
+        let testState = model.LiveTesting.TestState
+        let trigger = model.LiveTesting.LastTrigger
+        let changedSymbols = model.LiveTesting.ChangedSymbols
+        let matchingTests =
+          testState.DiscoveredTests
+          |> Array.filter (fun tc ->
+            tc.FullName.Contains(testName, StringComparison.OrdinalIgnoreCase)
+            || tc.DisplayName.Contains(testName, StringComparison.OrdinalIgnoreCase))
+        match matchingTests with
+        | [||] -> return sprintf "No test found matching '%s'. Use list_tests to list them." testName
+        | tests ->
+          let explanations =
+            tests
+            |> Array.map (Features.LiveTesting.TestRunExplainer.explainTest
+              graph testState.LastResults testState.FlakyHistory changedSymbols trigger)
+          let resp = {|
+            MatchCount = explanations.Length
+            Explanations = explanations |> Array.map (fun e ->
+              let reasonStr =
+                match e.Reason with
+                | Features.LiveTesting.TestTriggerReason.SymbolCoverage syms ->
+                  sprintf "Symbol coverage: %s" (String.concat ", " syms)
+                | Features.LiveTesting.TestTriggerReason.NewTest -> "New test (no prior results)"
+                | Features.LiveTesting.TestTriggerReason.ExplicitRun -> "Explicitly triggered"
+                | Features.LiveTesting.TestTriggerReason.UnknownCoverage -> "Unknown coverage (dep graph fallback)"
+              {| TestId = Features.LiveTesting.TestId.value e.TestId
+                 DisplayName = e.DisplayName
+                 Reason = reasonStr
+                 CoveringSymbols = e.CoveringSymbols
+                 Trigger = sprintf "%A" e.Trigger
+                 DurationMs = e.DurationMs
+                 FlakyClassification =
+                   match e.FlakyClassification with
+                   | Features.LiveTesting.FlakyClassification.Insufficient -> "insufficient"
+                   | Features.LiveTesting.FlakyClassification.Stable -> "stable"
+                   | Features.LiveTesting.FlakyClassification.Environmental n -> sprintf "environmental(%d flips)" n
+                   | Features.LiveTesting.FlakyClassification.PropertyCounterexample ce -> sprintf "property-counterexample: %s" ce
+                 IsFlaky =
+                   match e.FlakyClassification with
+                   | Features.LiveTesting.FlakyClassification.Environmental _ -> true
+                   | Features.LiveTesting.FlakyClassification.PropertyCounterexample _ -> true
+                   | _ -> false |})
+            ChangedSymbols = changedSymbols
+          |}
+          return Json.serialize Json.standard resp
+    }
+
+  /// Format file-level coverage annotations as JSON for the get_file_coverage MCP tool.
+  /// Pure function: takes FileAnnotations + LiveTestState, returns JSON string.
+  let formatFileCoverageResponse (annotations: Features.LiveTesting.FileAnnotations) (testState: Features.LiveTesting.LiveTestState) : string =
+    let testNameFor (tid: Features.LiveTesting.TestId) =
+      testState.DiscoveredTests
+      |> Array.tryFind (fun dt -> dt.Id = tid)
+      |> Option.map (fun dt -> dt.DisplayName)
+      |> Option.defaultValue (Features.LiveTesting.TestId.value tid)
+    let lines =
+      annotations.CoverageAnnotations
+      |> Array.map (fun ca ->
+        let covered, testCount, health =
+          match ca.Detail with
+          | Features.LiveTesting.CoverageStatus.Covered (cnt, h) ->
+            true, cnt,
+            (match h with
+             | Features.LiveTesting.CoverageHealth.AllPassing -> "AllPassing"
+             | Features.LiveTesting.CoverageHealth.SomeFailing -> "SomeFailing")
+          | Features.LiveTesting.CoverageStatus.NotCovered -> false, 0, "NotCovered"
+          | Features.LiveTesting.CoverageStatus.Pending -> false, 0, "Pending"
+        let branchObj : obj =
+          match ca.BranchCoverage with
+          | Some Features.LiveTesting.LineCoverage.FullyCovered ->
+            {| Case = "FullyCovered" |} :> obj
+          | Some (Features.LiveTesting.LineCoverage.PartiallyCovered (c, t)) ->
+            {| Case = "PartiallyCovered"; Covered = c; Total = t |} :> obj
+          | Some Features.LiveTesting.LineCoverage.NotCovered ->
+            {| Case = "NotCovered" |} :> obj
+          | None ->
+            {| Case = "Unknown" |} :> obj
+        let coveringTests = ca.CoveringTestIds |> Array.map testNameFor
+        {| Line = ca.Line; EndLine = ca.EndLine; EndColumn = ca.EndColumn
+           Covered = covered; TestCount = testCount; Health = health
+           CoveringTests = coveringTests; BranchCoverage = branchObj |})
+    let coveredCount = lines |> Array.filter (fun l -> l.Covered) |> Array.length
+    let totalCount = lines.Length
+    let pct =
+      match totalCount with
+      | 0 -> 0.0
+      | n -> System.Math.Round(float coveredCount / float n * 100.0, 1)
+    let resp = {|
+      FilePath = annotations.FilePath
+      Lines = lines
+      Summary = {|
+        CoveredLines = coveredCount
+        TotalLines = totalCount
+        CoveragePercent = pct
+      |}
+    |}
+    Json.serialize Json.standard resp
+
+  let explainTestFailure (ctx: McpContext) (testName: string) : Task<string> =
+    task {
+      match ctx.GetElmModel with
+      | None -> return "Failure narrative not available — Elm loop not started."
+      | Some getModel -> return explainTestFailureJson (getModel ()) (ctx.GetFeatureState |> Option.map (fun getState -> getState ())) testName
+    }
+
+
+
+  /// What a session's trustworthiness is judged from, apart from whether its build is behind the files: its status and any
+  /// type-identity diagnostic. `loaded` is the loaded-definition state to judge by, when the caller has one. `run_tests` passes
+  /// none: a build behind the files is not a reason to refuse a run, it is what the receipt's `source` says about it.
+  let sessionStatusObservation (ctx: McpContext) (sid: string) (loaded: Features.Verification.LoadedDefinitionState option) =
+    task {
+      let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+      let observation : Features.Verification.SessionTrust.SessionObservation =
+        { MatchingSessionIds = [ sid ]
+          SessionStatus = info |> Option.map (fun session -> session.Status)
+          LoadedState = loaded
+          TypeIdentityDiagnostic =
+            match typeIdentityDiagnostics.TryGetValue(sid) with
+            | true, diag -> Some diag
+            | _ -> None }
+      return observation
+    }
+
+  /// What `targeted_verify` judges a session by: its status, any type-identity diagnostic, and whether the loaded definitions
+  /// are behind the files on disk (the live `SourceState`, read when asked). `artifact` names what was loaded.
+  let sessionTrustObservation (ctx: McpContext) (sid: string) (artifact: string) =
+    task {
+      let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+      let! warmup = warmupOf ctx sid
+      let loadedState = SourceStateProbe.loadedDefinitionOf artifact (SourceStateProbe.ofSessionRecord info (SourceStateProbe.WarmupReading.ofFetch warmup))
+      let judged =
+        match loadedState with
+        | Features.Verification.LoadedDefinitionState.UnknownLoadState _ -> None
+        | Features.Verification.LoadedDefinitionState.ConfirmedCurrent _
+        | Features.Verification.LoadedDefinitionState.ConfirmedStale _ -> Some loadedState
+      let! observation = sessionStatusObservation ctx sid judged
+      return loadedState, observation
+    }
+
+  let targetedVerify
+    (ctx: McpContext)
+    (agent: string)
+    (workingDirectory: string option)
+    (behavior: string)
+    (exactGuard: string option)
+    : Task<string> =
+    withSessionWd ctx agent (RouteTarget.ofOption workingDirectory) (fun sid -> task {
+      let! loadedState, sessionObservation = sessionTrustObservation ctx sid behavior
+      let exactGuardRef =
+        exactGuard
+        |> Option.bind (fun raw ->
+          match Features.Verification.ExactTestRef.create raw with
+          | Ok exact -> Some exact
+          | Error _ -> None)
+      let request : Features.Verification.TargetedVerificationRequest =
+        { Intent =
+            Features.Verification.VerificationIntent.VerifyChangedBehavior (behavior, Features.Verification.RegressionRisk.SharedContract)
+          NamedGuard = exactGuardRef
+          SessionObservation = sessionObservation
+          LoadedState = loadedState }
+      let report =
+        Features.Verification.TargetedVerification.createReport
+          request
+          None
+          None
+      return Features.Verification.TargetedVerification.summarize report
+    })
+
+  /// Same computation as `targetedVerify`, returning the IDENTICAL display
+  /// text, but also reporting whether the loaded definition was confirmed
+  /// stale as a real `SageFsError` — friction telemetry classifies
+  /// `LoadedStateStale` from that typed value directly instead of grepping
+  /// the summarized report for the word "stale". Duplicated rather than
+  /// factored through `targetedVerify` so the latter's tested text (asserted
+  /// verbatim by TargetedVerifyMcpToolTests.fs) is never at risk of drifting.
+  let targetedVerifyResult
+    (ctx: McpContext)
+    (agent: string)
+    (workingDirectory: string option)
+    (behavior: string)
+    (exactGuard: string option)
+    : Task<string * SageFsError option> =
+    task {
+      let! resolution = resolveSessionId ctx agent None workingDirectory
+      match resolution with
+      | Routable sid ->
+        let! loadedState, sessionObservation = sessionTrustObservation ctx sid behavior
+        let exactGuardRef =
+          exactGuard
+          |> Option.bind (fun raw ->
+            match Features.Verification.ExactTestRef.create raw with
+            | Ok exact -> Some exact
+            | Error _ -> None)
+        let request : Features.Verification.TargetedVerificationRequest =
+          { Intent =
+              Features.Verification.VerificationIntent.VerifyChangedBehavior (behavior, Features.Verification.RegressionRisk.SharedContract)
+            NamedGuard = exactGuardRef
+            SessionObservation = sessionObservation
+            LoadedState = loadedState }
+        let report =
+          Features.Verification.TargetedVerification.createReport
+            request
+            None
+            None
+        let summary = Features.Verification.TargetedVerification.summarize report
+        let blocker =
+          match loadedState with
+          | Features.Verification.LoadedDefinitionState.ConfirmedStale (path, lastLoaded) ->
+            Some (SageFsError.HotReloadStateError (sid, sprintf "loaded definition of '%s' is stale (last loaded %s)" path lastLoaded))
+          | _ -> None
+        return summary, blocker
+      | other ->
+        let msg = formatSessionResolution other
+        let! blocker = sessionRoutingError ctx None workingDirectory other
+        return sprintf "Error: %s" msg, blocker
+    }
+
+  // ── Feature Analysis MCP Tools (P15–P19) ─────────────────────
+
+  /// Convert EvalHistory to FilmstripEvent list.
+  let private toFilmstripEvents (state: Features.FeatureHooks.FeaturePushState) : Features.FilmstripEvent list =
+    state.EvalHistory
+    |> List.rev
+    |> List.map (fun e ->
+      { Features.FilmstripEvent.Timestamp = e.Timestamp
+        Label = e.Code |> Features.FsiOutputParser.detectBoundaryKind |> Features.FsiOutputParser.EvalBoundaryKind.toLabel
+        BindingCount = state.KnownBindings.Count
+        TestSummary = None
+        EvalDurationMs = Some (float e.DurationMs) })
+
+  let getSessionFilmstrip (ctx: McpContext) (filter: string option) : Task<string> =
+    task {
+      match featureStateForCaller ctx with
+      | None -> return "Feature state not available — no active session."
+      | Some state ->
+        let events = toFilmstripEvents state
+        match events with
+        | [] -> return "No eval history — the session filmstrip is empty."
+        | _ ->
+          let frames = Features.SessionFilmstrip.buildFilmstrip events
+          let filtered =
+            match filter with
+            | Some q when q <> "" -> Features.SessionFilmstrip.filterFrames q frames
+            | _ -> frames
+          let overview = Features.SessionFilmstrip.renderOverview filtered
+          let cards =
+            filtered
+            |> List.map Features.SessionFilmstrip.renderFrame
+          return
+            [ overview; ""; yield! cards ]
+            |> String.concat "\n"
+    }
+
+  // ── Phase 1b: Orphaned module MCP tools ──
+
+  /// MCP Tool: Export session as notebook (.fsx with cell metadata)
+  let exportNotebook (ctx: McpContext) (projectName: string option) : Task<string> =
+    task {
+      match featureStateForCaller ctx with
+      | None -> return "Feature state not available — no active session."
+      | Some state ->
+        match state.EvalHistory with
+        | [] -> return "No eval history — nothing to export."
+        | history ->
+          let cells =
+            history
+            |> List.rev
+            |> List.mapi (fun i e ->
+              { Features.NotebookExport.Metadata =
+                  { Index = i; Label = None; Deps = []; Bindings = [] }
+                Code = e.Code
+                Output = Some e.Result } : Features.NotebookExport.NotebookCell)
+          let header : Features.NotebookExport.NotebookHeader =
+            { Project = projectName |> Option.defaultValue "SageFs Session"
+              CellCount = cells.Length
+              Timestamp = System.DateTimeOffset.UtcNow.ToString("o") }
+          return Features.NotebookExport.exportNotebook header cells
+    }
+
+  /// MCP Tool: Export session as clean .fsx transcript
+  let exportSessionTranscript (ctx: McpContext) (projectName: string option) : Task<string> =
+    task {
+      match featureStateForCaller ctx with
+      | None -> return "Feature state not available — no active session."
+      | Some state ->
+        match state.EvalHistory with
+        | [] -> return "No eval history — nothing to export."
+        | _ ->
+          let graph = cellGraphOf state
+          let entries = Features.SessionScribe.SessionScribe.fromGraph graph
+          let name = projectName |> Option.defaultValue "SageFs Session"
+          return Features.SessionScribe.SessionScribe.exportFsx name entries
+    }
+
+  /// MCP Tool: Get eval timeline with sparkline and percentiles
+  let getEvalTimeline (ctx: McpContext) (sparklineWidth: int option) : Task<string> =
+    task {
+      match featureStateForCaller ctx with
+      | None -> return "Feature state not available — no active session."
+      | Some state ->
+        let timeline = state.CachedTimeline
+        match timeline.Entries with
+        | [] -> return "No eval timeline — evaluate some cells first."
+        | _ ->
+          let width = sparklineWidth |> Option.defaultValue 20
+          let stats = Features.EvalTimeline.timelineStats width timeline
+          return
+            [ sprintf "Eval Timeline (%d evals):" stats.Count
+              sprintf "  Sparkline: %s" stats.Sparkline
+              stats.P50Ms |> Option.map (sprintf "  P50: %.1fms") |> Option.defaultValue "  P50: —"
+              stats.P95Ms |> Option.map (sprintf "  P95: %.1fms") |> Option.defaultValue "  P95: —"
+              stats.P99Ms |> Option.map (sprintf "  P99: %.1fms") |> Option.defaultValue "  P99: —"
+              stats.MeanMs |> Option.map (sprintf "  Mean: %.1fms") |> Option.defaultValue "  Mean: —"
+              ""
+              yield!
+                Features.EvalTimeline.recentChronological 20 timeline
+                |> List.map (fun e ->
+                  let icon =
+                    match e.Status with
+                    | Features.EvalTimeline.Succeeded -> "✓"
+                    | Features.EvalTimeline.Failed -> "✗"
+                    | Features.EvalTimeline.Cancelled -> "○"
+                  sprintf "  [%d] %s %dms%s" e.CellId icon e.DurationMs (EvalReply.timelineSuffix e.Cost)) ]
+            |> String.concat "\n"
+    }
+
+  /// MCP Tool: Get eval diff (before/after output comparison)
+  let getEvalDiff (ctx: McpContext) (cellIndex: int option) : Task<string> =
+    task {
+      match featureStateForCaller ctx with
+      | None -> return "Feature state not available — no active session."
+      | Some state ->
+        match state.EvalHistory with
+        | [] -> return "No eval history — nothing to diff."
+        | [_single] -> return "Only one eval in history — nothing to diff against."
+        | history ->
+          let (oldOutput, newOutput) =
+            let pairFor predicate =
+              Features.EvalStore.recentPair predicate history
+              |> Option.map (fun (older, newer) -> Some older.Result, Some newer.Result)
+              |> Option.defaultValue (None, None)
+            match cellIndex with
+            | Some idx ->
+              match Features.EvalStore.recentPair (fun e -> e.CellIndex = idx) history with
+              | Some (older, newer) -> Some older.Result, Some newer.Result
+              | None -> pairFor (fun _ -> true)
+            | None -> pairFor (fun _ -> true)
+          let lines = Features.EvalDiff.diffLines oldOutput newOutput
+          let summary = Features.EvalDiff.summarize lines
+          return Features.EvalDiff.formatSummary summary
+    }
+
+  /// List all discovered tests, optionally filtered by pattern or file path.
+  let listTests (ctx: McpContext) (patternOpt: string option) (fileOpt: string option) : Task<string> =
+    task {
+      match ctx.GetElmModel, ctx.GetFeatureState with
+      | None, _ -> return "Test list not available — Elm loop not started."
+      | _, None -> return "Test list not available — no active session."
+      | Some getModel, Some getState ->
+        let model = getModel ()
+        let state = getState ()
+        let graph = cellGraphOf state
+        // partitionForListing, not resolveTestLocations: the latter silently
+        // drops every ReflectionOnly test (see ResolvedTest). The caller's OWN
+        // session's tests, never Primary's (SessionTestAttribution.listable).
+        let locations, unlocated =
+          Features.TestSourceResolver.partitionForListing
+            graph
+            (Array.toList (SessionTestAttribution.listable (fun sid -> SageFsModel.cycleForSession sid model) model.Sessions (activeSessionId ctx "mcp")))
+            patternOpt
+            fileOpt
+        let query : Features.TestDiscovery.TestDiscoveryQuery = {
+          Pattern    = patternOpt |> Option.filter (fun s -> s.Length > 0)
+          FilePath   = fileOpt |> Option.filter (fun s -> s.Length > 0)
+          MaxResults = 200
+        }
+        let jsonData = Features.TestDiscovery.buildListing query locations unlocated
+        return Json.serialize Json.standard jsonData
+    }
+
+  /// suggest_repair: the repair view over the failing test's narrative (McpAnalysisViews.suggestRepairJson).
+  let suggestRepair (ctx: McpContext) (testName: string) : Task<string> =
+    task {
+      match ctx.GetElmModel, ctx.GetFeatureState with
+      | None, _ | _, None ->
+        return "suggest_repair requires an active session with live testing. Start SageFs with a test project first."
+      | Some getModel, Some getState -> return suggestRepairJson (getModel ()) (getState ()) testName
+    }
+
+  // ─── Run App / Stop App / List Runnable Projects ──────────────────────
+
+  let private appStateJson (state: AppRun.AppRunState) = AppRun.toView state
+
+  let runApp (ctx: McpContext) (project: string) : Task<string> =
+    withSessionWd ctx "mcp" RouteTarget.ActiveSession (fun sid -> task {
+      let request =
+        match String.IsNullOrWhiteSpace project with
+        | true -> AppRun.RunRequest.DefaultTarget
+        | false -> AppRun.RunRequest.Named project
+      let! result =
+        AppRunOrchestration.runApp ctx.SessionOps (fun () -> DateTime.UtcNow) Timeouts.warmupReadyPollMax (toSessionId sid) request
+      return
+        match result with
+        | Ok state -> Json.serialize Json.standard (appStateJson state)
+        | Error e -> SageFsError.describeForAgent e
+    })
+
+  let stopApp (ctx: McpContext) : Task<string> =
+    withSessionWd ctx "mcp" RouteTarget.ActiveSession (fun sid -> task {
+      let! result = AppRunOrchestration.stopApp ctx.SessionOps (toSessionId sid)
+      return
+        match result with
+        | Ok state -> Json.serialize Json.standard (appStateJson state)
+        | Error e -> SageFsError.describeForAgent e
+    })
+
+  let listRunnableProjects (ctx: McpContext) : Task<EchoResult> =
+    withSessionWdEcho ctx "mcp" RouteTarget.ActiveSession (fun sid -> task {
+      let! infoOpt = ctx.SessionOps.GetSessionInfo (toSessionId sid)
+      match infoOpt with
+      | None -> return EchoResult.Failed (SageFsError.SessionNotFound sid)
+      | Some info ->
+        let projects =
+          info.ProjectRoles
+          |> List.map (fun cp ->
+            {| Path = cp.Path
+               Role = string cp.Role
+               PackageRefs = cp.PackageRefs |})
+        let jsonData =
+          {| TotalProjects = projects.Length
+             ExecutableCount = projects |> List.filter (fun p -> p.Role = "Executable") |> List.length
+             ActiveProject = info.ActiveProject |> Option.defaultValue ""
+             App = AppRun.describeState info.App
+             Projects = projects |}
+        return EchoResult.Answered (Json.serialize Json.standard jsonData)
+    })
+
+  // ── Cohort tools (cohort-integration-plan.md Slice 2, item 9) ────────────
+  //
+  // Claims v1: one implicit cohort per daemon (D2 — 'm bound to MemberId
+  // here, at the shell, never inside Cohort.fs). Every tool resolves the
+  // caller with `memberIdFor agentName` (never a self-declared member
+  // argument) and dispatches exactly one `CohortCommand` through
+  // `ctx.CohortOwner.Commit`. `CohortError` crosses into the product error
+  // algebra HERE, via `CohortErrorMapping.toSageFsError` — the one boundary roast §10
+  // asks for — mapped onto the closest existing `SageFsError` case (Cohort.fs
+  // is additive-only in this slice; no new SageFsError case was added).
+
+  // The mapping itself lives in CohortErrorMapping.fs (split out of this file).
+
+  /// Dispatch one `CohortCommand` through the owner for ITS scope, mapping any refusal to
+  /// `SageFsError` at this boundary (roast §10).
+  ///
+  /// A cohort is about one scope, so the owner that can accept the command is the one
+  /// owning that scope — which is how a caller in a second repository gets its own
+  /// conductor seat instead of a scope collision against a cohort it never asked for.
+  let internal commitCohort (ctx: McpContext) (cmd: Cohort.CohortCommand<MemberTable.MemberId>)
+      : Task<Result<Cohort.CohortEvent<MemberTable.MemberId> list * Cohort.CohortEffect<MemberTable.MemberId> list, SageFsError>> =
+    task {
+      // The owner for THIS command's scope, not the daemon's one owner. A cohort is about
+      // one scope, so the owner that can accept the command is the one owning that scope —
+      // which is how a caller in a second repository gets its own conductor seat instead of
+      // a scope collision against a cohort it never asked for.
+      //
+      // Through the shared resolver, NOT `.Owners`: `Wiring` has a second case for a caller
+      // that wired ONE owner and no registry, and reading only `.Owners` skipped it — so every
+      // command under that wiring failed with "no cohort owner is configured for this daemon",
+      // which is false (one IS configured) and named no scope. The command already carries
+      // its scope, so there is nothing here for a caller to supply.
+      let ownerForScope = CohortOwnerResolution.ownerForScope ctx.CohortSupport (Cohort.scopeOf cmd)
+
+      match ownerForScope with
+      | None -> return Error SageFsError.CohortOwnerNotWired
+      | Some owner ->
+        let! result = owner.Commit cmd
+        match result with
+        | Ok(events, effects) -> return Ok(events, effects)
+        | Error err -> return Error (CohortErrorMapping.toSageFsError err)
+    }
+
+  let internal renderCohortFrame (silence: Features.CohortStatusText.HolderSilence) (frame: Cohort.CohortFrame<MemberTable.MemberId>) : string =
+    Features.CohortStatusText.renderWithSilence silence frame
+
