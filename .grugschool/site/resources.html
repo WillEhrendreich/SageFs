@@ -18,25 +18,89 @@
         <h1>useful resources</h1>
         <p class="lede">Outside material checked when this school was built. Every row names the concept it serves.</p>
         <p class="resource-filter"><label for="resource-filter-input">find a resource</label> <input id="resource-filter-input" type="search" data-resource-filter autocomplete="off" placeholder="concept, kind, title or address"></p>
-        <p id="resource-count" data-resource-count>15 resources</p>
+        <p id="resource-count" data-resource-count>48 resources</p>
         <p id="resource-none" data-resource-none hidden>no resource matches that filter.</p>
         <section class="resource-group"><h2>absent-tool-contract</h2>
         <ul>
           <li data-resource-row><dl><dt class="resource-concept">absent-tool-contract</dt><dd class="resource-kind">docs</dd><dd><a href="https://modelcontextprotocol.io/specification/2025-11-25/server/tools">Tools - Model Context Protocol</a></dd><dd class="resource-url">https://modelcontextprotocol.io/specification/2025-11-25/server/tools</dd></dl><p>The spec fixes the tool schema and result contract that every MCP client expects beyond SageFs's own tools.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>atomic-write-one-backup</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">atomic-write-one-backup</dt><dd class="resource-kind">docs</dd><dd><a href="https://www.sqlite.org/atomiccommit.html">Atomic Commit In SQLite</a></dd><dd class="resource-url">https://www.sqlite.org/atomiccommit.html</dd></dl><p>The article walks through journal, flush and recovery steps that make a write all or nothing across a crash, which the school's one backup file leaves out.</p></li>
         </ul></section>
         <section class="resource-group"><h2>bounded-proof-with-twins</h2>
         <ul>
           <li data-resource-row><dl><dt class="resource-concept">bounded-proof-with-twins</dt><dd class="resource-kind">article</dd><dd><a href="https://fsharpforfunandprofit.com/posts/property-based-testing-2/">Choosing properties for property-based testing | F# for fun and profit</a></dd><dd class="resource-url">https://fsharpforfunandprofit.com/posts/property-based-testing-2/</dd></dl><p>The article names reusable property patterns such as idempotence and inverses with examples, so a reader can find oracles for code the school has no test for.</p></li>
           <li data-resource-row><dl><dt class="resource-concept">bounded-proof-with-twins</dt><dd class="resource-kind">video</dd><dd><a href="https://youtu.be/IYzDFHx6QPY">The lazy programmer's guide to writing thousands of tests - Scott Wlaschin - YouTube</a></dd><dd class="resource-url">https://youtu.be/IYzDFHx6QPY</dd></dl><p>The talk shows the speaker building thousands of generated cases from one property, giving a spoken argument the written lesson cannot carry.</p></li>
         </ul></section>
+        <section class="resource-group"><h2>browser-state-shell</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">browser-state-shell</dt><dd class="resource-kind">docs</dd><dd><a href="https://developer.mozilla.org/en-US/docs/Web/API/History_API">History API - Web APIs | MDN</a></dd><dd class="resource-url">https://developer.mozilla.org/en-US/docs/Web/API/History_API</dd></dl><p>MDN explains the session history and state object the browser owns, giving the reader the boundary behind the school's shell that a morph may not reset.</p></li>
+        </ul></section>
         <section class="resource-group"><h2>checkout-marker-boundary</h2>
         <ul>
           <li data-resource-row><dl><dt class="resource-concept">checkout-marker-boundary</dt><dd class="resource-kind">docs</dd><dd><a href="https://git-scm.com/docs/git-worktree">Git - git-worktree Documentation</a></dd><dd class="resource-url">https://git-scm.com/docs/git-worktree</dd></dl><p>The reference spells out the plumbing of linked working trees and their branch and commit rules, which the school shows only as one session's scratch checkout.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>closed-unions-name-states</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">closed-unions-name-states</dt><dd class="resource-kind">docs</dd><dd><a href="https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/discriminated-unions">Discriminated Unions - F# | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/discriminated-unions</dd></dl><p>The reference covers named cases, struct unions and recursive shapes, so a reader can model states the school's protocol never declares.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>completed-call-evidence</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">completed-call-evidence</dt><dd class="resource-kind">docs</dd><dd><a href="https://opentelemetry.io/docs/concepts/signals/traces/">Traces | OpenTelemetry</a></dd><dd class="resource-url">https://opentelemetry.io/docs/concepts/signals/traces/</dd></dl><p>The docs define spans, attributes and events for a completed operation, giving the reader a way to record call evidence beyond the school's single receipt.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>crc-version-contract</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">crc-version-contract</dt><dd class="resource-kind">article</dd><dd><a href="https://en.wikipedia.org/wiki/Cyclic_redundancy_check">Cyclic redundancy check - Wikipedia</a></dd><dd class="resource-url">https://en.wikipedia.org/wiki/Cyclic_redundancy_check</dd></dl><p>The article states what a CRC detects and what it cannot authenticate, so a reader can tell a version check from a tamper check.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>effect-edge</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">effect-edge</dt><dd class="resource-kind">video</dd><dd><a href="https://www.destroyallsoftware.com/screencasts/catalog/functional-core-imperative-shell">Functional Core, Imperative Shell</a></dd><dd class="resource-url">https://www.destroyallsoftware.com/screencasts/catalog/functional-core-imperative-shell</dd></dl><p>The talk argues for keeping decisions pure and effects at one edge, giving the reader the design reason behind the seam the school only shows in code.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>escape-once</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">escape-once</dt><dd class="resource-kind">docs</dd><dd><a href="https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html">Cross Site Scripting Prevention - OWASP Cheat Sheet Series</a></dd><dd class="resource-url">https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html</dd></dl><p>The cheat sheet maps encoders to output contexts, so a reader can see where one global escape stops being enough.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>eval-red-step</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">eval-red-step</dt><dd class="resource-kind">article</dd><dd><a href="https://en.wikipedia.org/wiki/Test-driven_development">Test-driven development - Wikipedia</a></dd><dd class="resource-url">https://en.wikipedia.org/wiki/Test-driven_development</dd></dl><p>The article sets out the red green refactor cycle and its claimed benefits, giving the reader the practice behind the school's one refused eval.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>exception-boundary</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">exception-boundary</dt><dd class="resource-kind">docs</dd><dd><a href="https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/exception-handling/the-try-with-expression">Exceptions: The try...with Expression - F# | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/exception-handling/the-try-with-expression</dd></dl><p>The reference shows pattern filters and the split between try with and try finally, which the school's one boundary does not cover.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>exhaustive-matches-force-changes</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">exhaustive-matches-force-changes</dt><dd class="resource-kind">docs</dd><dd><a href="https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/match-expressions">Match expressions - F# | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/match-expressions</dd></dl><p>The reference explains rule order, guards and incomplete match warnings, so a reader can predict what a new union case breaks.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>fail-closed-sweeps</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">fail-closed-sweeps</dt><dd class="resource-kind">article</dd><dd><a href="https://en.wikipedia.org/wiki/Fail-safe">Fail-safe - Wikipedia</a></dd><dd class="resource-url">https://en.wikipedia.org/wiki/Fail-safe</dd></dl><p>The article separates fail safe from fail secure and lists failure modes, giving the reader the vocabulary for a sweep that refuses on doubt.</p></li>
         </ul></section>
         <section class="resource-group"><h2>fcs-free-session-port</h2>
         <ul>
           <li data-resource-row><dl><dt class="resource-concept">fcs-free-session-port</dt><dd class="resource-kind">docs</dd><dd><a href="https://learn.microsoft.com/en-us/dotnet/fsharp/tools/fsharp-interactive">F# Interactive (dotnet) Reference - .NET | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/dotnet/fsharp/tools/fsharp-interactive</dd></dl><p>The reference lists the FSI directives and command line switches a reader needs to drive sessions outside the repository's scripts.</p></li>
           <li data-resource-row><dl><dt class="resource-concept">fcs-free-session-port</dt><dd class="resource-kind">course</dd><dd><a href="https://learn.microsoft.com/en-us/training/modules/fsharp-first-steps/5-fsharp-interactive">What is F# Interactive? - Training | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/training/modules/fsharp-first-steps/5-fsharp-interactive</dd></dl><p>The module gives a short guided first session to a reader who has never typed into dotnet fsi.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>green-baseline</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">green-baseline</dt><dd class="resource-kind">article</dd><dd><a href="https://en.wikipedia.org/wiki/Characterization_test">Characterization test - Wikipedia</a></dd><dd class="resource-url">https://en.wikipedia.org/wiki/Characterization_test</dd></dl><p>The article explains pinning current behaviour as a baseline before a change, which the school's green run assumes without naming.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>heartbeat-proof</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">heartbeat-proof</dt><dd class="resource-kind">article</dd><dd><a href="https://en.wikipedia.org/wiki/Heartbeat_(computing)">Heartbeat (computing) - Wikipedia</a></dd><dd class="resource-url">https://en.wikipedia.org/wiki/Heartbeat_(computing)</dd></dl><p>The article describes periodic signals and the failure detection they support, so a reader can judge a liveness proof.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>http-sse-client-edge</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">http-sse-client-edge</dt><dd class="resource-kind">docs</dd><dd><a href="https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events">Server-sent events - MDN</a></dd><dd class="resource-url">https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events</dd></dl><p>MDN documents EventSource, reconnection and message boundaries at the browser edge, which the school's daemon side leaves out.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>injected-effects</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">injected-effects</dt><dd class="resource-kind">docs</dd><dd><a href="https://learn.microsoft.com/en-us/dotnet/core/extensions/dependency-injection">Dependency injection - .NET | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/dotnet/core/extensions/dependency-injection</dd></dl><p>The docs cover service lifetimes and scope validation, so a reader can swap an injected effect without breaking ownership.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>keyboard-navigation</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">keyboard-navigation</dt><dd class="resource-kind">article</dd><dd><a href="https://webaim.org/techniques/keyboard/">WebAIM: Keyboard Accessibility</a></dd><dd class="resource-url">https://webaim.org/techniques/keyboard/</dd></dl><p>WebAIM lists focus order and keyboard testing steps, giving the reader a way to check shortcuts beyond the school's one handler.</p></li>
         </ul></section>
         <section class="resource-group"><h2>mutation-driven-flash</h2>
         <ul>
@@ -47,14 +111,70 @@
         <ul>
           <li data-resource-row><dl><dt class="resource-concept">one-message</dt><dd class="resource-kind">docs</dd><dd><a href="https://guide.elm-lang.org/architecture">The Elm Architecture · An Introduction to Elm</a></dd><dd class="resource-url">https://guide.elm-lang.org/architecture</dd></dl><p>The guide names the Model View Update split and the Cmd and Sub boundary that a reader can carry to other Elm programs beyond SageFs's own loop.</p></li>
         </ul></section>
+        <section class="resource-group"><h2>oracle-verdict</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">oracle-verdict</dt><dd class="resource-kind">article</dd><dd><a href="https://en.wikipedia.org/wiki/Test_oracle">Test oracle - Wikipedia</a></dd><dd class="resource-url">https://en.wikipedia.org/wiki/Test_oracle</dd></dl><p>The article classifies specified, derived, implicit and human oracles, so a reader can choose one instead of trusting a model's report.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>prebuilt-fixture</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">prebuilt-fixture</dt><dd class="resource-kind">docs</dd><dd><a href="https://xunit.net/docs/shared-context">Sharing Context between Tests | xUnit.net</a></dd><dd class="resource-url">https://xunit.net/docs/shared-context</dd></dl><p>The guide sets out fixture construction and cleanup per test class and collection, which the school's one prebuilt setup does not generalise.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>process-sandbox</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">process-sandbox</dt><dd class="resource-kind">article</dd><dd><a href="https://en.wikipedia.org/wiki/Sandbox_(computer_security)">Sandbox (computer security) - Wikipedia</a></dd><dd class="resource-url">https://en.wikipedia.org/wiki/Sandbox_(computer_security)</dd></dl><p>The article names the resources a sandbox may restrict and the ways a process can escape, so a reader can read the school's bubblewrap wall with its limits.</p></li>
+        </ul></section>
         <section class="resource-group"><h2>protected-tests</h2>
         <ul>
           <li data-resource-row><dl><dt class="resource-concept">protected-tests</dt><dd class="resource-kind">docs</dd><dd><a href="https://fscheck.github.io/FsCheck/QuickStart.html">Quick Start | FsCheck</a></dd><dd class="resource-url">https://fscheck.github.io/FsCheck/QuickStart.html</dd></dl><p>The quick start walks a reader through writing and running a property with FsCheck's own runner before they meet the repository's test suite.</p></li>
           <li data-resource-row><dl><dt class="resource-concept">protected-tests</dt><dd class="resource-kind">article</dd><dd><a href="https://fsharpforfunandprofit.com/pbt/">An introduction to property based testing | F# for fun and profit</a></dd><dd class="resource-url">https://fsharpforfunandprofit.com/pbt/</dd></dl><p>The author explains why properties outlive hand written examples and shows the reasoning with F# code the school does not reproduce.</p></li>
         </ul></section>
+        <section class="resource-group"><h2>pure-classification</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">pure-classification</dt><dd class="resource-kind">article</dd><dd><a href="https://en.wikipedia.org/wiki/Pure_function">Pure function - Wikipedia</a></dd><dd class="resource-url">https://en.wikipedia.org/wiki/Pure_function</dd></dl><p>The article states referential transparency and the tests for purity, giving the reader a way to check a classifier that must stay pure.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>records-name-fields</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">records-name-fields</dt><dd class="resource-kind">docs</dd><dd><a href="https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/records">Records in F# | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/dotnet/fsharp/language-reference/records</dd></dl><p>The reference covers copy and update expressions and structural equality, so a reader can carry the record pattern past the school's one protocol file.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>result-carries-failure</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">result-carries-failure</dt><dd class="resource-kind">article</dd><dd><a href="https://fsharpforfunandprofit.com/rop/">Railway Oriented Programming | F# for Fun and Profit</a></dd><dd class="resource-url">https://fsharpforfunandprofit.com/rop/</dd></dl><p>The article works through composing success and failure channels with bind, giving the reader patterns the school's Result type alone does not teach.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>scoped-cancel</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">scoped-cancel</dt><dd class="resource-kind">docs</dd><dd><a href="https://learn.microsoft.com/en-us/dotnet/standard/threading/cancellation-in-managed-threads">Cancellation in Managed Threads - .NET | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/dotnet/standard/threading/cancellation-in-managed-threads</dd></dl><p>The guide explains token propagation, linked tokens and cancellation callbacks, which the school's one cancellation path does not show.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>scoped-events</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">scoped-events</dt><dd class="resource-kind">docs</dd><dd><a href="https://learn.microsoft.com/en-us/azure/architecture/guide/architecture-styles/event-driven">Event-Driven Architecture Style - Azure Architecture Center | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/azure/architecture/guide/architecture-styles/event-driven</dd></dl><p>The guide weighs event brokers against queues and names the tradeoffs, giving the reader alternatives to the school's one event flow.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>sdk-pinned-host</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">sdk-pinned-host</dt><dd class="resource-kind">docs</dd><dd><a href="https://learn.microsoft.com/en-us/dotnet/core/tools/global-json">global.json overview - .NET CLI | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/dotnet/core/tools/global-json</dd></dl><p>The reference lists roll forward policies and matching rules, so a reader can pin an SDK deliberately instead of copying the school's file.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>serialized-delta-route</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">serialized-delta-route</dt><dd class="resource-kind">article</dd><dd><a href="https://en.wikipedia.org/wiki/Delta_encoding">Delta encoding - Wikipedia</a></dd><dd class="resource-url">https://en.wikipedia.org/wiki/Delta_encoding</dd></dl><p>The article names insertion, checksum and patch formats for sending changes, which the school's one delta route does not explain.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>settings-before-timeouts</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">settings-before-timeouts</dt><dd class="resource-kind">docs</dd><dd><a href="https://learn.microsoft.com/en-us/dotnet/core/extensions/configuration">Configuration - .NET | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/dotnet/core/extensions/configuration</dd></dl><p>The docs explain providers and reload behaviour, giving the reader the options behind a settings snapshot the school reads once.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>strict-containment</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">strict-containment</dt><dd class="resource-kind">docs</dd><dd><a href="https://github.com/containers/bubblewrap">containers/bubblewrap: Low-level unprivileged sandboxing tool used by Flatpak and similar projects</a></dd><dd class="resource-url">https://github.com/containers/bubblewrap</dd></dl><p>The README states which kernel namespaces and seccomp filters the tool sets up, so a reader can see what the school's sandbox wall enforces.</p></li>
+        </ul></section>
         <section class="resource-group"><h2>structured-verdict-tokens</h2>
         <ul>
           <li data-resource-row><dl><dt class="resource-concept">structured-verdict-tokens</dt><dd class="resource-kind">docs</dd><dd><a href="https://modelcontextprotocol.io/docs/learn/architecture">Architecture overview - Model Context Protocol</a></dd><dd class="resource-url">https://modelcontextprotocol.io/docs/learn/architecture</dd></dl><p>The overview sets out hosts clients servers and the transport split, giving the reader the protocol vocabulary behind the school's tool calls.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>tagged-diff</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">tagged-diff</dt><dd class="resource-kind">article</dd><dd><a href="https://en.wikipedia.org/wiki/Diff">diff - Wikipedia</a></dd><dd class="resource-url">https://en.wikipedia.org/wiki/Diff</dd></dl><p>The article explains edit scripts and line based formats, giving the reader the vocabulary behind the school's tagged view of a change.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>theme-vars</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">theme-vars</dt><dd class="resource-kind">docs</dd><dd><a href="https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Cascading_variables/Using_custom_properties">Using CSS custom properties (variables) - CSS | MDN</a></dd><dd class="resource-url">https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Cascading_variables/Using_custom_properties</dd></dl><p>MDN explains inheritance, fallback values and scoping of custom properties, which the school's single theme write does not cover.</p></li>
         </ul></section>
         <section class="resource-group"><h2>trust-over-exit-zero</h2>
         <ul>
@@ -67,6 +187,18 @@
         <section class="resource-group"><h2>typed-refusal</h2>
         <ul>
           <li data-resource-row><dl><dt class="resource-concept">typed-refusal</dt><dd class="resource-kind">book</dd><dd><a href="https://pragprog.com/titles/swdddf/domain-modeling-made-functional">Domain Modeling Made Functional: Tackle Software Complexity with Domain-Driven Design and F# by Scott Wlaschin</a></dd><dd class="resource-url">https://pragprog.com/titles/swdddf/domain-modeling-made-functional</dd></dl><p>The book sets out the domain modelling vocabulary and workflow behind the type choices the school can only cite inside SageFs.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>unfiltered-run</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">unfiltered-run</dt><dd class="resource-kind">docs</dd><dd><a href="https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-test">dotnet test command - .NET CLI | Microsoft Learn</a></dd><dd class="resource-url">https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-test</dd></dl><p>The command reference lists filter, list-tests and logging flags, so a reader can tell a full run from a narrowed one.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>version-skew</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">version-skew</dt><dd class="resource-kind">docs</dd><dd><a href="https://kubernetes.io/releases/version-skew-policy/">Version Skew Policy | Kubernetes</a></dd><dd class="resource-url">https://kubernetes.io/releases/version-skew-policy/</dd></dl><p>The policy sets explicit rules for compatible version pairs, giving the reader a concrete comparison to the school's single skew refusal.</p></li>
+        </ul></section>
+        <section class="resource-group"><h2>watcher-single-owner</h2>
+        <ul>
+          <li data-resource-row><dl><dt class="resource-concept">watcher-single-owner</dt><dd class="resource-kind">article</dd><dd><a href="https://en.wikipedia.org/wiki/Race_condition">Race condition - Wikipedia</a></dd><dd class="resource-url">https://en.wikipedia.org/wiki/Race_condition</dd></dl><p>The article describes check then act races and the serialization that removes them, which the school's one mailbox illustrates.</p></li>
         </ul></section>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
