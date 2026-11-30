@@ -457,6 +457,12 @@ table.land details.fold summary { cursor: pointer; color: var(--ember-2); }
 table.land tr.differs th::before { content: "⇄ "; color: var(--sky); }
 table.land tr.differs td { color: var(--ember-2); }
 
+/* ───────── the version table: a project, its version, and the line that carries it ───────── */
+table.versions caption { text-align: left; padding: .5rem .75rem; color: var(--bone-2); font-size: .86rem; }
+table.versions th[scope="row"] { font-weight: 600; white-space: nowrap; }
+table.versions td { font-family: var(--mono); font-size: .88rem; word-break: break-word; }
+table.versions td a { color: var(--ember-2); text-decoration: underline dotted; }
+
 /* ───────── diagrams: the engine's own lay-of-the-land picture, and authored mermaid ───────── */
 svg.land-diagram { min-width: 40rem; height: auto; max-width: 42rem; display: block; margin: 0 auto; }
 svg.land-diagram .dg-box { fill: var(--rock); stroke: var(--line); stroke-width: 2; }

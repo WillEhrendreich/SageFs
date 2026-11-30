@@ -16,18 +16,18 @@
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
 <div class="doc-page"><h1 id="docs-freshness-and-style-findings">Docs freshness and style findings</h1>
-<p>Librarian pass over the docs, 2026-11-20. Each entry names the claim or phrase, the
+<p>Librarian pass over the docs, 2026-11-29. Each entry names the claim or phrase, the
 file and line it sits on, and the in-repo source that proves it wrong or out of voice.</p>
 <h2 id="stale-claims">Stale claims</h2>
-<h3 id="the-latest-release-is-v0.6.909-and-master-is-at-it">1. &ldquo;the latest release is v0.6.909, and master is at it&rdquo;</h3>
+<h3 id="master-is-at-v0.6.1015-in-progress.md">1. &ldquo;master is at v0.6.1015&rdquo; in progress.md</h3>
 <ul>
 <li>File: <code>docs/progress.md</code>, line 3.</li>
-<li>Claim: the latest release is v0.6.909 and master is at it.</li>
-<li>Proof it is stale: <code>Directory.Build.props</code> line 29 pins <code>&lt;Version&gt;0.6.957&lt;/Version&gt;</code>.
-<code>git log --oneline -1</code> shows <code>e5d19a12 chore: release v0.6.957</code>. The newest tag in the
-repo is <code>v0.6.950</code> (<code>git tag --sort=-v:refname</code>). Master is at 0.6.957, not 0.6.909.</li>
-<li>The same paragraph points readers at <code>git log v0.6.909 --oneline</code> for recent commits;
-the newest tag is now v0.6.950, so that example is stale too.</li>
+<li>Claim: master is at v0.6.1015.</li>
+<li>Proof it is stale: <code>Directory.Build.props</code> line 29 pins <code>&lt;Version&gt;0.6.1016&lt;/Version&gt;</code>.
+The release bump just before the current head is <code>dd09e945 chore: release v0.6.1016</code>.
+Master is at 0.6.1016, not 0.6.1015.</li>
+<li>The page already names the newest tag as v0.6.960, which matches
+<code>git tag --sort=-v:refname</code>, so the tag and the <code>git log</code> example stay as they are.</li>
 </ul>
 <h2 id="ai-slop-phrases-marketing-register">AI-slop phrases (marketing register)</h2>
 <p>The repo rule is <code>AGENTS.md</code> &ldquo;Writing: no slop&rdquo; (lines 206-213), which bans marketing

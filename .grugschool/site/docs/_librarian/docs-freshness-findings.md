@@ -1,19 +1,19 @@
 # Docs freshness and style findings
 
-Librarian pass over the docs, 2026-11-20. Each entry names the claim or phrase, the
+Librarian pass over the docs, 2026-11-29. Each entry names the claim or phrase, the
 file and line it sits on, and the in-repo source that proves it wrong or out of voice.
 
 ## Stale claims
 
-### 1. "the latest release is v0.6.909, and master is at it"
+### 1. "master is at v0.6.1015" in progress.md
 
 - File: `docs/progress.md`, line 3.
-- Claim: the latest release is v0.6.909 and master is at it.
-- Proof it is stale: `Directory.Build.props` line 29 pins `<Version>0.6.957</Version>`.
-  `git log --oneline -1` shows `e5d19a12 chore: release v0.6.957`. The newest tag in the
-  repo is `v0.6.950` (`git tag --sort=-v:refname`). Master is at 0.6.957, not 0.6.909.
-- The same paragraph points readers at `git log v0.6.909 --oneline` for recent commits;
-  the newest tag is now v0.6.950, so that example is stale too.
+- Claim: master is at v0.6.1015.
+- Proof it is stale: `Directory.Build.props` line 29 pins `<Version>0.6.1016</Version>`.
+  The release bump just before the current head is `dd09e945 chore: release v0.6.1016`.
+  Master is at 0.6.1016, not 0.6.1015.
+- The page already names the newest tag as v0.6.960, which matches
+  `git tag --sort=-v:refname`, so the tag and the `git log` example stay as they are.
 
 ## AI-slop phrases (marketing register)
 
