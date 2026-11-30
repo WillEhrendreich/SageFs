@@ -38,9 +38,9 @@
   <path d="M-42 200 L-16 200 M16 200 L42 200" fill="none" stroke-width="16"/>
   <path d="M-42 200 L-16 200 M16 200 L42 200" fill="none" stroke="#c9a06f" stroke-width="9"/>
   <path d="M-34 46 Q0 28 34 46 L48 148 L-48 148 Z" fill="#9cc27f"/>
-  <path d="M-30 52 L-48 84" fill="none" stroke-width="16"/>
-  <path d="M-30 52 L-48 84" fill="none" stroke="#c9a06f" stroke-width="9"/>
-  <circle cx="-50" cy="88" r="9" fill="#c9a06f" stroke-width="4"/>
+  <path d="M-31 51 Q-44 64 -53 84 L-57 118" fill="none" stroke-width="18"/>
+  <path d="M-31 51 Q-44 64 -53 84 L-57 118" fill="none" stroke="#c9a06f" stroke-width="10"/>
+  <circle cx="-57" cy="120" r="9" fill="#c9a06f" stroke-width="4"/>
   <circle cx="0" cy="0" r="44" fill="#c9a06f"/>
   <path d="M-42 -12 Q-36 -60 0 -60 Q36 -60 42 -12 Q26 -30 12 -20 Q0 -36 -12 -20 Q-26 -30 -42 -12 Z" fill="#4a3122"/>
   <circle cx="-15" cy="6" r="5" fill="#1a120c"/>

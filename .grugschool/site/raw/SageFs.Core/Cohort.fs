@@ -493,7 +493,7 @@ module Cohort =
     ///
     /// WHY THE STATE CARRIES IT RATHER THAN THE CALLER LOOKING IT UP. Before
     /// this field the daemon held exactly ONE cohort for its whole lifetime, so
-    /// an agent in `~/Work/nehemiah` and one in `~/Work/SageFs`
+    /// an agent in `~/Work/nehemiah` and one in `.`
     /// were the SAME cohort, sharing one conductor seat — and the first joiner
     /// ever was the conductor of both. Putting the scope IN the state is what
     /// makes a cross-scope command detectable at all: the reducer is the only

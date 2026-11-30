@@ -132,7 +132,7 @@
 <a id="L121"></a><span class="ln"> 121</span>  <span class="hljs-comment">///</span>
 <a id="L122"></a><span class="ln"> 122</span>  <span class="hljs-comment">/// ```</span>
 <a id="L123"></a><span class="ln"> 123</span>  <span class="hljs-comment">/// AppContext.BaseDirectory      = ~/.dotnet/sdk/11.0.100-rc.1.26425.128/FSharp/</span>
-<a id="L124"></a><span class="ln"> 124</span>  <span class="hljs-comment">/// SageFs.Core assembly Location = ~/Work/SageFs/SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll</span>
+<a id="L124"></a><span class="ln"> 124</span>  <span class="hljs-comment">/// SageFs.Core assembly Location = SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll</span>
 <a id="L125"></a><span class="ln"> 125</span>  <span class="hljs-comment">/// ```</span>
 <a id="L126"></a><span class="ln"> 126</span>  <span class="hljs-comment">///</span>
 <a id="L127"></a><span class="ln"> 127</span>  <span class="hljs-comment">/// So walking up from `BaseDirectory` walks up from the F# COMPILER&#39;s install directory,</span>

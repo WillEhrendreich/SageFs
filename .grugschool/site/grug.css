@@ -610,6 +610,7 @@ svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
 .thesis-frame { position: relative; display: flex; flex-direction: column; }
 .thesis-scroll { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-color: var(--ember) var(--rock); scrollbar-width: thin; }
 .thesis-scroll img { display: block; width: 100%; min-width: 46rem; max-width: 58rem; height: auto; margin-inline: auto; }
+.thesis-diagram > img { display: block; max-width: 100%; height: auto; }
 .thesis-diagram figcaption { margin-top: .8rem; font: 600 .84rem var(--sans); color: var(--bone-2); text-align: center; }
 .thesis-hint { display: none; order: -1; margin: 0 0 .6rem; text-align: center; font: 600 .8rem var(--sans); color: var(--ember-2); }
 .thesis-hint::before { content: "↔ "; }

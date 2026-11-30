@@ -19,7 +19,7 @@ This block is the item's own handoff. Whoever works on the item updates it in th
 ### Self-hosting skew (for the orchestrator)
 
 A project session on this worktree faulted against the 0.6.939 daemon (tree 0.6.940), 2026-11-07, session `8ec59e5f`, created with
-`create_project_session ~/Work/SageFs/.claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/SageFs.Tests.fsproj`. The daemon's
+`create_project_session .claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/SageFs.Tests.fsproj`. The daemon's
 status said:
 
     Cannot reach session '8ec59e5f': Session transport closed - Response status code does not indicate success: 500 (Internal Server Error).. The worker may have crashed - try hard_reset_fsi_session. -> Next: Run hard_reset_fsi_session
@@ -43,7 +43,7 @@ worktree and read `get_session_status`; Ready means the skew was the daemon's.
 Retried 2026-11-07 after the daemon was restarted on master 0.6.940-local (from 4827ab9a). The project session now fails at once, with a
 different and plain cause (`create_project_session` on `SageFs.Tests.fsproj` in this worktree):
 
-    Failed to start worker: The running SageFs daemon (SageFs.Core 0.6.940.0) and the session project's own build (SageFs.Core 0.6.939.0, read from ~/Work/SageFs/.claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/bin/Debug/net11.0/SageFs.Core.dll) come from different builds - rebuild SageFs so both come from one build, then retry.
+    Failed to start worker: The running SageFs daemon (SageFs.Core 0.6.940.0) and the session project's own build (SageFs.Core 0.6.939.0, read from .claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/bin/Debug/net11.0/SageFs.Core.dll) come from different builds - rebuild SageFs so both come from one build, then retry.
 
 The cause is this branch's base, not a stale build: `Directory.Build.props` here says `<Version>0.6.939</Version>` (branch base `24ec1101`),
 and master moved to 0.6.940 (`dbfc472a chore: release v0.6.940`). A fresh `dotnet build SageFs.Tests` (Debug) leaves it at 0.6.939.0.
