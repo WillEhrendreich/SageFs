@@ -3,6 +3,6 @@ fsharp	current
 dotnet	current
 elm	current
 typescript	current
-sagetui	retired
-raylib	retired
-legacy-tui	retired
+sagetui	retired-history
+raylib	retired-history
+legacy-tui	retired-history

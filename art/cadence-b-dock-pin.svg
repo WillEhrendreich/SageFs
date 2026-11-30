@@ -12,47 +12,47 @@
   <path d="M0 0 H1600 V96 L1510 84 L1380 104 L1220 88 L1030 108 L840 86 L660 106 L470 88 L280 110 L90 90 L0 104 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
   <path d="M0 900 V812 L160 830 L330 808 L510 832 L700 810 L890 834 L1080 808 L1270 830 L1440 806 L1600 826 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
 
-  <text x="800" y="150" fill="#f2a33a" font-family="sans-serif" font-size="36" font-weight="700" text-anchor="middle">both answers leave the server; one signal picks</text>
+  <text x="800" y="150" fill="#f2a33a" font-family="sans-serif" font-size="54.00" font-weight="700" text-anchor="middle">both answers leave the server; one signal picks</text>
 
   <!-- left: the server stamps both answers -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
     <path d="M78 250 L470 242 L486 668 L94 676 Z" fill="#1a120c" transform="translate(10 12)"/>
     <path d="M78 250 L470 242 L486 668 L94 676 Z" fill="#f0e6d2"/>
   </g>
-  <text x="282" y="298" fill="#1a120c" font-family="sans-serif" font-size="27" font-weight="700" text-anchor="middle">server render</text>
-  <text x="282" y="330" fill="#6e4c30" font-family="sans-serif" font-size="19" text-anchor="middle">PaneState.decide on two facts</text>
+  <text x="282" y="298" fill="#1a120c" font-family="sans-serif" font-size="40.50" font-weight="700" text-anchor="middle">server render</text>
+  <text x="282" y="330" fill="#6e4c30" font-family="sans-serif" font-size="28.50" text-anchor="middle">PaneState.decide on two facts</text>
   <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
     <path d="M112 362 L452 356 L456 456 L116 462 Z" fill="#cdbfa6" transform="rotate(-1 282 409)"/>
     <path d="M116 500 L456 494 L460 594 L120 600 Z" fill="#9cc27f" transform="rotate(1 288 547)"/>
   </g>
   <g fill="#1a120c" font-family="sans-serif" font-weight="700" text-anchor="middle">
-    <text x="282" y="400" font-size="23">Unpinned: collapsed bar</text>
-    <text x="282" y="432" font-size="17" font-weight="400">ShownUnlessPinned</text>
-    <text x="288" y="538" font-size="23">Pinned: open pane</text>
-    <text x="288" y="570" font-size="17" font-weight="400">ShownOnlyWhilePinned</text>
+    <text x="282" y="400" font-size="34.50">Unpinned: collapsed bar</text>
+    <text x="282" y="432" font-size="25.50" font-weight="400">ShownUnlessPinned</text>
+    <text x="288" y="538" font-size="34.50">Pinned: open pane</text>
+    <text x="288" y="570" font-size="25.50" font-weight="400">ShownOnlyWhilePinned</text>
   </g>
   <path d="M282 606 L282 628" stroke="#f2a33a" stroke-width="8" stroke-linecap="round"/>
-  <text x="282" y="656" fill="#ee7048" font-family="sans-serif" font-size="18" text-anchor="middle">both are in the first paint</text>
+  <text x="282" y="656" fill="#ee7048" font-family="sans-serif" font-size="27.00" text-anchor="middle">both are in the first paint</text>
 
   <!-- middle: the signal picks one -->
   <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
     <path d="M556 320 L1030 312 L1050 628 L576 636 Z" fill="#1a120c" transform="translate(10 12)"/>
     <path d="M556 320 L1030 312 L1050 628 L576 636 Z" fill="#3d2c1e"/>
   </g>
-  <text x="803" y="372" fill="#f0e6d2" font-family="sans-serif" font-size="29" font-weight="700" text-anchor="middle">live-dock</text>
+  <text x="803" y="372" fill="#f0e6d2" font-family="sans-serif" font-size="43.50" font-weight="700" text-anchor="middle">live-dock</text>
   <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
     <path d="M616 420 L734 416 L740 490 L620 494 Z" fill="#cdbfa6"/>
     <path d="M766 420 L884 416 L890 490 L770 494 Z" fill="#9cc27f"/>
     <path d="M916 420 L1006 416 L1010 490 L918 494 Z" fill="#f2a33a"/>
   </g>
-  <g fill="#1a120c" font-family="sans-serif" font-size="17" font-weight="700" text-anchor="middle">
+  <g fill="#1a120c" font-family="sans-serif" font-size="25.50" font-weight="700" text-anchor="middle">
     <text x="677" y="462">filter</text>
     <text x="828" y="462">pane</text>
     <text x="962" y="462">pin</text>
   </g>
   <path d="M962 502 L962 570" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
   <path d="M962 570 L940 544 L984 544 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
-  <text x="803" y="606" fill="#f0e6d2" font-family="sans-serif" font-size="22" text-anchor="middle">LivePanePinned keeps the open pane visible</text>
+  <text x="803" y="606" fill="#f0e6d2" font-family="sans-serif" font-size="33.00" text-anchor="middle">LivePanePinned keeps the open pane visible</text>
   <path d="M486 430 L556 432" stroke="#f2a33a" stroke-width="9" stroke-linecap="round"/>
   <path d="M486 560 L556 558" stroke="#9cc27f" stroke-width="9" stroke-linecap="round"/>
 
@@ -61,13 +61,13 @@
     <path d="M1112 278 L1504 272 L1524 520 L1132 526 Z" fill="#1a120c" transform="translate(9 11)"/>
     <path d="M1112 278 L1504 272 L1524 520 L1132 526 Z" fill="#f0e6d2"/>
   </g>
-  <text x="1318" y="322" fill="#1a120c" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">own id, own state</text>
+  <text x="1318" y="322" fill="#1a120c" font-family="sans-serif" font-size="36.00" font-weight="700" text-anchor="middle">own id, own state</text>
   <g stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
     <path d="M1152 356 L1476 352 L1480 410 L1156 414 Z" fill="#f2a33a" transform="rotate(-1 1316 383)"/>
   </g>
-  <text x="1316" y="390" fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="21" font-weight="700" text-anchor="middle">lb_&lt;hex of name&gt;</text>
-  <text x="1318" y="446" fill="#1a120c" font-family="sans-serif" font-size="18" text-anchor="middle">morph matches by id</text>
-  <text x="1318" y="474" fill="#ee7048" font-family="sans-serif" font-size="18" text-anchor="middle">never by slot position</text>
+  <text x="1316" y="390" fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="31.50" font-weight="700" text-anchor="middle">lb_&lt;hex of name&gt;</text>
+  <text x="1318" y="446" fill="#1a120c" font-family="sans-serif" font-size="27.00" text-anchor="middle">morph matches by id</text>
+  <text x="1318" y="474" fill="#ee7048" font-family="sans-serif" font-size="27.00" text-anchor="middle">never by slot position</text>
   <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
     <path d="M1156 552 L1480 548 L1484 626 L1160 630 Z" fill="#cdbfa6"/>
   </g>
@@ -77,8 +77,8 @@
   <circle cx="1484" cy="588" r="30" fill="none" stroke="#9cc27f" stroke-width="5" stroke-dasharray="8 8"/>
   <path d="M1504 608 L1536 640" stroke="#1a120c" stroke-width="11" stroke-linecap="round"/>
   <path d="M1504 608 L1536 640" stroke="#9cc27f" stroke-width="6" stroke-linecap="round"/>
-  <text x="1318" y="668" fill="#9cc27f" font-family="sans-serif" font-size="19" text-anchor="middle">MutationObserver flashes replaced text</text>
+  <text x="1318" y="668" fill="#9cc27f" font-family="sans-serif" font-size="28.50" text-anchor="middle">MutationObserver flashes replaced text</text>
 
-  <text x="800" y="730" fill="#9cc27f" font-family="sans-serif" font-size="24" text-anchor="middle">server facts, browser signals, one id per element that preserves class</text>
-  <text x="800" y="770" fill="#cdbfa6" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="16" text-anchor="middle" opacity="0.85">SageFs/LiveBindingsDock.fs · decide · DockIds.binding · followPin · flashScript</text>
+  <text x="800" y="730" fill="#9cc27f" font-family="sans-serif" font-size="36.00" text-anchor="middle">server facts, browser signals, one id per element that preserves class</text>
+  <text x="800" y="770" fill="#cdbfa6" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" text-anchor="middle" opacity="0.85">SageFs/LiveBindingsDock.fs · decide · DockIds.binding · followPin · flashScript</text>
 </svg>

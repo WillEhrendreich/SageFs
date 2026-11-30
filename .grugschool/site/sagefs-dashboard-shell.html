@@ -12,7 +12,7 @@
   </head>
   <body data-page="sagefs-dashboard-shell">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="sagefs-dashboard-shell.html" data-page="sagefs-dashboard-shell" aria-current="page">the server renders one main region, and the shell keeps the browser's state</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
@@ -52,11 +52,11 @@
 <h2 id="why">why</h2>
 <p><code>SageFsModel</code> and <code>SageFsUpdate</code> drive the daemon and the retained TUI (<a href="SageFs/SageFsApp.fs.html#L155"><code>SageFs/SageFsApp.fs:155#unified</code></a>). The web dashboard is a separate server-rendered reader: <code>DashboardQueries</code> selects per-session facts, the server renders <code>#main</code>, and the browser runs Datastar signals and expressions (<a href="SageFs/DashboardTypes.fs.html#L1469"><code>SageFs/DashboardTypes.fs:1469#GetActiveSessionId</code></a>, <a href="SageFs/Dashboard.fs.html#L400"><code>SageFs/Dashboard.fs:400#DomIds.Main</code></a>). No Elm runtime and no component tree runs in the browser, so a change to the loop's model reaches the page only when a snapshot changes.</p>
 <p>The server builds one main region and Datastar morphs that region into place. The shell carries the scripts, banners and browser-owned signals beside it, declared once out there so no morph can reset them (<a href="SageFs/Dashboard.fs.html#L398"><code>SageFs/Dashboard.fs:398#declared</code></a>). One render per push keeps the browser's diffing job small, and the signal store, not the markup, decides what a morph may touch.</p>
-<p>Output-follow state and the elapsed clock live in the shell (<a href="SageFs/Dashboard.fs.html#L389"><code>SageFs/Dashboard.fs:389#OutputPinned</code></a>, <a href="SageFs/Dashboard.fs.html#L395"><code>SageFs/Dashboard.fs:395#ElapsedClock.attributes</code></a>). A <code>&lt;details&gt;</code> element stays inside <code>#main</code>; the morph preserves its native <code>open</code> attribute (<a href="SageFs/DashboardFragments.fs.html#L299"><code>SageFs/DashboardFragments.fs:299#NATIVE</code></a>, <a href="SageFs/DashboardFragments.fs.html#L306"><code>SageFs/DashboardFragments.fs:306#morph-safe</code></a>). Those are the two different homes for state a morph must not reset, and each has its own proof of survival.</p>
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="A shell shelf holds banners, a connection monitor, signal canisters and a clock outside one dashed main window that an SSE push morphs into place.">
-  <figcaption>The shell holds the browser's signals, banners and clock outside the one region a morph replaces.</figcaption>
+  <img src="art/cadence-b-dock-pin.svg" alt="A server sheet stamps an unpinned collapsed bar and a pinned open pane; a LivePanePinned signal points at the pane the browser keeps.">
+  <figcaption>The server stamps both pin answers and one browser signal picks the open pane. The shell keeps its signals outside the region a morph replaces.</figcaption>
 </figure>
+<p>Output-follow state and the elapsed clock live in the shell (<a href="SageFs/Dashboard.fs.html#L389"><code>SageFs/Dashboard.fs:389#OutputPinned</code></a>, <a href="SageFs/Dashboard.fs.html#L395"><code>SageFs/Dashboard.fs:395#ElapsedClock.attributes</code></a>). A <code>&lt;details&gt;</code> element stays inside <code>#main</code>; the morph preserves its native <code>open</code> attribute (<a href="SageFs/DashboardFragments.fs.html#L299"><code>SageFs/DashboardFragments.fs:299#NATIVE</code></a>, <a href="SageFs/DashboardFragments.fs.html#L306"><code>SageFs/DashboardFragments.fs:306#morph-safe</code></a>). Those are the two different homes for state a morph must not reset, and each has its own proof of survival.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A per-element patch asks the server to track one more target. A missed target leaves part of the page on an old snapshot. One <code>#main</code> render keeps the browser's diffing job small and predictable.</p>
 <p>Browser state placed inside <code>#main</code> disappears on a morph. A pinned output panel starts following again and an elapsed clock restarts. Keep that state in the shell, declared beside the region the stream replaces.</p>
@@ -86,8 +86,8 @@
 <p>The cited file <code>SageFs/Dashboard.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/Dashboard.fs">open SageFs/Dashboard.fs</a>.</p>
 </div>
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="A native details element inside the dashed main window keeps its open attribute through the morph while a reactive bind slip sits crossed out beside it.">
-  <figcaption>The native details panel keeps its open attribute while the main window morphs.</figcaption>
+  <img src="art/diagram-daemon-worker.svg" alt="Three clients connect by HTTP to one daemon; per-session workers sit beneath it and an isolated FSI host sits behind a process boundary, with dashed roads carrying snapshots back.">
+  <figcaption>The dashed roads carry HTTP and SSE snapshots from the daemon to each client. The dashboard is one of those clients.</figcaption>
 </figure>
 <p>Open state is owned by the native element, and the morph keeps the attribute instead of a signal.</p>
 <p>the decisive line is <a href="SageFs/DashboardFragments.fs.html#L309"><code>SageFs/DashboardFragments.fs:309#defaultOpenSignals.Contains.</code></a></p>
@@ -129,19 +129,17 @@ flowchart LR
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="sagefs-dashboard-shell" data-total="2"><p class="grill-score"></p>
-          <div class="q" id="q-one-morph" data-q="sagefs-dashboard-shell/q-one-morph" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+          <div class="q" id="q-one-morph" data-q="sagefs-dashboard-shell/q-one-morph" data-level="4" data-kind="choice" data-answer-hash="360caa42" data-why="A full render per push removes element targeting, and the diff still keeps keystrokes and scroll position intact." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>a session status changes while a person watches the dashboard. what does the server send?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">one patch for the status span, addressed by its element id</button></li><li><button type="button" class="opt" data-i="2">a JSON delta that the client applies to the fields named in it</button></li><li><button type="button" class="opt" data-i="3">the whole main region rendered from state, diffed by Datastar</button></li><li><button type="button" class="opt" data-i="4">a new page load, so the browser replaces the document</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the whole main region rendered from state, diffed by Datastar</p><div class="why-answer"><b>why</b><p>A full render per push removes element targeting, and the diff still keeps keystrokes and scroll position intact.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-browser-state-shell" data-q="sagefs-dashboard-shell/q-browser-state-shell" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+          <div class="q" id="q-browser-state-shell" data-q="sagefs-dashboard-shell/q-browser-state-shell" data-level="4" data-kind="choice" data-answer-hash="360caa42" data-why="The morph targets one node inside the body. Signals declared beside that node keep their values because the server never replaces their owner." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>a fallback morph replaces #main while output is pinned. why does the pin survive?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">Datastar preserves every signal whose name starts with an underscore</button></li><li><button type="button" class="opt" data-i="2">the output panel cancels all morphs until the reader scrolls again</button></li><li><button type="button" class="opt" data-i="3">the shell declares the browser-owned signal outside #main</button></li><li><button type="button" class="opt" data-i="4">the server stores the pin in the session model and sends it again after every render</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. the shell declares the browser-owned signal outside #main</p><div class="why-answer"><b>why</b><p>The morph targets one node inside the body. Signals declared beside that node keep their values because the server never replaces their owner.</p>
 </div></div></details>
           </div>

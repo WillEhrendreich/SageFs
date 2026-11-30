@@ -12,7 +12,7 @@ tools: proof, grill, quiz-why
 ## why
 
 two FSharp.Core files can carry the same version and still hold different members. the project's debug build can call a TaskBuilderBase.Using overload that the host's copy lacks, and the first core loaded in the process wins (SageFs.Core/IsolatedFsiSession.fs:161#BUILD). detectFSharpCoreMismatchWith uses file length as the cheap proof that two builds differ. an unreadable file or equal lengths returns None (SageFs.Core/IsolatedFsiSession.fs:183#positive).
-
+---
 the mismatch signal is at SageFs.Core/IsolatedFsiSession.fs:191#hostLen.
 
 ```proof

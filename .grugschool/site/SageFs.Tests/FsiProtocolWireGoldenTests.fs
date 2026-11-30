@@ -1,370 +1,383 @@
-module SageFs.Tests.FsiProtocolWireGoldenTests
-
-/// The FSI host protocol's wire bytes, pinned. The codec in SageFs.FsiHost/FsiProtocol.fs is generic over the
-/// protocol's own F# types, and it is the hot path of every eval and every live-testing cycle, so it gets
-/// rewritten for speed. This file is what makes "the wire did not change" a test instead of a hope.
-///
-/// Two golden files, both produced by the codec itself:
-///   * `wire-golden.tsv`   : one line per sample value, `name<TAB>json`. The samples are built from the types by
-///                           reflection (every case of `Request` and `Response`, with every case of every union they
-///                           carry reached), so a new case or field is covered without touching this file. Each
-///                           line pins the ENCODING (byte for byte) and the DECODING (the json reads back as the
-///                           value).
-///   * `errors-golden.tsv` : one line per malformed or odd input, `kind<TAB>input<TAB>result`. Pins which error comes
-///                           back for which input, and which odd-but-valid inputs are still accepted.
-///
-/// A deliberate protocol change (a field or case added) changes the encoding of the samples that mention it, and
-/// the failure says which line. Re-pin with `SAGEFS_UPDATE_FSI_WIRE_GOLDEN=1`, run this list once, and review the diff.
-
-open System
-open System.Collections.Generic
-open System.IO
-open Expecto
-open Expecto.Flip
-open Microsoft.FSharp.Reflection
-open SageFs.FsiHost.FsiProtocol
-
-let private repoRoot = RepoPaths.repoPathFull [||]
-
-let private goldenDir = Path.Combine(repoRoot, "SageFs.Tests", "fixtures", "FsiProtocol")
-
-[<Literal>]
-let private UpdateVariable = "SAGEFS_UPDATE_FSI_WIRE_GOLDEN"
-
-let private updateRequested () =
-  match Environment.GetEnvironmentVariable UpdateVariable with
-  | null -> false
-  | value -> value = "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)
-
-let private texts =
-  [| "plain"
-     "line1\nline2\r\nline3"
-     "quote \" backslash \\ slash /"
-     "\u0000\u0001\u001f control"
-     "日本語 🚀 émoji"
-     "<tag a='b'> & </tag>"
-     ""
-     "{\"case\":\"Shutdown\"}"
-     "tab\there" |]
-
-let private ints = [| 0; 1; -1; 42; Int32.MaxValue; Int32.MinValue; 7 |]
-
-let private int64s = [| 0L; 1L; -1L; 9007199254740993L; Int64.MaxValue; Int64.MinValue; 123456789012L |]
-
-let private moments =
-  [| DateTimeOffset(2026, 10, 17, 12, 30, 45, TimeSpan(2, 0, 0)).AddTicks 1234L
-     DateTimeOffset.UnixEpoch
-     DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan(-5, -30, 0)) |]
-
-let private durations = [| TimeSpan.Zero; TimeSpan.FromTicks 15000000L; TimeSpan.FromTicks -1L; TimeSpan.FromTicks 123456789L |]
-
-/// The lengths lists and arrays are given, in turn.
-let private listLengths = [| 2; 1; 3; 0; 2 |]
-
-/// How deep a list or array is still filled; below it they are empty, so a recursive type ends.
-let private fillDepth = 5
-
-/// How deep a union still picks by rarity; below it, the case with the fewest fields, so a recursive union ends.
-let private unionDepth = 12
-
-/// Builds sample values from types. Deterministic: every leaf cycles through a fixed table, and a union picks the case
-/// it has produced FEWEST times (ties to the lowest tag), so across enough samples every case of every union is reached.
-type private Sampler() =
-  let visited = Dictionary<string, int>()
-  let mutable textCounter = 0
-  let mutable intCounter = 0
-  let mutable int64Counter = 0
-  let mutable boolCounter = 0
-  let mutable listCounter = 0
-  let mutable momentCounter = 0
-  let mutable durationCounter = 0
-
-  member _.Visited = visited
-
-  /// Each variant starts at a different point in the length cycle. The cycle's zero slot
-  /// can otherwise lock a rare list (like DetourReport.Refusals) to empty in every variant
-  /// of one top-level case, so the cases inside it are never sampled and the coverage
-  /// promise below fails no matter how many samples are built.
-  member _.ShiftListCycle() = listCounter <- listCounter + 1
-
-  member this.Sample(depth: int, t: Type) : obj =
-    if t = typeof<string> then
-      textCounter <- textCounter + 1
-      box texts.[textCounter % texts.Length]
-    elif t = typeof<int> then
-      intCounter <- intCounter + 1
-      box ints.[intCounter % ints.Length]
-    elif t = typeof<int64> then
-      int64Counter <- int64Counter + 1
-      box int64s.[int64Counter % int64s.Length]
-    elif t = typeof<bool> then
-      boolCounter <- boolCounter + 1
-      box (boolCounter % 2 = 0)
-    elif t = typeof<DateTimeOffset> then
-      momentCounter <- momentCounter + 1
-      box moments.[momentCounter % moments.Length]
-    elif t = typeof<TimeSpan> then
-      durationCounter <- durationCounter + 1
-      box durations.[durationCounter % durations.Length]
-    elif t.IsGenericType && t.GetGenericTypeDefinition() = typedefof<list<_>> then
-      let elementType = t.GetGenericArguments().[0]
-      let items = this.Items(depth, elementType)
-      let listType = typedefof<list<_>>.MakeGenericType elementType
-      let cons = listType.GetMethod("Cons")
-      let empty = listType.GetProperty("Empty").GetValue null
-      Array.foldBack (fun item tail -> cons.Invoke(null, [| item; tail |])) items empty
-    elif t.IsArray then
-      let elementType = t.GetElementType()
-      let items = this.Items(depth, elementType)
-      let array = Array.CreateInstance(elementType, items.Length)
-      items |> Array.iteri (fun index item -> array.SetValue(item, index))
-      box array
-    elif FSharpType.IsRecord t then
-      let values = FSharpType.GetRecordFields t |> Array.map (fun field -> this.Sample(depth + 1, field.PropertyType))
-      FSharpValue.MakeRecord(t, values)
-    elif FSharpType.IsUnion t then
-      let cases = FSharpType.GetUnionCases t
-      let key (case: UnionCaseInfo) = t.FullName + "." + case.Name
-      let count case =
-        match visited.TryGetValue(key case) with
-        | true, n -> n
-        | false, _ -> 0
-      let chosen =
-        match depth > unionDepth with
-        | true -> cases |> Array.minBy (fun case -> case.GetFields().Length)
-        | false -> cases |> Array.minBy count
-      this.OfCase(depth, t, chosen)
-    else
-      invalidOp (sprintf "no sample for %s" t.FullName)
-
-  member this.OfCase(depth: int, t: Type, case: UnionCaseInfo) : obj =
-    let key = t.FullName + "." + case.Name
-    visited.[key] <- (match visited.TryGetValue key with | true, n -> n + 1 | false, _ -> 1)
-    let values = case.GetFields() |> Array.map (fun field -> this.Sample(depth + 1, field.PropertyType))
-    FSharpValue.MakeUnion(case, values)
-
-  /// Some elements, in a cycle of lengths that includes empty, so empty and non-empty both occur; none below the fill depth.
-  member this.Items(depth: int, elementType: Type) : obj[] =
-    match depth > fillDepth with
-    | true -> [||]
-    | false ->
-      listCounter <- listCounter + 1
-      let count = listLengths.[listCounter % listLengths.Length]
-      Array.init count (fun _ -> this.Sample(depth + 1, elementType))
-
-type private Sample =
-  | RequestSample of name: string * Request
-  | ResponseSample of name: string * Response
-
-/// Every union type reachable from `types` (through lists, arrays, records and union cases), themselves included.
-let private unionsReachableFrom (types: Type list) : Type list =
-  let seen = HashSet<Type>()
-  let unions = ResizeArray<Type>()
-  let rec walk (t: Type) =
-    if seen.Add t then
-      if t.IsGenericType && t.GetGenericTypeDefinition() = typedefof<list<_>> then walk (t.GetGenericArguments().[0])
-      elif t.IsArray then walk (t.GetElementType())
-      elif FSharpType.IsRecord t then FSharpType.GetRecordFields t |> Array.iter (fun field -> walk field.PropertyType)
-      elif FSharpType.IsUnion t then
-        unions.Add t
-        FSharpType.GetUnionCases t |> Array.iter (fun case -> case.GetFields() |> Array.iter (fun field -> walk field.PropertyType))
-  types |> List.iter walk
-  List.ofSeq unions
-
-/// The fewest and most samples of one top-level case. A case is sampled until every case of every union its fields
-/// reach has been produced somewhere (and at least the minimum, so it also appears with different leaf values).
-let private fewestSamples = 2
-let private mostSamples = 60
-
-let private build () : Sampler * Sample list =
-  let sampler = Sampler()
-  let isCovered (union: Type) =
-    FSharpType.GetUnionCases union |> Array.forall (fun case -> sampler.Visited.ContainsKey(union.FullName + "." + case.Name))
-  let sampleCase (topLevel: Type) (case: UnionCaseInfo) (make: string -> obj -> Sample) : Sample list =
-    let reach = unionsReachableFrom (case.GetFields() |> Array.map (fun field -> field.PropertyType) |> List.ofArray)
-    let rec loop (variant: int) (acc: Sample list) =
-      sampler.ShiftListCycle()
-      let value = sampler.OfCase(0, topLevel, case)
-      let acc = make (sprintf "%s.%s#%d" topLevel.Name case.Name variant) value :: acc
-      match variant + 1 >= mostSamples || (variant + 1 >= fewestSamples && List.forall isCovered reach) with
-      | true -> List.rev acc
-      | false -> loop (variant + 1) acc
-    loop 0 []
-  let samples =
-    [ for case in FSharpType.GetUnionCases typeof<Request> do
-        yield! sampleCase typeof<Request> case (fun name value -> RequestSample(name, value :?> Request))
-      for case in FSharpType.GetUnionCases typeof<Response> do
-        yield! sampleCase typeof<Response> case (fun name value -> ResponseSample(name, value :?> Response)) ]
-  sampler, samples
-
-let private nameOf sample =
-  match sample with
-  | RequestSample(name, _)
-  | ResponseSample(name, _) -> name
-
-let private encodeSample sample =
-  match sample with
-  | RequestSample(_, request) -> encodeRequest request
-  | ResponseSample(_, response) -> encodeResponse response
-
-/// True when `json` decodes back to exactly the sample's value.
-let private readsBackAs sample (json: string) =
-  match sample with
-  | RequestSample(_, request) -> decodeRequest json = Result.Ok request
-  | ResponseSample(_, response) -> decodeResponse json = Result.Ok response
-
-/// Every union type the protocol carries, found from the types, so the coverage check has nothing to keep in step.
-let private reachableUnions () : Type list = unionsReachableFrom [ typeof<Request>; typeof<Response> ]
-
-let private readGolden (file: string) : string list =
-  let path = Path.Combine(goldenDir, file)
-  File.Exists path
-  |> Expect.isTrue (sprintf "golden file '%s' should exist; run with %s=1 to create it" file UpdateVariable)
-  File.ReadAllLines path |> List.ofArray
-
-let private writeGolden (file: string) (lines: string list) =
-  Directory.CreateDirectory goldenDir |> ignore
-  File.WriteAllLines(Path.Combine(goldenDir, file), lines)
-
-let private wireFile = "wire-golden.tsv"
-let private errorsFile = "errors-golden.tsv"
-
-// ---- malformed and odd inputs ---------------------------------------------------------------
-
-type private Decoder =
-  | AsRequest
-  | AsResponse
-
-/// One input, shown as the codec answers it. NotJson shows only its tag: the parser's wording is the runtime's.
-let private describeAnswer (result: Result<'a, ProtocolError>) : string =
-  match result with
-  | Result.Ok value -> sprintf "Ok %A" value |> fun text -> text.Replace("\r", "").Replace("\n", " ")
-  | Result.Error(NotJson _) -> "Error NotJson"
-  | Result.Error error -> sprintf "Error %A | %s" error (describeError error)
-
-let private answer (decoder: Decoder) (input: string) : string =
-  match decoder with
-  | AsRequest -> describeAnswer (decodeRequest input)
-  | AsResponse -> describeAnswer (decodeResponse input)
-
-let private requestInputs =
-  [ "null"; "123"; "\"str\""; "[1,2,3]"; "{}"; "true"; ""; "   "; "{nope"; "{\"case\":"
-    """{"case":42}"""; """{"case":null}"""; """{"case":["Eval"]}"""; """{"case":"eval"}"""; """{"case":"dance"}"""; """{"case":""}"""
-    """{"Case":"Interrupt"}"""
-    // an Interrupt names the request it is for; without the id it is refused, and extras are ignored
-    """{"case":"Interrupt","fields":{"id":7}}"""; """{"case":"Interrupt","fields":{"id":7,"extra":1}}"""; """{"case":"Interrupt","fields":{"id":"7"}}"""
-    """{"case":"Interrupt"}"""; """{"case":"Shutdown"}"""; """{"case":"Shutdown","fields":5}"""; """{"case":"Shutdown","other":[1,{"a":null}]}"""
-    // an escaped property name is the same name
-    "{\"c\\u0061se\":\"Interrupt\"}"; "{\"case\":\"Interr\\u0075pt\"}"
-    // duplicate properties
-    """{"case":"Eval","case":"Shutdown"}"""; """{"case":"Shutdown","case":"Eval"}"""
-    """{"case":"Eval","fields":{"id":1,"id":2,"code":"a","code":"b"}}"""
-    // fields: missing, wrong kind, wrong content
-    """{"case":"Eval"}"""; """{"case":"Eval","fields":null}"""; """{"case":"Eval","fields":5}"""; """{"case":"Eval","fields":[1,"a"]}"""
-    """{"case":"Eval","fields":{}}"""; """{"case":"Eval","fields":{"id":1}}"""; """{"case":"Eval","fields":{"code":"a"}}"""
-    """{"case":"Eval","fields":{"id":"x","code":1}}"""; """{"case":"Eval","fields":{"id":1,"code":1}}"""; """{"case":"Eval","fields":{"id":1,"code":null}}"""
-    """{"case":"Eval","fields":{"id":1,"code":"a"}}"""; """{"case":"Eval","fields":{"id":1,"code":"a","extra":true}}"""
-    """{"case":"Eval","fields":{"id":-9223372036854775808,"code":"a"}}"""; """{"case":"Eval","fields":{"id":9223372036854775808,"code":"a"}}"""
-    """{"case":"Eval","fields":{"id":1.5,"code":"a"}}"""; """{"case":"Eval","fields":{"id":1e3,"code":"a"}}"""; """{"case":"Eval","fields":{"id":1.0,"code":"a"}}"""
-    """{"case":"Eval","fields":{"id":-0,"code":"a"}}"""; """{"case":"Eval","fields":{"id":"1","code":"a"}}"""; """{"case":"Eval","fields":{"id":true,"code":"a"}}"""
-    // int and int64 limits
-    """{"case":"Complete","fields":{"id":1,"text":"a","caret":2147483647}}"""; """{"case":"Complete","fields":{"id":1,"text":"a","caret":2147483648}}"""
-    """{"case":"Complete","fields":{"id":1,"text":"a","caret":-2147483648}}"""; """{"case":"Complete","fields":{"id":1,"text":"a","caret":1.5}}"""
-    """{"case":"Complete","fields":{"id":1,"text":"a","caret":"2"}}"""
-    // a list of strings: elements, order of errors
-    """{"case":"EvaluateMember","fields":{"id":1,"binding":"b","path":["x","y"]}}"""; """{"case":"EvaluateMember","fields":{"id":1,"binding":"b","path":[]}}"""
-    """{"case":"EvaluateMember","fields":{"id":1,"binding":"b","path":"x"}}"""; """{"case":"EvaluateMember","fields":{"id":1,"binding":"b","path":["x",2,3]}}"""
-    """{"case":"EvaluateMember","fields":{"id":1,"binding":"b","path":null}}"""; """{"case":"EvaluateMember","fields":{"id":1,"binding":"b","path":{}}}"""
-    """{"case":"EvaluateMember","fields":{"id":1,"binding":5,"path":[7]}}"""
-    // a list of int64
-    """{"case":"AgentAwaitEntries","fields":{"id":1,"probes":[1,2,3],"bound":600000000}}"""; """{"case":"AgentAwaitEntries","fields":{"id":1,"probes":[1,"2"],"bound":600000000}}"""
-    """{"case":"AgentAwaitEntries","fields":{"id":1,"probes":[],"bound":"x"}}"""; """{"case":"AgentAwaitEntries","fields":{"id":1,"probes":[],"bound":1.5}}"""
-    """{"case":"AgentAwaitEntries","fields":{"id":1,"probes":[],"bound":-1}}"""; """{"case":"AgentAwaitEntries","fields":{"id":1,"probes":[],"bound":null}}"""
-    // a nested union
-    """{"case":"SetWalkMode","fields":{"id":1,"mode":{"case":"Safe"}}}"""; """{"case":"SetWalkMode","fields":{"id":1,"mode":{"case":"Nope"}}}"""
-    """{"case":"SetWalkMode","fields":{"id":1,"mode":"Safe"}}"""; """{"case":"SetWalkMode","fields":{"id":1,"mode":{}}}"""; """{"case":"SetWalkMode","fields":{"id":1}}""" ]
-
-let private responseInputs =
-  [ "null"; "{}"; "[]"; "{nope"
-    """{"case":"Ready","fields":{"runtime":"r","fsharpCore":"f"}}"""; """{"case":"Ready","fields":{"runtime":"r"}}"""; """{"case":"Ready","fields":{"runtime":1,"fsharpCore":"f"}}"""
-    """{"case":"Output","fields":{"stream":{"case":"StdOut"},"text":"hi"}}"""; """{"case":"Output","fields":{"stream":{"case":"StdErr"},"text":"hi"}}"""
-    """{"case":"Output","fields":{"stream":{"case":"StdAll"},"text":"hi"}}"""; """{"case":"Output","fields":{"stream":"StdOut","text":"hi"}}"""
-    // a record list: elements, order of errors, empty
-    """{"case":"CompletionsResult","fields":{"id":1,"items":[]}}"""
-    """{"case":"CompletionsResult","fields":{"id":1,"items":[{"DisplayText":"a","ReplacementText":"b","Glyph":"c"}]}}"""
-    """{"case":"CompletionsResult","fields":{"id":1,"items":[{"DisplayText":"a","ReplacementText":"b","Glyph":"c"},{"DisplayText":"a","ReplacementText":"b"}]}}"""
-    """{"case":"CompletionsResult","fields":{"id":1,"items":[{"DisplayText":"a","ReplacementText":"b","Glyph":"c"},{"DisplayText":1,"ReplacementText":2}]}}"""
-    """{"case":"CompletionsResult","fields":{"id":1,"items":[null]}}"""; """{"case":"CompletionsResult","fields":{"id":1,"items":[[]]}}"""
-    """{"case":"CompletionsResult","fields":{"id":1,"items":{}}}"""; """{"case":"CompletionsResult","fields":{"id":1,"items":"x"}}"""
-    """{"case":"CompletionsResult","fields":{"id":1,"items":[{"DisplayText":"a","ReplacementText":"b","Glyph":"c","More":1}]}}"""
-    // diagnostics: a record with ints and a union
-    """{"case":"CheckResult","fields":{"id":1,"diagnostics":[{"Severity":{"case":"DiagError"},"ErrorNumber":1,"Subcategory":"s","Message":"m","StartLine":1,"StartColumn":2,"EndLine":3,"EndColumn":4}]}}"""
-    """{"case":"CheckResult","fields":{"id":1,"diagnostics":[{"Severity":{"case":"DiagBoom"},"ErrorNumber":1,"Subcategory":"s","Message":"m","StartLine":1,"StartColumn":2,"EndLine":3,"EndColumn":4}]}}"""
-    """{"case":"CheckResult","fields":{"id":1,"diagnostics":[{"Severity":{"case":"DiagInfo"},"ErrorNumber":"1","Subcategory":"s","Message":"m","StartLine":1,"StartColumn":2,"EndLine":3,"EndColumn":4}]}}"""
-    """{"case":"CheckResult","fields":{"id":1,"diagnostics":[{"Severity":{"case":"DiagInfo"},"ErrorNumber":1,"Subcategory":"s","Message":"m","StartLine":1,"StartColumn":2,"EndLine":3}]}}"""
-    // a union case carrying fields, reached through another union
-    """{"case":"EvalResult","fields":{"id":1,"outcome":{"case":"EvalFailed","fields":{"message":"bad"}},"diagnostics":[],"cost":{"Elapsed":0,"Allocated":0,"Gen0":0,"Gen1":0,"Gen2":0}}}"""
-    """{"case":"EvalResult","fields":{"id":1,"outcome":{"case":"EvalFailed"},"diagnostics":[],"cost":{"Elapsed":0,"Allocated":0,"Gen0":0,"Gen1":0,"Gen2":0}}}"""
-    """{"case":"EvalResult","fields":{"id":1,"outcome":{"case":"EvalFailed","fields":{}},"diagnostics":[],"cost":{"Elapsed":0,"Allocated":0,"Gen0":0,"Gen1":0,"Gen2":0}}}"""
-    """{"case":"EvalResult","fields":{"id":1,"outcome":{"case":"EvalSucceeded"},"diagnostics":[],"cost":{"Elapsed":0,"Allocated":0,"Gen0":0,"Gen1":0,"Gen2":0}}}"""
-    """{"case":"EvalResult","fields":{"id":1,"outcome":{"case":"EvalInterrupted","fields":3},"diagnostics":[],"cost":{"Elapsed":0,"Allocated":0,"Gen0":0,"Gen1":0,"Gen2":0}}}"""
-    // a reply with no cost at all: the cost is a field of the protocol, not an optional extra
-    """{"case":"EvalResult","fields":{"id":1,"outcome":{"case":"EvalSucceeded"},"diagnostics":[]}}"""
-    """{"case":"EvalResult","fields":{"id":1,"outcome":{"case":"EvalNeverRan"},"diagnostics":[],"cost":{"Elapsed":0,"Allocated":0,"Gen0":0,"Gen1":0,"Gen2":0}}}"""
-    """{"case":"EvalResult","fields":{"id":1,"outcome":{"case":"EvalFailed","fields":{"message":"bad"}}}}"""
-    // an odd nesting: a bool, a struct union, a tuple-like record, a timespan and a moment
-    """{"case":"FlagResult","fields":{"id":1,"reading":{"case":"FlagWasBool","fields":{"value":true}}}}"""
-    """{"case":"FlagResult","fields":{"id":1,"reading":{"case":"FlagWasBool","fields":{"value":"true"}}}}"""
-    """{"case":"FlagResult","fields":{"id":1,"reading":{"case":"FlagWasBool","fields":{"value":1}}}}"""
-    """{"case":"FlagResult","fields":{"id":1,"reading":{"case":"FlagWasBool","fields":{"value":null}}}}"""
-    """{"case":"FlagResult","fields":{"id":1,"reading":{"case":"FlagWasUnbound"}}}"""
-    """{"case":"FlagResult","fields":{"id":1,"reading":{"case":"FlagWasNotBool","fields":{"typeName":"T"}}}}"""
-    """{"case":"AgentRefused","fields":{"id":1,"reason":"nope"}}"""; """{"case":"AgentRefused","fields":{"id":1,"reason":null}}"""
-    """{"case":"AgentLoadedAssembliesResult","fields":{"id":1,"names":["a","b"]}}"""; """{"case":"AgentLoadedAssembliesResult","fields":{"id":1,"names":["a",null]}}"""
-    """{"case":"AgentLoadedAssembliesResult","fields":{"id":1,"names":["a",{"x":1}]}}""" ]
-
-let private errorLines () : string list =
-  [ for input in requestInputs -> sprintf "request\t%s\t%s" (input.Replace("\t", "\\t")) (answer AsRequest input)
-    for input in responseInputs -> sprintf "response\t%s\t%s" (input.Replace("\t", "\\t")) (answer AsResponse input) ]
-
-[<Tests>]
-let tests =
-  testList "FsiProtocol wire golden" [
-    testCase "the samples reach every case of every union the protocol carries" <| fun _ ->
-      let sampler, _ = build ()
-      let missing =
-        [ for union in reachableUnions () do
-            for case in FSharpType.GetUnionCases union do
-              match sampler.Visited.ContainsKey(union.FullName + "." + case.Name) with
-              | true -> ()
-              | false -> yield union.FullName + "." + case.Name ]
-      Expect.equal "every union case is sampled" [] missing
-
-    testCase "every sample encodes to exactly the pinned wire text and reads back as itself" <| fun _ ->
-      let _, samples = build ()
-      let lines = samples |> List.map (fun sample -> sprintf "%s\t%s" (nameOf sample) (encodeSample sample))
-      match updateRequested () with
-      | true ->
-        writeGolden wireFile lines
-        printfn "%s=1: wrote %d wire samples to %s" UpdateVariable lines.Length wireFile
-      | false ->
-        let pinned = readGolden wireFile
-        Expect.equal "same number of samples" pinned.Length lines.Length
-        List.zip3 pinned lines samples
-        |> List.iter (fun (pin, now, sample) ->
-          Expect.equal (sprintf "the wire text of %s" (nameOf sample)) pin now
-          let json = pin.Substring(pin.IndexOf '\t' + 1)
-          readsBackAs sample json |> Expect.isTrue (sprintf "the pinned text of %s reads back as the sample" (nameOf sample)))
-
-    testCase "every malformed or odd input gets exactly the pinned answer" <| fun _ ->
-      let lines = errorLines ()
-      match updateRequested () with
-      | true ->
-        writeGolden errorsFile lines
-        printfn "%s=1: wrote %d answers to %s" UpdateVariable lines.Length errorsFile
-      | false ->
-        let pinned = readGolden errorsFile
-        Expect.equal "same number of inputs" pinned.Length lines.Length
-        List.zip pinned lines
-        |> List.iter (fun (pin, now) -> Expect.equal (sprintf "the answer for %s" (pin.Substring(0, min 90 pin.Length))) pin now)
-  ]
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Tests/FsiProtocolWireGoldenTests.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/FsiProtocolWireGoldenTests.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">FsiProtocolWireGoldenTests</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// The FSI host protocol&#39;s wire bytes, pinned. The codec in SageFs.FsiHost/FsiProtocol.fs is generic over the</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-comment">/// protocol&#39;s own F# types, and it is the hot path of every eval and every live-testing cycle, so it gets</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">/// rewritten for speed. This file is what makes &quot;the wire did not change&quot; a test instead of a hope.</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">///</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">/// Two golden files, both produced by the codec itself:</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">///   * `wire-golden.tsv`   : one line per sample value, `name&lt;TAB&gt;json`. The samples are built from the types by</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">///                           reflection (every case of `Request` and `Response`, with every case of every union they</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">///                           carry reached), so a new case or field is covered without touching this file. Each</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">///                           line pins the ENCODING (byte for byte) and the DECODING (the json reads back as the</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">///                           value).</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">///   * `errors-golden.tsv` : one line per malformed or odd input, `kind&lt;TAB&gt;input&lt;TAB&gt;result`. Pins which error comes</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">///                           back for which input, and which odd-but-valid inputs are still accepted.</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">///</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">/// A deliberate protocol change (a field or case added) changes the encoding of the samples that mention it, and</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">/// the failure says which line. Re-pin with `SAGEFS_UPDATE_FSI_WIRE_GOLDEN=1`, run this list once, and review the diff.</span>
+<a id="L18"></a><span class="ln">  18</span>  
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>.<span class="hljs-title">Flip</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Microsoft</span>.<span class="hljs-title">FSharp</span>.<span class="hljs-title">Reflection</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">FsiHost</span>.<span class="hljs-title">FsiProtocol</span>
+<a id="L26"></a><span class="ln">  26</span>  
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> repoRoot <span class="hljs-symbol">=</span> <span class="hljs-title">RepoPaths</span>.repoPathFull [<span class="hljs-symbol">||</span>]
+<a id="L28"></a><span class="ln">  28</span>  
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> goldenDir <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(repoRoot, <span class="hljs-string">&quot;SageFs.Tests&quot;</span>, <span class="hljs-string">&quot;fixtures&quot;</span>, <span class="hljs-string">&quot;FsiProtocol&quot;</span>)
+<a id="L30"></a><span class="ln">  30</span>  
+<a id="L31"></a><span class="ln">  31</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>]
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> <span class="hljs-title">UpdateVariable</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;SAGEFS_UPDATE_FSI_WIRE_GOLDEN&quot;</span>
+<a id="L33"></a><span class="ln">  33</span>  
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> updateRequested () <span class="hljs-symbol">=</span>
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">GetEnvironmentVariable</span> <span class="hljs-title">UpdateVariable</span> <span class="hljs-keyword">with</span>
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-symbol">|</span> value <span class="hljs-symbol">-&gt;</span> value <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;1&quot;</span> <span class="hljs-symbol">||</span> value.<span class="hljs-title">Equals</span>(<span class="hljs-string">&quot;true&quot;</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">OrdinalIgnoreCase</span>)
+<a id="L38"></a><span class="ln">  38</span>  
+<a id="L39"></a><span class="ln">  39</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> texts <span class="hljs-symbol">=</span>
+<a id="L40"></a><span class="ln">  40</span>    [<span class="hljs-symbol">|</span> <span class="hljs-string">&quot;plain&quot;</span>
+<a id="L41"></a><span class="ln">  41</span>       <span class="hljs-string">&quot;line1\nline2\r\nline3&quot;</span>
+<a id="L42"></a><span class="ln">  42</span>       <span class="hljs-string">&quot;quote \&quot; backslash \\ slash /&quot;</span>
+<a id="L43"></a><span class="ln">  43</span>       <span class="hljs-string">&quot;\u0000\u0001\u001f control&quot;</span>
+<a id="L44"></a><span class="ln">  44</span>       <span class="hljs-string">&quot;日本語 &#128640; &#233;moji&quot;</span>
+<a id="L45"></a><span class="ln">  45</span>       <span class="hljs-string">&quot;&lt;tag a=&#39;b&#39;&gt; &amp; &lt;/tag&gt;&quot;</span>
+<a id="L46"></a><span class="ln">  46</span>       <span class="hljs-string">&quot;&quot;</span>
+<a id="L47"></a><span class="ln">  47</span>       <span class="hljs-string">&quot;{\&quot;case\&quot;:\&quot;Shutdown\&quot;}&quot;</span>
+<a id="L48"></a><span class="ln">  48</span>       <span class="hljs-string">&quot;tab\there&quot;</span> <span class="hljs-symbol">|</span>]
+<a id="L49"></a><span class="ln">  49</span>  
+<a id="L50"></a><span class="ln">  50</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> ints <span class="hljs-symbol">=</span> [<span class="hljs-symbol">|</span> <span class="hljs-number">0</span>; <span class="hljs-number">1</span>; <span class="hljs-symbol">-</span><span class="hljs-number">1</span>; <span class="hljs-number">42</span>; <span class="hljs-title">Int32</span>.<span class="hljs-title">MaxValue</span>; <span class="hljs-title">Int32</span>.<span class="hljs-title">MinValue</span>; <span class="hljs-number">7</span> <span class="hljs-symbol">|</span>]
+<a id="L51"></a><span class="ln">  51</span>  
+<a id="L52"></a><span class="ln">  52</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> int64s <span class="hljs-symbol">=</span> [<span class="hljs-symbol">|</span> <span class="hljs-number">0L</span>; <span class="hljs-number">1L</span>; <span class="hljs-symbol">-</span><span class="hljs-number">1L</span>; <span class="hljs-number">9007199254740993L</span>; <span class="hljs-title">Int64</span>.<span class="hljs-title">MaxValue</span>; <span class="hljs-title">Int64</span>.<span class="hljs-title">MinValue</span>; <span class="hljs-number">123456789012L</span> <span class="hljs-symbol">|</span>]
+<a id="L53"></a><span class="ln">  53</span>  
+<a id="L54"></a><span class="ln">  54</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> moments <span class="hljs-symbol">=</span>
+<a id="L55"></a><span class="ln">  55</span>    [<span class="hljs-symbol">|</span> <span class="hljs-title">DateTimeOffset</span>(<span class="hljs-number">2026</span>, <span class="hljs-number">10</span>, <span class="hljs-number">17</span>, <span class="hljs-number">12</span>, <span class="hljs-number">30</span>, <span class="hljs-number">45</span>, <span class="hljs-title">TimeSpan</span>(<span class="hljs-number">2</span>, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>)).<span class="hljs-title">AddTicks</span> <span class="hljs-number">1234L</span>
+<a id="L56"></a><span class="ln">  56</span>       <span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UnixEpoch</span>
+<a id="L57"></a><span class="ln">  57</span>       <span class="hljs-title">DateTimeOffset</span>(<span class="hljs-number">2026</span>, <span class="hljs-number">1</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>, <span class="hljs-number">4</span>, <span class="hljs-number">5</span>, <span class="hljs-title">TimeSpan</span>(<span class="hljs-symbol">-</span><span class="hljs-number">5</span>, <span class="hljs-symbol">-</span><span class="hljs-number">30</span>, <span class="hljs-number">0</span>)) <span class="hljs-symbol">|</span>]
+<a id="L58"></a><span class="ln">  58</span>  
+<a id="L59"></a><span class="ln">  59</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> durations <span class="hljs-symbol">=</span> [<span class="hljs-symbol">|</span> <span class="hljs-title">TimeSpan</span>.<span class="hljs-title">Zero</span>; <span class="hljs-title">TimeSpan</span>.<span class="hljs-title">FromTicks</span> <span class="hljs-number">15000000L</span>; <span class="hljs-title">TimeSpan</span>.<span class="hljs-title">FromTicks</span> <span class="hljs-symbol">-</span><span class="hljs-number">1L</span>; <span class="hljs-title">TimeSpan</span>.<span class="hljs-title">FromTicks</span> <span class="hljs-number">123456789L</span> <span class="hljs-symbol">|</span>]
+<a id="L60"></a><span class="ln">  60</span>  
+<a id="L61"></a><span class="ln">  61</span>  <span class="hljs-comment">/// The lengths lists and arrays are given, in turn.</span>
+<a id="L62"></a><span class="ln">  62</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> listLengths <span class="hljs-symbol">=</span> [<span class="hljs-symbol">|</span> <span class="hljs-number">2</span>; <span class="hljs-number">1</span>; <span class="hljs-number">3</span>; <span class="hljs-number">0</span>; <span class="hljs-number">2</span> <span class="hljs-symbol">|</span>]
+<a id="L63"></a><span class="ln">  63</span>  
+<a id="L64"></a><span class="ln">  64</span>  <span class="hljs-comment">/// How deep a list or array is still filled; below it they are empty, so a recursive type ends.</span>
+<a id="L65"></a><span class="ln">  65</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> fillDepth <span class="hljs-symbol">=</span> <span class="hljs-number">5</span>
+<a id="L66"></a><span class="ln">  66</span>  
+<a id="L67"></a><span class="ln">  67</span>  <span class="hljs-comment">/// How deep a union still picks by rarity; below it, the case with the fewest fields, so a recursive union ends.</span>
+<a id="L68"></a><span class="ln">  68</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> unionDepth <span class="hljs-symbol">=</span> <span class="hljs-number">12</span>
+<a id="L69"></a><span class="ln">  69</span>  
+<a id="L70"></a><span class="ln">  70</span>  <span class="hljs-comment">/// Builds sample values from types. Deterministic: every leaf cycles through a fixed table, and a union picks the case</span>
+<a id="L71"></a><span class="ln">  71</span>  <span class="hljs-comment">/// it has produced FEWEST times (ties to the lowest tag), so across enough samples every case of every union is reached.</span>
+<a id="L72"></a><span class="ln">  72</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Sampler</span>() <span class="hljs-symbol">=</span>
+<a id="L73"></a><span class="ln">  73</span>    <span class="hljs-keyword">let</span> visited <span class="hljs-symbol">=</span> <span class="hljs-title">Dictionary</span><span class="hljs-symbol">&lt;</span>string, int<span class="hljs-symbol">&gt;</span>()
+<a id="L74"></a><span class="ln">  74</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> textCounter <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L75"></a><span class="ln">  75</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> intCounter <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L76"></a><span class="ln">  76</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> int64Counter <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L77"></a><span class="ln">  77</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> boolCounter <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> listCounter <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L79"></a><span class="ln">  79</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> momentCounter <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L80"></a><span class="ln">  80</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> durationCounter <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>
+<a id="L81"></a><span class="ln">  81</span>  
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Visited</span> <span class="hljs-symbol">=</span> visited
+<a id="L83"></a><span class="ln">  83</span>  
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-comment">/// Each variant starts at a different point in the length cycle. The cycle&#39;s zero slot</span>
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-comment">/// can otherwise lock a rare list (like DetourReport.Refusals) to empty in every variant</span>
+<a id="L86"></a><span class="ln">  86</span>    <span class="hljs-comment">/// of one top-level case, so the cases inside it are never sampled and the coverage</span>
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-comment">/// promise below fails no matter how many samples are built.</span>
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">ShiftListCycle</span>() <span class="hljs-symbol">=</span> listCounter <span class="hljs-symbol">&lt;-</span> listCounter <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L89"></a><span class="ln">  89</span>  
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-keyword">member</span> this.<span class="hljs-title">Sample</span>(depth<span class="hljs-symbol">:</span> int, t<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>) <span class="hljs-symbol">:</span> obj <span class="hljs-symbol">=</span>
+<a id="L91"></a><span class="ln">  91</span>      <span class="hljs-keyword">if</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span>
+<a id="L92"></a><span class="ln">  92</span>        textCounter <span class="hljs-symbol">&lt;-</span> textCounter <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L93"></a><span class="ln">  93</span>        box texts.[textCounter <span class="hljs-symbol">%</span> texts.<span class="hljs-title">Length</span>]
+<a id="L94"></a><span class="ln">  94</span>      <span class="hljs-keyword">elif</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>int<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span>
+<a id="L95"></a><span class="ln">  95</span>        intCounter <span class="hljs-symbol">&lt;-</span> intCounter <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L96"></a><span class="ln">  96</span>        box ints.[intCounter <span class="hljs-symbol">%</span> ints.<span class="hljs-title">Length</span>]
+<a id="L97"></a><span class="ln">  97</span>      <span class="hljs-keyword">elif</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>int64<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span>
+<a id="L98"></a><span class="ln">  98</span>        int64Counter <span class="hljs-symbol">&lt;-</span> int64Counter <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L99"></a><span class="ln">  99</span>        box int64s.[int64Counter <span class="hljs-symbol">%</span> int64s.<span class="hljs-title">Length</span>]
+<a id="L100"></a><span class="ln"> 100</span>      <span class="hljs-keyword">elif</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span>bool<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span>
+<a id="L101"></a><span class="ln"> 101</span>        boolCounter <span class="hljs-symbol">&lt;-</span> boolCounter <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L102"></a><span class="ln"> 102</span>        box (boolCounter <span class="hljs-symbol">%</span> <span class="hljs-number">2</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>)
+<a id="L103"></a><span class="ln"> 103</span>      <span class="hljs-keyword">elif</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">DateTimeOffset</span><span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span>
+<a id="L104"></a><span class="ln"> 104</span>        momentCounter <span class="hljs-symbol">&lt;-</span> momentCounter <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L105"></a><span class="ln"> 105</span>        box moments.[momentCounter <span class="hljs-symbol">%</span> moments.<span class="hljs-title">Length</span>]
+<a id="L106"></a><span class="ln"> 106</span>      <span class="hljs-keyword">elif</span> t <span class="hljs-symbol">=</span> typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">TimeSpan</span><span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span>
+<a id="L107"></a><span class="ln"> 107</span>        durationCounter <span class="hljs-symbol">&lt;-</span> durationCounter <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L108"></a><span class="ln"> 108</span>        box durations.[durationCounter <span class="hljs-symbol">%</span> durations.<span class="hljs-title">Length</span>]
+<a id="L109"></a><span class="ln"> 109</span>      <span class="hljs-keyword">elif</span> t.<span class="hljs-title">IsGenericType</span> <span class="hljs-symbol">&amp;&amp;</span> t.<span class="hljs-title">GetGenericTypeDefinition</span>() <span class="hljs-symbol">=</span> typedefof<span class="hljs-symbol">&lt;</span>list<span class="hljs-symbol">&lt;</span>_<span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-keyword">then</span>
+<a id="L110"></a><span class="ln"> 110</span>        <span class="hljs-keyword">let</span> elementType <span class="hljs-symbol">=</span> t.<span class="hljs-title">GetGenericArguments</span>().[<span class="hljs-number">0</span>]
+<a id="L111"></a><span class="ln"> 111</span>        <span class="hljs-keyword">let</span> items <span class="hljs-symbol">=</span> this.<span class="hljs-title">Items</span>(depth, elementType)
+<a id="L112"></a><span class="ln"> 112</span>        <span class="hljs-keyword">let</span> listType <span class="hljs-symbol">=</span> typedefof<span class="hljs-symbol">&lt;</span>list<span class="hljs-symbol">&lt;</span>_<span class="hljs-symbol">&gt;&gt;</span>.<span class="hljs-title">MakeGenericType</span> elementType
+<a id="L113"></a><span class="ln"> 113</span>        <span class="hljs-keyword">let</span> cons <span class="hljs-symbol">=</span> listType.<span class="hljs-title">GetMethod</span>(<span class="hljs-string">&quot;Cons&quot;</span>)
+<a id="L114"></a><span class="ln"> 114</span>        <span class="hljs-keyword">let</span> empty <span class="hljs-symbol">=</span> listType.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;Empty&quot;</span>).<span class="hljs-title">GetValue</span> <span class="hljs-keyword">null</span>
+<a id="L115"></a><span class="ln"> 115</span>        <span class="hljs-title">Array</span>.foldBack (<span class="hljs-keyword">fun</span> item tail <span class="hljs-symbol">-&gt;</span> cons.<span class="hljs-title">Invoke</span>(<span class="hljs-keyword">null</span>, [<span class="hljs-symbol">|</span> item; tail <span class="hljs-symbol">|</span>])) items empty
+<a id="L116"></a><span class="ln"> 116</span>      <span class="hljs-keyword">elif</span> t.<span class="hljs-title">IsArray</span> <span class="hljs-keyword">then</span>
+<a id="L117"></a><span class="ln"> 117</span>        <span class="hljs-keyword">let</span> elementType <span class="hljs-symbol">=</span> t.<span class="hljs-title">GetElementType</span>()
+<a id="L118"></a><span class="ln"> 118</span>        <span class="hljs-keyword">let</span> items <span class="hljs-symbol">=</span> this.<span class="hljs-title">Items</span>(depth, elementType)
+<a id="L119"></a><span class="ln"> 119</span>        <span class="hljs-keyword">let</span> array <span class="hljs-symbol">=</span> <span class="hljs-title">Array</span>.<span class="hljs-title">CreateInstance</span>(elementType, items.<span class="hljs-title">Length</span>)
+<a id="L120"></a><span class="ln"> 120</span>        items <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.iteri (<span class="hljs-keyword">fun</span> index item <span class="hljs-symbol">-&gt;</span> array.<span class="hljs-title">SetValue</span>(item, index))
+<a id="L121"></a><span class="ln"> 121</span>        box array
+<a id="L122"></a><span class="ln"> 122</span>      <span class="hljs-keyword">elif</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">IsRecord</span> t <span class="hljs-keyword">then</span>
+<a id="L123"></a><span class="ln"> 123</span>        <span class="hljs-keyword">let</span> values <span class="hljs-symbol">=</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetRecordFields</span> t <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> field <span class="hljs-symbol">-&gt;</span> this.<span class="hljs-title">Sample</span>(depth <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>, field.<span class="hljs-title">PropertyType</span>))
+<a id="L124"></a><span class="ln"> 124</span>        <span class="hljs-title">FSharpValue</span>.<span class="hljs-title">MakeRecord</span>(t, values)
+<a id="L125"></a><span class="ln"> 125</span>      <span class="hljs-keyword">elif</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">IsUnion</span> t <span class="hljs-keyword">then</span>
+<a id="L126"></a><span class="ln"> 126</span>        <span class="hljs-keyword">let</span> cases <span class="hljs-symbol">=</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span> t
+<a id="L127"></a><span class="ln"> 127</span>        <span class="hljs-keyword">let</span> key (case<span class="hljs-symbol">:</span> <span class="hljs-title">UnionCaseInfo</span>) <span class="hljs-symbol">=</span> t.<span class="hljs-title">FullName</span> <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;.&quot;</span> <span class="hljs-symbol">+</span> case.<span class="hljs-title">Name</span>
+<a id="L128"></a><span class="ln"> 128</span>        <span class="hljs-keyword">let</span> count case <span class="hljs-symbol">=</span>
+<a id="L129"></a><span class="ln"> 129</span>          <span class="hljs-keyword">match</span> visited.<span class="hljs-title">TryGetValue</span>(key case) <span class="hljs-keyword">with</span>
+<a id="L130"></a><span class="ln"> 130</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, n <span class="hljs-symbol">-&gt;</span> n
+<a id="L131"></a><span class="ln"> 131</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0</span>
+<a id="L132"></a><span class="ln"> 132</span>        <span class="hljs-keyword">let</span> chosen <span class="hljs-symbol">=</span>
+<a id="L133"></a><span class="ln"> 133</span>          <span class="hljs-keyword">match</span> depth <span class="hljs-symbol">&gt;</span> unionDepth <span class="hljs-keyword">with</span>
+<a id="L134"></a><span class="ln"> 134</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> cases <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.minBy (<span class="hljs-keyword">fun</span> case <span class="hljs-symbol">-&gt;</span> case.<span class="hljs-title">GetFields</span>().<span class="hljs-title">Length</span>)
+<a id="L135"></a><span class="ln"> 135</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> cases <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.minBy count
+<a id="L136"></a><span class="ln"> 136</span>        this.<span class="hljs-title">OfCase</span>(depth, t, chosen)
+<a id="L137"></a><span class="ln"> 137</span>      <span class="hljs-keyword">else</span>
+<a id="L138"></a><span class="ln"> 138</span>        invalidOp (sprintf <span class="hljs-string">&quot;no sample for %s&quot;</span> t.<span class="hljs-title">FullName</span>)
+<a id="L139"></a><span class="ln"> 139</span>  
+<a id="L140"></a><span class="ln"> 140</span>    <span class="hljs-keyword">member</span> this.<span class="hljs-title">OfCase</span>(depth<span class="hljs-symbol">:</span> int, t<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>, case<span class="hljs-symbol">:</span> <span class="hljs-title">UnionCaseInfo</span>) <span class="hljs-symbol">:</span> obj <span class="hljs-symbol">=</span>
+<a id="L141"></a><span class="ln"> 141</span>      <span class="hljs-keyword">let</span> key <span class="hljs-symbol">=</span> t.<span class="hljs-title">FullName</span> <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;.&quot;</span> <span class="hljs-symbol">+</span> case.<span class="hljs-title">Name</span>
+<a id="L142"></a><span class="ln"> 142</span>      visited.[key] <span class="hljs-symbol">&lt;-</span> (<span class="hljs-keyword">match</span> visited.<span class="hljs-title">TryGetValue</span> key <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, n <span class="hljs-symbol">-&gt;</span> n <span class="hljs-symbol">+</span> <span class="hljs-number">1</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">1</span>)
+<a id="L143"></a><span class="ln"> 143</span>      <span class="hljs-keyword">let</span> values <span class="hljs-symbol">=</span> case.<span class="hljs-title">GetFields</span>() <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> field <span class="hljs-symbol">-&gt;</span> this.<span class="hljs-title">Sample</span>(depth <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>, field.<span class="hljs-title">PropertyType</span>))
+<a id="L144"></a><span class="ln"> 144</span>      <span class="hljs-title">FSharpValue</span>.<span class="hljs-title">MakeUnion</span>(case, values)
+<a id="L145"></a><span class="ln"> 145</span>  
+<a id="L146"></a><span class="ln"> 146</span>    <span class="hljs-comment">/// Some elements, in a cycle of lengths that includes empty, so empty and non-empty both occur; none below the fill depth.</span>
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-keyword">member</span> this.<span class="hljs-title">Items</span>(depth<span class="hljs-symbol">:</span> int, elementType<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>) <span class="hljs-symbol">:</span> obj[] <span class="hljs-symbol">=</span>
+<a id="L148"></a><span class="ln"> 148</span>      <span class="hljs-keyword">match</span> depth <span class="hljs-symbol">&gt;</span> fillDepth <span class="hljs-keyword">with</span>
+<a id="L149"></a><span class="ln"> 149</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> [<span class="hljs-symbol">||</span>]
+<a id="L150"></a><span class="ln"> 150</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L151"></a><span class="ln"> 151</span>        listCounter <span class="hljs-symbol">&lt;-</span> listCounter <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L152"></a><span class="ln"> 152</span>        <span class="hljs-keyword">let</span> count <span class="hljs-symbol">=</span> listLengths.[listCounter <span class="hljs-symbol">%</span> listLengths.<span class="hljs-title">Length</span>]
+<a id="L153"></a><span class="ln"> 153</span>        <span class="hljs-title">Array</span>.init count (<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> this.<span class="hljs-title">Sample</span>(depth <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>, elementType))
+<a id="L154"></a><span class="ln"> 154</span>  
+<a id="L155"></a><span class="ln"> 155</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Sample</span> <span class="hljs-symbol">=</span>
+<a id="L156"></a><span class="ln"> 156</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RequestSample</span> <span class="hljs-keyword">of</span> name<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">Request</span>
+<a id="L157"></a><span class="ln"> 157</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ResponseSample</span> <span class="hljs-keyword">of</span> name<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">Response</span>
+<a id="L158"></a><span class="ln"> 158</span>  
+<a id="L159"></a><span class="ln"> 159</span>  <span class="hljs-comment">/// Every union type reachable from `types` (through lists, arrays, records and union cases), themselves included.</span>
+<a id="L160"></a><span class="ln"> 160</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> unionsReachableFrom (types<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">Type</span> list <span class="hljs-symbol">=</span>
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-keyword">let</span> seen <span class="hljs-symbol">=</span> <span class="hljs-title">HashSet</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Type</span><span class="hljs-symbol">&gt;</span>()
+<a id="L162"></a><span class="ln"> 162</span>    <span class="hljs-keyword">let</span> unions <span class="hljs-symbol">=</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Type</span><span class="hljs-symbol">&gt;</span>()
+<a id="L163"></a><span class="ln"> 163</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> walk (t<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>) <span class="hljs-symbol">=</span>
+<a id="L164"></a><span class="ln"> 164</span>      <span class="hljs-keyword">if</span> seen.<span class="hljs-title">Add</span> t <span class="hljs-keyword">then</span>
+<a id="L165"></a><span class="ln"> 165</span>        <span class="hljs-keyword">if</span> t.<span class="hljs-title">IsGenericType</span> <span class="hljs-symbol">&amp;&amp;</span> t.<span class="hljs-title">GetGenericTypeDefinition</span>() <span class="hljs-symbol">=</span> typedefof<span class="hljs-symbol">&lt;</span>list<span class="hljs-symbol">&lt;</span>_<span class="hljs-symbol">&gt;&gt;</span> <span class="hljs-keyword">then</span> walk (t.<span class="hljs-title">GetGenericArguments</span>().[<span class="hljs-number">0</span>])
+<a id="L166"></a><span class="ln"> 166</span>        <span class="hljs-keyword">elif</span> t.<span class="hljs-title">IsArray</span> <span class="hljs-keyword">then</span> walk (t.<span class="hljs-title">GetElementType</span>())
+<a id="L167"></a><span class="ln"> 167</span>        <span class="hljs-keyword">elif</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">IsRecord</span> t <span class="hljs-keyword">then</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetRecordFields</span> t <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.iter (<span class="hljs-keyword">fun</span> field <span class="hljs-symbol">-&gt;</span> walk field.<span class="hljs-title">PropertyType</span>)
+<a id="L168"></a><span class="ln"> 168</span>        <span class="hljs-keyword">elif</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">IsUnion</span> t <span class="hljs-keyword">then</span>
+<a id="L169"></a><span class="ln"> 169</span>          unions.<span class="hljs-title">Add</span> t
+<a id="L170"></a><span class="ln"> 170</span>          <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span> t <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.iter (<span class="hljs-keyword">fun</span> case <span class="hljs-symbol">-&gt;</span> case.<span class="hljs-title">GetFields</span>() <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.iter (<span class="hljs-keyword">fun</span> field <span class="hljs-symbol">-&gt;</span> walk field.<span class="hljs-title">PropertyType</span>))
+<a id="L171"></a><span class="ln"> 171</span>    types <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter walk
+<a id="L172"></a><span class="ln"> 172</span>    <span class="hljs-title">List</span>.ofSeq unions
+<a id="L173"></a><span class="ln"> 173</span>  
+<a id="L174"></a><span class="ln"> 174</span>  <span class="hljs-comment">/// The fewest and most samples of one top-level case. A case is sampled until every case of every union its fields</span>
+<a id="L175"></a><span class="ln"> 175</span>  <span class="hljs-comment">/// reach has been produced somewhere (and at least the minimum, so it also appears with different leaf values).</span>
+<a id="L176"></a><span class="ln"> 176</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> fewestSamples <span class="hljs-symbol">=</span> <span class="hljs-number">2</span>
+<a id="L177"></a><span class="ln"> 177</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> mostSamples <span class="hljs-symbol">=</span> <span class="hljs-number">60</span>
+<a id="L178"></a><span class="ln"> 178</span>  
+<a id="L179"></a><span class="ln"> 179</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> build () <span class="hljs-symbol">:</span> <span class="hljs-title">Sampler</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Sample</span> list <span class="hljs-symbol">=</span>
+<a id="L180"></a><span class="ln"> 180</span>    <span class="hljs-keyword">let</span> sampler <span class="hljs-symbol">=</span> <span class="hljs-title">Sampler</span>()
+<a id="L181"></a><span class="ln"> 181</span>    <span class="hljs-keyword">let</span> isCovered (union<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>) <span class="hljs-symbol">=</span>
+<a id="L182"></a><span class="ln"> 182</span>      <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span> union <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.forall (<span class="hljs-keyword">fun</span> case <span class="hljs-symbol">-&gt;</span> sampler.<span class="hljs-title">Visited</span>.<span class="hljs-title">ContainsKey</span>(union.<span class="hljs-title">FullName</span> <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;.&quot;</span> <span class="hljs-symbol">+</span> case.<span class="hljs-title">Name</span>))
+<a id="L183"></a><span class="ln"> 183</span>    <span class="hljs-keyword">let</span> sampleCase (topLevel<span class="hljs-symbol">:</span> <span class="hljs-title">Type</span>) (case<span class="hljs-symbol">:</span> <span class="hljs-title">UnionCaseInfo</span>) (make<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> obj <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Sample</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Sample</span> list <span class="hljs-symbol">=</span>
+<a id="L184"></a><span class="ln"> 184</span>      <span class="hljs-keyword">let</span> reach <span class="hljs-symbol">=</span> unionsReachableFrom (case.<span class="hljs-title">GetFields</span>() <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> field <span class="hljs-symbol">-&gt;</span> field.<span class="hljs-title">PropertyType</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofArray)
+<a id="L185"></a><span class="ln"> 185</span>      <span class="hljs-keyword">let</span> <span class="hljs-keyword">rec</span> loop (variant<span class="hljs-symbol">:</span> int) (acc<span class="hljs-symbol">:</span> <span class="hljs-title">Sample</span> list) <span class="hljs-symbol">=</span>
+<a id="L186"></a><span class="ln"> 186</span>        sampler.<span class="hljs-title">ShiftListCycle</span>()
+<a id="L187"></a><span class="ln"> 187</span>        <span class="hljs-keyword">let</span> value <span class="hljs-symbol">=</span> sampler.<span class="hljs-title">OfCase</span>(<span class="hljs-number">0</span>, topLevel, case)
+<a id="L188"></a><span class="ln"> 188</span>        <span class="hljs-keyword">let</span> acc <span class="hljs-symbol">=</span> make (sprintf <span class="hljs-string">&quot;%s.%s#%d&quot;</span> topLevel.<span class="hljs-title">Name</span> case.<span class="hljs-title">Name</span> variant) value <span class="hljs-symbol">::</span> acc
+<a id="L189"></a><span class="ln"> 189</span>        <span class="hljs-keyword">match</span> variant <span class="hljs-symbol">+</span> <span class="hljs-number">1</span> <span class="hljs-symbol">&gt;=</span> mostSamples <span class="hljs-symbol">||</span> (variant <span class="hljs-symbol">+</span> <span class="hljs-number">1</span> <span class="hljs-symbol">&gt;=</span> fewestSamples <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">List</span>.forall isCovered reach) <span class="hljs-keyword">with</span>
+<a id="L190"></a><span class="ln"> 190</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">List</span>.rev acc
+<a id="L191"></a><span class="ln"> 191</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> loop (variant <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>) acc
+<a id="L192"></a><span class="ln"> 192</span>      loop <span class="hljs-number">0</span> []
+<a id="L193"></a><span class="ln"> 193</span>    <span class="hljs-keyword">let</span> samples <span class="hljs-symbol">=</span>
+<a id="L194"></a><span class="ln"> 194</span>      [ <span class="hljs-keyword">for</span> case <span class="hljs-keyword">in</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span> typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">Request</span><span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">do</span>
+<a id="L195"></a><span class="ln"> 195</span>          <span class="hljs-keyword">yield</span><span class="hljs-symbol">!</span> sampleCase typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">Request</span><span class="hljs-symbol">&gt;</span> case (<span class="hljs-keyword">fun</span> name value <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RequestSample</span>(name, value <span class="hljs-symbol">:?&gt;</span> <span class="hljs-title">Request</span>))
+<a id="L196"></a><span class="ln"> 196</span>        <span class="hljs-keyword">for</span> case <span class="hljs-keyword">in</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span> typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">Response</span><span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">do</span>
+<a id="L197"></a><span class="ln"> 197</span>          <span class="hljs-keyword">yield</span><span class="hljs-symbol">!</span> sampleCase typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">Response</span><span class="hljs-symbol">&gt;</span> case (<span class="hljs-keyword">fun</span> name value <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ResponseSample</span>(name, value <span class="hljs-symbol">:?&gt;</span> <span class="hljs-title">Response</span>)) ]
+<a id="L198"></a><span class="ln"> 198</span>    sampler, samples
+<a id="L199"></a><span class="ln"> 199</span>  
+<a id="L200"></a><span class="ln"> 200</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> nameOf sample <span class="hljs-symbol">=</span>
+<a id="L201"></a><span class="ln"> 201</span>    <span class="hljs-keyword">match</span> sample <span class="hljs-keyword">with</span>
+<a id="L202"></a><span class="ln"> 202</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RequestSample</span>(name, _)
+<a id="L203"></a><span class="ln"> 203</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ResponseSample</span>(name, _) <span class="hljs-symbol">-&gt;</span> name
+<a id="L204"></a><span class="ln"> 204</span>  
+<a id="L205"></a><span class="ln"> 205</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> encodeSample sample <span class="hljs-symbol">=</span>
+<a id="L206"></a><span class="ln"> 206</span>    <span class="hljs-keyword">match</span> sample <span class="hljs-keyword">with</span>
+<a id="L207"></a><span class="ln"> 207</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RequestSample</span>(_, request) <span class="hljs-symbol">-&gt;</span> encodeRequest request
+<a id="L208"></a><span class="ln"> 208</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ResponseSample</span>(_, response) <span class="hljs-symbol">-&gt;</span> encodeResponse response
+<a id="L209"></a><span class="ln"> 209</span>  
+<a id="L210"></a><span class="ln"> 210</span>  <span class="hljs-comment">/// True when `json` decodes back to exactly the sample&#39;s value.</span>
+<a id="L211"></a><span class="ln"> 211</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> readsBackAs sample (json<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L212"></a><span class="ln"> 212</span>    <span class="hljs-keyword">match</span> sample <span class="hljs-keyword">with</span>
+<a id="L213"></a><span class="ln"> 213</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RequestSample</span>(_, request) <span class="hljs-symbol">-&gt;</span> decodeRequest json <span class="hljs-symbol">=</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> request
+<a id="L214"></a><span class="ln"> 214</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ResponseSample</span>(_, response) <span class="hljs-symbol">-&gt;</span> decodeResponse json <span class="hljs-symbol">=</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> response
+<a id="L215"></a><span class="ln"> 215</span>  
+<a id="L216"></a><span class="ln"> 216</span>  <span class="hljs-comment">/// Every union type the protocol carries, found from the types, so the coverage check has nothing to keep in step.</span>
+<a id="L217"></a><span class="ln"> 217</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> reachableUnions () <span class="hljs-symbol">:</span> <span class="hljs-title">Type</span> list <span class="hljs-symbol">=</span> unionsReachableFrom [ typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">Request</span><span class="hljs-symbol">&gt;</span>; typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">Response</span><span class="hljs-symbol">&gt;</span> ]
+<a id="L218"></a><span class="ln"> 218</span>  
+<a id="L219"></a><span class="ln"> 219</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> readGolden (file<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L220"></a><span class="ln"> 220</span>    <span class="hljs-keyword">let</span> path <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(goldenDir, file)
+<a id="L221"></a><span class="ln"> 221</span>    <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> path
+<a id="L222"></a><span class="ln"> 222</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue (sprintf <span class="hljs-string">&quot;golden file &#39;%s&#39; should exist; run with %s=1 to create it&quot;</span> file <span class="hljs-title">UpdateVariable</span>)
+<a id="L223"></a><span class="ln"> 223</span>    <span class="hljs-title">File</span>.<span class="hljs-title">ReadAllLines</span> path <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofArray
+<a id="L224"></a><span class="ln"> 224</span>  
+<a id="L225"></a><span class="ln"> 225</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> writeGolden (file<span class="hljs-symbol">:</span> string) (lines<span class="hljs-symbol">:</span> string list) <span class="hljs-symbol">=</span>
+<a id="L226"></a><span class="ln"> 226</span>    <span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span> goldenDir <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L227"></a><span class="ln"> 227</span>    <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllLines</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(goldenDir, file), lines)
+<a id="L228"></a><span class="ln"> 228</span>  
+<a id="L229"></a><span class="ln"> 229</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> wireFile <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;wire-golden.tsv&quot;</span>
+<a id="L230"></a><span class="ln"> 230</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> errorsFile <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;errors-golden.tsv&quot;</span>
+<a id="L231"></a><span class="ln"> 231</span>  
+<a id="L232"></a><span class="ln"> 232</span>  <span class="hljs-comment">// ---- malformed and odd inputs ---------------------------------------------------------------</span>
+<a id="L233"></a><span class="ln"> 233</span>  
+<a id="L234"></a><span class="ln"> 234</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Decoder</span> <span class="hljs-symbol">=</span>
+<a id="L235"></a><span class="ln"> 235</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AsRequest</span>
+<a id="L236"></a><span class="ln"> 236</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AsResponse</span>
+<a id="L237"></a><span class="ln"> 237</span>  
+<a id="L238"></a><span class="ln"> 238</span>  <span class="hljs-comment">/// One input, shown as the codec answers it. NotJson shows only its tag: the parser&#39;s wording is the runtime&#39;s.</span>
+<a id="L239"></a><span class="ln"> 239</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> describeAnswer (result<span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>&#39;a, <span class="hljs-title">ProtocolError</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L240"></a><span class="ln"> 240</span>    <span class="hljs-keyword">match</span> result <span class="hljs-keyword">with</span>
+<a id="L241"></a><span class="ln"> 241</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> value <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Ok %A&quot;</span> value <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">fun</span> text <span class="hljs-symbol">-&gt;</span> text.<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;\r&quot;</span>, <span class="hljs-string">&quot;&quot;</span>).<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;\n&quot;</span>, <span class="hljs-string">&quot; &quot;</span>)
+<a id="L242"></a><span class="ln"> 242</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">NotJson</span> _) <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Error NotJson&quot;</span>
+<a id="L243"></a><span class="ln"> 243</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> error <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Error %A | %s&quot;</span> error (describeError error)
+<a id="L244"></a><span class="ln"> 244</span>  
+<a id="L245"></a><span class="ln"> 245</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> answer (decoder<span class="hljs-symbol">:</span> <span class="hljs-title">Decoder</span>) (input<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L246"></a><span class="ln"> 246</span>    <span class="hljs-keyword">match</span> decoder <span class="hljs-keyword">with</span>
+<a id="L247"></a><span class="ln"> 247</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AsRequest</span> <span class="hljs-symbol">-&gt;</span> describeAnswer (decodeRequest input)
+<a id="L248"></a><span class="ln"> 248</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AsResponse</span> <span class="hljs-symbol">-&gt;</span> describeAnswer (decodeResponse input)
+<a id="L249"></a><span class="ln"> 249</span>  
+<a id="L250"></a><span class="ln"> 250</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> requestInputs <span class="hljs-symbol">=</span>
+<a id="L251"></a><span class="ln"> 251</span>    [ <span class="hljs-string">&quot;null&quot;</span>; <span class="hljs-string">&quot;123&quot;</span>; <span class="hljs-string">&quot;\&quot;str\&quot;&quot;</span>; <span class="hljs-string">&quot;[1,2,3]&quot;</span>; <span class="hljs-string">&quot;{}&quot;</span>; <span class="hljs-string">&quot;true&quot;</span>; <span class="hljs-string">&quot;&quot;</span>; <span class="hljs-string">&quot;   &quot;</span>; <span class="hljs-string">&quot;{nope&quot;</span>; <span class="hljs-string">&quot;{\&quot;case\&quot;:&quot;</span>
+<a id="L252"></a><span class="ln"> 252</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:42}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:null}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:[&quot;Eval&quot;]}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;eval&quot;}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;dance&quot;}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;&quot;}&quot;&quot;&quot;</span>
+<a id="L253"></a><span class="ln"> 253</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;Case&quot;:&quot;Interrupt&quot;}&quot;&quot;&quot;</span>
+<a id="L254"></a><span class="ln"> 254</span>      <span class="hljs-comment">// an Interrupt names the request it is for; without the id it is refused, and extras are ignored</span>
+<a id="L255"></a><span class="ln"> 255</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Interrupt&quot;,&quot;fields&quot;:{&quot;id&quot;:7}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Interrupt&quot;,&quot;fields&quot;:{&quot;id&quot;:7,&quot;extra&quot;:1}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Interrupt&quot;,&quot;fields&quot;:{&quot;id&quot;:&quot;7&quot;}}&quot;&quot;&quot;</span>
+<a id="L256"></a><span class="ln"> 256</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Interrupt&quot;}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Shutdown&quot;}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Shutdown&quot;,&quot;fields&quot;:5}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Shutdown&quot;,&quot;other&quot;:[1,{&quot;a&quot;:null}]}&quot;&quot;&quot;</span>
+<a id="L257"></a><span class="ln"> 257</span>      <span class="hljs-comment">// an escaped property name is the same name</span>
+<a id="L258"></a><span class="ln"> 258</span>      <span class="hljs-string">&quot;{\&quot;c\\u0061se\&quot;:\&quot;Interrupt\&quot;}&quot;</span>; <span class="hljs-string">&quot;{\&quot;case\&quot;:\&quot;Interr\\u0075pt\&quot;}&quot;</span>
+<a id="L259"></a><span class="ln"> 259</span>      <span class="hljs-comment">// duplicate properties</span>
+<a id="L260"></a><span class="ln"> 260</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;case&quot;:&quot;Shutdown&quot;}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Shutdown&quot;,&quot;case&quot;:&quot;Eval&quot;}&quot;&quot;&quot;</span>
+<a id="L261"></a><span class="ln"> 261</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;id&quot;:2,&quot;code&quot;:&quot;a&quot;,&quot;code&quot;:&quot;b&quot;}}&quot;&quot;&quot;</span>
+<a id="L262"></a><span class="ln"> 262</span>      <span class="hljs-comment">// fields: missing, wrong kind, wrong content</span>
+<a id="L263"></a><span class="ln"> 263</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:null}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:5}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:[1,&quot;a&quot;]}&quot;&quot;&quot;</span>
+<a id="L264"></a><span class="ln"> 264</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;</span>
+<a id="L265"></a><span class="ln"> 265</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:&quot;x&quot;,&quot;code&quot;:1}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;code&quot;:1}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;code&quot;:null}}&quot;&quot;&quot;</span>
+<a id="L266"></a><span class="ln"> 266</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;code&quot;:&quot;a&quot;,&quot;extra&quot;:true}}&quot;&quot;&quot;</span>
+<a id="L267"></a><span class="ln"> 267</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:-9223372036854775808,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:9223372036854775808,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;</span>
+<a id="L268"></a><span class="ln"> 268</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1.5,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1e3,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:1.0,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;</span>
+<a id="L269"></a><span class="ln"> 269</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:-0,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:&quot;1&quot;,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Eval&quot;,&quot;fields&quot;:{&quot;id&quot;:true,&quot;code&quot;:&quot;a&quot;}}&quot;&quot;&quot;</span>
+<a id="L270"></a><span class="ln"> 270</span>      <span class="hljs-comment">// int and int64 limits</span>
+<a id="L271"></a><span class="ln"> 271</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Complete&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;text&quot;:&quot;a&quot;,&quot;caret&quot;:2147483647}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Complete&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;text&quot;:&quot;a&quot;,&quot;caret&quot;:2147483648}}&quot;&quot;&quot;</span>
+<a id="L272"></a><span class="ln"> 272</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Complete&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;text&quot;:&quot;a&quot;,&quot;caret&quot;:-2147483648}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Complete&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;text&quot;:&quot;a&quot;,&quot;caret&quot;:1.5}}&quot;&quot;&quot;</span>
+<a id="L273"></a><span class="ln"> 273</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Complete&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;text&quot;:&quot;a&quot;,&quot;caret&quot;:&quot;2&quot;}}&quot;&quot;&quot;</span>
+<a id="L274"></a><span class="ln"> 274</span>      <span class="hljs-comment">// a list of strings: elements, order of errors</span>
+<a id="L275"></a><span class="ln"> 275</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:[&quot;x&quot;,&quot;y&quot;]}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:[]}}&quot;&quot;&quot;</span>
+<a id="L276"></a><span class="ln"> 276</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:&quot;x&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:[&quot;x&quot;,2,3]}}&quot;&quot;&quot;</span>
+<a id="L277"></a><span class="ln"> 277</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:null}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:&quot;b&quot;,&quot;path&quot;:{}}}&quot;&quot;&quot;</span>
+<a id="L278"></a><span class="ln"> 278</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvaluateMember&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;binding&quot;:5,&quot;path&quot;:[7]}}&quot;&quot;&quot;</span>
+<a id="L279"></a><span class="ln"> 279</span>      <span class="hljs-comment">// a list of int64</span>
+<a id="L280"></a><span class="ln"> 280</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[1,2,3],&quot;bound&quot;:600000000}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[1,&quot;2&quot;],&quot;bound&quot;:600000000}}&quot;&quot;&quot;</span>
+<a id="L281"></a><span class="ln"> 281</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[],&quot;bound&quot;:&quot;x&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[],&quot;bound&quot;:1.5}}&quot;&quot;&quot;</span>
+<a id="L282"></a><span class="ln"> 282</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[],&quot;bound&quot;:-1}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;AgentAwaitEntries&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;probes&quot;:[],&quot;bound&quot;:null}}&quot;&quot;&quot;</span>
+<a id="L283"></a><span class="ln"> 283</span>      <span class="hljs-comment">// a nested union</span>
+<a id="L284"></a><span class="ln"> 284</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;SetWalkMode&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;mode&quot;:{&quot;case&quot;:&quot;Safe&quot;}}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;SetWalkMode&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;mode&quot;:{&quot;case&quot;:&quot;Nope&quot;}}}&quot;&quot;&quot;</span>
+<a id="L285"></a><span class="ln"> 285</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;SetWalkMode&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;mode&quot;:&quot;Safe&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;SetWalkMode&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;mode&quot;:{}}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;SetWalkMode&quot;,&quot;fields&quot;:{&quot;id&quot;:1}}&quot;&quot;&quot;</span> ]
+<a id="L286"></a><span class="ln"> 286</span>  
+<a id="L287"></a><span class="ln"> 287</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> responseInputs <span class="hljs-symbol">=</span>
+<a id="L288"></a><span class="ln"> 288</span>    [ <span class="hljs-string">&quot;null&quot;</span>; <span class="hljs-string">&quot;{}&quot;</span>; <span class="hljs-string">&quot;[]&quot;</span>; <span class="hljs-string">&quot;{nope&quot;</span>
+<a id="L289"></a><span class="ln"> 289</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Ready&quot;,&quot;fields&quot;:{&quot;runtime&quot;:&quot;r&quot;,&quot;fsharpCore&quot;:&quot;f&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Ready&quot;,&quot;fields&quot;:{&quot;runtime&quot;:&quot;r&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Ready&quot;,&quot;fields&quot;:{&quot;runtime&quot;:1,&quot;fsharpCore&quot;:&quot;f&quot;}}&quot;&quot;&quot;</span>
+<a id="L290"></a><span class="ln"> 290</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Output&quot;,&quot;fields&quot;:{&quot;stream&quot;:{&quot;case&quot;:&quot;StdOut&quot;},&quot;text&quot;:&quot;hi&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Output&quot;,&quot;fields&quot;:{&quot;stream&quot;:{&quot;case&quot;:&quot;StdErr&quot;},&quot;text&quot;:&quot;hi&quot;}}&quot;&quot;&quot;</span>
+<a id="L291"></a><span class="ln"> 291</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Output&quot;,&quot;fields&quot;:{&quot;stream&quot;:{&quot;case&quot;:&quot;StdAll&quot;},&quot;text&quot;:&quot;hi&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;Output&quot;,&quot;fields&quot;:{&quot;stream&quot;:&quot;StdOut&quot;,&quot;text&quot;:&quot;hi&quot;}}&quot;&quot;&quot;</span>
+<a id="L292"></a><span class="ln"> 292</span>      <span class="hljs-comment">// a record list: elements, order of errors, empty</span>
+<a id="L293"></a><span class="ln"> 293</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[]}}&quot;&quot;&quot;</span>
+<a id="L294"></a><span class="ln"> 294</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[{&quot;DisplayText&quot;:&quot;a&quot;,&quot;ReplacementText&quot;:&quot;b&quot;,&quot;Glyph&quot;:&quot;c&quot;}]}}&quot;&quot;&quot;</span>
+<a id="L295"></a><span class="ln"> 295</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[{&quot;DisplayText&quot;:&quot;a&quot;,&quot;ReplacementText&quot;:&quot;b&quot;,&quot;Glyph&quot;:&quot;c&quot;},{&quot;DisplayText&quot;:&quot;a&quot;,&quot;ReplacementText&quot;:&quot;b&quot;}]}}&quot;&quot;&quot;</span>
+<a id="L296"></a><span class="ln"> 296</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[{&quot;DisplayText&quot;:&quot;a&quot;,&quot;ReplacementText&quot;:&quot;b&quot;,&quot;Glyph&quot;:&quot;c&quot;},{&quot;DisplayText&quot;:1,&quot;ReplacementText&quot;:2}]}}&quot;&quot;&quot;</span>
+<a id="L297"></a><span class="ln"> 297</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[null]}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[[]]}}&quot;&quot;&quot;</span>
+<a id="L298"></a><span class="ln"> 298</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:{}}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:&quot;x&quot;}}&quot;&quot;&quot;</span>
+<a id="L299"></a><span class="ln"> 299</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CompletionsResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;items&quot;:[{&quot;DisplayText&quot;:&quot;a&quot;,&quot;ReplacementText&quot;:&quot;b&quot;,&quot;Glyph&quot;:&quot;c&quot;,&quot;More&quot;:1}]}}&quot;&quot;&quot;</span>
+<a id="L300"></a><span class="ln"> 300</span>      <span class="hljs-comment">// diagnostics: a record with ints and a union</span>
+<a id="L301"></a><span class="ln"> 301</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CheckResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;diagnostics&quot;:[{&quot;Severity&quot;:{&quot;case&quot;:&quot;DiagError&quot;},&quot;ErrorNumber&quot;:1,&quot;Subcategory&quot;:&quot;s&quot;,&quot;Message&quot;:&quot;m&quot;,&quot;StartLine&quot;:1,&quot;StartColumn&quot;:2,&quot;EndLine&quot;:3,&quot;EndColumn&quot;:4}]}}&quot;&quot;&quot;</span>
+<a id="L302"></a><span class="ln"> 302</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CheckResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;diagnostics&quot;:[{&quot;Severity&quot;:{&quot;case&quot;:&quot;DiagBoom&quot;},&quot;ErrorNumber&quot;:1,&quot;Subcategory&quot;:&quot;s&quot;,&quot;Message&quot;:&quot;m&quot;,&quot;StartLine&quot;:1,&quot;StartColumn&quot;:2,&quot;EndLine&quot;:3,&quot;EndColumn&quot;:4}]}}&quot;&quot;&quot;</span>
+<a id="L303"></a><span class="ln"> 303</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CheckResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;diagnostics&quot;:[{&quot;Severity&quot;:{&quot;case&quot;:&quot;DiagInfo&quot;},&quot;ErrorNumber&quot;:&quot;1&quot;,&quot;Subcategory&quot;:&quot;s&quot;,&quot;Message&quot;:&quot;m&quot;,&quot;StartLine&quot;:1,&quot;StartColumn&quot;:2,&quot;EndLine&quot;:3,&quot;EndColumn&quot;:4}]}}&quot;&quot;&quot;</span>
+<a id="L304"></a><span class="ln"> 304</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;CheckResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;diagnostics&quot;:[{&quot;Severity&quot;:{&quot;case&quot;:&quot;DiagInfo&quot;},&quot;ErrorNumber&quot;:1,&quot;Subcategory&quot;:&quot;s&quot;,&quot;Message&quot;:&quot;m&quot;,&quot;StartLine&quot;:1,&quot;StartColumn&quot;:2,&quot;EndLine&quot;:3}]}}&quot;&quot;&quot;</span>
+<a id="L305"></a><span class="ln"> 305</span>      <span class="hljs-comment">// a union case carrying fields, reached through another union</span>
+<a id="L306"></a><span class="ln"> 306</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalFailed&quot;,&quot;fields&quot;:{&quot;message&quot;:&quot;bad&quot;}},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;</span>
+<a id="L307"></a><span class="ln"> 307</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalFailed&quot;},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;</span>
+<a id="L308"></a><span class="ln"> 308</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalFailed&quot;,&quot;fields&quot;:{}},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;</span>
+<a id="L309"></a><span class="ln"> 309</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalSucceeded&quot;},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;</span>
+<a id="L310"></a><span class="ln"> 310</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalInterrupted&quot;,&quot;fields&quot;:3},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;</span>
+<a id="L311"></a><span class="ln"> 311</span>      <span class="hljs-comment">// a reply with no cost at all: the cost is a field of the protocol, not an optional extra</span>
+<a id="L312"></a><span class="ln"> 312</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalSucceeded&quot;},&quot;diagnostics&quot;:[]}}&quot;&quot;&quot;</span>
+<a id="L313"></a><span class="ln"> 313</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalNeverRan&quot;},&quot;diagnostics&quot;:[],&quot;cost&quot;:{&quot;Elapsed&quot;:0,&quot;Allocated&quot;:0,&quot;Gen0&quot;:0,&quot;Gen1&quot;:0,&quot;Gen2&quot;:0}}}&quot;&quot;&quot;</span>
+<a id="L314"></a><span class="ln"> 314</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;EvalResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;outcome&quot;:{&quot;case&quot;:&quot;EvalFailed&quot;,&quot;fields&quot;:{&quot;message&quot;:&quot;bad&quot;}}}}&quot;&quot;&quot;</span>
+<a id="L315"></a><span class="ln"> 315</span>      <span class="hljs-comment">// an odd nesting: a bool, a struct union, a tuple-like record, a timespan and a moment</span>
+<a id="L316"></a><span class="ln"> 316</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasBool&quot;,&quot;fields&quot;:{&quot;value&quot;:true}}}}&quot;&quot;&quot;</span>
+<a id="L317"></a><span class="ln"> 317</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasBool&quot;,&quot;fields&quot;:{&quot;value&quot;:&quot;true&quot;}}}}&quot;&quot;&quot;</span>
+<a id="L318"></a><span class="ln"> 318</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasBool&quot;,&quot;fields&quot;:{&quot;value&quot;:1}}}}&quot;&quot;&quot;</span>
+<a id="L319"></a><span class="ln"> 319</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasBool&quot;,&quot;fields&quot;:{&quot;value&quot;:null}}}}&quot;&quot;&quot;</span>
+<a id="L320"></a><span class="ln"> 320</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasUnbound&quot;}}}&quot;&quot;&quot;</span>
+<a id="L321"></a><span class="ln"> 321</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;FlagResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reading&quot;:{&quot;case&quot;:&quot;FlagWasNotBool&quot;,&quot;fields&quot;:{&quot;typeName&quot;:&quot;T&quot;}}}}&quot;&quot;&quot;</span>
+<a id="L322"></a><span class="ln"> 322</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;AgentRefused&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reason&quot;:&quot;nope&quot;}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;AgentRefused&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;reason&quot;:null}}&quot;&quot;&quot;</span>
+<a id="L323"></a><span class="ln"> 323</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;AgentLoadedAssembliesResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;names&quot;:[&quot;a&quot;,&quot;b&quot;]}}&quot;&quot;&quot;</span>; <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;AgentLoadedAssembliesResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;names&quot;:[&quot;a&quot;,null]}}&quot;&quot;&quot;</span>
+<a id="L324"></a><span class="ln"> 324</span>      <span class="hljs-string">&quot;&quot;&quot;{&quot;case&quot;:&quot;AgentLoadedAssembliesResult&quot;,&quot;fields&quot;:{&quot;id&quot;:1,&quot;names&quot;:[&quot;a&quot;,{&quot;x&quot;:1}]}}&quot;&quot;&quot;</span> ]
+<a id="L325"></a><span class="ln"> 325</span>  
+<a id="L326"></a><span class="ln"> 326</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> errorLines () <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L327"></a><span class="ln"> 327</span>    [ <span class="hljs-keyword">for</span> input <span class="hljs-keyword">in</span> requestInputs <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;request\t%s\t%s&quot;</span> (input.<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;\t&quot;</span>, <span class="hljs-string">&quot;\\t&quot;</span>)) (answer <span class="hljs-title">AsRequest</span> input)
+<a id="L328"></a><span class="ln"> 328</span>      <span class="hljs-keyword">for</span> input <span class="hljs-keyword">in</span> responseInputs <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;response\t%s\t%s&quot;</span> (input.<span class="hljs-title">Replace</span>(<span class="hljs-string">&quot;\t&quot;</span>, <span class="hljs-string">&quot;\\t&quot;</span>)) (answer <span class="hljs-title">AsResponse</span> input) ]
+<a id="L329"></a><span class="ln"> 329</span>  
+<a id="L330"></a><span class="ln"> 330</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L331"></a><span class="ln"> 331</span>  <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span>
+<a id="L332"></a><span class="ln"> 332</span>    testList <span class="hljs-string">&quot;FsiProtocol wire golden&quot;</span> [
+<a id="L333"></a><span class="ln"> 333</span>      testCase <span class="hljs-string">&quot;the samples reach every case of every union the protocol carries&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L334"></a><span class="ln"> 334</span>        <span class="hljs-keyword">let</span> sampler, _ <span class="hljs-symbol">=</span> build ()
+<a id="L335"></a><span class="ln"> 335</span>        <span class="hljs-keyword">let</span> missing <span class="hljs-symbol">=</span>
+<a id="L336"></a><span class="ln"> 336</span>          [ <span class="hljs-keyword">for</span> union <span class="hljs-keyword">in</span> reachableUnions () <span class="hljs-keyword">do</span>
+<a id="L337"></a><span class="ln"> 337</span>              <span class="hljs-keyword">for</span> case <span class="hljs-keyword">in</span> <span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span> union <span class="hljs-keyword">do</span>
+<a id="L338"></a><span class="ln"> 338</span>                <span class="hljs-keyword">match</span> sampler.<span class="hljs-title">Visited</span>.<span class="hljs-title">ContainsKey</span>(union.<span class="hljs-title">FullName</span> <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;.&quot;</span> <span class="hljs-symbol">+</span> case.<span class="hljs-title">Name</span>) <span class="hljs-keyword">with</span>
+<a id="L339"></a><span class="ln"> 339</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L340"></a><span class="ln"> 340</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">yield</span> union.<span class="hljs-title">FullName</span> <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;.&quot;</span> <span class="hljs-symbol">+</span> case.<span class="hljs-title">Name</span> ]
+<a id="L341"></a><span class="ln"> 341</span>        <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;every union case is sampled&quot;</span> [] missing
+<a id="L342"></a><span class="ln"> 342</span>  
+<a id="L343"></a><span class="ln"> 343</span>      testCase <span class="hljs-string">&quot;every sample encodes to exactly the pinned wire text and reads back as itself&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L344"></a><span class="ln"> 344</span>        <span class="hljs-keyword">let</span> _, samples <span class="hljs-symbol">=</span> build ()
+<a id="L345"></a><span class="ln"> 345</span>        <span class="hljs-keyword">let</span> lines <span class="hljs-symbol">=</span> samples <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> sample <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s\t%s&quot;</span> (nameOf sample) (encodeSample sample))
+<a id="L346"></a><span class="ln"> 346</span>        <span class="hljs-keyword">match</span> updateRequested () <span class="hljs-keyword">with</span>
+<a id="L347"></a><span class="ln"> 347</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L348"></a><span class="ln"> 348</span>          writeGolden wireFile lines
+<a id="L349"></a><span class="ln"> 349</span>          printfn <span class="hljs-string">&quot;%s=1: wrote %d wire samples to %s&quot;</span> <span class="hljs-title">UpdateVariable</span> lines.<span class="hljs-title">Length</span> wireFile
+<a id="L350"></a><span class="ln"> 350</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L351"></a><span class="ln"> 351</span>          <span class="hljs-keyword">let</span> pinned <span class="hljs-symbol">=</span> readGolden wireFile
+<a id="L352"></a><span class="ln"> 352</span>          <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;same number of samples&quot;</span> pinned.<span class="hljs-title">Length</span> lines.<span class="hljs-title">Length</span>
+<a id="L353"></a><span class="ln"> 353</span>          <span class="hljs-title">List</span>.zip3 pinned lines samples
+<a id="L354"></a><span class="ln"> 354</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> (pin, now, sample) <span class="hljs-symbol">-&gt;</span>
+<a id="L355"></a><span class="ln"> 355</span>            <span class="hljs-title">Expect</span>.equal (sprintf <span class="hljs-string">&quot;the wire text of %s&quot;</span> (nameOf sample)) pin now
+<a id="L356"></a><span class="ln"> 356</span>            <span class="hljs-keyword">let</span> json <span class="hljs-symbol">=</span> pin.<span class="hljs-title">Substring</span>(pin.<span class="hljs-title">IndexOf</span> &#39;\t&#39; <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>)
+<a id="L357"></a><span class="ln"> 357</span>            readsBackAs sample json <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue (sprintf <span class="hljs-string">&quot;the pinned text of %s reads back as the sample&quot;</span> (nameOf sample)))
+<a id="L358"></a><span class="ln"> 358</span>  
+<a id="L359"></a><span class="ln"> 359</span>      testCase <span class="hljs-string">&quot;every malformed or odd input gets exactly the pinned answer&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L360"></a><span class="ln"> 360</span>        <span class="hljs-keyword">let</span> lines <span class="hljs-symbol">=</span> errorLines ()
+<a id="L361"></a><span class="ln"> 361</span>        <span class="hljs-keyword">match</span> updateRequested () <span class="hljs-keyword">with</span>
+<a id="L362"></a><span class="ln"> 362</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L363"></a><span class="ln"> 363</span>          writeGolden errorsFile lines
+<a id="L364"></a><span class="ln"> 364</span>          printfn <span class="hljs-string">&quot;%s=1: wrote %d answers to %s&quot;</span> <span class="hljs-title">UpdateVariable</span> lines.<span class="hljs-title">Length</span> errorsFile
+<a id="L365"></a><span class="ln"> 365</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L366"></a><span class="ln"> 366</span>          <span class="hljs-keyword">let</span> pinned <span class="hljs-symbol">=</span> readGolden errorsFile
+<a id="L367"></a><span class="ln"> 367</span>          <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;same number of inputs&quot;</span> pinned.<span class="hljs-title">Length</span> lines.<span class="hljs-title">Length</span>
+<a id="L368"></a><span class="ln"> 368</span>          <span class="hljs-title">List</span>.zip pinned lines
+<a id="L369"></a><span class="ln"> 369</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> (pin, now) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Expect</span>.equal (sprintf <span class="hljs-string">&quot;the answer for %s&quot;</span> (pin.<span class="hljs-title">Substring</span>(<span class="hljs-number">0</span>, min <span class="hljs-number">90</span> pin.<span class="hljs-title">Length</span>))) pin now)
+<a id="L370"></a><span class="ln"> 370</span>    ]
+<a id="L371"></a><span class="ln"> 371</span>  
+</pre></body></html>

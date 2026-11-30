@@ -17,7 +17,7 @@ tools: proof, grill, quiz-why
 ## why
 
 the server knows the session facts. the browser owns the filter, pins and folded state. the dock renders what PaneState.decide says, then lets Datastar signals choose the client-owned parts (SageFs/LiveBindingsDock.fs:3#DockPanes.PaneState.decide). a pin has two possible server answers, so the server renders both and the signal picks one (SageFs/LiveBindingsDock.fs:5#renders). the first GET paint and the later SSE stream then agree.
-
+---
 the decisive line is SageFs/LiveBindingsDock.fs:1139#Unpinned.
 
 ```proof

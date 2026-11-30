@@ -1,1207 +1,1220 @@
-/// Workspace hygiene: what agents and orchestrators leave behind, what each leftover's STANDING is
-/// (why it is or is not safe to reclaim), and the plan that would tidy it.
-///
-/// Everything here is pure. The facts it decides over (git status, process tables, directory sizes) are
-/// gathered at the edge by small interpreters (WorkspaceHygieneGather.fs) that tests replace with fakes.
-/// Three rules shape it:
-///
-///   * Standing says WHY, never yes or no. `InUse`, `Merged`, `CleanButUnmerged`, `DirtyGenerated`,
-///     `DirtyReal`, `Orphaned`, `Expired`, `WithinRetention` and `Unknown` each carry the evidence.
-///   * A plan is a description. Nothing in this file touches the disk. Running a plan needs a
-///     `Confirmation` that can only be built from the id of the plan the caller was shown, only runs
-///     the Safe risk class, and looks at each target's standing again right before it acts.
-///   * Fail closed. A path outside the roots SageFs knows, a symlink that leaves its root, a git that
-///     will not answer, an owner whose liveness cannot be decided: all of them are `Unknown`, and an
-///     `Unknown` is never removed.
-module SageFs.WorkspaceHygiene
-
-open System
-open System.Security.Cryptography
-open System.Text
-
-// ─── Small closed types ───────────────────────────────────────────────
-
-/// A list that cannot be empty. A `DirtyReal` with no files, or a `CleanButUnmerged` with no commits,
-/// is not a state, so the type will not hold one.
-type NonEmpty<'a> = { Head: 'a; Tail: 'a list }
-
-module NonEmpty =
-  let ofHeadTail (head: 'a) (tail: 'a list) : NonEmpty<'a> = { Head = head; Tail = tail }
-  let tryOfList (items: 'a list) : NonEmpty<'a> option =
-    match items with
-    | [] -> None
-    | head :: tail -> Some { Head = head; Tail = tail }
-  let toList (ne: NonEmpty<'a>) : 'a list = ne.Head :: ne.Tail
-  let length (ne: NonEmpty<'a>) : int = 1 + List.length ne.Tail
-
-/// How a branch's work got into the base branch.
-[<RequireQualifiedAccess>]
-type MergeHow =
-  /// The branch tip is an ancestor of the base: a plain merge or fast-forward.
-  | Ancestor
-  /// Every commit has a patch-equivalent on the base (`git cherry` shows no `+`): a rebase or squash.
-  | PatchEquivalent
-  /// The branch's tree is byte-identical to the base's, whatever the history.
-  | TreeEqual
-
-/// One commit the base does not have.
-type Commit = { Sha: string; Subject: string }
-
-/// Where an uncommitted change came from: something a build or a test run writes again, or work somebody did.
-[<RequireQualifiedAccess>]
-type ChangeOrigin =
-  | Generated of rule: string
-  | Real
-
-type ChangedFile = { Path: string; Origin: ChangeOrigin }
-
-/// Why SageFs could not decide, each one a reason to leave the thing alone.
-[<RequireQualifiedAccess>]
-type UnknownReason =
-  | GitUnavailable of detail: string
-  | StatusUnreadable of detail: string
-  | MergeUndecidable of detail: string
-  | PathOutsideKnownRoots of path: string
-  | SymlinkEscapesRoot of path: string * target: string
-  | OwnerLivenessUndecidable of detail: string
-  | NotReadable of detail: string
-  /// Nothing says how long this kind of thing is kept or who owns it.
-  | NoRuleToJudgeBy
-  /// A directory that looks like the leftover of a tool's run (gate tier work) with no process using it and nothing in
-  /// the current layout that owns it. SageFs lists it so a person looks, and never removes it.
-  | NoCurrentOwner of detail: string
-
-/// What proves a leftover is still being used.
-[<RequireQualifiedAccess>]
-type InUseReason =
-  | LiveSession of sessionId: string
-  | LeaseHeld of holder: string
-  | ProcessWorkingDirectory of pid: int * name: string
-  | GateRunning of pid: int
-  | CheckedOutInWorktree of path: string
-  | OwnerAlive of pid: int
-  | UsedBySession of sessionId: string
-  | CurrentSdkHost of sdk: string
-  | LockedByLiveProcess of pid: int * reason: string
-  /// A running process was started from it (a host's own copy of the files it runs).
-  | RunsFrom of pid: int * name: string
-  /// A gate run for this repo is about to use it.
-  | InvokingGate of repo: string
-  /// A cohort knows it as a member's checkout (a member token is bound to it, or it is the cohort's own integration or
-  /// trunk checkout), so the conductor manages it and nothing else may tidy it.
-  | HeldByCohort of holder: string
-  /// A person locked it with `git worktree lock --reason ...`, git's own "do not prune this". A lock in the harness's own format
-  /// is a different case (`LockedByLiveProcess`, or nothing once its process is gone); this is never released by SageFs.
-  | LockedByPerson of reason: string
-
-/// What the world says about who made a leftover and whether they are still around.
-[<RequireQualifiedAccess>]
-type Lineage =
-  | OwnerGone of pid: int * since: DateTime
-  | WorkingDirectoryGone of path: string * since: DateTime
-  | OwnerAlive of pid: int
-  /// The MCP connection that created it has closed. A worktree's standing is its git state; this is only who to say it was.
-  | AgentGone of agentName: string * since: DateTime
-  | NoOwnerRecorded
-  | LineageUndecidable of why: string
-
-/// Who created a leftover, when SageFs recorded it. A connection id is the identity; an agent name is
-/// only a label (two connections can declare the same name).
-[<RequireQualifiedAccess>]
-type Owner =
-  | CreatedByAgent of agentName: string * connectionId: string
-  | OwnedByProcess of pid: int
-  | OwnerUnrecorded
-
-/// The merge state of a branch, as gathered.
-[<RequireQualifiedAccess>]
-type MergeEvidence =
-  | MergedInto of MergeHow
-  | UnmergedCommits of NonEmpty<Commit>
-  | MergeNotDecidable of UnknownReason
-
-[<RequireQualifiedAccess>]
-type GitEvidence =
-  /// Nothing to ask git (a cache directory, a log file).
-  | NoGitEvidence
-  /// A branch: only its merge state matters.
-  | Branch of MergeEvidence
-  /// A worktree: its merge state and what differs in its tree.
-  | Worktree of MergeEvidence * ChangedFile list
-  | GitUnreadable of UnknownReason
-
-/// What the thing is, in the world: a branch, a directory, a file, a process.
-[<RequireQualifiedAccess>]
-type Target =
-  | Directory of path: string
-  | File of path: string
-  | GitBranch of repo: string * name: string
-  | RunningProcess of pid: int * startTicks: int64
-
-/// How long a thing that nobody owns is kept before it is `Expired`, or how many of its kind are kept.
-[<RequireQualifiedAccess>]
-type Retention =
-  | KeepFor of TimeSpan
-  /// The newest `keep` of its kind are kept and the rest are superseded. `rank` is this one's place, from 0.
-  | KeepNewest of rank: int * keep: int
-  /// Never goes stale by age alone (a worktree: only its work decides).
-  | NeverExpires
-
-/// A kind of leftover, closed.
-[<RequireQualifiedAccess>]
-type LeftoverKind =
-  | AgentWorktree
-  | GateCheckout
-  | GateTierClone
-  /// The local gate's record of a commit that passed: its trust report and release bundle.
-  | GatePassRecord
-  | HostCacheEntry
-  | WorkerLogFile
-  | TempRunDir
-  | OrphanProcess
-  | StaleBranch
-  | SpawnedRegistryEntry
-
-[<RequireQualifiedAccess>]
-type RepoLink =
-  | InRepo of path: string
-  | NoRepo
-
-[<RequireQualifiedAccess>]
-type BranchLabel =
-  | OnBranch of name: string
-  | DetachedAt of sha: string
-  | NoBranch
-
-/// Everything `classify` needs to know about one leftover.
-type Subject =
-  { Kind: LeftoverKind
-    Target: Target
-    SizeBytes: int64
-    LastTouched: DateTime
-    Owner: Owner
-    Repo: RepoLink
-    Branch: BranchLabel
-    /// What a person would call it: a process's command line, a file name.
-    Display: string
-    Uses: InUseReason list
-    Lineage: Lineage
-    Retention: Retention
-    Git: GitEvidence }
-
-// ─── Standing ──────────────────────────────────────────────────────────
-
-[<RequireQualifiedAccess>]
-type Standing =
-  | InUse of first: InUseReason * more: InUseReason list
-  | Merged of MergeHow
-  | CleanButUnmerged of commits: NonEmpty<Commit>
-  /// Merged, and the only files that differ are ones a build or test run writes again. The merge is
-  /// carried because deleting the branch afterwards needs its evidence.
-  | DirtyGenerated of files: NonEmpty<ChangedFile> * merged: MergeHow
-  | DirtyReal of files: NonEmpty<ChangedFile>
-  | Orphaned of since: DateTime
-  /// Nobody has used it for longer than `after`.
-  | Expired of lastUsed: DateTime * after: TimeSpan
-  | WithinRetention of until: DateTime
-  /// One of the newest `keep` of its kind, which is what is kept; `rank` counts from 0.
-  | Newest of rank: int * keep: int
-  /// Older than the newest `keep` of its kind.
-  | Superseded of keep: int
-  | Unknown of why: UnknownReason
-
-/// What a standing allows. `Reclaimable` may be tidied after one confirm. `NeedsReview` is only ever
-/// presented, with the command that saves the work first. `Untouchable` is left alone.
-[<RequireQualifiedAccess>]
-type Reclaimability =
-  | Reclaimable
-  | NeedsReview
-  | Untouchable
-
-type Entry =
-  { Target: Target
-    SizeBytes: int64
-    Age: TimeSpan
-    Owner: Owner
-    Lineage: Lineage
-    Standing: Standing }
-
-type WorktreeDetail = { Repo: RepoLink; Branch: BranchLabel }
-
-/// Whether a gate checkout is a worktree its repo still knows about.
-[<RequireQualifiedAccess>]
-type Registration =
-  | WorktreeOf of repo: string
-  | NotRegistered
-
-type ProcessInfo = { CommandLine: string }
-
-[<RequireQualifiedAccess>]
-type Leftover =
-  | AgentWorktree of Entry * WorktreeDetail
-  | GateCheckout of Entry * Registration
-  | GateTierClone of Entry
-  | GatePassRecord of Entry
-  | HostCacheEntry of Entry * sdk: string
-  | WorkerLogFile of Entry
-  | TempRunDir of Entry
-  | OrphanProcess of Entry * ProcessInfo
-  | StaleBranch of Entry * repo: string
-  | SpawnedRegistryEntry of Entry
-
-// ─── Plans ─────────────────────────────────────────────────────────────
-
-[<RequireQualifiedAccess>]
-type Risk =
-  /// Nothing anyone made is lost: merged, generated, orphaned or expired.
-  | Safe
-  /// Commits would stop being reachable. Presented with the command that keeps them.
-  | UnmergedCommits
-  /// Uncommitted work would be lost. Presented with the command that saves a patch first.
-  | UncommittedWork
-  /// SageFs could not tell. Left alone.
-  | Unverifiable
-  /// Something is using it right now, or it is too young to judge.
-  | Busy
-
-/// What running a step is allowed to do.
-[<RequireQualifiedAccess>]
-type Execution =
-  | RunsOnConfirm
-  | PresentedOnly
-
-[<RequireQualifiedAccess>]
-type Action =
-  /// Delete the target: a worktree, a directory, a file, a merged branch.
-  | Remove
-  /// Remove the worktree and delete its merged branch with it.
-  | RemoveBranchToo of branch: string
-  /// Save the diff to a patch file, then remove. Never run by tidy.
-  | SaveDiffThenRemove of patchPath: string
-  /// Look at it first. Never run by tidy.
-  | KeepAndReview
-  | StopProcess of pid: int
-  /// Remove an entry of a cache that nobody has used for longer than this.
-  | PruneOlderThan of TimeSpan
-  | Nothing
-
-type StepId = StepId of string
-
-type Step =
-  { Id: StepId
-    Target: Leftover
-    Action: Action
-    /// The exact command that would run, or that a human should run.
-    Command: string
-    Reason: string
-    ReclaimsBytes: int64
-    Risk: Risk }
-
-type PlanId = PlanId of string
-
-type Plan =
-  { Id: PlanId
-    Steps: Step list
-    /// Total bytes the Safe steps would give back.
-    SafeBytes: int64
-    /// Total bytes the steps that need a look would give back.
-    ReviewBytes: int64 }
-
-// ─── Roots and the one path gate ───────────────────────────────────────
-
-[<RequireQualifiedAccess>]
-type RootKind =
-  | AgentWorktrees
-  | GateState
-  | HostCache
-  | DataDir
-  | TempRuns
-
-/// The directories SageFs manages. A root with a prefix (the OS temp dir, which is shared) only counts for
-/// entries directly inside it whose name starts with that prefix.
-type Roots =
-  { Entries: (RootKind * string) list
-    NamePrefixes: (RootKind * string) list }
-
-/// Why a path could not be followed to where it really is.
-[<RequireQualifiedAccess>]
-type ResolveFailure =
-  | TooManyLinks of path: string
-  | Unreadable of path: string * detail: string
-
-[<RequireQualifiedAccess>]
-type Refusal =
-  | OutsideKnownRoots of path: string
-  | IsARoot of path: string
-  | SymlinkEscapes of path: string * resolved: string
-  | CannotResolve of path: string * ResolveFailure
-
-/// A path that passed the gate. Only `Guard.accept` can make one.
-type Accepted = private { AcceptedPath: string; AcceptedRoot: RootKind }
-
-[<RequireQualifiedAccess>]
-type ForceNeed =
-  | NoForce
-  | OnlyGeneratedFilesDiffer
-  /// A gate checkout is reset hard before every run: nothing in it is anyone's work.
-  | DisposableCheckout
-
-[<RequireQualifiedAccess>]
-type BranchDeletion =
-  | IfMerged
-  | BecauseMergedBy of MergeHow
-
-[<RequireQualifiedAccess>]
-type Operation =
-  | RemoveWorktree of Accepted * repo: string * ForceNeed
-  | RemoveTree of Accepted
-  | RemoveFile of Accepted
-  | DeleteBranch of repo: string * name: string * BranchDeletion
-  | Terminate of pid: int * startTicks: int64
-
-/// What happened when an operation ran.
-[<RequireQualifiedAccess>]
-type Outcome =
-  | Done of reclaimedBytes: int64
-  | Failed of why: string
-
-/// What looking again right before acting found.
-[<RequireQualifiedAccess>]
-type Rechecked =
-  | Fresh of Leftover
-  | Gone
-  | CouldNotLook of why: string
-
-type Effects =
-  { /// Gather the facts about one target again and classify them.
-    Recheck: Target -> Rechecked
-    /// Resolve a path to its real location (symlinks followed).
-    Resolve: string -> Result<string, ResolveFailure>
-    Perform: Operation -> Outcome }
-
-/// The same hands for a caller whose looking and doing wait on something outside the process (git, another process):
-/// each is a Task, so the run awaits it and no thread is held while it waits. `Resolve` only reads the file system.
-type AsyncEffects =
-  { Recheck: Target -> System.Threading.Tasks.Task<Rechecked>
-    Resolve: string -> Result<string, ResolveFailure>
-    Perform: Operation -> System.Threading.Tasks.Task<Outcome> }
-
-/// What a confirmation is for. Built from the id of the plan the caller was shown.
-type Confirmation = private ConfirmedSafe of PlanId
-
-[<RequireQualifiedAccess>]
-type SkipReason =
-  | StandingChanged of Standing
-  | IdentityChanged
-  | Refused of Refusal
-  | LookFailed of why: string
-
-[<RequireQualifiedAccess>]
-type StepResult =
-  | Ran of Outcome
-  | AlreadyGone
-  | Skipped of SkipReason
-  | Presented
-
-type Executed = { Step: Step; Result: StepResult }
-
-type Report =
-  { Executed: Executed list
-    ReclaimedBytes: int64 }
-
-[<RequireQualifiedAccess>]
-type ConfirmError =
-  /// The plan the caller was shown is not the plan that exists now.
-  | PlanChanged of shown: PlanId * current: PlanId
-
-// ─── Policy: the named numbers ─────────────────────────────────────────
-
-module Thresholds =
-  /// A repo with more leftover worktrees than this gets the one-line nudge in session replies. Two is a
-  /// normal amount of parallel work; the machine this was written for had a hundred.
-  let leftoverWorktreeNudge = 5
-  /// The gate's state dir past this size gets the nudge. One checkout and its tier clones is a few GB; the
-  /// 172 GB this was written for is what a missing reaper does.
-  let gateDirNudgeBytes = 40L * 1024L * 1024L * 1024L
-  /// How many files a standing or a step names before it says "and N more".
-  let filesNamed = 5
-
-// ─── Describing ────────────────────────────────────────────────────────
-
-module Kind =
-  let describe (kind: LeftoverKind) : string =
-    match kind with
-    | LeftoverKind.AgentWorktree -> "agent worktree"
-    | LeftoverKind.GateCheckout -> "gate checkout"
-    | LeftoverKind.GateTierClone -> "gate tier clone"
-    | LeftoverKind.GatePassRecord -> "gate pass record"
-    | LeftoverKind.HostCacheEntry -> "host cache entry"
-    | LeftoverKind.WorkerLogFile -> "worker log"
-    | LeftoverKind.TempRunDir -> "temp run"
-    | LeftoverKind.OrphanProcess -> "orphan process"
-    | LeftoverKind.StaleBranch -> "agent branch"
-    | LeftoverKind.SpawnedRegistryEntry -> "spawned-daemon registry entry"
-
-  let all : LeftoverKind list =
-    [ LeftoverKind.AgentWorktree; LeftoverKind.GateCheckout; LeftoverKind.GateTierClone; LeftoverKind.GatePassRecord
-      LeftoverKind.HostCacheEntry; LeftoverKind.WorkerLogFile; LeftoverKind.TempRunDir
-      LeftoverKind.OrphanProcess; LeftoverKind.StaleBranch; LeftoverKind.SpawnedRegistryEntry ]
-
-module Target =
-  let describe (target: Target) : string =
-    match target with
-    | Target.Directory path -> path
-    | Target.File path -> path
-    | Target.GitBranch(repo, name) -> sprintf "%s [branch %s]" repo name
-    | Target.RunningProcess(pid, _) -> sprintf "pid %d" pid
-
-module UnknownReason =
-  let describe (why: UnknownReason) : string =
-    match why with
-    | UnknownReason.GitUnavailable detail -> sprintf "git would not answer (%s)" detail
-    | UnknownReason.StatusUnreadable detail -> sprintf "its status could not be read (%s)" detail
-    | UnknownReason.MergeUndecidable detail -> sprintf "whether it is merged could not be decided (%s)" detail
-    | UnknownReason.PathOutsideKnownRoots path -> sprintf "%s is outside every directory SageFs manages" path
-    | UnknownReason.SymlinkEscapesRoot(path, target) -> sprintf "%s is a link that leaves its directory (to %s)" path target
-    | UnknownReason.OwnerLivenessUndecidable detail -> sprintf "whether its owner is alive could not be decided (%s)" detail
-    | UnknownReason.NotReadable detail -> sprintf "it could not be read (%s)" detail
-    | UnknownReason.NoRuleToJudgeBy -> "nothing says how long it is kept or who owns it"
-    | UnknownReason.NoCurrentOwner detail -> sprintf "no process uses it and nothing in the gate's current layout owns it (%s); look before removing it" detail
-
-module InUseReason =
-  let describe (reason: InUseReason) : string =
-    match reason with
-    | InUseReason.LiveSession id -> sprintf "session %s is running in it" id
-    | InUseReason.LeaseHeld holder -> sprintf "%s holds a lease on it" holder
-    | InUseReason.ProcessWorkingDirectory(pid, name) -> sprintf "%s (pid %d) has it as its working directory" name pid
-    | InUseReason.GateRunning pid -> sprintf "a gate run (pid %d) is using it" pid
-    | InUseReason.CheckedOutInWorktree path -> sprintf "it is checked out in %s" path
-    | InUseReason.OwnerAlive pid -> sprintf "its owner (pid %d) is alive" pid
-    | InUseReason.UsedBySession id -> sprintf "session %s uses it" id
-    | InUseReason.CurrentSdkHost sdk -> sprintf "it is the host for the SDK the daemon resolves now (%s)" sdk
-    | InUseReason.LockedByLiveProcess(pid, reason) -> sprintf "locked by a live process (pid %d): %s" pid reason
-    | InUseReason.RunsFrom(pid, name) -> sprintf "%s (pid %d) is running from it" name pid
-    | InUseReason.InvokingGate repo -> sprintf "the gate run for %s is about to use it" repo
-    | InUseReason.HeldByCohort holder -> sprintf "a cohort holds it (%s), so the conductor manages it" holder
-    | InUseReason.LockedByPerson reason ->
-      sprintf "a person locked it with git worktree lock (reason: \"%s\"); SageFs never releases that, `git worktree unlock <path>` does" reason
-
-module MergeHow =
-  let describe (how: MergeHow) : string =
-    match how with
-    | MergeHow.Ancestor -> "an ancestor of the base branch"
-    | MergeHow.PatchEquivalent -> "every commit has an equivalent on the base branch (rebased or squashed)"
-    | MergeHow.TreeEqual -> "its tree is identical to the base branch's"
-
-/// Which paths a build or a test run writes again, and so are not anyone's work.
-module Generated =
-  let private segments (path: string) : string list =
-    path.Replace('\\', '/').Split([| '/' |], StringSplitOptions.RemoveEmptyEntries) |> Array.toList
-
-  /// The rule that says a changed path is regenerated, if one does.
-  let ruleFor (path: string) : string option =
-    let parts = segments path
-    let name = match List.tryLast parts with | Some n -> n | None -> ""
-    let directories = match parts with | [] -> [] | _ -> List.take (parts.Length - 1) parts
-    let inDirectory (dir: string) = directories |> List.contains dir
-    match () with
-    | _ when inDirectory "bin" || inDirectory "obj" -> Some "build output"
-    | _ when name = "packages.lock.json" -> Some "restore lock file the build rewrites"
-    | _ when name.Contains ".received." -> Some "snapshot output a failed Verify run leaves"
-    | _ when inDirectory "node_modules" -> Some "installed packages"
-    | _ when inDirectory "TestResults" || inDirectory "test-results" -> Some "test results"
-    | _ when inDirectory ".fable" || inDirectory "fable_modules" -> Some "Fable output"
-    | _ when inDirectory ".vs" || inDirectory ".ionide" || inDirectory ".idea" -> Some "editor state"
-    | _ when inDirectory ".cache" || inDirectory "__pycache__" || inDirectory ".paket" || inDirectory ".fake" || inDirectory ".nuget" -> Some "tool cache"
-    | _ when inDirectory ".SageFs" -> Some "SageFs's own warmup state"
-    | _ -> None
-
-module Standing =
-  let private files (ne: NonEmpty<ChangedFile>) : string =
-    let all = NonEmpty.toList ne |> List.map (fun f -> f.Path)
-    let shown = all |> List.truncate Thresholds.filesNamed
-    let more = all.Length - shown.Length
-    match more with
-    | 0 -> String.Join(", ", shown)
-    | n -> sprintf "%s and %d more" (String.Join(", ", shown)) n
-
-  let describe (standing: Standing) : string =
-    match standing with
-    | Standing.InUse(first, more) ->
-      sprintf "in use: %s" (String.Join("; ", (first :: more) |> List.map InUseReason.describe))
-    | Standing.Merged how -> sprintf "merged: %s" (MergeHow.describe how)
-    | Standing.CleanButUnmerged commits ->
-      sprintf "%d commit(s) the base branch lacks (%s)" (NonEmpty.length commits) commits.Head.Subject
-    | Standing.DirtyGenerated(listed, how) ->
-      sprintf "merged (%s); only build output differs: %s" (MergeHow.describe how) (files listed)
-    | Standing.DirtyReal listed -> sprintf "uncommitted work: %s" (files listed)
-    | Standing.Orphaned since -> sprintf "orphaned: its owner has been gone since %s" (since.ToString "yyyy-MM-dd")
-    | Standing.Expired(lastUsed, after) ->
-      sprintf "expired: last used %s, kept for %g day(s)" (lastUsed.ToString "yyyy-MM-dd") after.TotalDays
-    | Standing.WithinRetention until -> sprintf "kept until %s" (until.ToString "yyyy-MM-dd")
-    | Standing.Newest(rank, keep) -> sprintf "kept: number %d of the newest %d" (rank + 1) keep
-    | Standing.Superseded keep -> sprintf "superseded: older than the newest %d" keep
-    | Standing.Unknown why -> sprintf "unknown: %s" (UnknownReason.describe why)
-
-  /// Whether a worktree with this standing holds work that exists nowhere else: commits the base branch lacks, or uncommitted
-  /// files that are somebody's. A worktree somebody is using is not counted, its work is in front of them.
-  let holdsWork (standing: Standing) : bool =
-    match standing with
-    | Standing.CleanButUnmerged _
-    | Standing.DirtyReal _ -> true
-    | Standing.InUse _
-    | Standing.Merged _
-    | Standing.DirtyGenerated _
-    | Standing.Orphaned _
-    | Standing.Expired _
-    | Standing.WithinRetention _
-    | Standing.Newest _
-    | Standing.Superseded _
-    | Standing.Unknown _ -> false
-
-  /// Whether a standing is one a merged worktree can have, and so one a grace can hold back.
-  let isMerged (standing: Standing) : bool =
-    match standing with
-    | Standing.Merged _
-    | Standing.DirtyGenerated _ -> true
-    | Standing.InUse _
-    | Standing.CleanButUnmerged _
-    | Standing.DirtyReal _
-    | Standing.Orphaned _
-    | Standing.Expired _
-    | Standing.WithinRetention _
-    | Standing.Newest _
-    | Standing.Superseded _
-    | Standing.Unknown _ -> false
-
-  /// Whether the worktree has uncommitted files that are somebody's work: the ones a salvage commit holds.
-  let hasUncommittedWork (standing: Standing) : bool =
-    match standing with
-    | Standing.DirtyReal _ -> true
-    | Standing.InUse _
-    | Standing.Merged _
-    | Standing.CleanButUnmerged _
-    | Standing.DirtyGenerated _
-    | Standing.Orphaned _
-    | Standing.Expired _
-    | Standing.WithinRetention _
-    | Standing.Newest _
-    | Standing.Superseded _
-    | Standing.Unknown _ -> false
-
-  /// Whether something is using it right now, which is what makes a worktree "in use" and not "quiet" in the ledger.
-  let isInUse (standing: Standing) : bool =
-    match standing with
-    | Standing.InUse _ -> true
-    | Standing.Merged _
-    | Standing.CleanButUnmerged _
-    | Standing.DirtyGenerated _
-    | Standing.DirtyReal _
-    | Standing.Orphaned _
-    | Standing.Expired _
-    | Standing.WithinRetention _
-    | Standing.Newest _
-    | Standing.Superseded _
-    | Standing.Unknown _ -> false
-
-  let reclaimability (standing: Standing) : Reclaimability =
-    match standing with
-    | Standing.Merged _
-    | Standing.DirtyGenerated _
-    | Standing.Orphaned _
-    | Standing.Expired _
-    | Standing.Superseded _ -> Reclaimability.Reclaimable
-    | Standing.CleanButUnmerged _
-    | Standing.DirtyReal _ -> Reclaimability.NeedsReview
-    | Standing.InUse _
-    | Standing.WithinRetention _
-    | Standing.Newest _
-    | Standing.Unknown _ -> Reclaimability.Untouchable
-
-// ─── Classifying ───────────────────────────────────────────────────────
-
-let private byGit (merge: MergeEvidence) (changes: ChangedFile list) : Standing =
-  let real = changes |> List.filter (fun f -> f.Origin = ChangeOrigin.Real)
-  let generated = changes |> List.filter (fun f -> f.Origin <> ChangeOrigin.Real)
-  match NonEmpty.tryOfList real with
-  | Some files -> Standing.DirtyReal files
-  | None ->
-    match merge with
-    | MergeEvidence.UnmergedCommits commits -> Standing.CleanButUnmerged commits
-    | MergeEvidence.MergeNotDecidable why -> Standing.Unknown why
-    | MergeEvidence.MergedInto how ->
-      match NonEmpty.tryOfList generated with
-      | Some files -> Standing.DirtyGenerated(files, how)
-      | None -> Standing.Merged how
-
-/// A merged worktree is not reclaimable until it has been quiet for its grace. The agent that made it may be resumed (the gate
-/// often finds a flake in what an agent wrote), and a resume needs its worktree. A subject says how long by `Retention.KeepFor`
-/// and when it was last in use by `LastTouched`. Only a merged standing can wait: work that exists nowhere else is judged by
-/// what git says, however recently it was used, and a grace never makes anything more reclaimable than it was.
-let private withinGrace (now: DateTime) (subject: Subject) (standing: Standing) : Standing =
-  match subject.Retention with
-  | Retention.KeepFor grace when subject.Kind = LeftoverKind.AgentWorktree && Standing.isMerged standing ->
-    let until = subject.LastTouched + grace
-    match now < until with
-    | true -> Standing.WithinRetention until
-    | false -> standing
-  | Retention.KeepFor _
-  | Retention.KeepNewest _
-  | Retention.NeverExpires -> standing
-
-let private byLineage (now: DateTime) (subject: Subject) : Standing =
-  match subject.Lineage with
-  | Lineage.OwnerGone(_, since) -> Standing.Orphaned since
-  | Lineage.WorkingDirectoryGone(_, since) -> Standing.Orphaned since
-  | Lineage.AgentGone(_, since) -> Standing.Orphaned since
-  | Lineage.OwnerAlive pid -> Standing.InUse(InUseReason.OwnerAlive pid, [])
-  | Lineage.LineageUndecidable why -> Standing.Unknown(UnknownReason.OwnerLivenessUndecidable why)
-  | Lineage.NoOwnerRecorded ->
-    match subject.Retention with
-    | Retention.NeverExpires -> Standing.Unknown UnknownReason.NoRuleToJudgeBy
-    | Retention.KeepFor keep ->
-      let until = subject.LastTouched + keep
-      match now >= until with
-      | true -> Standing.Expired(subject.LastTouched, keep)
-      | false -> Standing.WithinRetention until
-    | Retention.KeepNewest(rank, keep) ->
-      match rank < keep with
-      | true -> Standing.Newest(rank, keep)
-      | false -> Standing.Superseded keep
-
-/// Decide a standing from the facts. Total and deterministic: the same subject and clock give the same answer.
-let standingOf (now: DateTime) (subject: Subject) : Standing =
-  match subject.Uses with
-  | first :: more -> Standing.InUse(first, more)
-  | [] ->
-    match subject.Git with
-    | GitEvidence.GitUnreadable why -> Standing.Unknown why
-    | GitEvidence.Branch merge -> byGit merge []
-    | GitEvidence.Worktree(merge, changes) -> byGit merge changes |> withinGrace now subject
-    | GitEvidence.NoGitEvidence -> byLineage now subject
-
-/// Classify gathered facts into a leftover of the subject's kind.
-let classify (now: DateTime) (subject: Subject) : Leftover =
-  let entry : Entry =
-    { Target = subject.Target
-      SizeBytes = subject.SizeBytes
-      Age = now - subject.LastTouched
-      Owner = subject.Owner
-      Lineage = subject.Lineage
-      Standing = standingOf now subject }
-  let nameOf (target: Target) =
-    match target with
-    | Target.Directory p
-    | Target.File p -> IO.Path.GetFileName(p.TrimEnd('/', '\\'))
-    | other -> Target.describe other
-  match subject.Kind with
-  | LeftoverKind.AgentWorktree -> Leftover.AgentWorktree(entry, { Repo = subject.Repo; Branch = subject.Branch })
-  | LeftoverKind.GateCheckout ->
-    let registration =
-      match subject.Repo with
-      | RepoLink.InRepo repo -> Registration.WorktreeOf repo
-      | RepoLink.NoRepo -> Registration.NotRegistered
-    Leftover.GateCheckout(entry, registration)
-  | LeftoverKind.GateTierClone -> Leftover.GateTierClone entry
-  | LeftoverKind.GatePassRecord -> Leftover.GatePassRecord entry
-  | LeftoverKind.HostCacheEntry -> Leftover.HostCacheEntry(entry, nameOf subject.Target)
-  | LeftoverKind.WorkerLogFile -> Leftover.WorkerLogFile entry
-  | LeftoverKind.TempRunDir -> Leftover.TempRunDir entry
-  | LeftoverKind.OrphanProcess -> Leftover.OrphanProcess(entry, { CommandLine = subject.Display })
-  | LeftoverKind.StaleBranch ->
-    let repo = match subject.Repo with | RepoLink.InRepo r -> r | RepoLink.NoRepo -> ""
-    Leftover.StaleBranch(entry, repo)
-  | LeftoverKind.SpawnedRegistryEntry -> Leftover.SpawnedRegistryEntry entry
-
-module Leftover =
-  let entry (leftover: Leftover) : Entry =
-    match leftover with
-    | Leftover.AgentWorktree(e, _)
-    | Leftover.GateCheckout(e, _)
-    | Leftover.HostCacheEntry(e, _)
-    | Leftover.OrphanProcess(e, _)
-    | Leftover.StaleBranch(e, _) -> e
-    | Leftover.GateTierClone e
-    | Leftover.GatePassRecord e
-    | Leftover.WorkerLogFile e
-    | Leftover.TempRunDir e
-    | Leftover.SpawnedRegistryEntry e -> e
-
-  let kind (leftover: Leftover) : LeftoverKind =
-    match leftover with
-    | Leftover.AgentWorktree _ -> LeftoverKind.AgentWorktree
-    | Leftover.GateCheckout _ -> LeftoverKind.GateCheckout
-    | Leftover.GateTierClone _ -> LeftoverKind.GateTierClone
-    | Leftover.GatePassRecord _ -> LeftoverKind.GatePassRecord
-    | Leftover.HostCacheEntry _ -> LeftoverKind.HostCacheEntry
-    | Leftover.WorkerLogFile _ -> LeftoverKind.WorkerLogFile
-    | Leftover.TempRunDir _ -> LeftoverKind.TempRunDir
-    | Leftover.OrphanProcess _ -> LeftoverKind.OrphanProcess
-    | Leftover.StaleBranch _ -> LeftoverKind.StaleBranch
-    | Leftover.SpawnedRegistryEntry _ -> LeftoverKind.SpawnedRegistryEntry
-
-  let target (leftover: Leftover) : Target = (entry leftover).Target
-
-  let private branchOf (leftover: Leftover) : string =
-    match leftover with
-    | Leftover.AgentWorktree(_, detail) ->
-      match detail.Branch with
-      | BranchLabel.OnBranch name -> name
-      | BranchLabel.DetachedAt sha -> "detached:" + sha
-      | BranchLabel.NoBranch -> ""
-    | _ -> ""
-
-  /// What makes this leftover the same one across two looks: its kind, target and branch.
-  let identity (leftover: Leftover) : string =
-    sprintf "%s|%s|%s" (Kind.describe (kind leftover)) (Target.describe (target leftover)) (branchOf leftover)
-
-// ─── The one path gate ─────────────────────────────────────────────────
-
-module Guard =
-  /// Collapse `.` and `..` and mixed separators without touching the disk.
-  let normalize (path: string) : string =
-    let parts = path.Replace('\\', '/').Split([| '/' |], StringSplitOptions.RemoveEmptyEntries)
-    let folded =
-      parts
-      |> Array.fold (fun (acc: string list) part ->
-        match part with
-        | "." -> acc
-        | ".." -> (match acc with | _ :: rest -> rest | [] -> [])
-        | other -> other :: acc) []
-      |> List.rev
-    "/" + String.Join("/", folded)
-
-  let private insideOf (root: string) (path: string) : bool =
-    path.StartsWith(root + "/", StringComparison.Ordinal)
-
-  /// Accept a path only if it is strictly inside a root SageFs manages, and still is after following links.
-  let accept (roots: Roots) (resolve: string -> Result<string, ResolveFailure>) (path: string) : Result<Accepted, Refusal> =
-    let normalized = normalize path
-    let known = roots.Entries |> List.map (fun (kind, root) -> kind, normalize root)
-    // A root with name prefixes only owns the entries directly inside it that carry one of them.
-    let namedRight (kind: RootKind) (root: string) : bool =
-      match roots.NamePrefixes |> List.filter (fun (k, _) -> k = kind) with
-      | [] -> true
-      | prefixes ->
-        let first = normalized.Substring(root.Length + 1).Split('/').[0]
-        prefixes |> List.exists (fun (_, prefix) -> first.StartsWith(prefix, StringComparison.Ordinal))
-    match known |> List.tryFind (fun (_, root) -> root = normalized) with
-    | Some _ -> Result.Error(Refusal.IsARoot normalized)
-    | None ->
-      match known |> List.tryFind (fun (kind, root) -> insideOf root normalized && namedRight kind root) with
-      | None -> Result.Error(Refusal.OutsideKnownRoots normalized)
-      | Some(kind, root) ->
-        match resolve normalized, resolve root with
-        | Result.Error why, _
-        | _, Result.Error why -> Result.Error(Refusal.CannotResolve(normalized, why))
-        | Result.Ok real, Result.Ok realRoot ->
-          let real = normalize real
-          match insideOf (normalize realRoot) real with
-          | true -> Result.Ok { AcceptedPath = normalized; AcceptedRoot = kind }
-          | false -> Result.Error(Refusal.SymlinkEscapes(normalized, real))
-
-  let path (accepted: Accepted) : string = accepted.AcceptedPath
-  let root (accepted: Accepted) : RootKind = accepted.AcceptedRoot
-
-// ─── Planning ──────────────────────────────────────────────────────────
-
-module Planner =
-  let execution (risk: Risk) : Execution =
-    match risk with
-    | Risk.Safe -> Execution.RunsOnConfirm
-    | Risk.UnmergedCommits
-    | Risk.UncommittedWork
-    | Risk.Unverifiable
-    | Risk.Busy -> Execution.PresentedOnly
-
-  let private riskRank (risk: Risk) : int =
-    match risk with
-    | Risk.Safe -> 0
-    | Risk.UnmergedCommits -> 1
-    | Risk.UncommittedWork -> 2
-    | Risk.Unverifiable -> 3
-    | Risk.Busy -> 4
-
-  let private repoOf (link: RepoLink) : string =
-    match link with
-    | RepoLink.InRepo r -> r
-    | RepoLink.NoRepo -> "."
-
-  let private q (path: string) : string = if path.Contains ' ' then "'" + path + "'" else path
-
-  let private pathOf (target: Target) : string =
-    match target with
-    | Target.Directory p
-    | Target.File p -> p
-    | other -> Target.describe other
-
-  let private forceFlag (standing: Standing) : string =
-    match standing with
-    | Standing.DirtyGenerated _ -> " --force"
-    | _ -> ""
-
-  let private branchDeleteFlag (how: MergeHow) : string =
-    match how with
-    | MergeHow.Ancestor -> "-d"
-    | MergeHow.PatchEquivalent
-    | MergeHow.TreeEqual -> "-D"
-
-  let private mergedHow (standing: Standing) : MergeHow option =
-    match standing with
-    | Standing.Merged how
-    | Standing.DirtyGenerated(_, how) -> Some how
-    | _ -> None
-
-  /// What would reclaim this one, as the action and the exact command.
-  let private reclaim (coveredBranch: string option) (leftover: Leftover) : Action * string =
-    let entry = Leftover.entry leftover
-    let path = pathOf entry.Target
-    match leftover with
-    | Leftover.OrphanProcess _ ->
-      match entry.Target with
-      | Target.RunningProcess(pid, _) -> Action.StopProcess pid, sprintf "kill %d" pid
-      | _ -> Action.Remove, ""
-    | Leftover.StaleBranch(_, repo) ->
-      match entry.Target, mergedHow entry.Standing with
-      | Target.GitBranch(_, name), Some how -> Action.Remove, sprintf "git -C %s branch %s %s" (q repo) (branchDeleteFlag how) name
-      | _ -> Action.Remove, ""
-    | Leftover.AgentWorktree(_, detail) ->
-      let remove = sprintf "git -C %s worktree remove%s %s" (q (repoOf detail.Repo)) (forceFlag entry.Standing) (q path)
-      match coveredBranch, mergedHow entry.Standing with
-      | Some name, Some how ->
-        Action.RemoveBranchToo name, sprintf "%s && git -C %s branch %s %s" remove (q (repoOf detail.Repo)) (branchDeleteFlag how) name
-      | _ -> Action.Remove, remove
-    | Leftover.GateCheckout(_, Registration.WorktreeOf repo) ->
-      Action.Remove, sprintf "git -C %s worktree remove --force %s" (q repo) (q path)
-    | Leftover.GateCheckout(_, Registration.NotRegistered)
-    | Leftover.GateTierClone _
-    | Leftover.GatePassRecord _
-    | Leftover.HostCacheEntry _
-    | Leftover.TempRunDir _
-    | Leftover.WorkerLogFile _
-    | Leftover.SpawnedRegistryEntry _ ->
-      let command =
-        match entry.Target with
-        | Target.File _ -> sprintf "rm %s" (q path)
-        | _ -> sprintf "rm -rf %s" (q path)
-      match entry.Standing with
-      | Standing.Expired(_, after) -> Action.PruneOlderThan after, command
-      | _ -> Action.Remove, command
-
-  let private patchPathFor (path: string) : string = path.TrimEnd('/') + ".hygiene.patch"
-
-  let private ownerNote (entry: Entry) : string =
-    match entry.Owner, entry.Lineage with
-    | Owner.CreatedByAgent(agent, _), Lineage.AgentGone _
-    | Owner.CreatedByAgent(agent, _), Lineage.OwnerGone _ -> sprintf " Made by agent %s, which is gone." agent
-    | Owner.CreatedByAgent(agent, _), _ -> sprintf " Made by agent %s." agent
-    | _ -> ""
-
-  let private stepOf (coveredBranch: string option) (leftover: Leftover) : Step =
-    let entry = Leftover.entry leftover
-    let describe = Standing.describe entry.Standing
-    let path = pathOf entry.Target
-    let identity = Leftover.identity leftover
-    let make action command reason bytes risk =
-      { Id = StepId(sprintf "%s#%A" identity action)
-        Target = leftover
-        Action = action
-        Command = command
-        Reason = reason + ownerNote entry
-        ReclaimsBytes = bytes
-        Risk = risk }
-    match entry.Standing with
-    | Standing.InUse _ -> make Action.Nothing "" describe 0L Risk.Busy
-    | Standing.WithinRetention _ -> make Action.Nothing "" describe 0L Risk.Busy
-    | Standing.Newest _ -> make Action.Nothing "" describe 0L Risk.Busy
-    | Standing.Unknown _ -> make Action.Nothing "" describe 0L Risk.Unverifiable
-    | Standing.Merged _
-    | Standing.DirtyGenerated _
-    | Standing.Orphaned _
-    | Standing.Superseded _
-    | Standing.Expired _ ->
-      let action, command = reclaim coveredBranch leftover
-      let bytes =
-        match action with
-        | Action.StopProcess _ -> 0L
-        | _ -> entry.SizeBytes
-      make action command describe bytes Risk.Safe
-    | Standing.CleanButUnmerged commits ->
-      let command =
-        match leftover with
-        | Leftover.AgentWorktree(_, detail) ->
-          let repo = q (repoOf detail.Repo)
-          match detail.Branch with
-          | BranchLabel.OnBranch name ->
-            sprintf "git -C %s worktree remove %s   # the work stays reachable on branch %s" repo (q path) name
-          | BranchLabel.DetachedAt sha ->
-            sprintf "git -C %s branch rescue/%s %s && git -C %s worktree remove %s" repo (IO.Path.GetFileName(path.TrimEnd('/'))) sha repo (q path)
-          | BranchLabel.NoBranch -> sprintf "git -C %s log --oneline" (q path)
-        | Leftover.StaleBranch(_, repo) ->
-          match entry.Target with
-          | Target.GitBranch(_, name) -> sprintf "git -C %s log --oneline %s --not HEAD   # merge, or push it, then delete" (q repo) name
-          | _ -> ""
-        | _ -> sprintf "ls -la %s" (q path)
-      make Action.KeepAndReview command describe entry.SizeBytes Risk.UnmergedCommits
-    | Standing.DirtyReal _ ->
-      let patch = patchPathFor path
-      let repo =
-        match leftover with
-        | Leftover.AgentWorktree(_, detail) -> repoOf detail.Repo
-        | _ -> "."
-      let command =
-        sprintf "git -C %s add -N . && git -C %s diff HEAD > %s && git -C %s worktree remove --force %s" (q path) (q path) (q patch) (q repo) (q path)
-      make (Action.SaveDiffThenRemove patch) command describe entry.SizeBytes Risk.UncommittedWork
-
-  let private idOf (steps: Step list) : PlanId =
-    let text =
-      steps
-      |> List.map (fun s -> let (StepId id) = s.Id in sprintf "%s=%A" id s.Risk)
-      |> List.sort
-      |> String.concat "\n"
-    use sha = SHA256.Create()
-    let hash = sha.ComputeHash(Encoding.UTF8.GetBytes text)
-    PlanId(Convert.ToHexString(hash).Substring(0, 12).ToLowerInvariant())
-
-  let plan (leftovers: Leftover list) : Plan =
-    // A merged branch whose worktree is also being removed is removed with the worktree, in one step.
-    let branchesOf (l: Leftover) =
-      match l with
-      | Leftover.StaleBranch(entry, repo) ->
-        match entry.Target, mergedHow entry.Standing with
-        | Target.GitBranch(_, name), Some _ -> Some(repo, name)
-        | _ -> None
-      | _ -> None
-    let removableBranches = leftovers |> List.choose branchesOf |> Set.ofList
-    let coveredBranchOf (l: Leftover) : string option =
-      match l with
-      | Leftover.AgentWorktree(entry, detail) ->
-        match detail.Repo, detail.Branch, mergedHow entry.Standing with
-        | RepoLink.InRepo repo, BranchLabel.OnBranch name, Some _ when Set.contains (repo, name) removableBranches -> Some name
-        | _ -> None
-      | _ -> None
-    let covered =
-      leftovers
-      |> List.choose (fun l ->
-        match coveredBranchOf l, l with
-        | Some name, Leftover.AgentWorktree(_, { Repo = RepoLink.InRepo repo }) -> Some(repo, name)
-        | _ -> None)
-      |> Set.ofList
-    // A branch that a worktree in this list is checked out on, and that worktree is not going, cannot go either.
-    let heldBranches =
-      leftovers
-      |> List.choose (fun l ->
-        match l with
-        | Leftover.AgentWorktree(_, { Repo = RepoLink.InRepo repo; Branch = BranchLabel.OnBranch name }) -> Some(repo, name)
-        | _ -> None)
-      |> Set.ofList
-    let heldStep (l: Leftover) : Step =
-      let step = stepOf None l
-      { step with
-          Action = Action.Nothing
-          Command = ""
-          Risk = Risk.Busy
-          ReclaimsBytes = 0L
-          Reason = "a worktree is checked out on this branch and is not being removed" }
-    let steps =
-      leftovers
-      |> List.filter (fun l ->
-        match branchesOf l with
-        | Some key -> not (Set.contains key covered)
-        | None -> true)
-      |> List.map (fun l ->
-        match branchesOf l with
-        | Some key when Set.contains key heldBranches -> heldStep l
-        | _ -> stepOf (coveredBranchOf l) l)
-      |> List.sortBy (fun s -> riskRank s.Risk, -s.ReclaimsBytes, (let (StepId id) = s.Id in id))
-    let total risk = steps |> List.filter (fun s -> s.Risk = risk) |> List.sumBy (fun s -> s.ReclaimsBytes)
-    { Id = idOf steps
-      Steps = steps
-      SafeBytes = total Risk.Safe
-      ReviewBytes = total Risk.UnmergedCommits + total Risk.UncommittedWork }
-
-module Confirmation =
-  /// A confirmation for `shown`, only while it is still the plan that exists.
-  let safeOnly (current: Plan) (shown: PlanId) : Result<Confirmation, ConfirmError> =
-    match current.Id = shown with
-    | true -> Result.Ok(ConfirmedSafe shown)
-    | false -> Result.Error(ConfirmError.PlanChanged(shown, current.Id))
-
-// ─── Running ───────────────────────────────────────────────────────────
-
-module Executor =
-  let private accept (roots: Roots) (resolve: string -> Result<string, ResolveFailure>) (path: string) : Result<Accepted, SkipReason> =
-    Guard.accept roots resolve path |> Result.mapError SkipReason.Refused
-
-  let private pathOf (target: Target) : string =
-    match target with
-    | Target.Directory p
-    | Target.File p -> p
-    | other -> Target.describe other
-
-  let private deletion (how: MergeHow) : BranchDeletion =
-    match how with
-    | MergeHow.Ancestor -> BranchDeletion.IfMerged
-    | other -> BranchDeletion.BecauseMergedBy other
-
-  let private mergeOf (standing: Standing) : MergeHow option =
-    match standing with
-    | Standing.Merged how
-    | Standing.DirtyGenerated(_, how) -> Some how
-    | _ -> None
-
-  /// The operations that carry a step out, built from what the target looks like NOW.
-  let private operationsFor
-    (roots: Roots)
-    (resolve: string -> Result<string, ResolveFailure>)
-    (step: Step)
-    (fresh: Leftover)
-    : Result<Operation list, SkipReason> =
-    let entry = Leftover.entry fresh
-    let tree () =
-      match entry.Target with
-      | Target.File p -> accept roots resolve p |> Result.map (fun a -> [ Operation.RemoveFile a ])
-      | Target.Directory p -> accept roots resolve p |> Result.map (fun a -> [ Operation.RemoveTree a ])
-      | _ -> Result.Error(SkipReason.LookFailed "that kind of thing is not a path")
-    match fresh with
-    | Leftover.AgentWorktree(_, detail) ->
-      let force =
-        match entry.Standing with
-        | Standing.DirtyGenerated _ -> ForceNeed.OnlyGeneratedFilesDiffer
-        | _ -> ForceNeed.NoForce
-      match detail.Repo with
-      | RepoLink.NoRepo -> tree ()
-      | RepoLink.InRepo repo ->
-        match accept roots resolve (pathOf entry.Target) with
-        | Result.Error skip -> Result.Error skip
-        | Result.Ok a ->
-          let removeWorktree = Operation.RemoveWorktree(a, repo, force)
-          match step.Action, mergeOf entry.Standing with
-          | Action.RemoveBranchToo name, Some how -> Result.Ok [ removeWorktree; Operation.DeleteBranch(repo, name, deletion how) ]
-          | _ -> Result.Ok [ removeWorktree ]
-    | Leftover.GateCheckout(_, Registration.WorktreeOf repo) ->
-      accept roots resolve (pathOf entry.Target)
-      |> Result.map (fun a -> [ Operation.RemoveWorktree(a, repo, ForceNeed.DisposableCheckout) ])
-    | Leftover.GateCheckout(_, Registration.NotRegistered)
-    | Leftover.GateTierClone _
-    | Leftover.GatePassRecord _
-    | Leftover.HostCacheEntry _
-    | Leftover.TempRunDir _
-    | Leftover.WorkerLogFile _
-    | Leftover.SpawnedRegistryEntry _ -> tree ()
-    | Leftover.OrphanProcess _ ->
-      match entry.Target with
-      | Target.RunningProcess(pid, ticks) -> Result.Ok [ Operation.Terminate(pid, ticks) ]
-      | _ -> Result.Error(SkipReason.LookFailed "an orphan process has no pid")
-    | Leftover.StaleBranch(_, repo) ->
-      match entry.Target, mergeOf entry.Standing with
-      | Target.GitBranch(_, name), Some how -> Result.Ok [ Operation.DeleteBranch(repo, name, deletion how) ]
-      | _ -> Result.Error(SkipReason.LookFailed "no merge evidence for the branch")
-
-  /// What a step comes to once its target has been looked at again: settled without touching anything, or a list of
-  /// operations to carry out. The decision is the same for a run that waits on its effects and one that awaits them,
-  /// so it is made here once.
-  [<RequireQualifiedAccess>]
-  type AfterLook =
-    | Settled of StepResult
-    | Operate of Operation list
-
-  let afterLook
-    (roots: Roots)
-    (resolve: string -> Result<string, ResolveFailure>)
-    (step: Step)
-    (looked: Rechecked)
-    : AfterLook =
-    match looked with
-    | Rechecked.Gone -> AfterLook.Settled StepResult.AlreadyGone
-    | Rechecked.CouldNotLook why -> AfterLook.Settled(StepResult.Skipped(SkipReason.LookFailed why))
-    | Rechecked.Fresh fresh ->
-      match Leftover.identity fresh = Leftover.identity step.Target with
-      | false -> AfterLook.Settled(StepResult.Skipped SkipReason.IdentityChanged)
-      | true ->
-        let standing = (Leftover.entry fresh).Standing
-        match Standing.reclaimability standing with
-        | Reclaimability.NeedsReview
-        | Reclaimability.Untouchable -> AfterLook.Settled(StepResult.Skipped(SkipReason.StandingChanged standing))
-        | Reclaimability.Reclaimable ->
-          match operationsFor roots resolve step fresh with
-          | Result.Error skip -> AfterLook.Settled(StepResult.Skipped skip)
-          | Result.Ok operations -> AfterLook.Operate operations
-
-  /// What one more operation adds to the outcome so far: the first failure ends it, and nothing after a failure runs.
-  let afterOperation (soFar: Outcome) (next: unit -> Outcome) : Outcome =
-    match soFar with
-    | Outcome.Failed _ -> soFar
-    | Outcome.Done bytes ->
-      match next () with
-      | Outcome.Done more -> Outcome.Done(bytes + more)
-      | Outcome.Failed why -> Outcome.Failed why
-
-  let perform (effects: Effects) (operations: Operation list) : Outcome =
-    operations |> List.fold (fun acc op -> afterOperation acc (fun () -> effects.Perform op)) (Outcome.Done 0L)
-
-  let runStep (effects: Effects) (roots: Roots) (step: Step) : StepResult =
-    match Planner.execution step.Risk with
-    | Execution.PresentedOnly -> StepResult.Presented
-    | Execution.RunsOnConfirm ->
-      match afterLook roots effects.Resolve step (effects.Recheck(Leftover.target step.Target)) with
-      | AfterLook.Settled result -> result
-      | AfterLook.Operate operations -> StepResult.Ran(perform effects operations)
-
-  /// The report for the steps that were run: what each did, and how much was given back.
-  let reportOf (steps: Executed list) : Report =
-    let reclaimed =
-      steps
-      |> List.sumBy (fun e ->
-        match e.Result with
-        | StepResult.Ran(Outcome.Done bytes) -> bytes
-        | _ -> 0L)
-    { Executed = steps; ReclaimedBytes = reclaimed }
-
-  /// Run the plan's Safe steps, each after looking at its target again. A confirmation made for another
-  /// plan runs nothing.
-  let run (effects: Effects) (roots: Roots) (confirmation: Confirmation) (plan: Plan) : Report =
-    let (ConfirmedSafe confirmed) = confirmation
-    match confirmed = plan.Id with
-    | true -> plan.Steps |> List.map (fun step -> { Step = step; Result = runStep effects roots step }) |> reportOf
-    | false -> plan.Steps |> List.map (fun step -> { Step = step; Result = StepResult.Presented }) |> reportOf
-
-  let performAsync (effects: AsyncEffects) (operations: Operation list) : System.Threading.Tasks.Task<Outcome> =
-    task {
-      let mutable outcome = Outcome.Done 0L
-      for op in operations do
-        match outcome with
-        | Outcome.Failed _ -> ()
-        | Outcome.Done _ ->
-          let! result = effects.Perform op
-          outcome <- afterOperation outcome (fun () -> result)
-      return outcome
-    }
-
-  let runStepAsync (effects: AsyncEffects) (roots: Roots) (step: Step) : System.Threading.Tasks.Task<StepResult> =
-    task {
-      match Planner.execution step.Risk with
-      | Execution.PresentedOnly -> return StepResult.Presented
-      | Execution.RunsOnConfirm ->
-        let! looked = effects.Recheck(Leftover.target step.Target)
-        match afterLook roots effects.Resolve step looked with
-        | AfterLook.Settled result -> return result
-        | AfterLook.Operate operations ->
-          let! outcome = performAsync effects operations
-          return StepResult.Ran outcome
-    }
-
-  /// `run` for hands that await: each step is looked at and carried out in turn, and no thread is held while a look or
-  /// an operation waits on git or a process.
-  let runAsync (effects: AsyncEffects) (roots: Roots) (confirmation: Confirmation) (plan: Plan) : System.Threading.Tasks.Task<Report> =
-    task {
-      let (ConfirmedSafe confirmed) = confirmation
-      let executed = ResizeArray<Executed>()
-      for step in plan.Steps do
-        match confirmed = plan.Id with
-        | true ->
-          let! result = runStepAsync effects roots step
-          executed.Add { Step = step; Result = result }
-        | false -> executed.Add { Step = step; Result = StepResult.Presented }
-      return reportOf (List.ofSeq executed)
-    }
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Core/WorkspaceHygiene.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Core/WorkspaceHygiene.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// Workspace hygiene: what agents and orchestrators leave behind, what each leftover&#39;s STANDING is</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">/// (why it is or is not safe to reclaim), and the plan that would tidy it.</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">///</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-comment">/// Everything here is pure. The facts it decides over (git status, process tables, directory sizes) are</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">/// gathered at the edge by small interpreters (WorkspaceHygieneGather.fs) that tests replace with fakes.</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">/// Three rules shape it:</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">///</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">///   * Standing says WHY, never yes or no. `InUse`, `Merged`, `CleanButUnmerged`, `DirtyGenerated`,</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">///     `DirtyReal`, `Orphaned`, `Expired`, `WithinRetention` and `Unknown` each carry the evidence.</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">///   * A plan is a description. Nothing in this file touches the disk. Running a plan needs a</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">///     `Confirmation` that can only be built from the id of the plan the caller was shown, only runs</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">///     the Safe risk class, and looks at each target&#39;s standing again right before it acts.</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">///   * Fail closed. A path outside the roots SageFs knows, a symlink that leaves its root, a git that</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">///     will not answer, an owner whose liveness cannot be decided: all of them are `Unknown`, and an</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">///     `Unknown` is never removed.</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">WorkspaceHygiene</span>
+<a id="L17"></a><span class="ln">  17</span>  
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Security</span>.<span class="hljs-title">Cryptography</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>
+<a id="L21"></a><span class="ln">  21</span>  
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">// ─── Small closed types ───────────────────────────────────────────────</span>
+<a id="L23"></a><span class="ln">  23</span>  
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-comment">/// A list that cannot be empty. A `DirtyReal` with no files, or a `CleanButUnmerged` with no commits,</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-comment">/// is not a state, so the type will not hold one.</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">NonEmpty</span><span class="hljs-symbol">&lt;</span>&#39;a<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Head</span><span class="hljs-symbol">:</span> &#39;a; <span class="hljs-title">Tail</span><span class="hljs-symbol">:</span> &#39;a list }
+<a id="L27"></a><span class="ln">  27</span>  
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">NonEmpty</span> <span class="hljs-symbol">=</span>
+<a id="L29"></a><span class="ln">  29</span>    <span class="hljs-keyword">let</span> ofHeadTail (head<span class="hljs-symbol">:</span> &#39;a) (tail<span class="hljs-symbol">:</span> &#39;a list) <span class="hljs-symbol">:</span> <span class="hljs-title">NonEmpty</span><span class="hljs-symbol">&lt;</span>&#39;a<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Head</span> <span class="hljs-symbol">=</span> head; <span class="hljs-title">Tail</span> <span class="hljs-symbol">=</span> tail }
+<a id="L30"></a><span class="ln">  30</span>    <span class="hljs-keyword">let</span> tryOfList (items<span class="hljs-symbol">:</span> &#39;a list) <span class="hljs-symbol">:</span> <span class="hljs-title">NonEmpty</span><span class="hljs-symbol">&lt;</span>&#39;a<span class="hljs-symbol">&gt;</span> option <span class="hljs-symbol">=</span>
+<a id="L31"></a><span class="ln">  31</span>      <span class="hljs-keyword">match</span> items <span class="hljs-keyword">with</span>
+<a id="L32"></a><span class="ln">  32</span>      <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L33"></a><span class="ln">  33</span>      <span class="hljs-symbol">|</span> head <span class="hljs-symbol">::</span> tail <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Head</span> <span class="hljs-symbol">=</span> head; <span class="hljs-title">Tail</span> <span class="hljs-symbol">=</span> tail }
+<a id="L34"></a><span class="ln">  34</span>    <span class="hljs-keyword">let</span> toList (ne<span class="hljs-symbol">:</span> <span class="hljs-title">NonEmpty</span><span class="hljs-symbol">&lt;</span>&#39;a<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> &#39;a list <span class="hljs-symbol">=</span> ne.<span class="hljs-title">Head</span> <span class="hljs-symbol">::</span> ne.<span class="hljs-title">Tail</span>
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-keyword">let</span> length (ne<span class="hljs-symbol">:</span> <span class="hljs-title">NonEmpty</span><span class="hljs-symbol">&lt;</span>&#39;a<span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> int <span class="hljs-symbol">=</span> <span class="hljs-number">1</span> <span class="hljs-symbol">+</span> <span class="hljs-title">List</span>.length ne.<span class="hljs-title">Tail</span>
+<a id="L36"></a><span class="ln">  36</span>  
+<a id="L37"></a><span class="ln">  37</span>  <span class="hljs-comment">/// How a branch&#39;s work got into the base branch.</span>
+<a id="L38"></a><span class="ln">  38</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L39"></a><span class="ln">  39</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">MergeHow</span> <span class="hljs-symbol">=</span>
+<a id="L40"></a><span class="ln">  40</span>    <span class="hljs-comment">/// The branch tip is an ancestor of the base: a plain merge or fast-forward.</span>
+<a id="L41"></a><span class="ln">  41</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Ancestor</span>
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-comment">/// Every commit has a patch-equivalent on the base (`git cherry` shows no `+`): a rebase or squash.</span>
+<a id="L43"></a><span class="ln">  43</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PatchEquivalent</span>
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-comment">/// The branch&#39;s tree is byte-identical to the base&#39;s, whatever the history.</span>
+<a id="L45"></a><span class="ln">  45</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">TreeEqual</span>
+<a id="L46"></a><span class="ln">  46</span>  
+<a id="L47"></a><span class="ln">  47</span>  <span class="hljs-comment">/// One commit the base does not have.</span>
+<a id="L48"></a><span class="ln">  48</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Commit</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Sha</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">Subject</span><span class="hljs-symbol">:</span> string }
+<a id="L49"></a><span class="ln">  49</span>  
+<a id="L50"></a><span class="ln">  50</span>  <span class="hljs-comment">/// Where an uncommitted change came from: something a build or a test run writes again, or work somebody did.</span>
+<a id="L51"></a><span class="ln">  51</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L52"></a><span class="ln">  52</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ChangeOrigin</span> <span class="hljs-symbol">=</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Generated</span> <span class="hljs-keyword">of</span> rule<span class="hljs-symbol">:</span> string
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Real</span>
+<a id="L55"></a><span class="ln">  55</span>  
+<a id="L56"></a><span class="ln">  56</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ChangedFile</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Path</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">Origin</span><span class="hljs-symbol">:</span> <span class="hljs-title">ChangeOrigin</span> }
+<a id="L57"></a><span class="ln">  57</span>  
+<a id="L58"></a><span class="ln">  58</span>  <span class="hljs-comment">/// Why SageFs could not decide, each one a reason to leave the thing alone.</span>
+<a id="L59"></a><span class="ln">  59</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L60"></a><span class="ln">  60</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">UnknownReason</span> <span class="hljs-symbol">=</span>
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">GitUnavailable</span> <span class="hljs-keyword">of</span> detail<span class="hljs-symbol">:</span> string
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StatusUnreadable</span> <span class="hljs-keyword">of</span> detail<span class="hljs-symbol">:</span> string
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MergeUndecidable</span> <span class="hljs-keyword">of</span> detail<span class="hljs-symbol">:</span> string
+<a id="L64"></a><span class="ln">  64</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PathOutsideKnownRoots</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string
+<a id="L65"></a><span class="ln">  65</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SymlinkEscapesRoot</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> target<span class="hljs-symbol">:</span> string
+<a id="L66"></a><span class="ln">  66</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OwnerLivenessUndecidable</span> <span class="hljs-keyword">of</span> detail<span class="hljs-symbol">:</span> string
+<a id="L67"></a><span class="ln">  67</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotReadable</span> <span class="hljs-keyword">of</span> detail<span class="hljs-symbol">:</span> string
+<a id="L68"></a><span class="ln">  68</span>    <span class="hljs-comment">/// Nothing says how long this kind of thing is kept or who owns it.</span>
+<a id="L69"></a><span class="ln">  69</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoRuleToJudgeBy</span>
+<a id="L70"></a><span class="ln">  70</span>    <span class="hljs-comment">/// A directory that looks like the leftover of a tool&#39;s run (gate tier work) with no process using it and nothing in</span>
+<a id="L71"></a><span class="ln">  71</span>    <span class="hljs-comment">/// the current layout that owns it. SageFs lists it so a person looks, and never removes it.</span>
+<a id="L72"></a><span class="ln">  72</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoCurrentOwner</span> <span class="hljs-keyword">of</span> detail<span class="hljs-symbol">:</span> string
+<a id="L73"></a><span class="ln">  73</span>  
+<a id="L74"></a><span class="ln">  74</span>  <span class="hljs-comment">/// What proves a leftover is still being used.</span>
+<a id="L75"></a><span class="ln">  75</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L76"></a><span class="ln">  76</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">InUseReason</span> <span class="hljs-symbol">=</span>
+<a id="L77"></a><span class="ln">  77</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LiveSession</span> <span class="hljs-keyword">of</span> sessionId<span class="hljs-symbol">:</span> string
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeaseHeld</span> <span class="hljs-keyword">of</span> holder<span class="hljs-symbol">:</span> string
+<a id="L79"></a><span class="ln">  79</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ProcessWorkingDirectory</span> <span class="hljs-keyword">of</span> pid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> name<span class="hljs-symbol">:</span> string
+<a id="L80"></a><span class="ln">  80</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">GateRunning</span> <span class="hljs-keyword">of</span> pid<span class="hljs-symbol">:</span> int
+<a id="L81"></a><span class="ln">  81</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CheckedOutInWorktree</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OwnerAlive</span> <span class="hljs-keyword">of</span> pid<span class="hljs-symbol">:</span> int
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UsedBySession</span> <span class="hljs-keyword">of</span> sessionId<span class="hljs-symbol">:</span> string
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CurrentSdkHost</span> <span class="hljs-keyword">of</span> sdk<span class="hljs-symbol">:</span> string
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LockedByLiveProcess</span> <span class="hljs-keyword">of</span> pid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> reason<span class="hljs-symbol">:</span> string
+<a id="L86"></a><span class="ln">  86</span>    <span class="hljs-comment">/// A running process was started from it (a host&#39;s own copy of the files it runs).</span>
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RunsFrom</span> <span class="hljs-keyword">of</span> pid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> name<span class="hljs-symbol">:</span> string
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-comment">/// A gate run for this repo is about to use it.</span>
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InvokingGate</span> <span class="hljs-keyword">of</span> repo<span class="hljs-symbol">:</span> string
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-comment">/// A cohort knows it as a member&#39;s checkout (a member token is bound to it, or it is the cohort&#39;s own integration or</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-comment">/// trunk checkout), so the conductor manages it and nothing else may tidy it.</span>
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HeldByCohort</span> <span class="hljs-keyword">of</span> holder<span class="hljs-symbol">:</span> string
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-comment">/// A person locked it with `git worktree lock --reason ...`, git&#39;s own &quot;do not prune this&quot;. A lock in the harness&#39;s own format</span>
+<a id="L94"></a><span class="ln">  94</span>    <span class="hljs-comment">/// is a different case (`LockedByLiveProcess`, or nothing once its process is gone); this is never released by SageFs.</span>
+<a id="L95"></a><span class="ln">  95</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LockedByPerson</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> string
+<a id="L96"></a><span class="ln">  96</span>  
+<a id="L97"></a><span class="ln">  97</span>  <span class="hljs-comment">/// What the world says about who made a leftover and whether they are still around.</span>
+<a id="L98"></a><span class="ln">  98</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L99"></a><span class="ln">  99</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Lineage</span> <span class="hljs-symbol">=</span>
+<a id="L100"></a><span class="ln"> 100</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OwnerGone</span> <span class="hljs-keyword">of</span> pid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> since<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L101"></a><span class="ln"> 101</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WorkingDirectoryGone</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> since<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L102"></a><span class="ln"> 102</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OwnerAlive</span> <span class="hljs-keyword">of</span> pid<span class="hljs-symbol">:</span> int
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-comment">/// The MCP connection that created it has closed. A worktree&#39;s standing is its git state; this is only who to say it was.</span>
+<a id="L104"></a><span class="ln"> 104</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentGone</span> <span class="hljs-keyword">of</span> agentName<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> since<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L105"></a><span class="ln"> 105</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoOwnerRecorded</span>
+<a id="L106"></a><span class="ln"> 106</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LineageUndecidable</span> <span class="hljs-keyword">of</span> why<span class="hljs-symbol">:</span> string
+<a id="L107"></a><span class="ln"> 107</span>  
+<a id="L108"></a><span class="ln"> 108</span>  <span class="hljs-comment">/// Who created a leftover, when SageFs recorded it. A connection id is the identity; an agent name is</span>
+<a id="L109"></a><span class="ln"> 109</span>  <span class="hljs-comment">/// only a label (two connections can declare the same name).</span>
+<a id="L110"></a><span class="ln"> 110</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L111"></a><span class="ln"> 111</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Owner</span> <span class="hljs-symbol">=</span>
+<a id="L112"></a><span class="ln"> 112</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CreatedByAgent</span> <span class="hljs-keyword">of</span> agentName<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> connectionId<span class="hljs-symbol">:</span> string
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OwnedByProcess</span> <span class="hljs-keyword">of</span> pid<span class="hljs-symbol">:</span> int
+<a id="L114"></a><span class="ln"> 114</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OwnerUnrecorded</span>
+<a id="L115"></a><span class="ln"> 115</span>  
+<a id="L116"></a><span class="ln"> 116</span>  <span class="hljs-comment">/// The merge state of a branch, as gathered.</span>
+<a id="L117"></a><span class="ln"> 117</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L118"></a><span class="ln"> 118</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">MergeEvidence</span> <span class="hljs-symbol">=</span>
+<a id="L119"></a><span class="ln"> 119</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MergedInto</span> <span class="hljs-keyword">of</span> <span class="hljs-title">MergeHow</span>
+<a id="L120"></a><span class="ln"> 120</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UnmergedCommits</span> <span class="hljs-keyword">of</span> <span class="hljs-title">NonEmpty</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Commit</span><span class="hljs-symbol">&gt;</span>
+<a id="L121"></a><span class="ln"> 121</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MergeNotDecidable</span> <span class="hljs-keyword">of</span> <span class="hljs-title">UnknownReason</span>
+<a id="L122"></a><span class="ln"> 122</span>  
+<a id="L123"></a><span class="ln"> 123</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L124"></a><span class="ln"> 124</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">GitEvidence</span> <span class="hljs-symbol">=</span>
+<a id="L125"></a><span class="ln"> 125</span>    <span class="hljs-comment">/// Nothing to ask git (a cache directory, a log file).</span>
+<a id="L126"></a><span class="ln"> 126</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoGitEvidence</span>
+<a id="L127"></a><span class="ln"> 127</span>    <span class="hljs-comment">/// A branch: only its merge state matters.</span>
+<a id="L128"></a><span class="ln"> 128</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Branch</span> <span class="hljs-keyword">of</span> <span class="hljs-title">MergeEvidence</span>
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-comment">/// A worktree: its merge state and what differs in its tree.</span>
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Worktree</span> <span class="hljs-keyword">of</span> <span class="hljs-title">MergeEvidence</span> <span class="hljs-symbol">*</span> <span class="hljs-title">ChangedFile</span> list
+<a id="L131"></a><span class="ln"> 131</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">GitUnreadable</span> <span class="hljs-keyword">of</span> <span class="hljs-title">UnknownReason</span>
+<a id="L132"></a><span class="ln"> 132</span>  
+<a id="L133"></a><span class="ln"> 133</span>  <span class="hljs-comment">/// What the thing is, in the world: a branch, a directory, a file, a process.</span>
+<a id="L134"></a><span class="ln"> 134</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L135"></a><span class="ln"> 135</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Target</span> <span class="hljs-symbol">=</span>
+<a id="L136"></a><span class="ln"> 136</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Directory</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">File</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string
+<a id="L138"></a><span class="ln"> 138</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">GitBranch</span> <span class="hljs-keyword">of</span> repo<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> name<span class="hljs-symbol">:</span> string
+<a id="L139"></a><span class="ln"> 139</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RunningProcess</span> <span class="hljs-keyword">of</span> pid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> startTicks<span class="hljs-symbol">:</span> int64
+<a id="L140"></a><span class="ln"> 140</span>  
+<a id="L141"></a><span class="ln"> 141</span>  <span class="hljs-comment">/// How long a thing that nobody owns is kept before it is `Expired`, or how many of its kind are kept.</span>
+<a id="L142"></a><span class="ln"> 142</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L143"></a><span class="ln"> 143</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Retention</span> <span class="hljs-symbol">=</span>
+<a id="L144"></a><span class="ln"> 144</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">KeepFor</span> <span class="hljs-keyword">of</span> <span class="hljs-title">TimeSpan</span>
+<a id="L145"></a><span class="ln"> 145</span>    <span class="hljs-comment">/// The newest `keep` of its kind are kept and the rest are superseded. `rank` is this one&#39;s place, from 0.</span>
+<a id="L146"></a><span class="ln"> 146</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">KeepNewest</span> <span class="hljs-keyword">of</span> rank<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> keep<span class="hljs-symbol">:</span> int
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-comment">/// Never goes stale by age alone (a worktree: only its work decides).</span>
+<a id="L148"></a><span class="ln"> 148</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NeverExpires</span>
+<a id="L149"></a><span class="ln"> 149</span>  
+<a id="L150"></a><span class="ln"> 150</span>  <span class="hljs-comment">/// A kind of leftover, closed.</span>
+<a id="L151"></a><span class="ln"> 151</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L152"></a><span class="ln"> 152</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">LeftoverKind</span> <span class="hljs-symbol">=</span>
+<a id="L153"></a><span class="ln"> 153</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentWorktree</span>
+<a id="L154"></a><span class="ln"> 154</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">GateCheckout</span>
+<a id="L155"></a><span class="ln"> 155</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">GateTierClone</span>
+<a id="L156"></a><span class="ln"> 156</span>    <span class="hljs-comment">/// The local gate&#39;s record of a commit that passed: its trust report and release bundle.</span>
+<a id="L157"></a><span class="ln"> 157</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">GatePassRecord</span>
+<a id="L158"></a><span class="ln"> 158</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HostCacheEntry</span>
+<a id="L159"></a><span class="ln"> 159</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerLogFile</span>
+<a id="L160"></a><span class="ln"> 160</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">TempRunDir</span>
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OrphanProcess</span>
+<a id="L162"></a><span class="ln"> 162</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StaleBranch</span>
+<a id="L163"></a><span class="ln"> 163</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SpawnedRegistryEntry</span>
+<a id="L164"></a><span class="ln"> 164</span>  
+<a id="L165"></a><span class="ln"> 165</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L166"></a><span class="ln"> 166</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">RepoLink</span> <span class="hljs-symbol">=</span>
+<a id="L167"></a><span class="ln"> 167</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InRepo</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string
+<a id="L168"></a><span class="ln"> 168</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoRepo</span>
+<a id="L169"></a><span class="ln"> 169</span>  
+<a id="L170"></a><span class="ln"> 170</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L171"></a><span class="ln"> 171</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">BranchLabel</span> <span class="hljs-symbol">=</span>
+<a id="L172"></a><span class="ln"> 172</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OnBranch</span> <span class="hljs-keyword">of</span> name<span class="hljs-symbol">:</span> string
+<a id="L173"></a><span class="ln"> 173</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DetachedAt</span> <span class="hljs-keyword">of</span> sha<span class="hljs-symbol">:</span> string
+<a id="L174"></a><span class="ln"> 174</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoBranch</span>
+<a id="L175"></a><span class="ln"> 175</span>  
+<a id="L176"></a><span class="ln"> 176</span>  <span class="hljs-comment">/// Everything `classify` needs to know about one leftover.</span>
+<a id="L177"></a><span class="ln"> 177</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Subject</span> <span class="hljs-symbol">=</span>
+<a id="L178"></a><span class="ln"> 178</span>    { <span class="hljs-title">Kind</span><span class="hljs-symbol">:</span> <span class="hljs-title">LeftoverKind</span>
+<a id="L179"></a><span class="ln"> 179</span>      <span class="hljs-title">Target</span><span class="hljs-symbol">:</span> <span class="hljs-title">Target</span>
+<a id="L180"></a><span class="ln"> 180</span>      <span class="hljs-title">SizeBytes</span><span class="hljs-symbol">:</span> int64
+<a id="L181"></a><span class="ln"> 181</span>      <span class="hljs-title">LastTouched</span><span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L182"></a><span class="ln"> 182</span>      <span class="hljs-title">Owner</span><span class="hljs-symbol">:</span> <span class="hljs-title">Owner</span>
+<a id="L183"></a><span class="ln"> 183</span>      <span class="hljs-title">Repo</span><span class="hljs-symbol">:</span> <span class="hljs-title">RepoLink</span>
+<a id="L184"></a><span class="ln"> 184</span>      <span class="hljs-title">Branch</span><span class="hljs-symbol">:</span> <span class="hljs-title">BranchLabel</span>
+<a id="L185"></a><span class="ln"> 185</span>      <span class="hljs-comment">/// What a person would call it: a process&#39;s command line, a file name.</span>
+<a id="L186"></a><span class="ln"> 186</span>      <span class="hljs-title">Display</span><span class="hljs-symbol">:</span> string
+<a id="L187"></a><span class="ln"> 187</span>      <span class="hljs-title">Uses</span><span class="hljs-symbol">:</span> <span class="hljs-title">InUseReason</span> list
+<a id="L188"></a><span class="ln"> 188</span>      <span class="hljs-title">Lineage</span><span class="hljs-symbol">:</span> <span class="hljs-title">Lineage</span>
+<a id="L189"></a><span class="ln"> 189</span>      <span class="hljs-title">Retention</span><span class="hljs-symbol">:</span> <span class="hljs-title">Retention</span>
+<a id="L190"></a><span class="ln"> 190</span>      <span class="hljs-title">Git</span><span class="hljs-symbol">:</span> <span class="hljs-title">GitEvidence</span> }
+<a id="L191"></a><span class="ln"> 191</span>  
+<a id="L192"></a><span class="ln"> 192</span>  <span class="hljs-comment">// ─── Standing ──────────────────────────────────────────────────────────</span>
+<a id="L193"></a><span class="ln"> 193</span>  
+<a id="L194"></a><span class="ln"> 194</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L195"></a><span class="ln"> 195</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span>
+<a id="L196"></a><span class="ln"> 196</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InUse</span> <span class="hljs-keyword">of</span> first<span class="hljs-symbol">:</span> <span class="hljs-title">InUseReason</span> <span class="hljs-symbol">*</span> more<span class="hljs-symbol">:</span> <span class="hljs-title">InUseReason</span> list
+<a id="L197"></a><span class="ln"> 197</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Merged</span> <span class="hljs-keyword">of</span> <span class="hljs-title">MergeHow</span>
+<a id="L198"></a><span class="ln"> 198</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CleanButUnmerged</span> <span class="hljs-keyword">of</span> commits<span class="hljs-symbol">:</span> <span class="hljs-title">NonEmpty</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Commit</span><span class="hljs-symbol">&gt;</span>
+<a id="L199"></a><span class="ln"> 199</span>    <span class="hljs-comment">/// Merged, and the only files that differ are ones a build or test run writes again. The merge is</span>
+<a id="L200"></a><span class="ln"> 200</span>    <span class="hljs-comment">/// carried because deleting the branch afterwards needs its evidence.</span>
+<a id="L201"></a><span class="ln"> 201</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DirtyGenerated</span> <span class="hljs-keyword">of</span> files<span class="hljs-symbol">:</span> <span class="hljs-title">NonEmpty</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ChangedFile</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">*</span> merged<span class="hljs-symbol">:</span> <span class="hljs-title">MergeHow</span>
+<a id="L202"></a><span class="ln"> 202</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DirtyReal</span> <span class="hljs-keyword">of</span> files<span class="hljs-symbol">:</span> <span class="hljs-title">NonEmpty</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ChangedFile</span><span class="hljs-symbol">&gt;</span>
+<a id="L203"></a><span class="ln"> 203</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Orphaned</span> <span class="hljs-keyword">of</span> since<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L204"></a><span class="ln"> 204</span>    <span class="hljs-comment">/// Nobody has used it for longer than `after`.</span>
+<a id="L205"></a><span class="ln"> 205</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Expired</span> <span class="hljs-keyword">of</span> lastUsed<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span> <span class="hljs-symbol">*</span> after<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>
+<a id="L206"></a><span class="ln"> 206</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WithinRetention</span> <span class="hljs-keyword">of</span> until<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>
+<a id="L207"></a><span class="ln"> 207</span>    <span class="hljs-comment">/// One of the newest `keep` of its kind, which is what is kept; `rank` counts from 0.</span>
+<a id="L208"></a><span class="ln"> 208</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Newest</span> <span class="hljs-keyword">of</span> rank<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> keep<span class="hljs-symbol">:</span> int
+<a id="L209"></a><span class="ln"> 209</span>    <span class="hljs-comment">/// Older than the newest `keep` of its kind.</span>
+<a id="L210"></a><span class="ln"> 210</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Superseded</span> <span class="hljs-keyword">of</span> keep<span class="hljs-symbol">:</span> int
+<a id="L211"></a><span class="ln"> 211</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unknown</span> <span class="hljs-keyword">of</span> why<span class="hljs-symbol">:</span> <span class="hljs-title">UnknownReason</span>
+<a id="L212"></a><span class="ln"> 212</span>  
+<a id="L213"></a><span class="ln"> 213</span>  <span class="hljs-comment">/// What a standing allows. `Reclaimable` may be tidied after one confirm. `NeedsReview` is only ever</span>
+<a id="L214"></a><span class="ln"> 214</span>  <span class="hljs-comment">/// presented, with the command that saves the work first. `Untouchable` is left alone.</span>
+<a id="L215"></a><span class="ln"> 215</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L216"></a><span class="ln"> 216</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Reclaimability</span> <span class="hljs-symbol">=</span>
+<a id="L217"></a><span class="ln"> 217</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Reclaimable</span>
+<a id="L218"></a><span class="ln"> 218</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NeedsReview</span>
+<a id="L219"></a><span class="ln"> 219</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Untouchable</span>
+<a id="L220"></a><span class="ln"> 220</span>  
+<a id="L221"></a><span class="ln"> 221</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Entry</span> <span class="hljs-symbol">=</span>
+<a id="L222"></a><span class="ln"> 222</span>    { <span class="hljs-title">Target</span><span class="hljs-symbol">:</span> <span class="hljs-title">Target</span>
+<a id="L223"></a><span class="ln"> 223</span>      <span class="hljs-title">SizeBytes</span><span class="hljs-symbol">:</span> int64
+<a id="L224"></a><span class="ln"> 224</span>      <span class="hljs-title">Age</span><span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>
+<a id="L225"></a><span class="ln"> 225</span>      <span class="hljs-title">Owner</span><span class="hljs-symbol">:</span> <span class="hljs-title">Owner</span>
+<a id="L226"></a><span class="ln"> 226</span>      <span class="hljs-title">Lineage</span><span class="hljs-symbol">:</span> <span class="hljs-title">Lineage</span>
+<a id="L227"></a><span class="ln"> 227</span>      <span class="hljs-title">Standing</span><span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span> }
+<a id="L228"></a><span class="ln"> 228</span>  
+<a id="L229"></a><span class="ln"> 229</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">WorktreeDetail</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Repo</span><span class="hljs-symbol">:</span> <span class="hljs-title">RepoLink</span>; <span class="hljs-title">Branch</span><span class="hljs-symbol">:</span> <span class="hljs-title">BranchLabel</span> }
+<a id="L230"></a><span class="ln"> 230</span>  
+<a id="L231"></a><span class="ln"> 231</span>  <span class="hljs-comment">/// Whether a gate checkout is a worktree its repo still knows about.</span>
+<a id="L232"></a><span class="ln"> 232</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L233"></a><span class="ln"> 233</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Registration</span> <span class="hljs-symbol">=</span>
+<a id="L234"></a><span class="ln"> 234</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WorktreeOf</span> <span class="hljs-keyword">of</span> repo<span class="hljs-symbol">:</span> string
+<a id="L235"></a><span class="ln"> 235</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotRegistered</span>
+<a id="L236"></a><span class="ln"> 236</span>  
+<a id="L237"></a><span class="ln"> 237</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ProcessInfo</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">CommandLine</span><span class="hljs-symbol">:</span> string }
+<a id="L238"></a><span class="ln"> 238</span>  
+<a id="L239"></a><span class="ln"> 239</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L240"></a><span class="ln"> 240</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Leftover</span> <span class="hljs-symbol">=</span>
+<a id="L241"></a><span class="ln"> 241</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentWorktree</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Entry</span> <span class="hljs-symbol">*</span> <span class="hljs-title">WorktreeDetail</span>
+<a id="L242"></a><span class="ln"> 242</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">GateCheckout</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Entry</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Registration</span>
+<a id="L243"></a><span class="ln"> 243</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">GateTierClone</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Entry</span>
+<a id="L244"></a><span class="ln"> 244</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">GatePassRecord</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Entry</span>
+<a id="L245"></a><span class="ln"> 245</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HostCacheEntry</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Entry</span> <span class="hljs-symbol">*</span> sdk<span class="hljs-symbol">:</span> string
+<a id="L246"></a><span class="ln"> 246</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WorkerLogFile</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Entry</span>
+<a id="L247"></a><span class="ln"> 247</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">TempRunDir</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Entry</span>
+<a id="L248"></a><span class="ln"> 248</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OrphanProcess</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Entry</span> <span class="hljs-symbol">*</span> <span class="hljs-title">ProcessInfo</span>
+<a id="L249"></a><span class="ln"> 249</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StaleBranch</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Entry</span> <span class="hljs-symbol">*</span> repo<span class="hljs-symbol">:</span> string
+<a id="L250"></a><span class="ln"> 250</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SpawnedRegistryEntry</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Entry</span>
+<a id="L251"></a><span class="ln"> 251</span>  
+<a id="L252"></a><span class="ln"> 252</span>  <span class="hljs-comment">// ─── Plans ─────────────────────────────────────────────────────────────</span>
+<a id="L253"></a><span class="ln"> 253</span>  
+<a id="L254"></a><span class="ln"> 254</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L255"></a><span class="ln"> 255</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Risk</span> <span class="hljs-symbol">=</span>
+<a id="L256"></a><span class="ln"> 256</span>    <span class="hljs-comment">/// Nothing anyone made is lost: merged, generated, orphaned or expired.</span>
+<a id="L257"></a><span class="ln"> 257</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Safe</span>
+<a id="L258"></a><span class="ln"> 258</span>    <span class="hljs-comment">/// Commits would stop being reachable. Presented with the command that keeps them.</span>
+<a id="L259"></a><span class="ln"> 259</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UnmergedCommits</span>
+<a id="L260"></a><span class="ln"> 260</span>    <span class="hljs-comment">/// Uncommitted work would be lost. Presented with the command that saves a patch first.</span>
+<a id="L261"></a><span class="ln"> 261</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UncommittedWork</span>
+<a id="L262"></a><span class="ln"> 262</span>    <span class="hljs-comment">/// SageFs could not tell. Left alone.</span>
+<a id="L263"></a><span class="ln"> 263</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unverifiable</span>
+<a id="L264"></a><span class="ln"> 264</span>    <span class="hljs-comment">/// Something is using it right now, or it is too young to judge.</span>
+<a id="L265"></a><span class="ln"> 265</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Busy</span>
+<a id="L266"></a><span class="ln"> 266</span>  
+<a id="L267"></a><span class="ln"> 267</span>  <span class="hljs-comment">/// What running a step is allowed to do.</span>
+<a id="L268"></a><span class="ln"> 268</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L269"></a><span class="ln"> 269</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Execution</span> <span class="hljs-symbol">=</span>
+<a id="L270"></a><span class="ln"> 270</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RunsOnConfirm</span>
+<a id="L271"></a><span class="ln"> 271</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PresentedOnly</span>
+<a id="L272"></a><span class="ln"> 272</span>  
+<a id="L273"></a><span class="ln"> 273</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L274"></a><span class="ln"> 274</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Action</span> <span class="hljs-symbol">=</span>
+<a id="L275"></a><span class="ln"> 275</span>    <span class="hljs-comment">/// Delete the target: a worktree, a directory, a file, a merged branch.</span>
+<a id="L276"></a><span class="ln"> 276</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Remove</span>
+<a id="L277"></a><span class="ln"> 277</span>    <span class="hljs-comment">/// Remove the worktree and delete its merged branch with it.</span>
+<a id="L278"></a><span class="ln"> 278</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RemoveBranchToo</span> <span class="hljs-keyword">of</span> branch<span class="hljs-symbol">:</span> string
+<a id="L279"></a><span class="ln"> 279</span>    <span class="hljs-comment">/// Save the diff to a patch file, then remove. Never run by tidy.</span>
+<a id="L280"></a><span class="ln"> 280</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SaveDiffThenRemove</span> <span class="hljs-keyword">of</span> patchPath<span class="hljs-symbol">:</span> string
+<a id="L281"></a><span class="ln"> 281</span>    <span class="hljs-comment">/// Look at it first. Never run by tidy.</span>
+<a id="L282"></a><span class="ln"> 282</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">KeepAndReview</span>
+<a id="L283"></a><span class="ln"> 283</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StopProcess</span> <span class="hljs-keyword">of</span> pid<span class="hljs-symbol">:</span> int
+<a id="L284"></a><span class="ln"> 284</span>    <span class="hljs-comment">/// Remove an entry of a cache that nobody has used for longer than this.</span>
+<a id="L285"></a><span class="ln"> 285</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PruneOlderThan</span> <span class="hljs-keyword">of</span> <span class="hljs-title">TimeSpan</span>
+<a id="L286"></a><span class="ln"> 286</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Nothing</span>
+<a id="L287"></a><span class="ln"> 287</span>  
+<a id="L288"></a><span class="ln"> 288</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StepId</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StepId</span> <span class="hljs-keyword">of</span> string
+<a id="L289"></a><span class="ln"> 289</span>  
+<a id="L290"></a><span class="ln"> 290</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Step</span> <span class="hljs-symbol">=</span>
+<a id="L291"></a><span class="ln"> 291</span>    { <span class="hljs-title">Id</span><span class="hljs-symbol">:</span> <span class="hljs-title">StepId</span>
+<a id="L292"></a><span class="ln"> 292</span>      <span class="hljs-title">Target</span><span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>
+<a id="L293"></a><span class="ln"> 293</span>      <span class="hljs-title">Action</span><span class="hljs-symbol">:</span> <span class="hljs-title">Action</span>
+<a id="L294"></a><span class="ln"> 294</span>      <span class="hljs-comment">/// The exact command that would run, or that a human should run.</span>
+<a id="L295"></a><span class="ln"> 295</span>      <span class="hljs-title">Command</span><span class="hljs-symbol">:</span> string
+<a id="L296"></a><span class="ln"> 296</span>      <span class="hljs-title">Reason</span><span class="hljs-symbol">:</span> string
+<a id="L297"></a><span class="ln"> 297</span>      <span class="hljs-title">ReclaimsBytes</span><span class="hljs-symbol">:</span> int64
+<a id="L298"></a><span class="ln"> 298</span>      <span class="hljs-title">Risk</span><span class="hljs-symbol">:</span> <span class="hljs-title">Risk</span> }
+<a id="L299"></a><span class="ln"> 299</span>  
+<a id="L300"></a><span class="ln"> 300</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">PlanId</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PlanId</span> <span class="hljs-keyword">of</span> string
+<a id="L301"></a><span class="ln"> 301</span>  
+<a id="L302"></a><span class="ln"> 302</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Plan</span> <span class="hljs-symbol">=</span>
+<a id="L303"></a><span class="ln"> 303</span>    { <span class="hljs-title">Id</span><span class="hljs-symbol">:</span> <span class="hljs-title">PlanId</span>
+<a id="L304"></a><span class="ln"> 304</span>      <span class="hljs-title">Steps</span><span class="hljs-symbol">:</span> <span class="hljs-title">Step</span> list
+<a id="L305"></a><span class="ln"> 305</span>      <span class="hljs-comment">/// Total bytes the Safe steps would give back.</span>
+<a id="L306"></a><span class="ln"> 306</span>      <span class="hljs-title">SafeBytes</span><span class="hljs-symbol">:</span> int64
+<a id="L307"></a><span class="ln"> 307</span>      <span class="hljs-comment">/// Total bytes the steps that need a look would give back.</span>
+<a id="L308"></a><span class="ln"> 308</span>      <span class="hljs-title">ReviewBytes</span><span class="hljs-symbol">:</span> int64 }
+<a id="L309"></a><span class="ln"> 309</span>  
+<a id="L310"></a><span class="ln"> 310</span>  <span class="hljs-comment">// ─── Roots and the one path gate ───────────────────────────────────────</span>
+<a id="L311"></a><span class="ln"> 311</span>  
+<a id="L312"></a><span class="ln"> 312</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L313"></a><span class="ln"> 313</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">RootKind</span> <span class="hljs-symbol">=</span>
+<a id="L314"></a><span class="ln"> 314</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AgentWorktrees</span>
+<a id="L315"></a><span class="ln"> 315</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">GateState</span>
+<a id="L316"></a><span class="ln"> 316</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HostCache</span>
+<a id="L317"></a><span class="ln"> 317</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DataDir</span>
+<a id="L318"></a><span class="ln"> 318</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">TempRuns</span>
+<a id="L319"></a><span class="ln"> 319</span>  
+<a id="L320"></a><span class="ln"> 320</span>  <span class="hljs-comment">/// The directories SageFs manages. A root with a prefix (the OS temp dir, which is shared) only counts for</span>
+<a id="L321"></a><span class="ln"> 321</span>  <span class="hljs-comment">/// entries directly inside it whose name starts with that prefix.</span>
+<a id="L322"></a><span class="ln"> 322</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Roots</span> <span class="hljs-symbol">=</span>
+<a id="L323"></a><span class="ln"> 323</span>    { <span class="hljs-title">Entries</span><span class="hljs-symbol">:</span> (<span class="hljs-title">RootKind</span> <span class="hljs-symbol">*</span> string) list
+<a id="L324"></a><span class="ln"> 324</span>      <span class="hljs-title">NamePrefixes</span><span class="hljs-symbol">:</span> (<span class="hljs-title">RootKind</span> <span class="hljs-symbol">*</span> string) list }
+<a id="L325"></a><span class="ln"> 325</span>  
+<a id="L326"></a><span class="ln"> 326</span>  <span class="hljs-comment">/// Why a path could not be followed to where it really is.</span>
+<a id="L327"></a><span class="ln"> 327</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L328"></a><span class="ln"> 328</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ResolveFailure</span> <span class="hljs-symbol">=</span>
+<a id="L329"></a><span class="ln"> 329</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">TooManyLinks</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string
+<a id="L330"></a><span class="ln"> 330</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unreadable</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> detail<span class="hljs-symbol">:</span> string
+<a id="L331"></a><span class="ln"> 331</span>  
+<a id="L332"></a><span class="ln"> 332</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L333"></a><span class="ln"> 333</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Refusal</span> <span class="hljs-symbol">=</span>
+<a id="L334"></a><span class="ln"> 334</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OutsideKnownRoots</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string
+<a id="L335"></a><span class="ln"> 335</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">IsARoot</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string
+<a id="L336"></a><span class="ln"> 336</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SymlinkEscapes</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> resolved<span class="hljs-symbol">:</span> string
+<a id="L337"></a><span class="ln"> 337</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CannotResolve</span> <span class="hljs-keyword">of</span> path<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">ResolveFailure</span>
+<a id="L338"></a><span class="ln"> 338</span>  
+<a id="L339"></a><span class="ln"> 339</span>  <span class="hljs-comment">/// A path that passed the gate. Only `Guard.accept` can make one.</span>
+<a id="L340"></a><span class="ln"> 340</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Accepted</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">private</span> { <span class="hljs-title">AcceptedPath</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">AcceptedRoot</span><span class="hljs-symbol">:</span> <span class="hljs-title">RootKind</span> }
+<a id="L341"></a><span class="ln"> 341</span>  
+<a id="L342"></a><span class="ln"> 342</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L343"></a><span class="ln"> 343</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ForceNeed</span> <span class="hljs-symbol">=</span>
+<a id="L344"></a><span class="ln"> 344</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoForce</span>
+<a id="L345"></a><span class="ln"> 345</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OnlyGeneratedFilesDiffer</span>
+<a id="L346"></a><span class="ln"> 346</span>    <span class="hljs-comment">/// A gate checkout is reset hard before every run: nothing in it is anyone&#39;s work.</span>
+<a id="L347"></a><span class="ln"> 347</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DisposableCheckout</span>
+<a id="L348"></a><span class="ln"> 348</span>  
+<a id="L349"></a><span class="ln"> 349</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L350"></a><span class="ln"> 350</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">BranchDeletion</span> <span class="hljs-symbol">=</span>
+<a id="L351"></a><span class="ln"> 351</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">IfMerged</span>
+<a id="L352"></a><span class="ln"> 352</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">BecauseMergedBy</span> <span class="hljs-keyword">of</span> <span class="hljs-title">MergeHow</span>
+<a id="L353"></a><span class="ln"> 353</span>  
+<a id="L354"></a><span class="ln"> 354</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L355"></a><span class="ln"> 355</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Operation</span> <span class="hljs-symbol">=</span>
+<a id="L356"></a><span class="ln"> 356</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RemoveWorktree</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Accepted</span> <span class="hljs-symbol">*</span> repo<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">ForceNeed</span>
+<a id="L357"></a><span class="ln"> 357</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RemoveTree</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Accepted</span>
+<a id="L358"></a><span class="ln"> 358</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RemoveFile</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Accepted</span>
+<a id="L359"></a><span class="ln"> 359</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DeleteBranch</span> <span class="hljs-keyword">of</span> repo<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> name<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">BranchDeletion</span>
+<a id="L360"></a><span class="ln"> 360</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Terminate</span> <span class="hljs-keyword">of</span> pid<span class="hljs-symbol">:</span> int <span class="hljs-symbol">*</span> startTicks<span class="hljs-symbol">:</span> int64
+<a id="L361"></a><span class="ln"> 361</span>  
+<a id="L362"></a><span class="ln"> 362</span>  <span class="hljs-comment">/// What happened when an operation ran.</span>
+<a id="L363"></a><span class="ln"> 363</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L364"></a><span class="ln"> 364</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span>
+<a id="L365"></a><span class="ln"> 365</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Done</span> <span class="hljs-keyword">of</span> reclaimedBytes<span class="hljs-symbol">:</span> int64
+<a id="L366"></a><span class="ln"> 366</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Failed</span> <span class="hljs-keyword">of</span> why<span class="hljs-symbol">:</span> string
+<a id="L367"></a><span class="ln"> 367</span>  
+<a id="L368"></a><span class="ln"> 368</span>  <span class="hljs-comment">/// What looking again right before acting found.</span>
+<a id="L369"></a><span class="ln"> 369</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L370"></a><span class="ln"> 370</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Rechecked</span> <span class="hljs-symbol">=</span>
+<a id="L371"></a><span class="ln"> 371</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Fresh</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Leftover</span>
+<a id="L372"></a><span class="ln"> 372</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Gone</span>
+<a id="L373"></a><span class="ln"> 373</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CouldNotLook</span> <span class="hljs-keyword">of</span> why<span class="hljs-symbol">:</span> string
+<a id="L374"></a><span class="ln"> 374</span>  
+<a id="L375"></a><span class="ln"> 375</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Effects</span> <span class="hljs-symbol">=</span>
+<a id="L376"></a><span class="ln"> 376</span>    { <span class="hljs-comment">/// Gather the facts about one target again and classify them.</span>
+<a id="L377"></a><span class="ln"> 377</span>      <span class="hljs-title">Recheck</span><span class="hljs-symbol">:</span> <span class="hljs-title">Target</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Rechecked</span>
+<a id="L378"></a><span class="ln"> 378</span>      <span class="hljs-comment">/// Resolve a path to its real location (symlinks followed).</span>
+<a id="L379"></a><span class="ln"> 379</span>      <span class="hljs-title">Resolve</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">ResolveFailure</span><span class="hljs-symbol">&gt;</span>
+<a id="L380"></a><span class="ln"> 380</span>      <span class="hljs-title">Perform</span><span class="hljs-symbol">:</span> <span class="hljs-title">Operation</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Outcome</span> }
+<a id="L381"></a><span class="ln"> 381</span>  
+<a id="L382"></a><span class="ln"> 382</span>  <span class="hljs-comment">/// The same hands for a caller whose looking and doing wait on something outside the process (git, another process):</span>
+<a id="L383"></a><span class="ln"> 383</span>  <span class="hljs-comment">/// each is a Task, so the run awaits it and no thread is held while it waits. `Resolve` only reads the file system.</span>
+<a id="L384"></a><span class="ln"> 384</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">AsyncEffects</span> <span class="hljs-symbol">=</span>
+<a id="L385"></a><span class="ln"> 385</span>    { <span class="hljs-title">Recheck</span><span class="hljs-symbol">:</span> <span class="hljs-title">Target</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Rechecked</span><span class="hljs-symbol">&gt;</span>
+<a id="L386"></a><span class="ln"> 386</span>      <span class="hljs-title">Resolve</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">ResolveFailure</span><span class="hljs-symbol">&gt;</span>
+<a id="L387"></a><span class="ln"> 387</span>      <span class="hljs-title">Perform</span><span class="hljs-symbol">:</span> <span class="hljs-title">Operation</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Outcome</span><span class="hljs-symbol">&gt;</span> }
+<a id="L388"></a><span class="ln"> 388</span>  
+<a id="L389"></a><span class="ln"> 389</span>  <span class="hljs-comment">/// What a confirmation is for. Built from the id of the plan the caller was shown.</span>
+<a id="L390"></a><span class="ln"> 390</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Confirmation</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">private</span> <span class="hljs-title">ConfirmedSafe</span> <span class="hljs-keyword">of</span> <span class="hljs-title">PlanId</span>
+<a id="L391"></a><span class="ln"> 391</span>  
+<a id="L392"></a><span class="ln"> 392</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L393"></a><span class="ln"> 393</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">SkipReason</span> <span class="hljs-symbol">=</span>
+<a id="L394"></a><span class="ln"> 394</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StandingChanged</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Standing</span>
+<a id="L395"></a><span class="ln"> 395</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">IdentityChanged</span>
+<a id="L396"></a><span class="ln"> 396</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Refused</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Refusal</span>
+<a id="L397"></a><span class="ln"> 397</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LookFailed</span> <span class="hljs-keyword">of</span> why<span class="hljs-symbol">:</span> string
+<a id="L398"></a><span class="ln"> 398</span>  
+<a id="L399"></a><span class="ln"> 399</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L400"></a><span class="ln"> 400</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StepResult</span> <span class="hljs-symbol">=</span>
+<a id="L401"></a><span class="ln"> 401</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Ran</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Outcome</span>
+<a id="L402"></a><span class="ln"> 402</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AlreadyGone</span>
+<a id="L403"></a><span class="ln"> 403</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Skipped</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SkipReason</span>
+<a id="L404"></a><span class="ln"> 404</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Presented</span>
+<a id="L405"></a><span class="ln"> 405</span>  
+<a id="L406"></a><span class="ln"> 406</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Executed</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Step</span><span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>; <span class="hljs-title">Result</span><span class="hljs-symbol">:</span> <span class="hljs-title">StepResult</span> }
+<a id="L407"></a><span class="ln"> 407</span>  
+<a id="L408"></a><span class="ln"> 408</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Report</span> <span class="hljs-symbol">=</span>
+<a id="L409"></a><span class="ln"> 409</span>    { <span class="hljs-title">Executed</span><span class="hljs-symbol">:</span> <span class="hljs-title">Executed</span> list
+<a id="L410"></a><span class="ln"> 410</span>      <span class="hljs-title">ReclaimedBytes</span><span class="hljs-symbol">:</span> int64 }
+<a id="L411"></a><span class="ln"> 411</span>  
+<a id="L412"></a><span class="ln"> 412</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L413"></a><span class="ln"> 413</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ConfirmError</span> <span class="hljs-symbol">=</span>
+<a id="L414"></a><span class="ln"> 414</span>    <span class="hljs-comment">/// The plan the caller was shown is not the plan that exists now.</span>
+<a id="L415"></a><span class="ln"> 415</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlanChanged</span> <span class="hljs-keyword">of</span> shown<span class="hljs-symbol">:</span> <span class="hljs-title">PlanId</span> <span class="hljs-symbol">*</span> current<span class="hljs-symbol">:</span> <span class="hljs-title">PlanId</span>
+<a id="L416"></a><span class="ln"> 416</span>  
+<a id="L417"></a><span class="ln"> 417</span>  <span class="hljs-comment">// ─── Policy: the named numbers ─────────────────────────────────────────</span>
+<a id="L418"></a><span class="ln"> 418</span>  
+<a id="L419"></a><span class="ln"> 419</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Thresholds</span> <span class="hljs-symbol">=</span>
+<a id="L420"></a><span class="ln"> 420</span>    <span class="hljs-comment">/// A repo with more leftover worktrees than this gets the one-line nudge in session replies. Two is a</span>
+<a id="L421"></a><span class="ln"> 421</span>    <span class="hljs-comment">/// normal amount of parallel work; the machine this was written for had a hundred.</span>
+<a id="L422"></a><span class="ln"> 422</span>    <span class="hljs-keyword">let</span> leftoverWorktreeNudge <span class="hljs-symbol">=</span> <span class="hljs-number">5</span>
+<a id="L423"></a><span class="ln"> 423</span>    <span class="hljs-comment">/// The gate&#39;s state dir past this size gets the nudge. One checkout and its tier clones is a few GB; the</span>
+<a id="L424"></a><span class="ln"> 424</span>    <span class="hljs-comment">/// 172 GB this was written for is what a missing reaper does.</span>
+<a id="L425"></a><span class="ln"> 425</span>    <span class="hljs-keyword">let</span> gateDirNudgeBytes <span class="hljs-symbol">=</span> <span class="hljs-number">40L</span> <span class="hljs-symbol">*</span> <span class="hljs-number">1024L</span> <span class="hljs-symbol">*</span> <span class="hljs-number">1024L</span> <span class="hljs-symbol">*</span> <span class="hljs-number">1024L</span>
+<a id="L426"></a><span class="ln"> 426</span>    <span class="hljs-comment">/// How many files a standing or a step names before it says &quot;and N more&quot;.</span>
+<a id="L427"></a><span class="ln"> 427</span>    <span class="hljs-keyword">let</span> filesNamed <span class="hljs-symbol">=</span> <span class="hljs-number">5</span>
+<a id="L428"></a><span class="ln"> 428</span>  
+<a id="L429"></a><span class="ln"> 429</span>  <span class="hljs-comment">// ─── Describing ────────────────────────────────────────────────────────</span>
+<a id="L430"></a><span class="ln"> 430</span>  
+<a id="L431"></a><span class="ln"> 431</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span>
+<a id="L432"></a><span class="ln"> 432</span>    <span class="hljs-keyword">let</span> describe (kind<span class="hljs-symbol">:</span> <span class="hljs-title">LeftoverKind</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L433"></a><span class="ln"> 433</span>      <span class="hljs-keyword">match</span> kind <span class="hljs-keyword">with</span>
+<a id="L434"></a><span class="ln"> 434</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">AgentWorktree</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;agent worktree&quot;</span>
+<a id="L435"></a><span class="ln"> 435</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GateCheckout</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;gate checkout&quot;</span>
+<a id="L436"></a><span class="ln"> 436</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GateTierClone</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;gate tier clone&quot;</span>
+<a id="L437"></a><span class="ln"> 437</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GatePassRecord</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;gate pass record&quot;</span>
+<a id="L438"></a><span class="ln"> 438</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">HostCacheEntry</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;host cache entry&quot;</span>
+<a id="L439"></a><span class="ln"> 439</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">WorkerLogFile</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;worker log&quot;</span>
+<a id="L440"></a><span class="ln"> 440</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">TempRunDir</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;temp run&quot;</span>
+<a id="L441"></a><span class="ln"> 441</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">OrphanProcess</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;orphan process&quot;</span>
+<a id="L442"></a><span class="ln"> 442</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">StaleBranch</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;agent branch&quot;</span>
+<a id="L443"></a><span class="ln"> 443</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">SpawnedRegistryEntry</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;spawned-daemon registry entry&quot;</span>
+<a id="L444"></a><span class="ln"> 444</span>  
+<a id="L445"></a><span class="ln"> 445</span>    <span class="hljs-keyword">let</span> all <span class="hljs-symbol">:</span> <span class="hljs-title">LeftoverKind</span> list <span class="hljs-symbol">=</span>
+<a id="L446"></a><span class="ln"> 446</span>      [ <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">AgentWorktree</span>; <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GateCheckout</span>; <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GateTierClone</span>; <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GatePassRecord</span>
+<a id="L447"></a><span class="ln"> 447</span>        <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">HostCacheEntry</span>; <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">WorkerLogFile</span>; <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">TempRunDir</span>
+<a id="L448"></a><span class="ln"> 448</span>        <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">OrphanProcess</span>; <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">StaleBranch</span>; <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">SpawnedRegistryEntry</span> ]
+<a id="L449"></a><span class="ln"> 449</span>  
+<a id="L450"></a><span class="ln"> 450</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Target</span> <span class="hljs-symbol">=</span>
+<a id="L451"></a><span class="ln"> 451</span>    <span class="hljs-keyword">let</span> describe (target<span class="hljs-symbol">:</span> <span class="hljs-title">Target</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L452"></a><span class="ln"> 452</span>      <span class="hljs-keyword">match</span> target <span class="hljs-keyword">with</span>
+<a id="L453"></a><span class="ln"> 453</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">Directory</span> path <span class="hljs-symbol">-&gt;</span> path
+<a id="L454"></a><span class="ln"> 454</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">File</span> path <span class="hljs-symbol">-&gt;</span> path
+<a id="L455"></a><span class="ln"> 455</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">GitBranch</span>(repo, name) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s [branch %s]&quot;</span> repo name
+<a id="L456"></a><span class="ln"> 456</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">RunningProcess</span>(pid, _) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;pid %d&quot;</span> pid
+<a id="L457"></a><span class="ln"> 457</span>  
+<a id="L458"></a><span class="ln"> 458</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">UnknownReason</span> <span class="hljs-symbol">=</span>
+<a id="L459"></a><span class="ln"> 459</span>    <span class="hljs-keyword">let</span> describe (why<span class="hljs-symbol">:</span> <span class="hljs-title">UnknownReason</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L460"></a><span class="ln"> 460</span>      <span class="hljs-keyword">match</span> why <span class="hljs-keyword">with</span>
+<a id="L461"></a><span class="ln"> 461</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">GitUnavailable</span> detail <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;git would not answer (%s)&quot;</span> detail
+<a id="L462"></a><span class="ln"> 462</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">StatusUnreadable</span> detail <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;its status could not be read (%s)&quot;</span> detail
+<a id="L463"></a><span class="ln"> 463</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">MergeUndecidable</span> detail <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;whether it is merged could not be decided (%s)&quot;</span> detail
+<a id="L464"></a><span class="ln"> 464</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">PathOutsideKnownRoots</span> path <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s is outside every directory SageFs manages&quot;</span> path
+<a id="L465"></a><span class="ln"> 465</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">SymlinkEscapesRoot</span>(path, target) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s is a link that leaves its directory (to %s)&quot;</span> path target
+<a id="L466"></a><span class="ln"> 466</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">OwnerLivenessUndecidable</span> detail <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;whether its owner is alive could not be decided (%s)&quot;</span> detail
+<a id="L467"></a><span class="ln"> 467</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NotReadable</span> detail <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;it could not be read (%s)&quot;</span> detail
+<a id="L468"></a><span class="ln"> 468</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NoRuleToJudgeBy</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;nothing says how long it is kept or who owns it&quot;</span>
+<a id="L469"></a><span class="ln"> 469</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NoCurrentOwner</span> detail <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;no process uses it and nothing in the gate&#39;s current layout owns it (%s); look before removing it&quot;</span> detail
+<a id="L470"></a><span class="ln"> 470</span>  
+<a id="L471"></a><span class="ln"> 471</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">InUseReason</span> <span class="hljs-symbol">=</span>
+<a id="L472"></a><span class="ln"> 472</span>    <span class="hljs-keyword">let</span> describe (reason<span class="hljs-symbol">:</span> <span class="hljs-title">InUseReason</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L473"></a><span class="ln"> 473</span>      <span class="hljs-keyword">match</span> reason <span class="hljs-keyword">with</span>
+<a id="L474"></a><span class="ln"> 474</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">LiveSession</span> id <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;session %s is running in it&quot;</span> id
+<a id="L475"></a><span class="ln"> 475</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">LeaseHeld</span> holder <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s holds a lease on it&quot;</span> holder
+<a id="L476"></a><span class="ln"> 476</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">ProcessWorkingDirectory</span>(pid, name) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s (pid %d) has it as its working directory&quot;</span> name pid
+<a id="L477"></a><span class="ln"> 477</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">GateRunning</span> pid <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;a gate run (pid %d) is using it&quot;</span> pid
+<a id="L478"></a><span class="ln"> 478</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">CheckedOutInWorktree</span> path <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;it is checked out in %s&quot;</span> path
+<a id="L479"></a><span class="ln"> 479</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">OwnerAlive</span> pid <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;its owner (pid %d) is alive&quot;</span> pid
+<a id="L480"></a><span class="ln"> 480</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">UsedBySession</span> id <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;session %s uses it&quot;</span> id
+<a id="L481"></a><span class="ln"> 481</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">CurrentSdkHost</span> sdk <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;it is the host for the SDK the daemon resolves now (%s)&quot;</span> sdk
+<a id="L482"></a><span class="ln"> 482</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">LockedByLiveProcess</span>(pid, reason) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;locked by a live process (pid %d): %s&quot;</span> pid reason
+<a id="L483"></a><span class="ln"> 483</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">RunsFrom</span>(pid, name) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s (pid %d) is running from it&quot;</span> name pid
+<a id="L484"></a><span class="ln"> 484</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">InvokingGate</span> repo <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;the gate run for %s is about to use it&quot;</span> repo
+<a id="L485"></a><span class="ln"> 485</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">HeldByCohort</span> holder <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;a cohort holds it (%s), so the conductor manages it&quot;</span> holder
+<a id="L486"></a><span class="ln"> 486</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">InUseReason</span>.<span class="hljs-title">LockedByPerson</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L487"></a><span class="ln"> 487</span>        sprintf <span class="hljs-string">&quot;a person locked it with git worktree lock (reason: \&quot;%s\&quot;); SageFs never releases that, `git worktree unlock &lt;path&gt;` does&quot;</span> reason
+<a id="L488"></a><span class="ln"> 488</span>  
+<a id="L489"></a><span class="ln"> 489</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">MergeHow</span> <span class="hljs-symbol">=</span>
+<a id="L490"></a><span class="ln"> 490</span>    <span class="hljs-keyword">let</span> describe (how<span class="hljs-symbol">:</span> <span class="hljs-title">MergeHow</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L491"></a><span class="ln"> 491</span>      <span class="hljs-keyword">match</span> how <span class="hljs-keyword">with</span>
+<a id="L492"></a><span class="ln"> 492</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;an ancestor of the base branch&quot;</span>
+<a id="L493"></a><span class="ln"> 493</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">PatchEquivalent</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;every commit has an equivalent on the base branch (rebased or squashed)&quot;</span>
+<a id="L494"></a><span class="ln"> 494</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">TreeEqual</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;its tree is identical to the base branch&#39;s&quot;</span>
+<a id="L495"></a><span class="ln"> 495</span>  
+<a id="L496"></a><span class="ln"> 496</span>  <span class="hljs-comment">/// Which paths a build or a test run writes again, and so are not anyone&#39;s work.</span>
+<a id="L497"></a><span class="ln"> 497</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Generated</span> <span class="hljs-symbol">=</span>
+<a id="L498"></a><span class="ln"> 498</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> segments (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L499"></a><span class="ln"> 499</span>      path.<span class="hljs-title">Replace</span>(&#39;\\&#39;, &#39;<span class="hljs-symbol">/</span>&#39;).<span class="hljs-title">Split</span>([<span class="hljs-symbol">|</span> &#39;<span class="hljs-symbol">/</span>&#39; <span class="hljs-symbol">|</span>], <span class="hljs-title">StringSplitOptions</span>.<span class="hljs-title">RemoveEmptyEntries</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList
+<a id="L500"></a><span class="ln"> 500</span>  
+<a id="L501"></a><span class="ln"> 501</span>    <span class="hljs-comment">/// The rule that says a changed path is regenerated, if one does.</span>
+<a id="L502"></a><span class="ln"> 502</span>    <span class="hljs-keyword">let</span> ruleFor (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string option <span class="hljs-symbol">=</span>
+<a id="L503"></a><span class="ln"> 503</span>      <span class="hljs-keyword">let</span> parts <span class="hljs-symbol">=</span> segments path
+<a id="L504"></a><span class="ln"> 504</span>      <span class="hljs-keyword">let</span> name <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">List</span>.tryLast parts <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> n <span class="hljs-symbol">-&gt;</span> n <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L505"></a><span class="ln"> 505</span>      <span class="hljs-keyword">let</span> directories <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> parts <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> [] <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">List</span>.take (parts.<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> <span class="hljs-number">1</span>) parts
+<a id="L506"></a><span class="ln"> 506</span>      <span class="hljs-keyword">let</span> inDirectory (dir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> directories <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.contains dir
+<a id="L507"></a><span class="ln"> 507</span>      <span class="hljs-keyword">match</span> () <span class="hljs-keyword">with</span>
+<a id="L508"></a><span class="ln"> 508</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> inDirectory <span class="hljs-string">&quot;bin&quot;</span> <span class="hljs-symbol">||</span> inDirectory <span class="hljs-string">&quot;obj&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;build output&quot;</span>
+<a id="L509"></a><span class="ln"> 509</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> name <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;packages.lock.json&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;restore lock file the build rewrites&quot;</span>
+<a id="L510"></a><span class="ln"> 510</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> name.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;.received.&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;snapshot output a failed Verify run leaves&quot;</span>
+<a id="L511"></a><span class="ln"> 511</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> inDirectory <span class="hljs-string">&quot;node_modules&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;installed packages&quot;</span>
+<a id="L512"></a><span class="ln"> 512</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> inDirectory <span class="hljs-string">&quot;TestResults&quot;</span> <span class="hljs-symbol">||</span> inDirectory <span class="hljs-string">&quot;test-results&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;test results&quot;</span>
+<a id="L513"></a><span class="ln"> 513</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> inDirectory <span class="hljs-string">&quot;.fable&quot;</span> <span class="hljs-symbol">||</span> inDirectory <span class="hljs-string">&quot;fable_modules&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;Fable output&quot;</span>
+<a id="L514"></a><span class="ln"> 514</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> inDirectory <span class="hljs-string">&quot;.vs&quot;</span> <span class="hljs-symbol">||</span> inDirectory <span class="hljs-string">&quot;.ionide&quot;</span> <span class="hljs-symbol">||</span> inDirectory <span class="hljs-string">&quot;.idea&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;editor state&quot;</span>
+<a id="L515"></a><span class="ln"> 515</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> inDirectory <span class="hljs-string">&quot;.cache&quot;</span> <span class="hljs-symbol">||</span> inDirectory <span class="hljs-string">&quot;__pycache__&quot;</span> <span class="hljs-symbol">||</span> inDirectory <span class="hljs-string">&quot;.paket&quot;</span> <span class="hljs-symbol">||</span> inDirectory <span class="hljs-string">&quot;.fake&quot;</span> <span class="hljs-symbol">||</span> inDirectory <span class="hljs-string">&quot;.nuget&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;tool cache&quot;</span>
+<a id="L516"></a><span class="ln"> 516</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> inDirectory <span class="hljs-string">&quot;.SageFs&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;SageFs&#39;s own warmup state&quot;</span>
+<a id="L517"></a><span class="ln"> 517</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L518"></a><span class="ln"> 518</span>  
+<a id="L519"></a><span class="ln"> 519</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span>
+<a id="L520"></a><span class="ln"> 520</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> files (ne<span class="hljs-symbol">:</span> <span class="hljs-title">NonEmpty</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">ChangedFile</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L521"></a><span class="ln"> 521</span>      <span class="hljs-keyword">let</span> all <span class="hljs-symbol">=</span> <span class="hljs-title">NonEmpty</span>.toList ne <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">Path</span>)
+<a id="L522"></a><span class="ln"> 522</span>      <span class="hljs-keyword">let</span> shown <span class="hljs-symbol">=</span> all <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.truncate <span class="hljs-title">Thresholds</span>.filesNamed
+<a id="L523"></a><span class="ln"> 523</span>      <span class="hljs-keyword">let</span> more <span class="hljs-symbol">=</span> all.<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> shown.<span class="hljs-title">Length</span>
+<a id="L524"></a><span class="ln"> 524</span>      <span class="hljs-keyword">match</span> more <span class="hljs-keyword">with</span>
+<a id="L525"></a><span class="ln"> 525</span>      <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">String</span>.<span class="hljs-title">Join</span>(<span class="hljs-string">&quot;, &quot;</span>, shown)
+<a id="L526"></a><span class="ln"> 526</span>      <span class="hljs-symbol">|</span> n <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s and %d more&quot;</span> (<span class="hljs-title">String</span>.<span class="hljs-title">Join</span>(<span class="hljs-string">&quot;, &quot;</span>, shown)) n
+<a id="L527"></a><span class="ln"> 527</span>  
+<a id="L528"></a><span class="ln"> 528</span>    <span class="hljs-keyword">let</span> describe (standing<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L529"></a><span class="ln"> 529</span>      <span class="hljs-keyword">match</span> standing <span class="hljs-keyword">with</span>
+<a id="L530"></a><span class="ln"> 530</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span>(first, more) <span class="hljs-symbol">-&gt;</span>
+<a id="L531"></a><span class="ln"> 531</span>        sprintf <span class="hljs-string">&quot;in use: %s&quot;</span> (<span class="hljs-title">String</span>.<span class="hljs-title">Join</span>(<span class="hljs-string">&quot;; &quot;</span>, (first <span class="hljs-symbol">::</span> more) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map <span class="hljs-title">InUseReason</span>.describe))
+<a id="L532"></a><span class="ln"> 532</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Merged</span> how <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;merged: %s&quot;</span> (<span class="hljs-title">MergeHow</span>.describe how)
+<a id="L533"></a><span class="ln"> 533</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">CleanButUnmerged</span> commits <span class="hljs-symbol">-&gt;</span>
+<a id="L534"></a><span class="ln"> 534</span>        sprintf <span class="hljs-string">&quot;%d commit(s) the base branch lacks (%s)&quot;</span> (<span class="hljs-title">NonEmpty</span>.length commits) commits.<span class="hljs-title">Head</span>.<span class="hljs-title">Subject</span>
+<a id="L535"></a><span class="ln"> 535</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span>(listed, how) <span class="hljs-symbol">-&gt;</span>
+<a id="L536"></a><span class="ln"> 536</span>        sprintf <span class="hljs-string">&quot;merged (%s); only build output differs: %s&quot;</span> (<span class="hljs-title">MergeHow</span>.describe how) (files listed)
+<a id="L537"></a><span class="ln"> 537</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> listed <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;uncommitted work: %s&quot;</span> (files listed)
+<a id="L538"></a><span class="ln"> 538</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Orphaned</span> since <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;orphaned: its owner has been gone since %s&quot;</span> (since.<span class="hljs-title">ToString</span> <span class="hljs-string">&quot;yyyy-MM-dd&quot;</span>)
+<a id="L539"></a><span class="ln"> 539</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Expired</span>(lastUsed, after) <span class="hljs-symbol">-&gt;</span>
+<a id="L540"></a><span class="ln"> 540</span>        sprintf <span class="hljs-string">&quot;expired: last used %s, kept for %g day(s)&quot;</span> (lastUsed.<span class="hljs-title">ToString</span> <span class="hljs-string">&quot;yyyy-MM-dd&quot;</span>) after.<span class="hljs-title">TotalDays</span>
+<a id="L541"></a><span class="ln"> 541</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">WithinRetention</span> until <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;kept until %s&quot;</span> (until.<span class="hljs-title">ToString</span> <span class="hljs-string">&quot;yyyy-MM-dd&quot;</span>)
+<a id="L542"></a><span class="ln"> 542</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Newest</span>(rank, keep) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;kept: number %d of the newest %d&quot;</span> (rank <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>) keep
+<a id="L543"></a><span class="ln"> 543</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Superseded</span> keep <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;superseded: older than the newest %d&quot;</span> keep
+<a id="L544"></a><span class="ln"> 544</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> why <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;unknown: %s&quot;</span> (<span class="hljs-title">UnknownReason</span>.describe why)
+<a id="L545"></a><span class="ln"> 545</span>  
+<a id="L546"></a><span class="ln"> 546</span>    <span class="hljs-comment">/// Whether a worktree with this standing holds work that exists nowhere else: commits the base branch lacks, or uncommitted</span>
+<a id="L547"></a><span class="ln"> 547</span>    <span class="hljs-comment">/// files that are somebody&#39;s. A worktree somebody is using is not counted, its work is in front of them.</span>
+<a id="L548"></a><span class="ln"> 548</span>    <span class="hljs-keyword">let</span> holdsWork (standing<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L549"></a><span class="ln"> 549</span>      <span class="hljs-keyword">match</span> standing <span class="hljs-keyword">with</span>
+<a id="L550"></a><span class="ln"> 550</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">CleanButUnmerged</span> _
+<a id="L551"></a><span class="ln"> 551</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L552"></a><span class="ln"> 552</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span> _
+<a id="L553"></a><span class="ln"> 553</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Merged</span> _
+<a id="L554"></a><span class="ln"> 554</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span> _
+<a id="L555"></a><span class="ln"> 555</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Orphaned</span> _
+<a id="L556"></a><span class="ln"> 556</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Expired</span> _
+<a id="L557"></a><span class="ln"> 557</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">WithinRetention</span> _
+<a id="L558"></a><span class="ln"> 558</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Newest</span> _
+<a id="L559"></a><span class="ln"> 559</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Superseded</span> _
+<a id="L560"></a><span class="ln"> 560</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L561"></a><span class="ln"> 561</span>  
+<a id="L562"></a><span class="ln"> 562</span>    <span class="hljs-comment">/// Whether a standing is one a merged worktree can have, and so one a grace can hold back.</span>
+<a id="L563"></a><span class="ln"> 563</span>    <span class="hljs-keyword">let</span> isMerged (standing<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L564"></a><span class="ln"> 564</span>      <span class="hljs-keyword">match</span> standing <span class="hljs-keyword">with</span>
+<a id="L565"></a><span class="ln"> 565</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Merged</span> _
+<a id="L566"></a><span class="ln"> 566</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L567"></a><span class="ln"> 567</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span> _
+<a id="L568"></a><span class="ln"> 568</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">CleanButUnmerged</span> _
+<a id="L569"></a><span class="ln"> 569</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> _
+<a id="L570"></a><span class="ln"> 570</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Orphaned</span> _
+<a id="L571"></a><span class="ln"> 571</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Expired</span> _
+<a id="L572"></a><span class="ln"> 572</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">WithinRetention</span> _
+<a id="L573"></a><span class="ln"> 573</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Newest</span> _
+<a id="L574"></a><span class="ln"> 574</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Superseded</span> _
+<a id="L575"></a><span class="ln"> 575</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L576"></a><span class="ln"> 576</span>  
+<a id="L577"></a><span class="ln"> 577</span>    <span class="hljs-comment">/// Whether the worktree has uncommitted files that are somebody&#39;s work: the ones a salvage commit holds.</span>
+<a id="L578"></a><span class="ln"> 578</span>    <span class="hljs-keyword">let</span> hasUncommittedWork (standing<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L579"></a><span class="ln"> 579</span>      <span class="hljs-keyword">match</span> standing <span class="hljs-keyword">with</span>
+<a id="L580"></a><span class="ln"> 580</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L581"></a><span class="ln"> 581</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span> _
+<a id="L582"></a><span class="ln"> 582</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Merged</span> _
+<a id="L583"></a><span class="ln"> 583</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">CleanButUnmerged</span> _
+<a id="L584"></a><span class="ln"> 584</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span> _
+<a id="L585"></a><span class="ln"> 585</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Orphaned</span> _
+<a id="L586"></a><span class="ln"> 586</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Expired</span> _
+<a id="L587"></a><span class="ln"> 587</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">WithinRetention</span> _
+<a id="L588"></a><span class="ln"> 588</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Newest</span> _
+<a id="L589"></a><span class="ln"> 589</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Superseded</span> _
+<a id="L590"></a><span class="ln"> 590</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L591"></a><span class="ln"> 591</span>  
+<a id="L592"></a><span class="ln"> 592</span>    <span class="hljs-comment">/// Whether something is using it right now, which is what makes a worktree &quot;in use&quot; and not &quot;quiet&quot; in the ledger.</span>
+<a id="L593"></a><span class="ln"> 593</span>    <span class="hljs-keyword">let</span> isInUse (standing<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L594"></a><span class="ln"> 594</span>      <span class="hljs-keyword">match</span> standing <span class="hljs-keyword">with</span>
+<a id="L595"></a><span class="ln"> 595</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L596"></a><span class="ln"> 596</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Merged</span> _
+<a id="L597"></a><span class="ln"> 597</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">CleanButUnmerged</span> _
+<a id="L598"></a><span class="ln"> 598</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span> _
+<a id="L599"></a><span class="ln"> 599</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> _
+<a id="L600"></a><span class="ln"> 600</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Orphaned</span> _
+<a id="L601"></a><span class="ln"> 601</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Expired</span> _
+<a id="L602"></a><span class="ln"> 602</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">WithinRetention</span> _
+<a id="L603"></a><span class="ln"> 603</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Newest</span> _
+<a id="L604"></a><span class="ln"> 604</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Superseded</span> _
+<a id="L605"></a><span class="ln"> 605</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L606"></a><span class="ln"> 606</span>  
+<a id="L607"></a><span class="ln"> 607</span>    <span class="hljs-keyword">let</span> reclaimability (standing<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Reclaimability</span> <span class="hljs-symbol">=</span>
+<a id="L608"></a><span class="ln"> 608</span>      <span class="hljs-keyword">match</span> standing <span class="hljs-keyword">with</span>
+<a id="L609"></a><span class="ln"> 609</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Merged</span> _
+<a id="L610"></a><span class="ln"> 610</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span> _
+<a id="L611"></a><span class="ln"> 611</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Orphaned</span> _
+<a id="L612"></a><span class="ln"> 612</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Expired</span> _
+<a id="L613"></a><span class="ln"> 613</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Superseded</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">Reclaimable</span>
+<a id="L614"></a><span class="ln"> 614</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">CleanButUnmerged</span> _
+<a id="L615"></a><span class="ln"> 615</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">NeedsReview</span>
+<a id="L616"></a><span class="ln"> 616</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span> _
+<a id="L617"></a><span class="ln"> 617</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">WithinRetention</span> _
+<a id="L618"></a><span class="ln"> 618</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Newest</span> _
+<a id="L619"></a><span class="ln"> 619</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">Untouchable</span>
+<a id="L620"></a><span class="ln"> 620</span>  
+<a id="L621"></a><span class="ln"> 621</span>  <span class="hljs-comment">// ─── Classifying ───────────────────────────────────────────────────────</span>
+<a id="L622"></a><span class="ln"> 622</span>  
+<a id="L623"></a><span class="ln"> 623</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> byGit (merge<span class="hljs-symbol">:</span> <span class="hljs-title">MergeEvidence</span>) (changes<span class="hljs-symbol">:</span> <span class="hljs-title">ChangedFile</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span>
+<a id="L624"></a><span class="ln"> 624</span>    <span class="hljs-keyword">let</span> real <span class="hljs-symbol">=</span> changes <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">Origin</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ChangeOrigin</span>.<span class="hljs-title">Real</span>)
+<a id="L625"></a><span class="ln"> 625</span>    <span class="hljs-keyword">let</span> generated <span class="hljs-symbol">=</span> changes <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">Origin</span> <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">ChangeOrigin</span>.<span class="hljs-title">Real</span>)
+<a id="L626"></a><span class="ln"> 626</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">NonEmpty</span>.tryOfList real <span class="hljs-keyword">with</span>
+<a id="L627"></a><span class="ln"> 627</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> files <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> files
+<a id="L628"></a><span class="ln"> 628</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L629"></a><span class="ln"> 629</span>      <span class="hljs-keyword">match</span> merge <span class="hljs-keyword">with</span>
+<a id="L630"></a><span class="ln"> 630</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">MergeEvidence</span>.<span class="hljs-title">UnmergedCommits</span> commits <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">CleanButUnmerged</span> commits
+<a id="L631"></a><span class="ln"> 631</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">MergeEvidence</span>.<span class="hljs-title">MergeNotDecidable</span> why <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> why
+<a id="L632"></a><span class="ln"> 632</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">MergeEvidence</span>.<span class="hljs-title">MergedInto</span> how <span class="hljs-symbol">-&gt;</span>
+<a id="L633"></a><span class="ln"> 633</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">NonEmpty</span>.tryOfList generated <span class="hljs-keyword">with</span>
+<a id="L634"></a><span class="ln"> 634</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> files <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span>(files, how)
+<a id="L635"></a><span class="ln"> 635</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Merged</span> how
+<a id="L636"></a><span class="ln"> 636</span>  
+<a id="L637"></a><span class="ln"> 637</span>  <span class="hljs-comment">/// A merged worktree is not reclaimable until it has been quiet for its grace. The agent that made it may be resumed (the gate</span>
+<a id="L638"></a><span class="ln"> 638</span>  <span class="hljs-comment">/// often finds a flake in what an agent wrote), and a resume needs its worktree. A subject says how long by `Retention.KeepFor`</span>
+<a id="L639"></a><span class="ln"> 639</span>  <span class="hljs-comment">/// and when it was last in use by `LastTouched`. Only a merged standing can wait: work that exists nowhere else is judged by</span>
+<a id="L640"></a><span class="ln"> 640</span>  <span class="hljs-comment">/// what git says, however recently it was used, and a grace never makes anything more reclaimable than it was.</span>
+<a id="L641"></a><span class="ln"> 641</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> withinGrace (now<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>) (subject<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) (standing<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span>
+<a id="L642"></a><span class="ln"> 642</span>    <span class="hljs-keyword">match</span> subject.<span class="hljs-title">Retention</span> <span class="hljs-keyword">with</span>
+<a id="L643"></a><span class="ln"> 643</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Retention</span>.<span class="hljs-title">KeepFor</span> grace <span class="hljs-keyword">when</span> subject.<span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">AgentWorktree</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">Standing</span>.isMerged standing <span class="hljs-symbol">-&gt;</span>
+<a id="L644"></a><span class="ln"> 644</span>      <span class="hljs-keyword">let</span> until <span class="hljs-symbol">=</span> subject.<span class="hljs-title">LastTouched</span> <span class="hljs-symbol">+</span> grace
+<a id="L645"></a><span class="ln"> 645</span>      <span class="hljs-keyword">match</span> now <span class="hljs-symbol">&lt;</span> until <span class="hljs-keyword">with</span>
+<a id="L646"></a><span class="ln"> 646</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">WithinRetention</span> until
+<a id="L647"></a><span class="ln"> 647</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> standing
+<a id="L648"></a><span class="ln"> 648</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Retention</span>.<span class="hljs-title">KeepFor</span> _
+<a id="L649"></a><span class="ln"> 649</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Retention</span>.<span class="hljs-title">KeepNewest</span> _
+<a id="L650"></a><span class="ln"> 650</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Retention</span>.<span class="hljs-title">NeverExpires</span> <span class="hljs-symbol">-&gt;</span> standing
+<a id="L651"></a><span class="ln"> 651</span>  
+<a id="L652"></a><span class="ln"> 652</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> byLineage (now<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>) (subject<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span>
+<a id="L653"></a><span class="ln"> 653</span>    <span class="hljs-keyword">match</span> subject.<span class="hljs-title">Lineage</span> <span class="hljs-keyword">with</span>
+<a id="L654"></a><span class="ln"> 654</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Lineage</span>.<span class="hljs-title">OwnerGone</span>(_, since) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Orphaned</span> since
+<a id="L655"></a><span class="ln"> 655</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Lineage</span>.<span class="hljs-title">WorkingDirectoryGone</span>(_, since) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Orphaned</span> since
+<a id="L656"></a><span class="ln"> 656</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Lineage</span>.<span class="hljs-title">AgentGone</span>(_, since) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Orphaned</span> since
+<a id="L657"></a><span class="ln"> 657</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Lineage</span>.<span class="hljs-title">OwnerAlive</span> pid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span>(<span class="hljs-title">InUseReason</span>.<span class="hljs-title">OwnerAlive</span> pid, [])
+<a id="L658"></a><span class="ln"> 658</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Lineage</span>.<span class="hljs-title">LineageUndecidable</span> why <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span>(<span class="hljs-title">UnknownReason</span>.<span class="hljs-title">OwnerLivenessUndecidable</span> why)
+<a id="L659"></a><span class="ln"> 659</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Lineage</span>.<span class="hljs-title">NoOwnerRecorded</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L660"></a><span class="ln"> 660</span>      <span class="hljs-keyword">match</span> subject.<span class="hljs-title">Retention</span> <span class="hljs-keyword">with</span>
+<a id="L661"></a><span class="ln"> 661</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Retention</span>.<span class="hljs-title">NeverExpires</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NoRuleToJudgeBy</span>
+<a id="L662"></a><span class="ln"> 662</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Retention</span>.<span class="hljs-title">KeepFor</span> keep <span class="hljs-symbol">-&gt;</span>
+<a id="L663"></a><span class="ln"> 663</span>        <span class="hljs-keyword">let</span> until <span class="hljs-symbol">=</span> subject.<span class="hljs-title">LastTouched</span> <span class="hljs-symbol">+</span> keep
+<a id="L664"></a><span class="ln"> 664</span>        <span class="hljs-keyword">match</span> now <span class="hljs-symbol">&gt;=</span> until <span class="hljs-keyword">with</span>
+<a id="L665"></a><span class="ln"> 665</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Expired</span>(subject.<span class="hljs-title">LastTouched</span>, keep)
+<a id="L666"></a><span class="ln"> 666</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">WithinRetention</span> until
+<a id="L667"></a><span class="ln"> 667</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Retention</span>.<span class="hljs-title">KeepNewest</span>(rank, keep) <span class="hljs-symbol">-&gt;</span>
+<a id="L668"></a><span class="ln"> 668</span>        <span class="hljs-keyword">match</span> rank <span class="hljs-symbol">&lt;</span> keep <span class="hljs-keyword">with</span>
+<a id="L669"></a><span class="ln"> 669</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Newest</span>(rank, keep)
+<a id="L670"></a><span class="ln"> 670</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Superseded</span> keep
+<a id="L671"></a><span class="ln"> 671</span>  
+<a id="L672"></a><span class="ln"> 672</span>  <span class="hljs-comment">/// Decide a standing from the facts. Total and deterministic: the same subject and clock give the same answer.</span>
+<a id="L673"></a><span class="ln"> 673</span>  <span class="hljs-keyword">let</span> standingOf (now<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>) (subject<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span>
+<a id="L674"></a><span class="ln"> 674</span>    <span class="hljs-keyword">match</span> subject.<span class="hljs-title">Uses</span> <span class="hljs-keyword">with</span>
+<a id="L675"></a><span class="ln"> 675</span>    <span class="hljs-symbol">|</span> first <span class="hljs-symbol">::</span> more <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span>(first, more)
+<a id="L676"></a><span class="ln"> 676</span>    <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span>
+<a id="L677"></a><span class="ln"> 677</span>      <span class="hljs-keyword">match</span> subject.<span class="hljs-title">Git</span> <span class="hljs-keyword">with</span>
+<a id="L678"></a><span class="ln"> 678</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">GitEvidence</span>.<span class="hljs-title">GitUnreadable</span> why <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> why
+<a id="L679"></a><span class="ln"> 679</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">GitEvidence</span>.<span class="hljs-title">Branch</span> merge <span class="hljs-symbol">-&gt;</span> byGit merge []
+<a id="L680"></a><span class="ln"> 680</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">GitEvidence</span>.<span class="hljs-title">Worktree</span>(merge, changes) <span class="hljs-symbol">-&gt;</span> byGit merge changes <span class="hljs-symbol">|&gt;</span> withinGrace now subject
+<a id="L681"></a><span class="ln"> 681</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">GitEvidence</span>.<span class="hljs-title">NoGitEvidence</span> <span class="hljs-symbol">-&gt;</span> byLineage now subject
+<a id="L682"></a><span class="ln"> 682</span>  
+<a id="L683"></a><span class="ln"> 683</span>  <span class="hljs-comment">/// Classify gathered facts into a leftover of the subject&#39;s kind.</span>
+<a id="L684"></a><span class="ln"> 684</span>  <span class="hljs-keyword">let</span> classify (now<span class="hljs-symbol">:</span> <span class="hljs-title">DateTime</span>) (subject<span class="hljs-symbol">:</span> <span class="hljs-title">Subject</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span> <span class="hljs-symbol">=</span>
+<a id="L685"></a><span class="ln"> 685</span>    <span class="hljs-keyword">let</span> entry <span class="hljs-symbol">:</span> <span class="hljs-title">Entry</span> <span class="hljs-symbol">=</span>
+<a id="L686"></a><span class="ln"> 686</span>      { <span class="hljs-title">Target</span> <span class="hljs-symbol">=</span> subject.<span class="hljs-title">Target</span>
+<a id="L687"></a><span class="ln"> 687</span>        <span class="hljs-title">SizeBytes</span> <span class="hljs-symbol">=</span> subject.<span class="hljs-title">SizeBytes</span>
+<a id="L688"></a><span class="ln"> 688</span>        <span class="hljs-title">Age</span> <span class="hljs-symbol">=</span> now <span class="hljs-symbol">-</span> subject.<span class="hljs-title">LastTouched</span>
+<a id="L689"></a><span class="ln"> 689</span>        <span class="hljs-title">Owner</span> <span class="hljs-symbol">=</span> subject.<span class="hljs-title">Owner</span>
+<a id="L690"></a><span class="ln"> 690</span>        <span class="hljs-title">Lineage</span> <span class="hljs-symbol">=</span> subject.<span class="hljs-title">Lineage</span>
+<a id="L691"></a><span class="ln"> 691</span>        <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span> standingOf now subject }
+<a id="L692"></a><span class="ln"> 692</span>    <span class="hljs-keyword">let</span> nameOf (target<span class="hljs-symbol">:</span> <span class="hljs-title">Target</span>) <span class="hljs-symbol">=</span>
+<a id="L693"></a><span class="ln"> 693</span>      <span class="hljs-keyword">match</span> target <span class="hljs-keyword">with</span>
+<a id="L694"></a><span class="ln"> 694</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">Directory</span> p
+<a id="L695"></a><span class="ln"> 695</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">File</span> p <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span>(p.<span class="hljs-title">TrimEnd</span>(&#39;<span class="hljs-symbol">/</span>&#39;, &#39;\\&#39;))
+<a id="L696"></a><span class="ln"> 696</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Target</span>.describe other
+<a id="L697"></a><span class="ln"> 697</span>    <span class="hljs-keyword">match</span> subject.<span class="hljs-title">Kind</span> <span class="hljs-keyword">with</span>
+<a id="L698"></a><span class="ln"> 698</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">AgentWorktree</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span>(entry, { <span class="hljs-title">Repo</span> <span class="hljs-symbol">=</span> subject.<span class="hljs-title">Repo</span>; <span class="hljs-title">Branch</span> <span class="hljs-symbol">=</span> subject.<span class="hljs-title">Branch</span> })
+<a id="L699"></a><span class="ln"> 699</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GateCheckout</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L700"></a><span class="ln"> 700</span>      <span class="hljs-keyword">let</span> registration <span class="hljs-symbol">=</span>
+<a id="L701"></a><span class="ln"> 701</span>        <span class="hljs-keyword">match</span> subject.<span class="hljs-title">Repo</span> <span class="hljs-keyword">with</span>
+<a id="L702"></a><span class="ln"> 702</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RepoLink</span>.<span class="hljs-title">InRepo</span> repo <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Registration</span>.<span class="hljs-title">WorktreeOf</span> repo
+<a id="L703"></a><span class="ln"> 703</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RepoLink</span>.<span class="hljs-title">NoRepo</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Registration</span>.<span class="hljs-title">NotRegistered</span>
+<a id="L704"></a><span class="ln"> 704</span>      <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateCheckout</span>(entry, registration)
+<a id="L705"></a><span class="ln"> 705</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GateTierClone</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateTierClone</span> entry
+<a id="L706"></a><span class="ln"> 706</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GatePassRecord</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GatePassRecord</span> entry
+<a id="L707"></a><span class="ln"> 707</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">HostCacheEntry</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">HostCacheEntry</span>(entry, nameOf subject.<span class="hljs-title">Target</span>)
+<a id="L708"></a><span class="ln"> 708</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">WorkerLogFile</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">WorkerLogFile</span> entry
+<a id="L709"></a><span class="ln"> 709</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">TempRunDir</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">TempRunDir</span> entry
+<a id="L710"></a><span class="ln"> 710</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">OrphanProcess</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">OrphanProcess</span>(entry, { <span class="hljs-title">CommandLine</span> <span class="hljs-symbol">=</span> subject.<span class="hljs-title">Display</span> })
+<a id="L711"></a><span class="ln"> 711</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">StaleBranch</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L712"></a><span class="ln"> 712</span>      <span class="hljs-keyword">let</span> repo <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> subject.<span class="hljs-title">Repo</span> <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-title">RepoLink</span>.<span class="hljs-title">InRepo</span> r <span class="hljs-symbol">-&gt;</span> r <span class="hljs-symbol">|</span> <span class="hljs-title">RepoLink</span>.<span class="hljs-title">NoRepo</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L713"></a><span class="ln"> 713</span>      <span class="hljs-title">Leftover</span>.<span class="hljs-title">StaleBranch</span>(entry, repo)
+<a id="L714"></a><span class="ln"> 714</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">SpawnedRegistryEntry</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">SpawnedRegistryEntry</span> entry
+<a id="L715"></a><span class="ln"> 715</span>  
+<a id="L716"></a><span class="ln"> 716</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Leftover</span> <span class="hljs-symbol">=</span>
+<a id="L717"></a><span class="ln"> 717</span>    <span class="hljs-keyword">let</span> entry (leftover<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Entry</span> <span class="hljs-symbol">=</span>
+<a id="L718"></a><span class="ln"> 718</span>      <span class="hljs-keyword">match</span> leftover <span class="hljs-keyword">with</span>
+<a id="L719"></a><span class="ln"> 719</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span>(e, _)
+<a id="L720"></a><span class="ln"> 720</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateCheckout</span>(e, _)
+<a id="L721"></a><span class="ln"> 721</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">HostCacheEntry</span>(e, _)
+<a id="L722"></a><span class="ln"> 722</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">OrphanProcess</span>(e, _)
+<a id="L723"></a><span class="ln"> 723</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">StaleBranch</span>(e, _) <span class="hljs-symbol">-&gt;</span> e
+<a id="L724"></a><span class="ln"> 724</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateTierClone</span> e
+<a id="L725"></a><span class="ln"> 725</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GatePassRecord</span> e
+<a id="L726"></a><span class="ln"> 726</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">WorkerLogFile</span> e
+<a id="L727"></a><span class="ln"> 727</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">TempRunDir</span> e
+<a id="L728"></a><span class="ln"> 728</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">SpawnedRegistryEntry</span> e <span class="hljs-symbol">-&gt;</span> e
+<a id="L729"></a><span class="ln"> 729</span>  
+<a id="L730"></a><span class="ln"> 730</span>    <span class="hljs-keyword">let</span> kind (leftover<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">LeftoverKind</span> <span class="hljs-symbol">=</span>
+<a id="L731"></a><span class="ln"> 731</span>      <span class="hljs-keyword">match</span> leftover <span class="hljs-keyword">with</span>
+<a id="L732"></a><span class="ln"> 732</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">AgentWorktree</span>
+<a id="L733"></a><span class="ln"> 733</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateCheckout</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GateCheckout</span>
+<a id="L734"></a><span class="ln"> 734</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateTierClone</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GateTierClone</span>
+<a id="L735"></a><span class="ln"> 735</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GatePassRecord</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">GatePassRecord</span>
+<a id="L736"></a><span class="ln"> 736</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">HostCacheEntry</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">HostCacheEntry</span>
+<a id="L737"></a><span class="ln"> 737</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">WorkerLogFile</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">WorkerLogFile</span>
+<a id="L738"></a><span class="ln"> 738</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">TempRunDir</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">TempRunDir</span>
+<a id="L739"></a><span class="ln"> 739</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">OrphanProcess</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">OrphanProcess</span>
+<a id="L740"></a><span class="ln"> 740</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">StaleBranch</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">StaleBranch</span>
+<a id="L741"></a><span class="ln"> 741</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">SpawnedRegistryEntry</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LeftoverKind</span>.<span class="hljs-title">SpawnedRegistryEntry</span>
+<a id="L742"></a><span class="ln"> 742</span>  
+<a id="L743"></a><span class="ln"> 743</span>    <span class="hljs-keyword">let</span> target (leftover<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Target</span> <span class="hljs-symbol">=</span> (entry leftover).<span class="hljs-title">Target</span>
+<a id="L744"></a><span class="ln"> 744</span>  
+<a id="L745"></a><span class="ln"> 745</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> branchOf (leftover<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L746"></a><span class="ln"> 746</span>      <span class="hljs-keyword">match</span> leftover <span class="hljs-keyword">with</span>
+<a id="L747"></a><span class="ln"> 747</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span>(_, detail) <span class="hljs-symbol">-&gt;</span>
+<a id="L748"></a><span class="ln"> 748</span>        <span class="hljs-keyword">match</span> detail.<span class="hljs-title">Branch</span> <span class="hljs-keyword">with</span>
+<a id="L749"></a><span class="ln"> 749</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">BranchLabel</span>.<span class="hljs-title">OnBranch</span> name <span class="hljs-symbol">-&gt;</span> name
+<a id="L750"></a><span class="ln"> 750</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">BranchLabel</span>.<span class="hljs-title">DetachedAt</span> sha <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;detached:&quot;</span> <span class="hljs-symbol">+</span> sha
+<a id="L751"></a><span class="ln"> 751</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">BranchLabel</span>.<span class="hljs-title">NoBranch</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L752"></a><span class="ln"> 752</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L753"></a><span class="ln"> 753</span>  
+<a id="L754"></a><span class="ln"> 754</span>    <span class="hljs-comment">/// What makes this leftover the same one across two looks: its kind, target and branch.</span>
+<a id="L755"></a><span class="ln"> 755</span>    <span class="hljs-keyword">let</span> identity (leftover<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L756"></a><span class="ln"> 756</span>      sprintf <span class="hljs-string">&quot;%s|%s|%s&quot;</span> (<span class="hljs-title">Kind</span>.describe (kind leftover)) (<span class="hljs-title">Target</span>.describe (target leftover)) (branchOf leftover)
+<a id="L757"></a><span class="ln"> 757</span>  
+<a id="L758"></a><span class="ln"> 758</span>  <span class="hljs-comment">// ─── The one path gate ─────────────────────────────────────────────────</span>
+<a id="L759"></a><span class="ln"> 759</span>  
+<a id="L760"></a><span class="ln"> 760</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Guard</span> <span class="hljs-symbol">=</span>
+<a id="L761"></a><span class="ln"> 761</span>    <span class="hljs-comment">/// Collapse `.` and `..` and mixed separators without touching the disk.</span>
+<a id="L762"></a><span class="ln"> 762</span>    <span class="hljs-keyword">let</span> normalize (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L763"></a><span class="ln"> 763</span>      <span class="hljs-keyword">let</span> parts <span class="hljs-symbol">=</span> path.<span class="hljs-title">Replace</span>(&#39;\\&#39;, &#39;<span class="hljs-symbol">/</span>&#39;).<span class="hljs-title">Split</span>([<span class="hljs-symbol">|</span> &#39;<span class="hljs-symbol">/</span>&#39; <span class="hljs-symbol">|</span>], <span class="hljs-title">StringSplitOptions</span>.<span class="hljs-title">RemoveEmptyEntries</span>)
+<a id="L764"></a><span class="ln"> 764</span>      <span class="hljs-keyword">let</span> folded <span class="hljs-symbol">=</span>
+<a id="L765"></a><span class="ln"> 765</span>        parts
+<a id="L766"></a><span class="ln"> 766</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.fold (<span class="hljs-keyword">fun</span> (acc<span class="hljs-symbol">:</span> string list) part <span class="hljs-symbol">-&gt;</span>
+<a id="L767"></a><span class="ln"> 767</span>          <span class="hljs-keyword">match</span> part <span class="hljs-keyword">with</span>
+<a id="L768"></a><span class="ln"> 768</span>          <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;.&quot;</span> <span class="hljs-symbol">-&gt;</span> acc
+<a id="L769"></a><span class="ln"> 769</span>          <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;..&quot;</span> <span class="hljs-symbol">-&gt;</span> (<span class="hljs-keyword">match</span> acc <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">::</span> rest <span class="hljs-symbol">-&gt;</span> rest <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> [])
+<a id="L770"></a><span class="ln"> 770</span>          <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> other <span class="hljs-symbol">::</span> acc) []
+<a id="L771"></a><span class="ln"> 771</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.rev
+<a id="L772"></a><span class="ln"> 772</span>      <span class="hljs-string">&quot;/&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">String</span>.<span class="hljs-title">Join</span>(<span class="hljs-string">&quot;/&quot;</span>, folded)
+<a id="L773"></a><span class="ln"> 773</span>  
+<a id="L774"></a><span class="ln"> 774</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> insideOf (root<span class="hljs-symbol">:</span> string) (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L775"></a><span class="ln"> 775</span>      path.<span class="hljs-title">StartsWith</span>(root <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;/&quot;</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>)
+<a id="L776"></a><span class="ln"> 776</span>  
+<a id="L777"></a><span class="ln"> 777</span>    <span class="hljs-comment">/// Accept a path only if it is strictly inside a root SageFs manages, and still is after following links.</span>
+<a id="L778"></a><span class="ln"> 778</span>    <span class="hljs-keyword">let</span> accept (roots<span class="hljs-symbol">:</span> <span class="hljs-title">Roots</span>) (resolve<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">ResolveFailure</span><span class="hljs-symbol">&gt;</span>) (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Accepted</span>, <span class="hljs-title">Refusal</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L779"></a><span class="ln"> 779</span>      <span class="hljs-keyword">let</span> normalized <span class="hljs-symbol">=</span> normalize path
+<a id="L780"></a><span class="ln"> 780</span>      <span class="hljs-keyword">let</span> known <span class="hljs-symbol">=</span> roots.<span class="hljs-title">Entries</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (kind, root) <span class="hljs-symbol">-&gt;</span> kind, normalize root)
+<a id="L781"></a><span class="ln"> 781</span>      <span class="hljs-comment">// A root with name prefixes only owns the entries directly inside it that carry one of them.</span>
+<a id="L782"></a><span class="ln"> 782</span>      <span class="hljs-keyword">let</span> namedRight (kind<span class="hljs-symbol">:</span> <span class="hljs-title">RootKind</span>) (root<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L783"></a><span class="ln"> 783</span>        <span class="hljs-keyword">match</span> roots.<span class="hljs-title">NamePrefixes</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> (k, _) <span class="hljs-symbol">-&gt;</span> k <span class="hljs-symbol">=</span> kind) <span class="hljs-keyword">with</span>
+<a id="L784"></a><span class="ln"> 784</span>        <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L785"></a><span class="ln"> 785</span>        <span class="hljs-symbol">|</span> prefixes <span class="hljs-symbol">-&gt;</span>
+<a id="L786"></a><span class="ln"> 786</span>          <span class="hljs-keyword">let</span> first <span class="hljs-symbol">=</span> normalized.<span class="hljs-title">Substring</span>(root.<span class="hljs-title">Length</span> <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>).<span class="hljs-title">Split</span>(&#39;<span class="hljs-symbol">/</span>&#39;).[<span class="hljs-number">0</span>]
+<a id="L787"></a><span class="ln"> 787</span>          prefixes <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> (_, prefix) <span class="hljs-symbol">-&gt;</span> first.<span class="hljs-title">StartsWith</span>(prefix, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>))
+<a id="L788"></a><span class="ln"> 788</span>      <span class="hljs-keyword">match</span> known <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> (_, root) <span class="hljs-symbol">-&gt;</span> root <span class="hljs-symbol">=</span> normalized) <span class="hljs-keyword">with</span>
+<a id="L789"></a><span class="ln"> 789</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">IsARoot</span> normalized)
+<a id="L790"></a><span class="ln"> 790</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L791"></a><span class="ln"> 791</span>        <span class="hljs-keyword">match</span> known <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> (kind, root) <span class="hljs-symbol">-&gt;</span> insideOf root normalized <span class="hljs-symbol">&amp;&amp;</span> namedRight kind root) <span class="hljs-keyword">with</span>
+<a id="L792"></a><span class="ln"> 792</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">OutsideKnownRoots</span> normalized)
+<a id="L793"></a><span class="ln"> 793</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span>(kind, root) <span class="hljs-symbol">-&gt;</span>
+<a id="L794"></a><span class="ln"> 794</span>          <span class="hljs-keyword">match</span> resolve normalized, resolve root <span class="hljs-keyword">with</span>
+<a id="L795"></a><span class="ln"> 795</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> why, _
+<a id="L796"></a><span class="ln"> 796</span>          <span class="hljs-symbol">|</span> _, <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> why <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">CannotResolve</span>(normalized, why))
+<a id="L797"></a><span class="ln"> 797</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> real, <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> realRoot <span class="hljs-symbol">-&gt;</span>
+<a id="L798"></a><span class="ln"> 798</span>            <span class="hljs-keyword">let</span> real <span class="hljs-symbol">=</span> normalize real
+<a id="L799"></a><span class="ln"> 799</span>            <span class="hljs-keyword">match</span> insideOf (normalize realRoot) real <span class="hljs-keyword">with</span>
+<a id="L800"></a><span class="ln"> 800</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> { <span class="hljs-title">AcceptedPath</span> <span class="hljs-symbol">=</span> normalized; <span class="hljs-title">AcceptedRoot</span> <span class="hljs-symbol">=</span> kind }
+<a id="L801"></a><span class="ln"> 801</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">SymlinkEscapes</span>(normalized, real))
+<a id="L802"></a><span class="ln"> 802</span>  
+<a id="L803"></a><span class="ln"> 803</span>    <span class="hljs-keyword">let</span> path (accepted<span class="hljs-symbol">:</span> <span class="hljs-title">Accepted</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> accepted.<span class="hljs-title">AcceptedPath</span>
+<a id="L804"></a><span class="ln"> 804</span>    <span class="hljs-keyword">let</span> root (accepted<span class="hljs-symbol">:</span> <span class="hljs-title">Accepted</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">RootKind</span> <span class="hljs-symbol">=</span> accepted.<span class="hljs-title">AcceptedRoot</span>
+<a id="L805"></a><span class="ln"> 805</span>  
+<a id="L806"></a><span class="ln"> 806</span>  <span class="hljs-comment">// ─── Planning ──────────────────────────────────────────────────────────</span>
+<a id="L807"></a><span class="ln"> 807</span>  
+<a id="L808"></a><span class="ln"> 808</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Planner</span> <span class="hljs-symbol">=</span>
+<a id="L809"></a><span class="ln"> 809</span>    <span class="hljs-keyword">let</span> execution (risk<span class="hljs-symbol">:</span> <span class="hljs-title">Risk</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Execution</span> <span class="hljs-symbol">=</span>
+<a id="L810"></a><span class="ln"> 810</span>      <span class="hljs-keyword">match</span> risk <span class="hljs-keyword">with</span>
+<a id="L811"></a><span class="ln"> 811</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Safe</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Execution</span>.<span class="hljs-title">RunsOnConfirm</span>
+<a id="L812"></a><span class="ln"> 812</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">UnmergedCommits</span>
+<a id="L813"></a><span class="ln"> 813</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">UncommittedWork</span>
+<a id="L814"></a><span class="ln"> 814</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Unverifiable</span>
+<a id="L815"></a><span class="ln"> 815</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Busy</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Execution</span>.<span class="hljs-title">PresentedOnly</span>
+<a id="L816"></a><span class="ln"> 816</span>  
+<a id="L817"></a><span class="ln"> 817</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> riskRank (risk<span class="hljs-symbol">:</span> <span class="hljs-title">Risk</span>) <span class="hljs-symbol">:</span> int <span class="hljs-symbol">=</span>
+<a id="L818"></a><span class="ln"> 818</span>      <span class="hljs-keyword">match</span> risk <span class="hljs-keyword">with</span>
+<a id="L819"></a><span class="ln"> 819</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Safe</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0</span>
+<a id="L820"></a><span class="ln"> 820</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">UnmergedCommits</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">1</span>
+<a id="L821"></a><span class="ln"> 821</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">UncommittedWork</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">2</span>
+<a id="L822"></a><span class="ln"> 822</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Unverifiable</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">3</span>
+<a id="L823"></a><span class="ln"> 823</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Busy</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">4</span>
+<a id="L824"></a><span class="ln"> 824</span>  
+<a id="L825"></a><span class="ln"> 825</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> repoOf (link<span class="hljs-symbol">:</span> <span class="hljs-title">RepoLink</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L826"></a><span class="ln"> 826</span>      <span class="hljs-keyword">match</span> link <span class="hljs-keyword">with</span>
+<a id="L827"></a><span class="ln"> 827</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RepoLink</span>.<span class="hljs-title">InRepo</span> r <span class="hljs-symbol">-&gt;</span> r
+<a id="L828"></a><span class="ln"> 828</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RepoLink</span>.<span class="hljs-title">NoRepo</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;.&quot;</span>
+<a id="L829"></a><span class="ln"> 829</span>  
+<a id="L830"></a><span class="ln"> 830</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> q (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-keyword">if</span> path.<span class="hljs-title">Contains</span> &#39; &#39; <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;&#39;&quot;</span> <span class="hljs-symbol">+</span> path <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;&#39;&quot;</span> <span class="hljs-keyword">else</span> path
+<a id="L831"></a><span class="ln"> 831</span>  
+<a id="L832"></a><span class="ln"> 832</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> pathOf (target<span class="hljs-symbol">:</span> <span class="hljs-title">Target</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L833"></a><span class="ln"> 833</span>      <span class="hljs-keyword">match</span> target <span class="hljs-keyword">with</span>
+<a id="L834"></a><span class="ln"> 834</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">Directory</span> p
+<a id="L835"></a><span class="ln"> 835</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">File</span> p <span class="hljs-symbol">-&gt;</span> p
+<a id="L836"></a><span class="ln"> 836</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Target</span>.describe other
+<a id="L837"></a><span class="ln"> 837</span>  
+<a id="L838"></a><span class="ln"> 838</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> forceFlag (standing<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L839"></a><span class="ln"> 839</span>      <span class="hljs-keyword">match</span> standing <span class="hljs-keyword">with</span>
+<a id="L840"></a><span class="ln"> 840</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot; --force&quot;</span>
+<a id="L841"></a><span class="ln"> 841</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L842"></a><span class="ln"> 842</span>  
+<a id="L843"></a><span class="ln"> 843</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> branchDeleteFlag (how<span class="hljs-symbol">:</span> <span class="hljs-title">MergeHow</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L844"></a><span class="ln"> 844</span>      <span class="hljs-keyword">match</span> how <span class="hljs-keyword">with</span>
+<a id="L845"></a><span class="ln"> 845</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;-d&quot;</span>
+<a id="L846"></a><span class="ln"> 846</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">PatchEquivalent</span>
+<a id="L847"></a><span class="ln"> 847</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">TreeEqual</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;-D&quot;</span>
+<a id="L848"></a><span class="ln"> 848</span>  
+<a id="L849"></a><span class="ln"> 849</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> mergedHow (standing<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">MergeHow</span> option <span class="hljs-symbol">=</span>
+<a id="L850"></a><span class="ln"> 850</span>      <span class="hljs-keyword">match</span> standing <span class="hljs-keyword">with</span>
+<a id="L851"></a><span class="ln"> 851</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Merged</span> how
+<a id="L852"></a><span class="ln"> 852</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span>(_, how) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> how
+<a id="L853"></a><span class="ln"> 853</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L854"></a><span class="ln"> 854</span>  
+<a id="L855"></a><span class="ln"> 855</span>    <span class="hljs-comment">/// What would reclaim this one, as the action and the exact command.</span>
+<a id="L856"></a><span class="ln"> 856</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> reclaim (coveredBranch<span class="hljs-symbol">:</span> string option) (leftover<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Action</span> <span class="hljs-symbol">*</span> string <span class="hljs-symbol">=</span>
+<a id="L857"></a><span class="ln"> 857</span>      <span class="hljs-keyword">let</span> entry <span class="hljs-symbol">=</span> <span class="hljs-title">Leftover</span>.entry leftover
+<a id="L858"></a><span class="ln"> 858</span>      <span class="hljs-keyword">let</span> path <span class="hljs-symbol">=</span> pathOf entry.<span class="hljs-title">Target</span>
+<a id="L859"></a><span class="ln"> 859</span>      <span class="hljs-keyword">match</span> leftover <span class="hljs-keyword">with</span>
+<a id="L860"></a><span class="ln"> 860</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">OrphanProcess</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L861"></a><span class="ln"> 861</span>        <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Target</span> <span class="hljs-keyword">with</span>
+<a id="L862"></a><span class="ln"> 862</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">RunningProcess</span>(pid, _) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Action</span>.<span class="hljs-title">StopProcess</span> pid, sprintf <span class="hljs-string">&quot;kill %d&quot;</span> pid
+<a id="L863"></a><span class="ln"> 863</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Action</span>.<span class="hljs-title">Remove</span>, <span class="hljs-string">&quot;&quot;</span>
+<a id="L864"></a><span class="ln"> 864</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">StaleBranch</span>(_, repo) <span class="hljs-symbol">-&gt;</span>
+<a id="L865"></a><span class="ln"> 865</span>        <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Target</span>, mergedHow entry.<span class="hljs-title">Standing</span> <span class="hljs-keyword">with</span>
+<a id="L866"></a><span class="ln"> 866</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">GitBranch</span>(_, name), <span class="hljs-title">Some</span> how <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Action</span>.<span class="hljs-title">Remove</span>, sprintf <span class="hljs-string">&quot;git -C %s branch %s %s&quot;</span> (q repo) (branchDeleteFlag how) name
+<a id="L867"></a><span class="ln"> 867</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Action</span>.<span class="hljs-title">Remove</span>, <span class="hljs-string">&quot;&quot;</span>
+<a id="L868"></a><span class="ln"> 868</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span>(_, detail) <span class="hljs-symbol">-&gt;</span>
+<a id="L869"></a><span class="ln"> 869</span>        <span class="hljs-keyword">let</span> remove <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;git -C %s worktree remove%s %s&quot;</span> (q (repoOf detail.<span class="hljs-title">Repo</span>)) (forceFlag entry.<span class="hljs-title">Standing</span>) (q path)
+<a id="L870"></a><span class="ln"> 870</span>        <span class="hljs-keyword">match</span> coveredBranch, mergedHow entry.<span class="hljs-title">Standing</span> <span class="hljs-keyword">with</span>
+<a id="L871"></a><span class="ln"> 871</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> name, <span class="hljs-title">Some</span> how <span class="hljs-symbol">-&gt;</span>
+<a id="L872"></a><span class="ln"> 872</span>          <span class="hljs-title">Action</span>.<span class="hljs-title">RemoveBranchToo</span> name, sprintf <span class="hljs-string">&quot;%s &amp;&amp; git -C %s branch %s %s&quot;</span> remove (q (repoOf detail.<span class="hljs-title">Repo</span>)) (branchDeleteFlag how) name
+<a id="L873"></a><span class="ln"> 873</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Action</span>.<span class="hljs-title">Remove</span>, remove
+<a id="L874"></a><span class="ln"> 874</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateCheckout</span>(_, <span class="hljs-title">Registration</span>.<span class="hljs-title">WorktreeOf</span> repo) <span class="hljs-symbol">-&gt;</span>
+<a id="L875"></a><span class="ln"> 875</span>        <span class="hljs-title">Action</span>.<span class="hljs-title">Remove</span>, sprintf <span class="hljs-string">&quot;git -C %s worktree remove --force %s&quot;</span> (q repo) (q path)
+<a id="L876"></a><span class="ln"> 876</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateCheckout</span>(_, <span class="hljs-title">Registration</span>.<span class="hljs-title">NotRegistered</span>)
+<a id="L877"></a><span class="ln"> 877</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateTierClone</span> _
+<a id="L878"></a><span class="ln"> 878</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GatePassRecord</span> _
+<a id="L879"></a><span class="ln"> 879</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">HostCacheEntry</span> _
+<a id="L880"></a><span class="ln"> 880</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">TempRunDir</span> _
+<a id="L881"></a><span class="ln"> 881</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">WorkerLogFile</span> _
+<a id="L882"></a><span class="ln"> 882</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">SpawnedRegistryEntry</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L883"></a><span class="ln"> 883</span>        <span class="hljs-keyword">let</span> command <span class="hljs-symbol">=</span>
+<a id="L884"></a><span class="ln"> 884</span>          <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Target</span> <span class="hljs-keyword">with</span>
+<a id="L885"></a><span class="ln"> 885</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">File</span> _ <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;rm %s&quot;</span> (q path)
+<a id="L886"></a><span class="ln"> 886</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;rm -rf %s&quot;</span> (q path)
+<a id="L887"></a><span class="ln"> 887</span>        <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Standing</span> <span class="hljs-keyword">with</span>
+<a id="L888"></a><span class="ln"> 888</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Expired</span>(_, after) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Action</span>.<span class="hljs-title">PruneOlderThan</span> after, command
+<a id="L889"></a><span class="ln"> 889</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Action</span>.<span class="hljs-title">Remove</span>, command
+<a id="L890"></a><span class="ln"> 890</span>  
+<a id="L891"></a><span class="ln"> 891</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> patchPathFor (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> path.<span class="hljs-title">TrimEnd</span>(&#39;<span class="hljs-symbol">/</span>&#39;) <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;.hygiene.patch&quot;</span>
+<a id="L892"></a><span class="ln"> 892</span>  
+<a id="L893"></a><span class="ln"> 893</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> ownerNote (entry<span class="hljs-symbol">:</span> <span class="hljs-title">Entry</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L894"></a><span class="ln"> 894</span>      <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Owner</span>, entry.<span class="hljs-title">Lineage</span> <span class="hljs-keyword">with</span>
+<a id="L895"></a><span class="ln"> 895</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Owner</span>.<span class="hljs-title">CreatedByAgent</span>(agent, _), <span class="hljs-title">Lineage</span>.<span class="hljs-title">AgentGone</span> _
+<a id="L896"></a><span class="ln"> 896</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Owner</span>.<span class="hljs-title">CreatedByAgent</span>(agent, _), <span class="hljs-title">Lineage</span>.<span class="hljs-title">OwnerGone</span> _ <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot; Made by agent %s, which is gone.&quot;</span> agent
+<a id="L897"></a><span class="ln"> 897</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Owner</span>.<span class="hljs-title">CreatedByAgent</span>(agent, _), _ <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot; Made by agent %s.&quot;</span> agent
+<a id="L898"></a><span class="ln"> 898</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L899"></a><span class="ln"> 899</span>  
+<a id="L900"></a><span class="ln"> 900</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> stepOf (coveredBranch<span class="hljs-symbol">:</span> string option) (leftover<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Step</span> <span class="hljs-symbol">=</span>
+<a id="L901"></a><span class="ln"> 901</span>      <span class="hljs-keyword">let</span> entry <span class="hljs-symbol">=</span> <span class="hljs-title">Leftover</span>.entry leftover
+<a id="L902"></a><span class="ln"> 902</span>      <span class="hljs-keyword">let</span> describe <span class="hljs-symbol">=</span> <span class="hljs-title">Standing</span>.describe entry.<span class="hljs-title">Standing</span>
+<a id="L903"></a><span class="ln"> 903</span>      <span class="hljs-keyword">let</span> path <span class="hljs-symbol">=</span> pathOf entry.<span class="hljs-title">Target</span>
+<a id="L904"></a><span class="ln"> 904</span>      <span class="hljs-keyword">let</span> identity <span class="hljs-symbol">=</span> <span class="hljs-title">Leftover</span>.identity leftover
+<a id="L905"></a><span class="ln"> 905</span>      <span class="hljs-keyword">let</span> make action command reason bytes risk <span class="hljs-symbol">=</span>
+<a id="L906"></a><span class="ln"> 906</span>        { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StepId</span>(sprintf <span class="hljs-string">&quot;%s#%A&quot;</span> identity action)
+<a id="L907"></a><span class="ln"> 907</span>          <span class="hljs-title">Target</span> <span class="hljs-symbol">=</span> leftover
+<a id="L908"></a><span class="ln"> 908</span>          <span class="hljs-title">Action</span> <span class="hljs-symbol">=</span> action
+<a id="L909"></a><span class="ln"> 909</span>          <span class="hljs-title">Command</span> <span class="hljs-symbol">=</span> command
+<a id="L910"></a><span class="ln"> 910</span>          <span class="hljs-title">Reason</span> <span class="hljs-symbol">=</span> reason <span class="hljs-symbol">+</span> ownerNote entry
+<a id="L911"></a><span class="ln"> 911</span>          <span class="hljs-title">ReclaimsBytes</span> <span class="hljs-symbol">=</span> bytes
+<a id="L912"></a><span class="ln"> 912</span>          <span class="hljs-title">Risk</span> <span class="hljs-symbol">=</span> risk }
+<a id="L913"></a><span class="ln"> 913</span>      <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Standing</span> <span class="hljs-keyword">with</span>
+<a id="L914"></a><span class="ln"> 914</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">InUse</span> _ <span class="hljs-symbol">-&gt;</span> make <span class="hljs-title">Action</span>.<span class="hljs-title">Nothing</span> <span class="hljs-string">&quot;&quot;</span> describe <span class="hljs-number">0L</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Busy</span>
+<a id="L915"></a><span class="ln"> 915</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">WithinRetention</span> _ <span class="hljs-symbol">-&gt;</span> make <span class="hljs-title">Action</span>.<span class="hljs-title">Nothing</span> <span class="hljs-string">&quot;&quot;</span> describe <span class="hljs-number">0L</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Busy</span>
+<a id="L916"></a><span class="ln"> 916</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Newest</span> _ <span class="hljs-symbol">-&gt;</span> make <span class="hljs-title">Action</span>.<span class="hljs-title">Nothing</span> <span class="hljs-string">&quot;&quot;</span> describe <span class="hljs-number">0L</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Busy</span>
+<a id="L917"></a><span class="ln"> 917</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> make <span class="hljs-title">Action</span>.<span class="hljs-title">Nothing</span> <span class="hljs-string">&quot;&quot;</span> describe <span class="hljs-number">0L</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Unverifiable</span>
+<a id="L918"></a><span class="ln"> 918</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Merged</span> _
+<a id="L919"></a><span class="ln"> 919</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span> _
+<a id="L920"></a><span class="ln"> 920</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Orphaned</span> _
+<a id="L921"></a><span class="ln"> 921</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Superseded</span> _
+<a id="L922"></a><span class="ln"> 922</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Expired</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L923"></a><span class="ln"> 923</span>        <span class="hljs-keyword">let</span> action, command <span class="hljs-symbol">=</span> reclaim coveredBranch leftover
+<a id="L924"></a><span class="ln"> 924</span>        <span class="hljs-keyword">let</span> bytes <span class="hljs-symbol">=</span>
+<a id="L925"></a><span class="ln"> 925</span>          <span class="hljs-keyword">match</span> action <span class="hljs-keyword">with</span>
+<a id="L926"></a><span class="ln"> 926</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">StopProcess</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0L</span>
+<a id="L927"></a><span class="ln"> 927</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> entry.<span class="hljs-title">SizeBytes</span>
+<a id="L928"></a><span class="ln"> 928</span>        make action command describe bytes <span class="hljs-title">Risk</span>.<span class="hljs-title">Safe</span>
+<a id="L929"></a><span class="ln"> 929</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">CleanButUnmerged</span> commits <span class="hljs-symbol">-&gt;</span>
+<a id="L930"></a><span class="ln"> 930</span>        <span class="hljs-keyword">let</span> command <span class="hljs-symbol">=</span>
+<a id="L931"></a><span class="ln"> 931</span>          <span class="hljs-keyword">match</span> leftover <span class="hljs-keyword">with</span>
+<a id="L932"></a><span class="ln"> 932</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span>(_, detail) <span class="hljs-symbol">-&gt;</span>
+<a id="L933"></a><span class="ln"> 933</span>            <span class="hljs-keyword">let</span> repo <span class="hljs-symbol">=</span> q (repoOf detail.<span class="hljs-title">Repo</span>)
+<a id="L934"></a><span class="ln"> 934</span>            <span class="hljs-keyword">match</span> detail.<span class="hljs-title">Branch</span> <span class="hljs-keyword">with</span>
+<a id="L935"></a><span class="ln"> 935</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">BranchLabel</span>.<span class="hljs-title">OnBranch</span> name <span class="hljs-symbol">-&gt;</span>
+<a id="L936"></a><span class="ln"> 936</span>              sprintf <span class="hljs-string">&quot;git -C %s worktree remove %s   # the work stays reachable on branch %s&quot;</span> repo (q path) name
+<a id="L937"></a><span class="ln"> 937</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">BranchLabel</span>.<span class="hljs-title">DetachedAt</span> sha <span class="hljs-symbol">-&gt;</span>
+<a id="L938"></a><span class="ln"> 938</span>              sprintf <span class="hljs-string">&quot;git -C %s branch rescue/%s %s &amp;&amp; git -C %s worktree remove %s&quot;</span> repo (<span class="hljs-title">IO</span>.<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span>(path.<span class="hljs-title">TrimEnd</span>(&#39;<span class="hljs-symbol">/</span>&#39;))) sha repo (q path)
+<a id="L939"></a><span class="ln"> 939</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">BranchLabel</span>.<span class="hljs-title">NoBranch</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;git -C %s log --oneline&quot;</span> (q path)
+<a id="L940"></a><span class="ln"> 940</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">StaleBranch</span>(_, repo) <span class="hljs-symbol">-&gt;</span>
+<a id="L941"></a><span class="ln"> 941</span>            <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Target</span> <span class="hljs-keyword">with</span>
+<a id="L942"></a><span class="ln"> 942</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">GitBranch</span>(_, name) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;git -C %s log --oneline %s --not HEAD   # merge, or push it, then delete&quot;</span> (q repo) name
+<a id="L943"></a><span class="ln"> 943</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L944"></a><span class="ln"> 944</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;ls -la %s&quot;</span> (q path)
+<a id="L945"></a><span class="ln"> 945</span>        make <span class="hljs-title">Action</span>.<span class="hljs-title">KeepAndReview</span> command describe entry.<span class="hljs-title">SizeBytes</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">UnmergedCommits</span>
+<a id="L946"></a><span class="ln"> 946</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyReal</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L947"></a><span class="ln"> 947</span>        <span class="hljs-keyword">let</span> patch <span class="hljs-symbol">=</span> patchPathFor path
+<a id="L948"></a><span class="ln"> 948</span>        <span class="hljs-keyword">let</span> repo <span class="hljs-symbol">=</span>
+<a id="L949"></a><span class="ln"> 949</span>          <span class="hljs-keyword">match</span> leftover <span class="hljs-keyword">with</span>
+<a id="L950"></a><span class="ln"> 950</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span>(_, detail) <span class="hljs-symbol">-&gt;</span> repoOf detail.<span class="hljs-title">Repo</span>
+<a id="L951"></a><span class="ln"> 951</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;.&quot;</span>
+<a id="L952"></a><span class="ln"> 952</span>        <span class="hljs-keyword">let</span> command <span class="hljs-symbol">=</span>
+<a id="L953"></a><span class="ln"> 953</span>          sprintf <span class="hljs-string">&quot;git -C %s add -N . &amp;&amp; git -C %s diff HEAD &gt; %s &amp;&amp; git -C %s worktree remove --force %s&quot;</span> (q path) (q path) (q patch) (q repo) (q path)
+<a id="L954"></a><span class="ln"> 954</span>        make (<span class="hljs-title">Action</span>.<span class="hljs-title">SaveDiffThenRemove</span> patch) command describe entry.<span class="hljs-title">SizeBytes</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">UncommittedWork</span>
+<a id="L955"></a><span class="ln"> 955</span>  
+<a id="L956"></a><span class="ln"> 956</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> idOf (steps<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">PlanId</span> <span class="hljs-symbol">=</span>
+<a id="L957"></a><span class="ln"> 957</span>      <span class="hljs-keyword">let</span> text <span class="hljs-symbol">=</span>
+<a id="L958"></a><span class="ln"> 958</span>        steps
+<a id="L959"></a><span class="ln"> 959</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">let</span> (<span class="hljs-title">StepId</span> id) <span class="hljs-symbol">=</span> s.<span class="hljs-title">Id</span> <span class="hljs-keyword">in</span> sprintf <span class="hljs-string">&quot;%s=%A&quot;</span> id s.<span class="hljs-title">Risk</span>)
+<a id="L960"></a><span class="ln"> 960</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sort
+<a id="L961"></a><span class="ln"> 961</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;\n&quot;</span>
+<a id="L962"></a><span class="ln"> 962</span>      <span class="hljs-keyword">use</span> sha <span class="hljs-symbol">=</span> <span class="hljs-title">SHA256</span>.<span class="hljs-title">Create</span>()
+<a id="L963"></a><span class="ln"> 963</span>      <span class="hljs-keyword">let</span> hash <span class="hljs-symbol">=</span> sha.<span class="hljs-title">ComputeHash</span>(<span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>.<span class="hljs-title">GetBytes</span> text)
+<a id="L964"></a><span class="ln"> 964</span>      <span class="hljs-title">PlanId</span>(<span class="hljs-title">Convert</span>.<span class="hljs-title">ToHexString</span>(hash).<span class="hljs-title">Substring</span>(<span class="hljs-number">0</span>, <span class="hljs-number">12</span>).<span class="hljs-title">ToLowerInvariant</span>())
+<a id="L965"></a><span class="ln"> 965</span>  
+<a id="L966"></a><span class="ln"> 966</span>    <span class="hljs-keyword">let</span> plan (leftovers<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">Plan</span> <span class="hljs-symbol">=</span>
+<a id="L967"></a><span class="ln"> 967</span>      <span class="hljs-comment">// A merged branch whose worktree is also being removed is removed with the worktree, in one step.</span>
+<a id="L968"></a><span class="ln"> 968</span>      <span class="hljs-keyword">let</span> branchesOf (l<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>) <span class="hljs-symbol">=</span>
+<a id="L969"></a><span class="ln"> 969</span>        <span class="hljs-keyword">match</span> l <span class="hljs-keyword">with</span>
+<a id="L970"></a><span class="ln"> 970</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">StaleBranch</span>(entry, repo) <span class="hljs-symbol">-&gt;</span>
+<a id="L971"></a><span class="ln"> 971</span>          <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Target</span>, mergedHow entry.<span class="hljs-title">Standing</span> <span class="hljs-keyword">with</span>
+<a id="L972"></a><span class="ln"> 972</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">GitBranch</span>(_, name), <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span>(repo, name)
+<a id="L973"></a><span class="ln"> 973</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L974"></a><span class="ln"> 974</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L975"></a><span class="ln"> 975</span>      <span class="hljs-keyword">let</span> removableBranches <span class="hljs-symbol">=</span> leftovers <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose branchesOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.ofList
+<a id="L976"></a><span class="ln"> 976</span>      <span class="hljs-keyword">let</span> coveredBranchOf (l<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>) <span class="hljs-symbol">:</span> string option <span class="hljs-symbol">=</span>
+<a id="L977"></a><span class="ln"> 977</span>        <span class="hljs-keyword">match</span> l <span class="hljs-keyword">with</span>
+<a id="L978"></a><span class="ln"> 978</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span>(entry, detail) <span class="hljs-symbol">-&gt;</span>
+<a id="L979"></a><span class="ln"> 979</span>          <span class="hljs-keyword">match</span> detail.<span class="hljs-title">Repo</span>, detail.<span class="hljs-title">Branch</span>, mergedHow entry.<span class="hljs-title">Standing</span> <span class="hljs-keyword">with</span>
+<a id="L980"></a><span class="ln"> 980</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RepoLink</span>.<span class="hljs-title">InRepo</span> repo, <span class="hljs-title">BranchLabel</span>.<span class="hljs-title">OnBranch</span> name, <span class="hljs-title">Some</span> _ <span class="hljs-keyword">when</span> <span class="hljs-title">Set</span>.contains (repo, name) removableBranches <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> name
+<a id="L981"></a><span class="ln"> 981</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L982"></a><span class="ln"> 982</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L983"></a><span class="ln"> 983</span>      <span class="hljs-keyword">let</span> covered <span class="hljs-symbol">=</span>
+<a id="L984"></a><span class="ln"> 984</span>        leftovers
+<a id="L985"></a><span class="ln"> 985</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span>
+<a id="L986"></a><span class="ln"> 986</span>          <span class="hljs-keyword">match</span> coveredBranchOf l, l <span class="hljs-keyword">with</span>
+<a id="L987"></a><span class="ln"> 987</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> name, <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span>(_, { <span class="hljs-title">Repo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RepoLink</span>.<span class="hljs-title">InRepo</span> repo }) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span>(repo, name)
+<a id="L988"></a><span class="ln"> 988</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L989"></a><span class="ln"> 989</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.ofList
+<a id="L990"></a><span class="ln"> 990</span>      <span class="hljs-comment">// A branch that a worktree in this list is checked out on, and that worktree is not going, cannot go either.</span>
+<a id="L991"></a><span class="ln"> 991</span>      <span class="hljs-keyword">let</span> heldBranches <span class="hljs-symbol">=</span>
+<a id="L992"></a><span class="ln"> 992</span>        leftovers
+<a id="L993"></a><span class="ln"> 993</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span>
+<a id="L994"></a><span class="ln"> 994</span>          <span class="hljs-keyword">match</span> l <span class="hljs-keyword">with</span>
+<a id="L995"></a><span class="ln"> 995</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span>(_, { <span class="hljs-title">Repo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RepoLink</span>.<span class="hljs-title">InRepo</span> repo; <span class="hljs-title">Branch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">BranchLabel</span>.<span class="hljs-title">OnBranch</span> name }) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span>(repo, name)
+<a id="L996"></a><span class="ln"> 996</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L997"></a><span class="ln"> 997</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Set</span>.ofList
+<a id="L998"></a><span class="ln"> 998</span>      <span class="hljs-keyword">let</span> heldStep (l<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Step</span> <span class="hljs-symbol">=</span>
+<a id="L999"></a><span class="ln"> 999</span>        <span class="hljs-keyword">let</span> step <span class="hljs-symbol">=</span> stepOf <span class="hljs-title">None</span> l
+<a id="L1000"></a><span class="ln">1000</span>        { step <span class="hljs-keyword">with</span>
+<a id="L1001"></a><span class="ln">1001</span>            <span class="hljs-title">Action</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Action</span>.<span class="hljs-title">Nothing</span>
+<a id="L1002"></a><span class="ln">1002</span>            <span class="hljs-title">Command</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L1003"></a><span class="ln">1003</span>            <span class="hljs-title">Risk</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Risk</span>.<span class="hljs-title">Busy</span>
+<a id="L1004"></a><span class="ln">1004</span>            <span class="hljs-title">ReclaimsBytes</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0L</span>
+<a id="L1005"></a><span class="ln">1005</span>            <span class="hljs-title">Reason</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;a worktree is checked out on this branch and is not being removed&quot;</span> }
+<a id="L1006"></a><span class="ln">1006</span>      <span class="hljs-keyword">let</span> steps <span class="hljs-symbol">=</span>
+<a id="L1007"></a><span class="ln">1007</span>        leftovers
+<a id="L1008"></a><span class="ln">1008</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span>
+<a id="L1009"></a><span class="ln">1009</span>          <span class="hljs-keyword">match</span> branchesOf l <span class="hljs-keyword">with</span>
+<a id="L1010"></a><span class="ln">1010</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> key <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">Set</span>.contains key covered)
+<a id="L1011"></a><span class="ln">1011</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>)
+<a id="L1012"></a><span class="ln">1012</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> l <span class="hljs-symbol">-&gt;</span>
+<a id="L1013"></a><span class="ln">1013</span>          <span class="hljs-keyword">match</span> branchesOf l <span class="hljs-keyword">with</span>
+<a id="L1014"></a><span class="ln">1014</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> key <span class="hljs-keyword">when</span> <span class="hljs-title">Set</span>.contains key heldBranches <span class="hljs-symbol">-&gt;</span> heldStep l
+<a id="L1015"></a><span class="ln">1015</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> stepOf (coveredBranchOf l) l)
+<a id="L1016"></a><span class="ln">1016</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sortBy (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> riskRank s.<span class="hljs-title">Risk</span>, <span class="hljs-symbol">-</span>s.<span class="hljs-title">ReclaimsBytes</span>, (<span class="hljs-keyword">let</span> (<span class="hljs-title">StepId</span> id) <span class="hljs-symbol">=</span> s.<span class="hljs-title">Id</span> <span class="hljs-keyword">in</span> id))
+<a id="L1017"></a><span class="ln">1017</span>      <span class="hljs-keyword">let</span> total risk <span class="hljs-symbol">=</span> steps <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">Risk</span> <span class="hljs-symbol">=</span> risk) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sumBy (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> s.<span class="hljs-title">ReclaimsBytes</span>)
+<a id="L1018"></a><span class="ln">1018</span>      { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> idOf steps
+<a id="L1019"></a><span class="ln">1019</span>        <span class="hljs-title">Steps</span> <span class="hljs-symbol">=</span> steps
+<a id="L1020"></a><span class="ln">1020</span>        <span class="hljs-title">SafeBytes</span> <span class="hljs-symbol">=</span> total <span class="hljs-title">Risk</span>.<span class="hljs-title">Safe</span>
+<a id="L1021"></a><span class="ln">1021</span>        <span class="hljs-title">ReviewBytes</span> <span class="hljs-symbol">=</span> total <span class="hljs-title">Risk</span>.<span class="hljs-title">UnmergedCommits</span> <span class="hljs-symbol">+</span> total <span class="hljs-title">Risk</span>.<span class="hljs-title">UncommittedWork</span> }
+<a id="L1022"></a><span class="ln">1022</span>  
+<a id="L1023"></a><span class="ln">1023</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Confirmation</span> <span class="hljs-symbol">=</span>
+<a id="L1024"></a><span class="ln">1024</span>    <span class="hljs-comment">/// A confirmation for `shown`, only while it is still the plan that exists.</span>
+<a id="L1025"></a><span class="ln">1025</span>    <span class="hljs-keyword">let</span> safeOnly (current<span class="hljs-symbol">:</span> <span class="hljs-title">Plan</span>) (shown<span class="hljs-symbol">:</span> <span class="hljs-title">PlanId</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Confirmation</span>, <span class="hljs-title">ConfirmError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1026"></a><span class="ln">1026</span>      <span class="hljs-keyword">match</span> current.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> shown <span class="hljs-keyword">with</span>
+<a id="L1027"></a><span class="ln">1027</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">ConfirmedSafe</span> shown)
+<a id="L1028"></a><span class="ln">1028</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">ConfirmError</span>.<span class="hljs-title">PlanChanged</span>(shown, current.<span class="hljs-title">Id</span>))
+<a id="L1029"></a><span class="ln">1029</span>  
+<a id="L1030"></a><span class="ln">1030</span>  <span class="hljs-comment">// ─── Running ───────────────────────────────────────────────────────────</span>
+<a id="L1031"></a><span class="ln">1031</span>  
+<a id="L1032"></a><span class="ln">1032</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Executor</span> <span class="hljs-symbol">=</span>
+<a id="L1033"></a><span class="ln">1033</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> accept (roots<span class="hljs-symbol">:</span> <span class="hljs-title">Roots</span>) (resolve<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">ResolveFailure</span><span class="hljs-symbol">&gt;</span>) (path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Accepted</span>, <span class="hljs-title">SkipReason</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1034"></a><span class="ln">1034</span>      <span class="hljs-title">Guard</span>.accept roots resolve path <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.mapError <span class="hljs-title">SkipReason</span>.<span class="hljs-title">Refused</span>
+<a id="L1035"></a><span class="ln">1035</span>  
+<a id="L1036"></a><span class="ln">1036</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> pathOf (target<span class="hljs-symbol">:</span> <span class="hljs-title">Target</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1037"></a><span class="ln">1037</span>      <span class="hljs-keyword">match</span> target <span class="hljs-keyword">with</span>
+<a id="L1038"></a><span class="ln">1038</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">Directory</span> p
+<a id="L1039"></a><span class="ln">1039</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">File</span> p <span class="hljs-symbol">-&gt;</span> p
+<a id="L1040"></a><span class="ln">1040</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Target</span>.describe other
+<a id="L1041"></a><span class="ln">1041</span>  
+<a id="L1042"></a><span class="ln">1042</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> deletion (how<span class="hljs-symbol">:</span> <span class="hljs-title">MergeHow</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">BranchDeletion</span> <span class="hljs-symbol">=</span>
+<a id="L1043"></a><span class="ln">1043</span>      <span class="hljs-keyword">match</span> how <span class="hljs-keyword">with</span>
+<a id="L1044"></a><span class="ln">1044</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">MergeHow</span>.<span class="hljs-title">Ancestor</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">BranchDeletion</span>.<span class="hljs-title">IfMerged</span>
+<a id="L1045"></a><span class="ln">1045</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">BranchDeletion</span>.<span class="hljs-title">BecauseMergedBy</span> other
+<a id="L1046"></a><span class="ln">1046</span>  
+<a id="L1047"></a><span class="ln">1047</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> mergeOf (standing<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">MergeHow</span> option <span class="hljs-symbol">=</span>
+<a id="L1048"></a><span class="ln">1048</span>      <span class="hljs-keyword">match</span> standing <span class="hljs-keyword">with</span>
+<a id="L1049"></a><span class="ln">1049</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Merged</span> how
+<a id="L1050"></a><span class="ln">1050</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span>(_, how) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> how
+<a id="L1051"></a><span class="ln">1051</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1052"></a><span class="ln">1052</span>  
+<a id="L1053"></a><span class="ln">1053</span>    <span class="hljs-comment">/// The operations that carry a step out, built from what the target looks like NOW.</span>
+<a id="L1054"></a><span class="ln">1054</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> operationsFor
+<a id="L1055"></a><span class="ln">1055</span>      (roots<span class="hljs-symbol">:</span> <span class="hljs-title">Roots</span>)
+<a id="L1056"></a><span class="ln">1056</span>      (resolve<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">ResolveFailure</span><span class="hljs-symbol">&gt;</span>)
+<a id="L1057"></a><span class="ln">1057</span>      (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>)
+<a id="L1058"></a><span class="ln">1058</span>      (fresh<span class="hljs-symbol">:</span> <span class="hljs-title">Leftover</span>)
+<a id="L1059"></a><span class="ln">1059</span>      <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Operation</span> list, <span class="hljs-title">SkipReason</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1060"></a><span class="ln">1060</span>      <span class="hljs-keyword">let</span> entry <span class="hljs-symbol">=</span> <span class="hljs-title">Leftover</span>.entry fresh
+<a id="L1061"></a><span class="ln">1061</span>      <span class="hljs-keyword">let</span> tree () <span class="hljs-symbol">=</span>
+<a id="L1062"></a><span class="ln">1062</span>        <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Target</span> <span class="hljs-keyword">with</span>
+<a id="L1063"></a><span class="ln">1063</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">File</span> p <span class="hljs-symbol">-&gt;</span> accept roots resolve p <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.map (<span class="hljs-keyword">fun</span> a <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">Operation</span>.<span class="hljs-title">RemoveFile</span> a ])
+<a id="L1064"></a><span class="ln">1064</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">Directory</span> p <span class="hljs-symbol">-&gt;</span> accept roots resolve p <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.map (<span class="hljs-keyword">fun</span> a <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">Operation</span>.<span class="hljs-title">RemoveTree</span> a ])
+<a id="L1065"></a><span class="ln">1065</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">SkipReason</span>.<span class="hljs-title">LookFailed</span> <span class="hljs-string">&quot;that kind of thing is not a path&quot;</span>)
+<a id="L1066"></a><span class="ln">1066</span>      <span class="hljs-keyword">match</span> fresh <span class="hljs-keyword">with</span>
+<a id="L1067"></a><span class="ln">1067</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">AgentWorktree</span>(_, detail) <span class="hljs-symbol">-&gt;</span>
+<a id="L1068"></a><span class="ln">1068</span>        <span class="hljs-keyword">let</span> force <span class="hljs-symbol">=</span>
+<a id="L1069"></a><span class="ln">1069</span>          <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Standing</span> <span class="hljs-keyword">with</span>
+<a id="L1070"></a><span class="ln">1070</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">DirtyGenerated</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ForceNeed</span>.<span class="hljs-title">OnlyGeneratedFilesDiffer</span>
+<a id="L1071"></a><span class="ln">1071</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ForceNeed</span>.<span class="hljs-title">NoForce</span>
+<a id="L1072"></a><span class="ln">1072</span>        <span class="hljs-keyword">match</span> detail.<span class="hljs-title">Repo</span> <span class="hljs-keyword">with</span>
+<a id="L1073"></a><span class="ln">1073</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RepoLink</span>.<span class="hljs-title">NoRepo</span> <span class="hljs-symbol">-&gt;</span> tree ()
+<a id="L1074"></a><span class="ln">1074</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RepoLink</span>.<span class="hljs-title">InRepo</span> repo <span class="hljs-symbol">-&gt;</span>
+<a id="L1075"></a><span class="ln">1075</span>          <span class="hljs-keyword">match</span> accept roots resolve (pathOf entry.<span class="hljs-title">Target</span>) <span class="hljs-keyword">with</span>
+<a id="L1076"></a><span class="ln">1076</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> skip <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> skip
+<a id="L1077"></a><span class="ln">1077</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> a <span class="hljs-symbol">-&gt;</span>
+<a id="L1078"></a><span class="ln">1078</span>            <span class="hljs-keyword">let</span> removeWorktree <span class="hljs-symbol">=</span> <span class="hljs-title">Operation</span>.<span class="hljs-title">RemoveWorktree</span>(a, repo, force)
+<a id="L1079"></a><span class="ln">1079</span>            <span class="hljs-keyword">match</span> step.<span class="hljs-title">Action</span>, mergeOf entry.<span class="hljs-title">Standing</span> <span class="hljs-keyword">with</span>
+<a id="L1080"></a><span class="ln">1080</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Action</span>.<span class="hljs-title">RemoveBranchToo</span> name, <span class="hljs-title">Some</span> how <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> [ removeWorktree; <span class="hljs-title">Operation</span>.<span class="hljs-title">DeleteBranch</span>(repo, name, deletion how) ]
+<a id="L1081"></a><span class="ln">1081</span>            <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> [ removeWorktree ]
+<a id="L1082"></a><span class="ln">1082</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateCheckout</span>(_, <span class="hljs-title">Registration</span>.<span class="hljs-title">WorktreeOf</span> repo) <span class="hljs-symbol">-&gt;</span>
+<a id="L1083"></a><span class="ln">1083</span>        accept roots resolve (pathOf entry.<span class="hljs-title">Target</span>)
+<a id="L1084"></a><span class="ln">1084</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.map (<span class="hljs-keyword">fun</span> a <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">Operation</span>.<span class="hljs-title">RemoveWorktree</span>(a, repo, <span class="hljs-title">ForceNeed</span>.<span class="hljs-title">DisposableCheckout</span>) ])
+<a id="L1085"></a><span class="ln">1085</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateCheckout</span>(_, <span class="hljs-title">Registration</span>.<span class="hljs-title">NotRegistered</span>)
+<a id="L1086"></a><span class="ln">1086</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GateTierClone</span> _
+<a id="L1087"></a><span class="ln">1087</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">GatePassRecord</span> _
+<a id="L1088"></a><span class="ln">1088</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">HostCacheEntry</span> _
+<a id="L1089"></a><span class="ln">1089</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">TempRunDir</span> _
+<a id="L1090"></a><span class="ln">1090</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">WorkerLogFile</span> _
+<a id="L1091"></a><span class="ln">1091</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">SpawnedRegistryEntry</span> _ <span class="hljs-symbol">-&gt;</span> tree ()
+<a id="L1092"></a><span class="ln">1092</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">OrphanProcess</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1093"></a><span class="ln">1093</span>        <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Target</span> <span class="hljs-keyword">with</span>
+<a id="L1094"></a><span class="ln">1094</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">RunningProcess</span>(pid, ticks) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> [ <span class="hljs-title">Operation</span>.<span class="hljs-title">Terminate</span>(pid, ticks) ]
+<a id="L1095"></a><span class="ln">1095</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">SkipReason</span>.<span class="hljs-title">LookFailed</span> <span class="hljs-string">&quot;an orphan process has no pid&quot;</span>)
+<a id="L1096"></a><span class="ln">1096</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Leftover</span>.<span class="hljs-title">StaleBranch</span>(_, repo) <span class="hljs-symbol">-&gt;</span>
+<a id="L1097"></a><span class="ln">1097</span>        <span class="hljs-keyword">match</span> entry.<span class="hljs-title">Target</span>, mergeOf entry.<span class="hljs-title">Standing</span> <span class="hljs-keyword">with</span>
+<a id="L1098"></a><span class="ln">1098</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Target</span>.<span class="hljs-title">GitBranch</span>(_, name), <span class="hljs-title">Some</span> how <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> [ <span class="hljs-title">Operation</span>.<span class="hljs-title">DeleteBranch</span>(repo, name, deletion how) ]
+<a id="L1099"></a><span class="ln">1099</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span>(<span class="hljs-title">SkipReason</span>.<span class="hljs-title">LookFailed</span> <span class="hljs-string">&quot;no merge evidence for the branch&quot;</span>)
+<a id="L1100"></a><span class="ln">1100</span>  
+<a id="L1101"></a><span class="ln">1101</span>    <span class="hljs-comment">/// What a step comes to once its target has been looked at again: settled without touching anything, or a list of</span>
+<a id="L1102"></a><span class="ln">1102</span>    <span class="hljs-comment">/// operations to carry out. The decision is the same for a run that waits on its effects and one that awaits them,</span>
+<a id="L1103"></a><span class="ln">1103</span>    <span class="hljs-comment">/// so it is made here once.</span>
+<a id="L1104"></a><span class="ln">1104</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1105"></a><span class="ln">1105</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">AfterLook</span> <span class="hljs-symbol">=</span>
+<a id="L1106"></a><span class="ln">1106</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Settled</span> <span class="hljs-keyword">of</span> <span class="hljs-title">StepResult</span>
+<a id="L1107"></a><span class="ln">1107</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Operate</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Operation</span> list
+<a id="L1108"></a><span class="ln">1108</span>  
+<a id="L1109"></a><span class="ln">1109</span>    <span class="hljs-keyword">let</span> afterLook
+<a id="L1110"></a><span class="ln">1110</span>      (roots<span class="hljs-symbol">:</span> <span class="hljs-title">Roots</span>)
+<a id="L1111"></a><span class="ln">1111</span>      (resolve<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">ResolveFailure</span><span class="hljs-symbol">&gt;</span>)
+<a id="L1112"></a><span class="ln">1112</span>      (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>)
+<a id="L1113"></a><span class="ln">1113</span>      (looked<span class="hljs-symbol">:</span> <span class="hljs-title">Rechecked</span>)
+<a id="L1114"></a><span class="ln">1114</span>      <span class="hljs-symbol">:</span> <span class="hljs-title">AfterLook</span> <span class="hljs-symbol">=</span>
+<a id="L1115"></a><span class="ln">1115</span>      <span class="hljs-keyword">match</span> looked <span class="hljs-keyword">with</span>
+<a id="L1116"></a><span class="ln">1116</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Rechecked</span>.<span class="hljs-title">Gone</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AfterLook</span>.<span class="hljs-title">Settled</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">AlreadyGone</span>
+<a id="L1117"></a><span class="ln">1117</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Rechecked</span>.<span class="hljs-title">CouldNotLook</span> why <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AfterLook</span>.<span class="hljs-title">Settled</span>(<span class="hljs-title">StepResult</span>.<span class="hljs-title">Skipped</span>(<span class="hljs-title">SkipReason</span>.<span class="hljs-title">LookFailed</span> why))
+<a id="L1118"></a><span class="ln">1118</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Rechecked</span>.<span class="hljs-title">Fresh</span> fresh <span class="hljs-symbol">-&gt;</span>
+<a id="L1119"></a><span class="ln">1119</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Leftover</span>.identity fresh <span class="hljs-symbol">=</span> <span class="hljs-title">Leftover</span>.identity step.<span class="hljs-title">Target</span> <span class="hljs-keyword">with</span>
+<a id="L1120"></a><span class="ln">1120</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AfterLook</span>.<span class="hljs-title">Settled</span>(<span class="hljs-title">StepResult</span>.<span class="hljs-title">Skipped</span> <span class="hljs-title">SkipReason</span>.<span class="hljs-title">IdentityChanged</span>)
+<a id="L1121"></a><span class="ln">1121</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1122"></a><span class="ln">1122</span>          <span class="hljs-keyword">let</span> standing <span class="hljs-symbol">=</span> (<span class="hljs-title">Leftover</span>.entry fresh).<span class="hljs-title">Standing</span>
+<a id="L1123"></a><span class="ln">1123</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Standing</span>.reclaimability standing <span class="hljs-keyword">with</span>
+<a id="L1124"></a><span class="ln">1124</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">NeedsReview</span>
+<a id="L1125"></a><span class="ln">1125</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">Untouchable</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AfterLook</span>.<span class="hljs-title">Settled</span>(<span class="hljs-title">StepResult</span>.<span class="hljs-title">Skipped</span>(<span class="hljs-title">SkipReason</span>.<span class="hljs-title">StandingChanged</span> standing))
+<a id="L1126"></a><span class="ln">1126</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Reclaimability</span>.<span class="hljs-title">Reclaimable</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1127"></a><span class="ln">1127</span>            <span class="hljs-keyword">match</span> operationsFor roots resolve step fresh <span class="hljs-keyword">with</span>
+<a id="L1128"></a><span class="ln">1128</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> skip <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AfterLook</span>.<span class="hljs-title">Settled</span>(<span class="hljs-title">StepResult</span>.<span class="hljs-title">Skipped</span> skip)
+<a id="L1129"></a><span class="ln">1129</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> operations <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">AfterLook</span>.<span class="hljs-title">Operate</span> operations
+<a id="L1130"></a><span class="ln">1130</span>  
+<a id="L1131"></a><span class="ln">1131</span>    <span class="hljs-comment">/// What one more operation adds to the outcome so far: the first failure ends it, and nothing after a failure runs.</span>
+<a id="L1132"></a><span class="ln">1132</span>    <span class="hljs-keyword">let</span> afterOperation (soFar<span class="hljs-symbol">:</span> <span class="hljs-title">Outcome</span>) (next<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Outcome</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span>
+<a id="L1133"></a><span class="ln">1133</span>      <span class="hljs-keyword">match</span> soFar <span class="hljs-keyword">with</span>
+<a id="L1134"></a><span class="ln">1134</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Outcome</span>.<span class="hljs-title">Failed</span> _ <span class="hljs-symbol">-&gt;</span> soFar
+<a id="L1135"></a><span class="ln">1135</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span> bytes <span class="hljs-symbol">-&gt;</span>
+<a id="L1136"></a><span class="ln">1136</span>        <span class="hljs-keyword">match</span> next () <span class="hljs-keyword">with</span>
+<a id="L1137"></a><span class="ln">1137</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span> more <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span>(bytes <span class="hljs-symbol">+</span> more)
+<a id="L1138"></a><span class="ln">1138</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Outcome</span>.<span class="hljs-title">Failed</span> why <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Outcome</span>.<span class="hljs-title">Failed</span> why
+<a id="L1139"></a><span class="ln">1139</span>  
+<a id="L1140"></a><span class="ln">1140</span>    <span class="hljs-keyword">let</span> perform (effects<span class="hljs-symbol">:</span> <span class="hljs-title">Effects</span>) (operations<span class="hljs-symbol">:</span> <span class="hljs-title">Operation</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span>
+<a id="L1141"></a><span class="ln">1141</span>      operations <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold (<span class="hljs-keyword">fun</span> acc op <span class="hljs-symbol">-&gt;</span> afterOperation acc (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> effects.<span class="hljs-title">Perform</span> op)) (<span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span> <span class="hljs-number">0L</span>)
+<a id="L1142"></a><span class="ln">1142</span>  
+<a id="L1143"></a><span class="ln">1143</span>    <span class="hljs-keyword">let</span> runStep (effects<span class="hljs-symbol">:</span> <span class="hljs-title">Effects</span>) (roots<span class="hljs-symbol">:</span> <span class="hljs-title">Roots</span>) (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">StepResult</span> <span class="hljs-symbol">=</span>
+<a id="L1144"></a><span class="ln">1144</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Planner</span>.execution step.<span class="hljs-title">Risk</span> <span class="hljs-keyword">with</span>
+<a id="L1145"></a><span class="ln">1145</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Execution</span>.<span class="hljs-title">PresentedOnly</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Presented</span>
+<a id="L1146"></a><span class="ln">1146</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Execution</span>.<span class="hljs-title">RunsOnConfirm</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1147"></a><span class="ln">1147</span>        <span class="hljs-keyword">match</span> afterLook roots effects.<span class="hljs-title">Resolve</span> step (effects.<span class="hljs-title">Recheck</span>(<span class="hljs-title">Leftover</span>.target step.<span class="hljs-title">Target</span>)) <span class="hljs-keyword">with</span>
+<a id="L1148"></a><span class="ln">1148</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">AfterLook</span>.<span class="hljs-title">Settled</span> result <span class="hljs-symbol">-&gt;</span> result
+<a id="L1149"></a><span class="ln">1149</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">AfterLook</span>.<span class="hljs-title">Operate</span> operations <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Ran</span>(perform effects operations)
+<a id="L1150"></a><span class="ln">1150</span>  
+<a id="L1151"></a><span class="ln">1151</span>    <span class="hljs-comment">/// The report for the steps that were run: what each did, and how much was given back.</span>
+<a id="L1152"></a><span class="ln">1152</span>    <span class="hljs-keyword">let</span> reportOf (steps<span class="hljs-symbol">:</span> <span class="hljs-title">Executed</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">Report</span> <span class="hljs-symbol">=</span>
+<a id="L1153"></a><span class="ln">1153</span>      <span class="hljs-keyword">let</span> reclaimed <span class="hljs-symbol">=</span>
+<a id="L1154"></a><span class="ln">1154</span>        steps
+<a id="L1155"></a><span class="ln">1155</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sumBy (<span class="hljs-keyword">fun</span> e <span class="hljs-symbol">-&gt;</span>
+<a id="L1156"></a><span class="ln">1156</span>          <span class="hljs-keyword">match</span> e.<span class="hljs-title">Result</span> <span class="hljs-keyword">with</span>
+<a id="L1157"></a><span class="ln">1157</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Ran</span>(<span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span> bytes) <span class="hljs-symbol">-&gt;</span> bytes
+<a id="L1158"></a><span class="ln">1158</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0L</span>)
+<a id="L1159"></a><span class="ln">1159</span>      { <span class="hljs-title">Executed</span> <span class="hljs-symbol">=</span> steps; <span class="hljs-title">ReclaimedBytes</span> <span class="hljs-symbol">=</span> reclaimed }
+<a id="L1160"></a><span class="ln">1160</span>  
+<a id="L1161"></a><span class="ln">1161</span>    <span class="hljs-comment">/// Run the plan&#39;s Safe steps, each after looking at its target again. A confirmation made for another</span>
+<a id="L1162"></a><span class="ln">1162</span>    <span class="hljs-comment">/// plan runs nothing.</span>
+<a id="L1163"></a><span class="ln">1163</span>    <span class="hljs-keyword">let</span> run (effects<span class="hljs-symbol">:</span> <span class="hljs-title">Effects</span>) (roots<span class="hljs-symbol">:</span> <span class="hljs-title">Roots</span>) (confirmation<span class="hljs-symbol">:</span> <span class="hljs-title">Confirmation</span>) (plan<span class="hljs-symbol">:</span> <span class="hljs-title">Plan</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Report</span> <span class="hljs-symbol">=</span>
+<a id="L1164"></a><span class="ln">1164</span>      <span class="hljs-keyword">let</span> (<span class="hljs-title">ConfirmedSafe</span> confirmed) <span class="hljs-symbol">=</span> confirmation
+<a id="L1165"></a><span class="ln">1165</span>      <span class="hljs-keyword">match</span> confirmed <span class="hljs-symbol">=</span> plan.<span class="hljs-title">Id</span> <span class="hljs-keyword">with</span>
+<a id="L1166"></a><span class="ln">1166</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> plan.<span class="hljs-title">Steps</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> step <span class="hljs-symbol">-&gt;</span> { <span class="hljs-title">Step</span> <span class="hljs-symbol">=</span> step; <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> runStep effects roots step }) <span class="hljs-symbol">|&gt;</span> reportOf
+<a id="L1167"></a><span class="ln">1167</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> plan.<span class="hljs-title">Steps</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> step <span class="hljs-symbol">-&gt;</span> { <span class="hljs-title">Step</span> <span class="hljs-symbol">=</span> step; <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Presented</span> }) <span class="hljs-symbol">|&gt;</span> reportOf
+<a id="L1168"></a><span class="ln">1168</span>  
+<a id="L1169"></a><span class="ln">1169</span>    <span class="hljs-keyword">let</span> performAsync (effects<span class="hljs-symbol">:</span> <span class="hljs-title">AsyncEffects</span>) (operations<span class="hljs-symbol">:</span> <span class="hljs-title">Operation</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Outcome</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1170"></a><span class="ln">1170</span>      task {
+<a id="L1171"></a><span class="ln">1171</span>        <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> outcome <span class="hljs-symbol">=</span> <span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span> <span class="hljs-number">0L</span>
+<a id="L1172"></a><span class="ln">1172</span>        <span class="hljs-keyword">for</span> op <span class="hljs-keyword">in</span> operations <span class="hljs-keyword">do</span>
+<a id="L1173"></a><span class="ln">1173</span>          <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L1174"></a><span class="ln">1174</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Outcome</span>.<span class="hljs-title">Failed</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1175"></a><span class="ln">1175</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Outcome</span>.<span class="hljs-title">Done</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1176"></a><span class="ln">1176</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> effects.<span class="hljs-title">Perform</span> op
+<a id="L1177"></a><span class="ln">1177</span>            outcome <span class="hljs-symbol">&lt;-</span> afterOperation outcome (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> result)
+<a id="L1178"></a><span class="ln">1178</span>        <span class="hljs-keyword">return</span> outcome
+<a id="L1179"></a><span class="ln">1179</span>      }
+<a id="L1180"></a><span class="ln">1180</span>  
+<a id="L1181"></a><span class="ln">1181</span>    <span class="hljs-keyword">let</span> runStepAsync (effects<span class="hljs-symbol">:</span> <span class="hljs-title">AsyncEffects</span>) (roots<span class="hljs-symbol">:</span> <span class="hljs-title">Roots</span>) (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">StepResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1182"></a><span class="ln">1182</span>      task {
+<a id="L1183"></a><span class="ln">1183</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Planner</span>.execution step.<span class="hljs-title">Risk</span> <span class="hljs-keyword">with</span>
+<a id="L1184"></a><span class="ln">1184</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Execution</span>.<span class="hljs-title">PresentedOnly</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Presented</span>
+<a id="L1185"></a><span class="ln">1185</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Execution</span>.<span class="hljs-title">RunsOnConfirm</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1186"></a><span class="ln">1186</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> looked <span class="hljs-symbol">=</span> effects.<span class="hljs-title">Recheck</span>(<span class="hljs-title">Leftover</span>.target step.<span class="hljs-title">Target</span>)
+<a id="L1187"></a><span class="ln">1187</span>          <span class="hljs-keyword">match</span> afterLook roots effects.<span class="hljs-title">Resolve</span> step looked <span class="hljs-keyword">with</span>
+<a id="L1188"></a><span class="ln">1188</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">AfterLook</span>.<span class="hljs-title">Settled</span> result <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> result
+<a id="L1189"></a><span class="ln">1189</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">AfterLook</span>.<span class="hljs-title">Operate</span> operations <span class="hljs-symbol">-&gt;</span>
+<a id="L1190"></a><span class="ln">1190</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> outcome <span class="hljs-symbol">=</span> performAsync effects operations
+<a id="L1191"></a><span class="ln">1191</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Ran</span> outcome
+<a id="L1192"></a><span class="ln">1192</span>      }
+<a id="L1193"></a><span class="ln">1193</span>  
+<a id="L1194"></a><span class="ln">1194</span>    <span class="hljs-comment">/// `run` for hands that await: each step is looked at and carried out in turn, and no thread is held while a look or</span>
+<a id="L1195"></a><span class="ln">1195</span>    <span class="hljs-comment">/// an operation waits on git or a process.</span>
+<a id="L1196"></a><span class="ln">1196</span>    <span class="hljs-keyword">let</span> runAsync (effects<span class="hljs-symbol">:</span> <span class="hljs-title">AsyncEffects</span>) (roots<span class="hljs-symbol">:</span> <span class="hljs-title">Roots</span>) (confirmation<span class="hljs-symbol">:</span> <span class="hljs-title">Confirmation</span>) (plan<span class="hljs-symbol">:</span> <span class="hljs-title">Plan</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Report</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1197"></a><span class="ln">1197</span>      task {
+<a id="L1198"></a><span class="ln">1198</span>        <span class="hljs-keyword">let</span> (<span class="hljs-title">ConfirmedSafe</span> confirmed) <span class="hljs-symbol">=</span> confirmation
+<a id="L1199"></a><span class="ln">1199</span>        <span class="hljs-keyword">let</span> executed <span class="hljs-symbol">=</span> <span class="hljs-title">ResizeArray</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Executed</span><span class="hljs-symbol">&gt;</span>()
+<a id="L1200"></a><span class="ln">1200</span>        <span class="hljs-keyword">for</span> step <span class="hljs-keyword">in</span> plan.<span class="hljs-title">Steps</span> <span class="hljs-keyword">do</span>
+<a id="L1201"></a><span class="ln">1201</span>          <span class="hljs-keyword">match</span> confirmed <span class="hljs-symbol">=</span> plan.<span class="hljs-title">Id</span> <span class="hljs-keyword">with</span>
+<a id="L1202"></a><span class="ln">1202</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1203"></a><span class="ln">1203</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> result <span class="hljs-symbol">=</span> runStepAsync effects roots step
+<a id="L1204"></a><span class="ln">1204</span>            executed.<span class="hljs-title">Add</span> { <span class="hljs-title">Step</span> <span class="hljs-symbol">=</span> step; <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> result }
+<a id="L1205"></a><span class="ln">1205</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> executed.<span class="hljs-title">Add</span> { <span class="hljs-title">Step</span> <span class="hljs-symbol">=</span> step; <span class="hljs-title">Result</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StepResult</span>.<span class="hljs-title">Presented</span> }
+<a id="L1206"></a><span class="ln">1206</span>        <span class="hljs-keyword">return</span> reportOf (<span class="hljs-title">List</span>.ofSeq executed)
+<a id="L1207"></a><span class="ln">1207</span>      }
+<a id="L1208"></a><span class="ln">1208</span>  
+</pre></body></html>

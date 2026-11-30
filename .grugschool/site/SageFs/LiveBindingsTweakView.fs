@@ -1,1417 +1,1430 @@
-/// How a live binding's row shows what it knows about its file, and the knob it offers. Stage 1 of saving tweaked values back to
-/// source: the persistence state (`BindingTweak.PersistenceState`) is said in words by ONE exhaustive function, so a state cannot be
-/// added without deciding how it reads, and a row that cannot be tweaked says WHY instead of showing a control that does nothing.
-///
-/// The controls are Datastar's typed helpers and nothing else. The client counts steps (a drag, the step buttons and the arrow
-/// keys are all just a count in one signal per row), the page waits for the settle (one write per settle, with the hash the row
-/// last showed), and the daemon turns the count into the literal with the same pure function the tests pin
-/// (`BindingTweak.Stepping.literalAfter`). What the person is dragging lives in a signal, so the one `#main` morph never undoes
-/// it; what the file holds is the server's, so the morph after a write shows the truth.
-module SageFs.Server.LiveBindingsTweakView
-
-open System
-open System.Globalization
-open System.IO
-open Falco.Markup
-open Falco.Datastar
-open SageFs
-open SageFs.Features
-open SageFs.Features.Tweak
-open SageFs.Features.Tweak.LiteralEdit
-open SageFs.Features.Tweak.Nudge
-open SageFs.Features.Tweak.BindingTweak
-open SageFs.Features.Tweak.BindingTweakRows
-open SageFs.Server.DashboardFragments
-open SageFs.Server.DashboardSinks
-
-// ── the page's signals ──
-
-/// The signals a row's control stages before it posts, and the names of a row's own. Per-row names are written from the row's text
-/// as lowercase hex, so two different rows never share one (a/b_c and a_b/c do not collide).
-module TweakSignals =
-  let [<Literal>] Row = "twRow"
-  let [<Literal>] File = "twFile"
-  let [<Literal>] Address = "twAddress"
-  let [<Literal>] Seen = "twSeen"
-  let [<Literal>] SeenText = "twSeenText"
-  let [<Literal>] Verb = "twVerb"
-  let [<Literal>] Value = "twValue"
-  /// The three texts a person typed to choose a number's range and step, staged for the post.
-  let [<Literal>] LimLow = "twLimLow"
-  let [<Literal>] LimHigh = "twLimHigh"
-  let [<Literal>] LimStep = "twLimStep"
-  /// How a tried value is put into the session (`PushVia.token`), staged beside the row's request.
-  let [<Literal>] Via = "twVia"
-  /// The requests of "Save all" and "Revert all", as one JSON list, staged for the post.
-  let [<Literal>] Batch = "twBatch"
-  /// The row whose "use this as the initial value" is waiting for its confirmation, or empty when none is.
-  let [<Literal>] Adopt = "twAdopt"
-  /// Where a chosen range and step are posted.
-  let [<Literal>] LimitsEndpoint = "/dashboard/tweak/limits"
-  /// Where a tried value, and a revert or reset of one, are posted: they evaluate code in the session and write nothing to the file.
-  let [<Literal>] PushEndpoint = "/dashboard/tweak/push"
-  /// Where the strip's "Save all" and "Revert all" are posted.
-  let [<Literal>] BatchEndpoint = "/dashboard/tweak/batch"
-  /// Where the knob posts. A dashboard route, because the page posts to the origin it was served from.
-  let [<Literal>] Endpoint = "/dashboard/tweak"
-  /// How many steps a drag, the buttons or the keys may count from where the row stands, either way.
-  let [<Literal>] MostSteps = 100
-
-  /// The initial value of every staging signal, for the page shell.
-  let initial : XmlAttribute list =
-    [ Ds.signal (Row, "")
-      Ds.signal (File, "")
-      Ds.signal (Address, "")
-      Ds.signal (Seen, "")
-      Ds.signal (SeenText, "")
-      Ds.signal (Verb, "")
-      Ds.signal (Value, "")
-      Ds.signal (LimLow, "")
-      Ds.signal (LimHigh, "")
-      Ds.signal (LimStep, "")
-      Ds.signal (Via, "")
-      Ds.signal (Batch, "")
-      Ds.signal (Adopt, "") ]
-
-  let hexOf (text: string) : string = Convert.ToHexStringLower(Text.Encoding.UTF8.GetBytes text)
-
-  let named (prefix: string) (key: RowKey) : string = sprintf "%s_%s" prefix (hexOf (RowKey.text key))
-
-  let stepsOf (key: RowKey) : string = named "twSteps" key
-  let fieldOf (key: RowKey) : string = named "twField" key
-  let busyOf (key: RowKey) : string = named "twBusy" key
-  let stripId (key: RowKey) : string = named "tw" key
-  let sliderId (key: RowKey) : string = named "twr" key
-  let readoutId (key: RowKey) : string = named "twv" key
-  /// The row's own copies of the three texts, bound to the inputs of its range editor, and the note the route answers with.
-  let limLowOf (key: RowKey) : string = named "twLow" key
-  let limHighOf (key: RowKey) : string = named "twHigh" key
-  let limStepOf (key: RowKey) : string = named "twStep" key
-  let limNoteOf (key: RowKey) : string = named "twLimNote" key
-  let limitsId (key: RowKey) : string = named "twl" key
-  /// The question a row asks before the program's value is written into the file. The element keeps a client attribute, so it has an id.
-  let adoptQuestionId (key: RowKey) : string = named "twq" key
-
-// ── said in words ──
-
-[<RequireQualifiedAccess>]
-type Tone =
-  | Good
-  | Notice
-  | Bad
-  | Quiet
-  /// Something to know that is not a problem and not a warning: the program moved a value on its own.
-  | Info
-
-module Tone =
-  /// One class per tone, from one exhaustive function.
-  let cssClass (tone: Tone) : string =
-    match tone with
-    | Tone.Good -> "live-tone-good"
-    | Tone.Info -> "live-tone-info"
-    | Tone.Notice -> "live-tone-notice"
-    | Tone.Bad -> "live-tone-bad"
-    | Tone.Quiet -> "live-tone-quiet"
-
-type Described = { Label: string; Tone: Tone; Detail: string }
-
-/// Where an expression sits, for a person: the file's name and the line.
-let whereOf (place: SourceRef) : string =
-  let name = Path.GetFileName place.File
-  match place.Span.Line with
-  | 0 -> name
-  | line -> sprintf "%s:%d" name line
-
-/// Where an expression sits, in a sentence: the file's name and the line, spelled out (`Tuning.fs line 3`).
-let whereInWords (place: SourceRef) : string =
-  let name = Path.GetFileName place.File
-  match place.Span.Line with
-  | 0 -> name
-  | line -> sprintf "%s line %d" name line
-
-/// A hash, short enough to read and long enough to compare.
-let shortHash (hash: string) : string = if hash.Length > 8 then hash.Substring(0, 8) else hash
-
-/// The words on a badge. One function, so the badge on a row and the line that explains it in the legend are the same text.
-let tagLabel (tag: StateTag) : string =
-  match tag with
-  | StateTag.InSource -> "in the file"
-  | StateTag.NotInAFile -> "not in a file"
-  | StateTag.FilesUnknown -> "files unknown"
-  | StateTag.NotSpelled -> "not spelled in the file"
-  | StateTag.Held -> "held"
-  | StateTag.Formula -> "formula"
-  | StateTag.MadeOfParts -> "expandable"
-  | StateTag.Ambiguous -> "ambiguous"
-  | StateTag.Tweaked -> "tweaked"
-  | StateTag.Evolved -> "evolved"
-  // What is true about the running app, not a comparison: "differs from the file" sat over a sentence that said "Saved to the
-  // file", and read as the file not having been written.
-  // "Not running" read as the program being stopped (two reviewers), so the tag says the file's value has not been applied.
-  // The banner and the session card say "saved but not live" (LiveBindingsPane, SourceState): the row says it in the same words.
-  | StateTag.DiffersFromFile -> "saved but not live"
-  | StateTag.FileChanged -> "file changed"
-  | StateTag.Refused -> "refused"
-  | StateTag.Writing -> "writing"
-
-/// What a badge means, in one plain line: the badge's title and its line in the legend.
-let tagMeaning (tag: StateTag) : string =
-  match tag with
-  | StateTag.InSource -> "A file holds this value, and the running program has the same one."
-  | StateTag.NotInAFile -> "No file of the project defines this value. It exists only in the session, so there is nothing to edit."
-  | StateTag.FilesUnknown -> "The project's files could not all be read, so the pane cannot tell whether a file defines this."
-  | StateTag.NotSpelled -> "This part of the value is not written out in the file, so there is nothing here to edit."
-  | StateTag.Held -> "Reading this would run your code, so it has not been read. The run button reads it."
-  | StateTag.Formula -> "The file works this value out from other values. You can edit the formula."
-  | StateTag.MadeOfParts -> "This value is made of smaller values. Each one is a row of its own."
-  | StateTag.Ambiguous -> "More than one place in the files defines this name, so the pane will not pick one."
-  | StateTag.Tweaked -> "The running app holds a value that is not in the file yet."
-  | StateTag.Evolved -> "The program changed this value itself after it was set."
-  | StateTag.DiffersFromFile -> "The file and the running program hold different values."
-  | StateTag.FileChanged -> "The file changed after this row was drawn, so nothing was written."
-  | StateTag.Refused -> "The last edit was refused. The sentence on the row says why."
-  | StateTag.Writing -> "An edit is being written to the file."
-
-/// The one exhaustive saying of a state: a short label for the chip, a tone, and a sentence that says what is true and what to do.
-let describe (state: PersistenceState) : Described =
-  match state with
-  | PersistenceState.InSource place ->
-    { Label = tagLabel StateTag.InSource
-      Tone = Tone.Good
-      Detail = sprintf "%s is %s in %s. A change here is written to that file." (SourceRef.addressText place) place.Text (whereOf place) }
-  | PersistenceState.NotInAFile NotInFileWhy.NoOwnedFileBindsIt ->
-    { Label = tagLabel StateTag.NotInAFile
-      Tone = Tone.Quiet
-      Detail = "Bound in the REPL. No file of this session holds a literal, a record field or a formula by this name, so there is nothing to save it to." }
-  | PersistenceState.NotInAFile(NotInFileWhy.OwnedFilesUnknown reason) ->
-    { Label = tagLabel StateTag.FilesUnknown
-      Tone = Tone.Notice
-      Detail =
-        sprintf "The session's files could not all be read, so the pane cannot say whether one holds this. The problem: %s. This row has no control until the files read cleanly, so fix the file it names." reason }
-  | PersistenceState.NotInAFile(NotInFileWhy.NotSpelledInTheFile owner) ->
-    { Label = tagLabel StateTag.NotSpelled
-      Tone = Tone.Quiet
-      Detail = sprintf "%s is in %s, but this part is not a literal or a record field the file spells, so there is nothing here to write." (SourceRef.addressText owner) (whereOf owner) }
-  | PersistenceState.Held ->
-    { Label = tagLabel StateTag.Held
-      Tone = Tone.Quiet
-      Detail = "Reading it runs your code, so it has not been read. Run it with the button, under a deadline." }
-  | PersistenceState.Derived(place, DerivedWhy.AFormula) ->
-    { Label = tagLabel StateTag.Formula
-      Tone = Tone.Quiet
-      // One short line: the field beside it already shows the expression and the column beside that names the file.
-      Detail = sprintf "Worked out from other values in %s. Edit the formula; it is not type-checked, so a reload reports an error." (whereOf place) }
-  | PersistenceState.Derived(place, DerivedWhy.AContainer) ->
-    { Label = tagLabel StateTag.MadeOfParts
-      Tone = Tone.Quiet
-      Detail = sprintf "%s in %s. Its parts are the rows below: the ones the file spells as literals can be changed." (SourceRef.addressText place) (whereOf place) }
-  | PersistenceState.Ambiguous places ->
-    let where = places |> List.map whereOf |> String.concat ", "
-    { Label = tagLabel StateTag.Ambiguous
-      Tone = Tone.Bad
-      Detail =
-        sprintf "%d places declare this name: %s. The pane will not pick one. Remove or rename all but one, or edit the file by hand." places.Length where }
-  | PersistenceState.Tweaked(live, place) ->
-    { Label = tagLabel StateTag.Tweaked
-      Tone = Tone.Notice
-      Detail =
-        sprintf "The running app holds %s, which was pushed into it, and %s still says %s. The file does not have the tweak yet." live (whereOf place) place.Text }
-  | PersistenceState.Evolved(live, EvolvedBy.OvertookTweak pushed, place) ->
-    { Label = tagLabel StateTag.Evolved
-      Tone = Tone.Info
-      Detail =
-        sprintf "You pushed %s, and the program has since changed it to %s. %s still says %s. The pane does not write the program's value into the file, because that would record the program's change as your decision." pushed live (whereInWords place) place.Text }
-  | PersistenceState.Evolved(live, EvolvedBy.MovedWhileRunning, place) ->
-    { Label = tagLabel StateTag.Evolved
-      Tone = Tone.Info
-      Detail =
-        sprintf "The running value is %s and %s says %s: something assigned it while the app ran. The pane does not write that value into the file, because it would record the program's change as your decision." live (whereInWords place) place.Text }
-  | PersistenceState.DiffersFromFile(live, place) ->
-    { Label = tagLabel StateTag.DiffersFromFile
-      Tone = Tone.Notice
-      Detail = sprintf "%s holds %s. The running program has %s." (whereInWords place) place.Text live }
-  | PersistenceState.StaleAddress stale ->
-    let nowText =
-      match stale.Now with
-      | StaleNow.Edited(text, _) -> sprintf "the file now holds %s" text
-      | StaleNow.MovedTo candidate -> sprintf "the same expression is now at %s" (NudgeAddress.format candidate)
-      | StaleNow.Gone reason -> sprintf "that expression is gone: %s" reason
-    { Label = tagLabel StateTag.FileChanged
-      Tone = Tone.Bad
-      Detail = sprintf "The file changed after this row was drawn. The row showed %s, and %s. Nothing was written." stale.Seen.Text nowText }
-  | PersistenceState.Refused(refusal, _) ->
-    { Label = tagLabel StateTag.Refused
-      Tone = Tone.Bad
-      Detail = sprintf "%s %s" (NudgeRefusal.rule refusal) (NudgeRefusal.nextAction refusal) }
-  | PersistenceState.Writing(kind, place) ->
-    let what =
-      match kind with
-      | WriteKind.SetTo text -> sprintf "Setting %s to %s" (SourceRef.addressText place) text
-      | WriteKind.UndoStep -> sprintf "Undoing the last write in %s" (Path.GetFileName place.File)
-      | WriteKind.RedoStep -> sprintf "Putting the undone write back in %s" (Path.GetFileName place.File)
-    { Label = tagLabel StateTag.Writing
-      Tone = Tone.Notice
-      Detail = sprintf "%s in %s…" what (whereOf place) }
-
-/// Whether the numbers on a row need a word each. A row whose running value and file value agree shows one number and needs none. A
-/// row where they differ shows two: the value in the heading is what the running program holds and the value in the knob is what the
-/// file holds, and each carries its word, so which number the program uses is said in one place and never left to be guessed.
-[<RequireQualifiedAccess>]
-type NumberLabels =
-  | OneNumber
-  | RunningAndFile
-
-module NumberLabels =
-  let ofState (state: PersistenceState) : NumberLabels =
-    match state with
-    | PersistenceState.Tweaked _
-    | PersistenceState.Evolved _
-    | PersistenceState.DiffersFromFile _ -> NumberLabels.RunningAndFile
-    | PersistenceState.InSource _
-    | PersistenceState.NotInAFile _
-    | PersistenceState.Held
-    | PersistenceState.Derived _
-    | PersistenceState.Ambiguous _
-    | PersistenceState.StaleAddress _
-    | PersistenceState.Refused _
-    | PersistenceState.Writing _ -> NumberLabels.OneNumber
-
-  /// The word beside the value in the heading.
-  // "running" beside a value read as a health badge for the whole program (three reviewers); this is where the session holds it.
-  let runningWord : string = "running value"
-  /// The word beside the number in the knob.
-  // "in the file" beside a value that was just changed read as "everything is fine" next to "saved, not applied": it is the saved value.
-  let fileWord : string = "saved value"
-  let runningMeaning : string = "The value the running program holds."
-  let fileMeaning : string = "The value in the file. The control below changes it."
-
-/// What a person can do next about a row, in terms of the controls that row really draws. Each case names a control that is on the
-/// screen or says plainly that none is, so a sentence built from it never points at a control that does not exist.
-[<RequireQualifiedAccess>]
-type NextStep =
-  | NoNextStep
-  /// The Undo button on the row takes back the last write. To run the file's value instead, the person evaluates the binding again or
-  /// uses Rebuild and reload on the session card.
-  | UndoOrReload
-  /// Nothing on this page applies the file's value to the running program: the person evaluates the binding again or uses Rebuild and
-  /// reload on the session card.
-  | ReloadOnly
-  /// The control on the row sets what the file says.
-  | UseTheControl
-  /// The control on the row now starts from what the file holds.
-  | UseTheControlAgain
-
-module NextStep =
-  /// The next step for a row, from its state and the controls it draws now.
-  let ofRow (view: RowView) : NextStep =
-    let knob = TweakView.rowHasKnob view
-    match view.State with
-    | PersistenceState.DiffersFromFile _ ->
-      match view.Undo with
-      | HistoryStep.StepAvailable -> NextStep.UndoOrReload
-      | HistoryStep.OtherRowFirst _
-      | HistoryStep.NothingToStep -> NextStep.ReloadOnly
-    | PersistenceState.Tweaked _
-    | PersistenceState.Evolved _ -> if knob then NextStep.UseTheControl else NextStep.NoNextStep
-    | PersistenceState.StaleAddress _ -> if knob then NextStep.UseTheControlAgain else NextStep.NoNextStep
-    | PersistenceState.InSource _
-    | PersistenceState.NotInAFile _
-    | PersistenceState.Held
-    | PersistenceState.Derived _
-    | PersistenceState.Ambiguous _
-    | PersistenceState.Refused _
-    | PersistenceState.Writing _ -> NextStep.NoNextStep
-
-  let sentence (step: NextStep) : string =
-    match step with
-    | NextStep.NoNextStep -> ""
-    // One remedy in plain words. The Undo button, when there is one, is on the row and says what it does, so the sentence does not
-    // explain it a second time.
-    | NextStep.UndoOrReload
-    | NextStep.ReloadOnly ->
-      "To run the file's value, evaluate the binding again with λ Evaluate, or press Rebuild and reload."
-    | NextStep.UseTheControl -> "The control on this row sets what the file says."
-    | NextStep.UseTheControlAgain -> "The control on this row now starts from what the file holds. Change it again from there."
-
-/// Why a row's file value cannot be applied to the session by evaluating it.
-[<RequireQualifiedAccess>]
-type ApplyRefusal =
-  /// A record field or list item is not a binding of its own, so evaluating it alone would not rebind anything.
-  | PartOfAValue
-  | SpansLines
-  /// A `;;` inside the text would end the statement before the expression does.
-  | CarriesStatementEnd
-
-module ApplyRefusal =
-  let text (refusal: ApplyRefusal) : string =
-    match refusal with
-    | ApplyRefusal.PartOfAValue -> "A part of a value cannot be applied alone. Evaluate the whole binding, or press Rebuild and reload."
-    | ApplyRefusal.SpansLines -> "The file's expression spans lines, so it cannot be evaluated from here. Evaluate the binding yourself, or press Rebuild and reload."
-    | ApplyRefusal.CarriesStatementEnd -> "The file's expression contains ';;', so it cannot be evaluated from here. Press Rebuild and reload."
-
-/// Whether a row offers to apply the file's value to the running session, and the code that would.
-[<RequireQualifiedAccess>]
-type ApplyOffer =
-  | Offered of code: string
-  | NotOffered
-
-/// A file nothing watches never reaches the session, so the row offers to evaluate what the file holds. This is what a REPL session
-/// wants: its bindings are not compiled code that hot reload can patch, they are values the session was handed, and rebinding the
-/// name to the file's expression is how the session takes the file's value.
-module ApplyToSession =
-  /// Where the button posts. Its own route, because it evaluates code in the session and writes nothing to the file.
-  let [<Literal>] Endpoint = "/dashboard/tweak/apply"
-  let words : string = "Apply to this session"
-
-  /// The statement that rebinds the row's name to the file's expression.
-  let codeFor (key: RowKey) (fileText: string) : Result<string, ApplyRefusal> =
-    let text = fileText.Trim()
-    match key.Labels, text.Contains "\n", text.Contains ";;" with
-    | _ :: _, _, _ -> Error ApplyRefusal.PartOfAValue
-    | [], true, _ -> Error ApplyRefusal.SpansLines
-    | [], false, true -> Error ApplyRefusal.CarriesStatementEnd
-    | [], false, false -> Ok(sprintf "let %s = %s;;" key.Binding text)
-
-  let offerFor (key: RowKey) (view: RowView) : ApplyOffer =
-    match view.State with
-    | PersistenceState.DiffersFromFile(_, file) ->
-      match view.Watching, view.Place with
-      | WatchStatus.NotWatched, PlaceOf.Placed _ ->
-        match codeFor key file.Text with
-        | Ok code -> ApplyOffer.Offered code
-        | Error _ -> ApplyOffer.NotOffered
-      | WatchStatus.NotWatched, PlaceOf.NotPlaced
-      | WatchStatus.Watched, _ -> ApplyOffer.NotOffered
-    | PersistenceState.InSource _
-    | PersistenceState.NotInAFile _
-    | PersistenceState.Held
-    | PersistenceState.Derived _
-    | PersistenceState.Ambiguous _
-    | PersistenceState.Tweaked _
-    | PersistenceState.Evolved _
-    | PersistenceState.StaleAddress _
-    | PersistenceState.Refused _
-    | PersistenceState.Writing _ -> ApplyOffer.NotOffered
-
-/// What a row owes to a call, said once: which callee builds the value and how many places call it, or why the call was not
-/// followed. A row not built by a call, and a right-hand side that is not a call at all, say nothing. A write here is not a problem,
-/// only something to know, so it takes the notice colour and never the warning one.
-let describeThrough (through: ThroughCall) : Described option =
-  let said (tone: Tone) (detail: string) : Described option = Some { Label = "call"; Tone = tone; Detail = detail }
-  match through with
-  | ThroughCall.NoCall -> None
-  | ThroughCall.Through followed ->
-    match followed.Callers with
-    | CallerCount.Counted 1 ->
-      said Tone.Quiet (sprintf "%s builds this value. Only one place calls %s, so changing it changes nothing else." followed.Callee followed.Callee)
-    | CallerCount.Counted 0 ->
-      said Tone.Info (sprintf "%s builds this value. No call to %s was found in the files, so changing it changes whatever calls it." followed.Callee followed.Callee)
-    | CallerCount.Counted n ->
-      said Tone.Info (sprintf "%s builds this value. %d places call %s, so changing it changes all of them." followed.Callee n followed.Callee)
-    | CallerCount.NotCounted reason ->
-      said Tone.Info (sprintf "%s builds this value. Every place that calls %s gets the change. The calls could not be counted: %s" followed.Callee followed.Callee reason)
-  | ThroughCall.CouldNotFollow refusal ->
-    match refusal with
-    | Refusal.NotAPlainCall -> None
-    | Refusal.NoCalleeInFiles name ->
-      said Tone.Quiet (sprintf "Built by %s, which no file of the session declares, so there is nothing here to change." name)
-    | Refusal.CalleeFilesUnknown reason ->
-      said Tone.Quiet (sprintf "Built by a function call, and the session's files could not all be read, so the function cannot be found: %s" reason)
-    | Refusal.CalleeDeclaredSeveralTimes(name, places) ->
-      said Tone.Quiet (sprintf "%d places declare %s: %s. The pane will not pick one, so there is nothing to change here." places.Length name (places |> List.map whereOf |> String.concat ", "))
-    | Refusal.CalleeNotRead(name, file) ->
-      said Tone.Quiet (sprintf "%s is declared in %s, which has not been read, so what it builds is not known." name (Path.GetFileName file))
-    | Refusal.ResultNotSpelled callee ->
-      said Tone.Quiet (sprintf "%s (%s) does not spell this part as a plain value, so there is nothing to change here." callee.Address.BindingName (whereOf callee))
-    | Refusal.ResultIsAnExpression expression ->
-      said Tone.Quiet (sprintf "%s spells this part as %s (%s), an expression that can use the call's arguments, so there is no plain value to change." expression.Address.BindingName expression.Text (whereOf expression))
-
-/// Whether a state's sentence is written under the row. A value that is simply in its file, and a record that is made of the rows
-/// below it, are fine as they are: their sentence is the chip's tooltip, so a long tree is not a wall of repeated text. Everything
-/// a person has to act on or understand (why there is no knob, what differs, what was refused) is on the row.
-[<RequireQualifiedAccess>]
-type DetailShown =
-  | OnTheRow
-  | InTheTooltipOnly
-
-let detailShown (state: PersistenceState) : DetailShown =
-  match state with
-  // A row that differs from its file labels both numbers ("running", "file") and says the next step in its own line, so its sentence
-  // would say a third time what the row already shows. A formula's expression is in the field beside its tag.
-  | PersistenceState.InSource _
-  | PersistenceState.DiffersFromFile _
-  | PersistenceState.Derived(_, DerivedWhy.AFormula)
-  | PersistenceState.Derived(_, DerivedWhy.AContainer) -> DetailShown.InTheTooltipOnly
-  | PersistenceState.NotInAFile _
-  | PersistenceState.Held
-  | PersistenceState.Ambiguous _
-  | PersistenceState.Tweaked _
-  | PersistenceState.Evolved _
-  | PersistenceState.StaleAddress _
-  | PersistenceState.Refused _
-  | PersistenceState.Writing _ -> DetailShown.OnTheRow
-
-/// Whether a row draws a strip under it, or only a marker. A binding no file holds is the common case in a REPL session, and the
-/// title bar says it once with a count, so a strip saying it on every row would cost a line each. The marker keeps the state
-/// readable (`data-state`) for a browser test or an editor, and keeps the id the morph finds the row by when the state changes.
-[<RequireQualifiedAccess>]
-type StripShown =
-  | Strip
-  | Marker
-
-let stripShown (state: PersistenceState) : StripShown =
-  match state with
-  | PersistenceState.NotInAFile NotInFileWhy.NoOwnedFileBindsIt -> StripShown.Marker
-  | PersistenceState.InSource _
-  | PersistenceState.NotInAFile(NotInFileWhy.OwnedFilesUnknown _)
-  | PersistenceState.NotInAFile(NotInFileWhy.NotSpelledInTheFile _)
-  | PersistenceState.Held
-  | PersistenceState.Derived _
-  | PersistenceState.Ambiguous _
-  | PersistenceState.Tweaked _
-  | PersistenceState.Evolved _
-  | PersistenceState.DiffersFromFile _
-  | PersistenceState.StaleAddress _
-  | PersistenceState.Refused _
-  | PersistenceState.Writing _ -> StripShown.Strip
-
-/// Where a row's badge is drawn. A row whose strip is drawn carries its badge in the strip. A row whose strip is only a marker draws
-/// no strip text at all, so its badge goes on the row's own line: every row the chip in the title bar counts shows the badge the
-/// chip is talking about, and the badge costs no line of its own.
-[<RequireQualifiedAccess>]
-type BadgePlace =
-  | InTheStrip
-  | OnTheRow
-
-let badgePlace (state: PersistenceState) : BadgePlace =
-  match stripShown state with
-  | StripShown.Strip -> BadgePlace.InTheStrip
-  | StripShown.Marker -> BadgePlace.OnTheRow
-
-/// The title a badge carries: what the badge means in plain words, and for a state whose sentence is not drawn on the row, that
-/// sentence too, so the row's own facts stay one hover away.
-let badgeTitle (state: PersistenceState) : string =
-  let meaning = tagMeaning (StateTag.ofState state)
-  match detailShown state with
-  | DetailShown.OnTheRow -> meaning
-  | DetailShown.InTheTooltipOnly -> sprintf "%s %s" meaning (describe state).Detail
-
-[<RequireQualifiedAccess>]
-type ReloadLine =
-  | NoLine
-  /// The line, its tone, and the longer text for the tooltip (the worker's own wording of what happened and what to do).
-  | Line of text: string * Tone * more: string
-
-/// What a reload verdict comes to for the one value that was written, as a person would tell it. Two verdicts that a person cannot
-/// tell apart are one situation with one sentence: a patch that is applied and has not been seen running yet (`PatchPending`) and
-/// one that is applied and never ran (`NeverEntered`) both leave the app showing the old value, and the verdict's own name is the
-/// tooltip. Every situation speaks about the running app, never about the session's build, which the header speaks for.
-[<RequireQualifiedAccess>]
-type ReloadSituation =
-  | AppRunsIt
-  | PatchedNotRun
-  | AppRestarted
-  | NothingChanged
-  | NeedsRestart
-  | DidNotCompile
-  | EvalDidNotFinish
-  | LiveValueKept
-
-module ReloadSituation =
-  let ofCase (case: ReloadCase) : ReloadSituation =
-    match case with
-    | ReloadCase.Patched -> ReloadSituation.AppRunsIt
-    | ReloadCase.PatchPending
-    | ReloadCase.NeverEntered -> ReloadSituation.PatchedNotRun
-    | ReloadCase.Restarted -> ReloadSituation.AppRestarted
-    | ReloadCase.NoEffect -> ReloadSituation.NothingChanged
-    | ReloadCase.RestartRequired -> ReloadSituation.NeedsRestart
-    | ReloadCase.CompileFailed -> ReloadSituation.DidNotCompile
-    | ReloadCase.EvalFailed -> ReloadSituation.EvalDidNotFinish
-    | ReloadCase.KeptLiveState -> ReloadSituation.LiveValueKept
-
-  /// The one sentence for a situation, and its tone. Each begins with what the write did (it is in the file), then what hot reload did
-  /// with it in the running app, and ends with what to do when something has to be done.
-  let sentence (situation: ReloadSituation) : string * Tone =
-    match situation with
-    | ReloadSituation.AppRunsIt -> "Saved to the file, and the running app is using the change.", Tone.Good
-    | ReloadSituation.PatchedNotRun ->
-      "Saved to the file. Hot reload patched the app, but the patched code has not run yet, so the app still shows the old value.", Tone.Notice
-    | ReloadSituation.AppRestarted -> "Saved to the file. Hot reload restarted the app to take it.", Tone.Notice
-    | ReloadSituation.NothingChanged -> "Saved to the file. Hot reload found nothing in the running app to change.", Tone.Quiet
-    | ReloadSituation.NeedsRestart -> "Saved to the file, but the app has to be restarted to take it. Restart the app.", Tone.Bad
-    | ReloadSituation.DidNotCompile -> "Saved to the file, but it did not compile, so the app keeps its last working code. Fix the file or undo the write.", Tone.Bad
-    | ReloadSituation.EvalDidNotFinish ->
-      "Saved to the file, but evaluating it did not finish, so the app keeps its last working code. Fix the file or undo the write.", Tone.Bad
-    | ReloadSituation.LiveValueKept -> "Saved to the file. A live value was kept instead of being reset.", Tone.Notice
-
-/// What a reload verdict means for the one value that was written, as a sentence a person reads without knowing the verdict's name.
-let reloadMeaning (case: ReloadCase) : string * Tone = ReloadSituation.sentence (ReloadSituation.ofCase case)
-
-/// What the app did with the row's write, in words. The sentence says what happened and never names the verdict's case; the case, the
-/// declarations a patch named and the worker's own longer wording are the tooltip.
-let describeReload (reload: RowReload) : ReloadLine =
-  match reload with
-  | RowReload.NoWriteYet -> ReloadLine.NoLine
-  | RowReload.Watching(_, ReloadWatch.AwaitingReload) -> ReloadLine.Line("Saved to the file. Waiting for the app to take it.", Tone.Quiet, "")
-  | RowReload.Watching(_, ReloadWatch.Compiling) -> ReloadLine.Line("Saved to the file. Hot reload is compiling it.", Tone.Notice, "")
-  | RowReload.Watching(_, ReloadWatch.NoNewReport) ->
-    ReloadLine.Line(
-      "Saved to the file. Hot reload has not said whether the app took it.",
-      Tone.Quiet,
-      "Hot reload may not be running, or its verdict is the same as the last one's, which cannot be told apart from no verdict."
-    )
-  | RowReload.Watching(_, ReloadWatch.Reported facts) ->
-    let named =
-      match facts.Declarations with
-      | [] -> ""
-      | declarations -> sprintf "Changed: %s. " (String.concat ", " (declarations |> List.truncate 3))
-    let meaning, tone = reloadMeaning facts.Case
-    ReloadLine.Line(meaning, tone, sprintf "%s: %s%s %s" (ReloadCase.token facts.Case) named facts.Message facts.SuggestedAction)
-
-// ── script text ──
-
-/// The inside of a single-quoted JS string literal for text that came from a file or a person. A newline, a quote, a backslash and
-/// the two line separators JS treats as line ends are all escaped, so the literal is always one line and always the same text.
-let jsInner (text: string) : string = Encode.jsInner text
-
-/// A single-quoted JS string literal for that text.
-let jsText (text: string) : string = Encode.jsString text
-
-/// A signal's initial value from text that came from a file or a person: `Sink.signal`, escaped once for the script and once
-/// for the attribute.
-let signalFromText (name: string) (text: string) : XmlAttribute = Sink.signal name (UserText.ofString text)
-
-// ── the controls ──
-
-[<RequireQualifiedAccess>]
-type Placement =
-  /// A row with no parts: the controls can be clicked.
-  | OnLeafRow
-  /// Inside a `<summary>`: a click there toggles the details, so the state is said and nothing is offered.
-  | InsideSummary
-
-let invariant (value: float) : string = value.ToString("R", CultureInfo.InvariantCulture)
-
-/// What a staged post says: the verb, and a JS expression for its value. A record, so the two cannot be swapped by mistake.
-type Staged = { Verb: string; ValueJs: string }
-
-/// The script that stages a row's request in the page's signals and posts it to `endpoint`.
-let stagePostTo (endpoint: string) (key: RowKey) (place: SourceRef) (staged: Staged) : string =
-  sprintf
-    "$%s = %s; $%s = %s; $%s = %s; $%s = %s; $%s = %s; $%s = %s; $%s = %s; %s"
-    TweakSignals.Row (jsText (RowKey.text key))
-    TweakSignals.File (jsText place.File)
-    TweakSignals.Address (jsText (SourceRef.addressText place))
-    TweakSignals.Seen (jsText place.Hash)
-    TweakSignals.SeenText (jsText place.Text)
-    TweakSignals.Verb (jsText staged.Verb)
-    TweakSignals.Value staged.ValueJs
-    (Sink.post endpoint)
-
-/// The script for the knob's own route.
-let stagePostJs : RowKey -> SourceRef -> Staged -> string = stagePostTo TweakSignals.Endpoint
-
-/// The same, for a handler: the `Sink` it goes through escapes it for the attribute.
-let stageAndPost (key: RowKey) (place: SourceRef) (staged: Staged) : string =
-  stagePostJs key place staged
-
-/// One write per settle: the handler runs once, a moment after the last change event, not on every one. Datastar's own modifier
-/// (`data-on:change__debounce.300ms`), written by the typed helper. The pause is the one the as-you-type typecheck waits after
-/// the last keystroke (`Timeouts.liveTestFcsDebounce`): short enough to feel direct, long enough that five quick presses are one write.
-let settled : OnEventModifier list =
-  [ OnEventModifier.Debounce { TimeSpan = Timeouts.liveTestFcsDebounce; Leading = false; NoTrailing = false } ]
-
-/// How many steps a side of the handle holds, whether or not something stops it there.
-let private stepsOf (run: Run) : int =
-  match run with
-  | Run.Ends(steps, _)
-  | Run.Open steps -> steps
-
-[<RequireQualifiedAccess>]
-type StepDirection =
-  | Down
-  | Up
-
-/// A step button. At the end of the handle's reach it is disabled: it cannot go further, and a button that does nothing says so.
-let stepButton (key: RowKey) (glyph: string) (label: string) (testName: string) (reach: Reach) (direction: StepDirection) (landing: string) : XmlNode =
-  let steps = TweakSignals.stepsOf key
-  let below = stepsOf reach.Below
-  let above = stepsOf reach.Above
-  let delta = match direction with StepDirection.Down -> -1 | StepDirection.Up -> 1
-  let atTheEnd =
-    match direction with
-    | StepDirection.Down -> sprintf "Number($%s || 0) <= %d" steps (-below)
-    | StepDirection.Up -> sprintf "Number($%s || 0) >= %d" steps above
-  Elem.button
-    [ Attr.class' "session-btn live-step"
-      Attr.type' "button"
-      testid testName
-      Sink.attr "aria-label" (UserText.ofString label)
-      Attr.title (attrEnc label)
-      Ds.attr' ("disabled", sprintf "$%s || %s" (TweakSignals.busyOf key) atTheEnd)
-      Sink.onClick (
-        (
-          sprintf
-            "$%s = Math.max(%d, Math.min(%d, Number($%s || 0) + (%d))); document.getElementById(%s).value = %s; document.getElementById(%s).dispatchEvent(new Event('change'))"
-            steps (-below) above steps delta
-            (jsText (TweakSignals.readoutId key)) landing
-            (jsText (TweakSignals.sliderId key))
-        )
-      ) ]
-    [ Text.raw glyph ]
-
-/// The size of one step, written the way a person writes it (`0.1`, `5`).
-let private sizeText (size: float) : string = size.ToString("0.###############", CultureInfo.InvariantCulture)
-
-/// What the ends of the handle stand for, under the track: the lowest number, the step, the highest. An end that nothing stops is
-/// said to have none, and the title says what that means.
-let rangeCaption (chosen: bool) (reach: Reach) : XmlNode =
-  let endText (run: Run) : string =
-    match run with
-    | Run.Ends(_, at) -> at.ToString("F" + string reach.Places, CultureInfo.InvariantCulture)
-    | Run.Open _ -> ""
-  let openSide =
-    match reach.Below, reach.Above with
-    | Run.Open _, _
-    | _, Run.Open _ -> " A side marked 'no end' has no range set: the handle covers 100 steps that way. Choose a range to give it one."
-    | Run.Ends _, Run.Ends _ -> ""
-  Elem.span
-    [ Attr.class' "live-range"
-      testid "tweak-range"
-      Attr.title (attrEnc (sprintf "The handle's two ends: the lowest and the highest this number can take. One step moves it %s.%s" (sizeText reach.Size) openSide)) ]
-    [ Elem.span [ Attr.class' "live-range-lo" ] [ textEnc (endText reach.Below) ]
-      // With no range chosen the caption says how to choose one, in words: the caption is the control that opens the editor.
-      Elem.span
-        [ Attr.class' "live-range-step" ]
-        (match chosen with
-         | true -> [ textEnc (sprintf "step %s" (sizeText reach.Size)) ]
-         // Two short lines, so the caption never leaves one word alone on a second line: the step, then the way to choose a range.
-         | false ->
-           [ Elem.span [ Attr.class' "live-range-line" ] [ textEnc (sprintf "step %s" (sizeText reach.Size)) ]
-             Elem.span [ Attr.class' "live-range-line live-range-action" ] [ textEnc "set a range" ] ])
-      Elem.span [ Attr.class' "live-range-hi" ] [ textEnc (endText reach.Above) ] ]
-
-/// A number: a drag handle that counts steps from where the row stands, the two step buttons, and a readout that shows where the
-/// count would land. The handle's two ends are the lowest and highest the number may take, so where it sits is where the number sits
-/// in its range. The arrow keys are the range input's own. One write per settle.
-let stepper (key: RowKey) (place: SourceRef) (reach: Reach) (editor: XmlNode) (current: string) (landing: string) (label: string) : XmlNode =
-  let steps = TweakSignals.stepsOf key
-  let below = stepsOf reach.Below
-  let above = stepsOf reach.Above
-  let size = sizeText reach.Size
-  // With neither end stopping the handle, where the thumb sits means nothing: the page draws the track out of sight (still reachable
-  // by keyboard) and the row reads as `- value +`. One end chosen gives the track a meaning, so it stays.
-  let ranged =
-    match reach.Below, reach.Above with
-    | Run.Open _, Run.Open _ -> "false"
-    | Run.Ends _, _
-    | _, Run.Ends _ -> "true"
-  Elem.span
-    [ Attr.class' "live-knob"
-      Sink.attr "data-ranged" (UserText.ofString ranged)
-      Attr.create "role" "group"
-      Sink.attr "aria-label" (UserText.ofString (sprintf "Change %s" label))
-      Ds.signal (steps, 0) ]
-    [ stepButton key "−" (sprintf "Step %s down by %s" label size) "tweak-step-down" reach StepDirection.Down landing
-      Elem.span [ Attr.class' "live-slider-wrap" ] [
-        Elem.input
-          [ Attr.id (TweakSignals.sliderId key)
-            Attr.class' "live-slider"
-            Attr.type' "range"
-            Sink.attr "min" (UserText.ofString (string (-below)))
-            Sink.attr "max" (UserText.ofString (string above))
-            Attr.create "step" "1"
-            testid "tweak-slider"
-            Attr.title (attrEnc (sprintf "Drag to change %s by steps of %s. The two ends are the lowest and highest it can take." label size))
-            Sink.attr "aria-label" (UserText.ofString (sprintf "Drag to change %s. Arrow keys step it by %s. It is written when you let go." label size))
-            Sink.attr "aria-valuetext" (UserText.ofString (sprintf "%s steps from %s" label current))
-            Ds.bind steps
-            Ds.indicator (TweakSignals.busyOf key)
-            Ds.attr' ("disabled", sprintf "$%s" (TweakSignals.busyOf key))
-            // While the handle moves the box reads where it would land: set here, from the handle's own value, so no reactive effect
-            // is involved (an effect that wrote the box overflowed the stack in the browser).
-            Sink.onEvent (DomEvent.Input, (sprintf "$%s = Number(event.target.value); document.getElementById(%s).value = %s" steps (jsText (TweakSignals.readoutId key)) landing))
-            Sink.onEventWith (DomEvent.Change, stageAndPost key place { Verb = "steps"; ValueJs = sprintf "String(Number($%s || 0))" steps }, settled) ]
-        // Under the track: the lowest, the step and the highest. It is also the button that opens the range editor.
-        editor ]
-      // The value is a box: type a number and press Enter to write it, Escape to put back what the file holds. The step buttons and the
-      // handle write the same box from their own handlers, so it reads where a step would land. The door holds a typed number to the same range
-      // and the same type as a step, and says why on the row when it refuses one.
-      Elem.input
-        [ Attr.id (TweakSignals.readoutId key)
-          Attr.class' "live-readout"
-          Attr.type' "text"
-          Attr.create "inputmode" "decimal"
-          Attr.create "autocomplete" "off"
-          Attr.create "spellcheck" "false"
-          Attr.value (attrEnc current)
-          Attr.title "The value in the file. Type a number and press Enter to write it."
-          testid "tweak-readout"
-          Sink.attr "aria-label" (UserText.ofString (sprintf "%s value. Type a number and press Enter to write it to the file, Escape puts back what the file holds." label))
-          Ds.indicator (TweakSignals.busyOf key)
-          Ds.attr' ("disabled", sprintf "$%s" (TweakSignals.busyOf key))
-          Sink.onEvent (
-            DomEvent.KeyDown,
-            (
-              sprintf
-                "if (event.key === 'Enter') { event.preventDefault(); %s } else if (event.key === 'Escape') { event.target.value = %s; $%s = 0; event.target.blur() }"
-                (stagePostJs key place { Verb = "set"; ValueJs = "event.target.value" })
-                (jsText current) steps
-            )
-          ) ]
-      stepButton key "+" (sprintf "Step %s up by %s" label size) "tweak-step-up" reach StepDirection.Up landing ]
-
-/// Choose a number's range and step. A small popover under the row: three boxes (lowest, highest, step), Save and Clear. It posts the
-/// three texts, and the route answers with a note when they cannot be used. Empty means none chosen.
-let limitsEditor (key: RowKey) (limits: NumberLimits) (reach: Reach) : XmlNode =
-  let low = TweakSignals.limLowOf key
-  let high = TweakSignals.limHighOf key
-  let step = TweakSignals.limStepOf key
-  let note = TweakSignals.limNoteOf key
-  let stage (lowJs: string) (highJs: string) (stepJs: string) : string =
-    sprintf "$%s = %s; $%s = %s; $%s = %s; $%s = %s; %s"
-      TweakSignals.Row (jsText (RowKey.text key))
-      TweakSignals.LimLow lowJs
-      TweakSignals.LimHigh highJs
-      TweakSignals.LimStep stepJs
-      (Sink.post TweakSignals.LimitsEndpoint)
-  // The button says only "range": the handle's ends already show the numbers, and a button wide enough to repeat them squeezed the
-  // slider. A chosen range fills it, so a row with one reads differently from one without.
-  let chosen = match NumberLimits.isUnlimited limits with | true -> "false" | false -> "true"
-  let box (label: string) (signal: string) (testName: string) (placeholder: string) : XmlNode =
-    Elem.label [ Attr.class' "live-limits-field" ] [
-      Elem.span [] [ textEnc label ]
-      Elem.input
-        [ Attr.class' "live-limits-input"
-          Attr.type' "text"
-          Attr.create "inputmode" "decimal"
-          Attr.create "autocomplete" "off"
-          Attr.create "spellcheck" "false"
-          Sink.attr "placeholder" (UserText.ofString placeholder)
-          testid testName
-          Ds.bind signal ] ]
-  Elem.details
-    [ Attr.id (TweakSignals.limitsId key)
-      Attr.class' "live-limits"
-      Attr.create "data-preserve-attr" "open"
-      Sink.attr "data-chosen" (UserText.ofString chosen)
-      testid "tweak-limits"
-      signalFromText low (NumberLimits.edgeText limits.Lowest)
-      signalFromText high (NumberLimits.edgeText limits.Highest)
-      signalFromText step (NumberLimits.stepText limits.Step)
-      signalFromText note "" ]
-    [ Elem.summary
-        [ Attr.class' "live-limits-summary"
-          Attr.title "Choose the lowest and highest this number may take, and how far one step moves it. It is kept in .SageFs/tweak-limits.json, beside the project." ]
-        [ rangeCaption (chosen = "true") reach ]
-      Elem.div [ Attr.class' "live-limits-body" ] [
-        box "Lowest" low "tweak-limit-low" "none"
-        box "Highest" high "tweak-limit-high" "none"
-        box "Step" step "tweak-limit-step" (sizeText reach.Size)
-        Elem.div [ Attr.class' "live-limits-actions" ] [
-          Elem.button
-            [ Attr.class' "session-btn session-btn-labeled live-limits-save"
-              Attr.type' "button"
-              testid "tweak-limits-save"
-              Sink.onClick (stage (sprintf "$%s" low) (sprintf "$%s" high) (sprintf "$%s" step)) ]
-            [ Text.raw "Save" ]
-          Elem.button
-            [ Attr.class' "session-btn session-btn-labeled live-limits-clear"
-              Attr.type' "button"
-              testid "tweak-limits-clear"
-              Sink.onClick (sprintf "$%s = ''; $%s = ''; $%s = ''; %s" low high step (stage "''" "''" "''")) ]
-            [ Text.raw "Clear" ] ]
-        Elem.span [ Attr.class' "live-limits-note"; testid "tweak-limits-note"; Ds.text (sprintf "$%s" note) ] []
-        Elem.span [ Attr.class' "live-limits-hint" ] [
-          Text.raw "Empty means none. The ends are the lowest and highest this number may take; a number is never written outside them or outside its own type." ] ] ]
-
-/// The word a switch shows for a value. The file spells a bool `true` or `false`, so the switch says the same.
-let switchWord (value: bool) : string =
-  match value with
-  | true -> "true"
-  | false -> "false"
-
-/// A switch: the checkbox and, beside it, the word for where it stands, so on and off are told apart by reading and not by the shade of
-/// a box. The word and `aria-checked` follow the row's own signal, so they change the moment it is switched; the server's next push
-/// sets the signal to what the file holds.
-let toggle (key: RowKey) (place: SourceRef) (value: bool) (label: string) : XmlNode =
-  let signal = TweakSignals.fieldOf key
-  let wordExpr = sprintf "$%s ? 'true' : 'false'" signal
-  Elem.label [ Attr.class' "live-knob live-switch"; Sink.signalFlag signal value ] [
-    Elem.input
-      ([ Attr.id (TweakSignals.sliderId key)
-         Attr.class' "live-toggle"
-         Attr.type' "checkbox"
-         Attr.create "role" "switch"
-         Sink.attr "aria-checked" (UserText.ofString (switchWord value))
-         Ds.attr' ("aria-checked", wordExpr)
-         testid "tweak-toggle"
-         Sink.attr "aria-label" (UserText.ofString (sprintf "Switch %s" label))
-         Ds.bind signal
-         Ds.indicator (TweakSignals.busyOf key)
-         Ds.attr' ("disabled", sprintf "$%s" (TweakSignals.busyOf key))
-         Sink.onEvent (DomEvent.Change, stageAndPost key place { Verb = "set"; ValueJs = "event.target.checked ? 'true' : 'false'" }) ]
-       @ (match value with
-          | true -> [ Attr.create "checked" "" ]
-          | false -> []))
-    Elem.span [ Attr.class' "live-switch-word"; testid "tweak-toggle-word"; Ds.text wordExpr ] [ textEnc (switchWord value) ]
-  ]
-
-/// A field for a string, a character, a union case or an expression. Enter applies, Escape puts back what the file holds, and a hint
-/// shows while what is typed differs from it.
-let field (key: RowKey) (place: SourceRef) (value: string) (verb: string) (testName: string) (label: string) : XmlNode =
-  let signal = TweakSignals.fieldOf key
-  let hint = sprintf "%s-hint" (TweakSignals.sliderId key)
-  Elem.span [ Attr.class' "live-knob live-field-wrap" ] [
-    Elem.input
-      [ Attr.id (TweakSignals.sliderId key)
-        Attr.class' "live-field"
-        Attr.type' "text"
-        Attr.create "spellcheck" "false"
-        Attr.create "autocomplete" "off"
-        testid testName
-        Sink.attr "aria-label" (UserText.ofString (sprintf "%s. Enter saves it to the file, Escape puts back what the file holds." label))
-        signalFromText signal value
-        Ds.bind signal
-        Ds.indicator (TweakSignals.busyOf key)
-        Ds.attr' ("disabled", sprintf "$%s" (TweakSignals.busyOf key))
-        Sink.onEvent (
-          DomEvent.KeyDown,
-          (
-            sprintf
-              "if (event.key === 'Enter') { event.preventDefault(); %s } else if (event.key === 'Escape') { $%s = %s; event.target.blur() }"
-              (stagePostJs key place { Verb = verb; ValueJs = sprintf "$%s" signal })
-              signal (jsText value)
-          )
-        ) ]
-    Elem.span
-      [ Attr.id hint
-        Attr.class' "live-field-hint"
-        Attr.style "display:none"
-        Ds.preserveAttr "style"
-        Sink.show ((sprintf "$%s !== %s" signal (jsText value))) ]
-      [ Text.raw "Enter saves to the file, Escape cancels" ]
-  ]
-
-/// The word on an undo or redo button, from the verb the button posts: `undo` is shown `Undo`.
-let historyWord (verb: string) : string =
-  match verb with
-  | "" -> verb
-  | word -> string (Char.ToUpperInvariant word.[0]) + word.Substring 1
-
-/// Why an undo or redo is not available, in words that stay on screen. A step that can be taken has no reason.
-let historyWhy (verb: string) (step: HistoryStep) : string option =
-  match step with
-  | HistoryStep.StepAvailable -> None
-  | HistoryStep.OtherRowFirst address ->
-    Some(sprintf "%s waits: the newest write in this file is to %s, so that one comes first." (historyWord verb) address)
-  // No write in the history means no button at all (`historyNodes`), so there is nothing to explain.
-  | HistoryStep.NothingToStep -> None
-
-/// An undo or redo button with its word on it. A button that a later write blocks keeps its word and its reason is written next to it
-/// (`historyReason`), because a title shows only to a pointer.
-let historyButton (key: RowKey) (place: SourceRef) (glyph: string) (verb: string) (testName: string) (step: HistoryStep) : XmlNode =
-  let common =
-    [ Attr.class' "session-btn session-btn-labeled live-history"
-      Attr.type' "button"
-      testid testName ]
-  let content = [ Text.raw glyph; Elem.span [ Attr.class' "session-btn-label" ] [ textEnc (historyWord verb) ] ]
-  match step with
-  | HistoryStep.StepAvailable ->
-    Elem.button
-      (common
-       @ [ Sink.attr "aria-label" (UserText.ofString (sprintf "%s the last write to this value" (historyWord verb)))
-           Attr.title (attrEnc (sprintf "%s the last write to this value" (historyWord verb)))
-           Ds.indicator (TweakSignals.busyOf key)
-           Ds.attr' ("disabled", sprintf "$%s" (TweakSignals.busyOf key))
-           Sink.onClick (stageAndPost key place { Verb = verb; ValueJs = "''" }) ])
-      content
-  | HistoryStep.OtherRowFirst _
-  | HistoryStep.NothingToStep ->
-    Elem.button
-      (common
-       @ [ Attr.create "disabled" ""
-           Attr.title (attrEnc (historyWhy verb step |> Option.defaultValue "")) ])
-      content
-
-/// The reason a history button cannot be pressed, as text beside the buttons. Nothing when the step is available.
-let historyReason (verb: string) (step: HistoryStep) : XmlNode list =
-  match historyWhy verb step with
-  | Some why -> [ Elem.span [ Attr.class' "live-history-why live-tone-quiet"; testid (sprintf "tweak-%s-why" verb) ] [ textEnc why ] ]
-  | None -> []
-
-let controlNodes (key: RowKey) (view: RowView) : XmlNode list =
-  match view.Place with
-  | PlaceOf.NotPlaced -> []
-  | PlaceOf.Placed place ->
-    let label = RowKey.text key
-    match view.Control with
-    | Control.RealStepper _
-    | Control.IntegerStepper _ ->
-      match Stepping.reachOf (typeRangeOfText place.Text) view.Limits view.Control with
-      | Dial.NoDial -> []
-      | Dial.Dial reach ->
-        let steps = TweakSignals.stepsOf key
-        let size = invariant reach.Size
-        match view.Control with
-        | Control.RealStepper _ ->
-          // A real is shown with at least one decimal, the way F# spells it (`80.0`), so the box agrees with the value text in the row.
-          let places = max 1 reach.Places
-          let landing = sprintf "(%s + Number($%s || 0) * %s).toFixed(%d)" (invariant reach.Value) steps size places
-          [ stepper key place reach (limitsEditor key view.Limits reach) (reach.Value.ToString("F" + string places, CultureInfo.InvariantCulture)) landing label ]
-        | Control.IntegerStepper _
-        | Control.Toggle _
-        | Control.LiteralField _
-        | Control.ExpressionField _
-        | Control.NoControl ->
-          let landing = sprintf "String(%s + Number($%s || 0) * %s)" (invariant reach.Value) steps size
-          [ stepper key place reach (limitsEditor key view.Limits reach) (invariant reach.Value) landing label ]
-    | Control.Toggle value -> [ toggle key place value label ]
-    | Control.LiteralField(_, value) -> [ field key place value "set" "tweak-field" (sprintf "New value for %s" label) ]
-    | Control.ExpressionField text -> [ field key place text "expression" "tweak-expression" (sprintf "Expression for %s" label) ]
-    | Control.NoControl -> []
-
-/// Undo and redo appear only where there is something for them to act on, and the same way on every row: a row with no write in its
-/// history has neither, a row with a write to take back has Undo, and a row with an undone write has Redo. A step that a later write
-/// blocks keeps its button and says why in text, and no step says "nothing to do" beside a button that was never needed.
-let historyNodes (key: RowKey) (view: RowView) : XmlNode list =
-  match view.Place with
-  | PlaceOf.NotPlaced -> []
-  | PlaceOf.Placed place ->
-    [ match view.Undo with
-      | HistoryStep.NothingToStep -> ()
-      | undo ->
-        yield historyButton key place "↶" "undo" "tweak-undo" undo
-        yield! historyReason "undo" undo
-      match view.Redo with
-      | HistoryStep.NothingToStep -> ()
-      | redo ->
-        yield historyButton key place "↷" "redo" "tweak-redo" redo
-        yield! historyReason "redo" redo ]
-
-/// The button that applies the file's value to the session, where the row offers it. It evaluates code in the session and changes
-/// nothing in the file, and its title says both.
-let applyNodes (key: RowKey) (view: RowView) : XmlNode list =
-  match view.Place, ApplyToSession.offerFor key view with
-  | PlaceOf.Placed place, ApplyOffer.Offered code ->
-    [ Elem.button
-        [ Attr.class' "session-btn session-btn-labeled live-history live-apply"
-          Attr.type' "button"
-          testid "tweak-apply"
-          Sink.attr "aria-label" (UserText.ofString (sprintf "%s: evaluates %s in the session" ApplyToSession.words code))
-          Attr.title (attrEnc (sprintf "Evaluates %s in the running session. The file is not changed." code))
-          Ds.indicator (TweakSignals.busyOf key)
-          Ds.attr' ("disabled", sprintf "$%s" (TweakSignals.busyOf key))
-          Sink.onClick ((stagePostTo ApplyToSession.Endpoint key place { Verb = "apply"; ValueJs = "''" })) ]
-        [ Text.raw "▶"; Elem.span [ Attr.class' "session-btn-label" ] [ textEnc ApplyToSession.words ] ] ]
-  | PlaceOf.Placed _, ApplyOffer.NotOffered
-  | PlaceOf.NotPlaced, _ -> []
-
-// ── trying a value, saving a tweak, resetting a value the program moved ──
-
-/// What a request to the push route does: try a typed value in the session, or put the file's value back. Neither writes the file.
-[<RequireQualifiedAccess>]
-type PushVerb =
-  | Push
-  | Revert
-
-[<RequireQualifiedAccess>]
-module PushVerb =
-  let [<Literal>] PushToken = "push"
-  let [<Literal>] RevertToken = "revert"
-
-  let token (verb: PushVerb) : string =
-    match verb with
-    | PushVerb.Push -> PushToken
-    | PushVerb.Revert -> RevertToken
-
-  let ofToken (text: string) : Result<PushVerb, ConfigError> =
-    match text with
-    | PushToken -> Ok PushVerb.Push
-    | RevertToken -> Ok PushVerb.Revert
-    | other -> Error(NotAMember(other, [ PushToken; RevertToken ]))
-
-/// The words on the buttons that act on a value the session holds and the file does not. Each says what it writes and where, so a
-/// button never reads as "Save" with the person left to guess what to what.
-module TweakWords =
-  let tryWord : string = "Try"
-  let tryTitle : string = "Put the number in the box into the running session. The file is not changed, and the row says tweaked until you save it."
-
-  /// "Save 9.5 to Tuning.fs:5": the value and the line it goes to.
-  let save (live: string) (place: SourceRef) : string = sprintf "Save %s to %s" live (whereOf place)
-
-  /// What puts the file's own value back into the session.
-  let revert (place: SourceRef) : string = sprintf "Revert to %s" place.Text
-
-  /// The same act on a value the program moved: back to the value it started with.
-  let reset (place: SourceRef) : string = sprintf "Reset to %s" place.Text
-
-  /// The one that writes what the program holds into the file, as the value it starts with.
-  let adopt (live: string) : string = sprintf "Use %s as the initial value" live
-
-  let adoptConfirm : string = "Write it"
-  let adoptCancel : string = "Leave the file as it is"
-
-/// What writing a value the program changed into the file means, said before it is done. It names the line, the function when the
-/// literal is in one, the callers that share it, and that the code that moved the value still runs.
-let adoptConfirmation (key: RowKey) (live: string) (place: SourceRef) (through: ThroughCall) : string =
-  let valueName =
-    match List.tryLast key.Labels with
-    | Some label -> label
-    | None -> key.Binding
-  let inFunction, callers =
-    match through with
-    | ThroughCall.Through followed ->
-      let shared =
-        match followed.Callers with
-        | CallerCount.Counted n when n > 1 -> sprintf " %d callers use this literal." n
-        | CallerCount.Counted _
-        | CallerCount.NotCounted _ -> ""
-      sprintf " in %s" followed.Callee, shared
-    | ThroughCall.NoCall
-    | ThroughCall.CouldNotFollow _ -> "", ""
-  sprintf "Write %s%s so the program starts with %s = %s? The code that changed it still runs, so it can move again.%s" (whereOf place) inFunction valueName live callers
-
-/// The script that stages a push (or a revert) of a row and posts it to the route that evaluates it in the session.
-let pushScript (key: RowKey) (place: SourceRef) (via: PushVia) (verb: string) (valueJs: string) : string =
-  sprintf "$%s = %s; %s" TweakSignals.Via (jsText (PushVia.token via)) (stagePostTo TweakSignals.PushEndpoint key place { Verb = verb; ValueJs = valueJs })
-
-/// Where a row's typed value lives in the page, as a script: the number's box, or the text field's signal.
-let typedValueJs (key: RowKey) (control: Control) : string option =
-  match control with
-  | Control.RealStepper _
-  | Control.IntegerStepper _ -> Some(sprintf "document.getElementById(%s).value" (jsText (TweakSignals.readoutId key)))
-  | Control.LiteralField _ -> Some(sprintf "$%s" (TweakSignals.fieldOf key))
-  | Control.Toggle _
-  | Control.ExpressionField _
-  | Control.NoControl -> None
-
-let private wordButton (testName: string) (title: string) (key: RowKey) (word: string) (onClick: string) : XmlNode =
-  Elem.button
-    [ Attr.class' "session-btn session-btn-labeled live-history live-act"
-      Attr.type' "button"
-      testid testName
-      Attr.title (attrEnc title)
-      Ds.indicator (TweakSignals.busyOf key)
-      Ds.attr' ("disabled", sprintf "$%s" (TweakSignals.busyOf key))
-      Sink.onClick (onClick) ]
-    [ Elem.span [ Attr.class' "session-btn-label" ] [ textEnc word ] ]
-
-/// The button that tries the typed value in the session, where the row offers it. It changes nothing in the file.
-let tryNodes (key: RowKey) (view: RowView) : XmlNode list =
-  match view.Place, view.Push, typedValueJs key view.Control with
-  | PlaceOf.Placed place, PushOffer.Offered, Some valueJs ->
-    [ wordButton "tweak-try" TweakWords.tryTitle key TweakWords.tryWord (pushScript key place view.Via PushVerb.PushToken valueJs) ]
-  | PlaceOf.Placed _, _, _
-  | PlaceOf.NotPlaced, _, _ -> []
-
-/// What a row offers for a value the session holds that the file does not. A tweak is saved by name and reverted; a value the program
-/// moved is never saved plainly: it is reset, or adopted after the person has read what that writes.
-let savingNodes (key: RowKey) (view: RowView) : XmlNode list =
-  match view.Place with
-  | PlaceOf.NotPlaced -> []
-  | PlaceOf.Placed place ->
-    match SaveOffer.ofState view.State with
-    | SaveOffer.WriteTweak(live, tweakPlace) ->
-      [ wordButton
-          "tweak-save"
-          (sprintf "Write %s into %s. The file changes and the running session keeps the value." live (whereInWords tweakPlace))
-          key
-          (TweakWords.save live tweakPlace)
-          (stagePostJs key place { Verb = "set"; ValueJs = jsText (PushCode.doorText place.Text live) })
-        wordButton "tweak-revert" "Put the file's value back into the running session." key (TweakWords.revert place) (pushScript key place view.Via PushVerb.RevertToken "''") ]
-    | SaveOffer.ResetOrAdopt(live, evolvedPlace) ->
-      let rowText = RowKey.text key
-      let waiting = sprintf "$%s === %s" TweakSignals.Adopt (jsText rowText)
-      [ wordButton "tweak-reset" "Put the value the program started with back into the running session." key (TweakWords.reset place) (pushScript key place view.Via PushVerb.RevertToken "''")
-        wordButton
-          "tweak-adopt"
-          "Write the value the program holds into the file as the value it starts with. This asks first."
-          key
-          (TweakWords.adopt live)
-          (sprintf "$%s = %s" TweakSignals.Adopt (jsText rowText))
-        Elem.div
-          [ Attr.id (TweakSignals.adoptQuestionId key)
-            Attr.class' "live-detail live-tone-notice live-adopt"
-            testid "tweak-adopt-confirm"
-            Attr.style "display:none"
-            Ds.preserveAttr "style"
-            Sink.show (waiting) ]
-          [ Elem.span [ testid "tweak-adopt-sentence" ] [ textEnc (adoptConfirmation key live evolvedPlace view.Through) ]
-            wordButton
-              "tweak-adopt-yes"
-              "Write it into the file."
-              key
-              TweakWords.adoptConfirm
-              (sprintf "$%s = ''; %s" TweakSignals.Adopt (stagePostJs key place { Verb = "set"; ValueJs = jsText (PushCode.doorText place.Text live) }))
-            wordButton "tweak-adopt-no" "Close this question and change nothing." key TweakWords.adoptCancel (sprintf "$%s = ''" TweakSignals.Adopt) ] ]
-    | SaveOffer.NothingToSave
-    | SaveOffer.EditFormula _
-    | SaveOffer.NoSave -> []
-
-// ── the changes strip ──
-
-/// The strip above the tree. Nothing when there is nothing to say, because a strip that says "0" on every page is noise. Save all and
-/// Revert all are drawn only when there are tweaks, and act on those alone.
-let changesStrip (changes: ChangesStrip.Changes) : XmlNode list =
-  match ChangesStrip.Changes.isEmpty changes with
-  | true -> []
-  | false ->
-    let batchButton (testName: string) (title: string) (word: string) (items: ChangesStrip.BatchItem list) : XmlNode =
-      let json = Json.serialize Json.camelCase items
-      Elem.button
-        [ Attr.class' "session-btn session-btn-labeled live-history live-act"
-          Attr.type' "button"
-          testid testName
-          Attr.title (attrEnc title)
-          Sink.onClick ((sprintf "$%s = %s; %s" TweakSignals.Batch (jsText json) (Sink.post TweakSignals.BatchEndpoint))) ]
-        [ Elem.span [ Attr.class' "session-btn-label" ] [ textEnc word ] ]
-    let tweakLines =
-      ChangesStrip.Changes.byFile changes.Tweaks
-      |> List.map (fun (file, tweaks) ->
-        Elem.div
-          [ Attr.class' "live-changes-file"; testid "live-changes-file" ]
-          [ Elem.span [ Attr.class' "live-changes-name"; Attr.title (attrEnc file) ] [ textEnc (Path.GetFileName file) ]
-            Elem.ul
-              [ Attr.class' "live-changes-list" ]
-              [ for tweak in tweaks ->
-                  Elem.li
-                    [ testid "live-changes-tweak" ]
-                    [ textEnc (sprintf "%s: %s → %s" (RowKey.text tweak.Row) tweak.Before tweak.After) ] ] ])
-    let evolvedLines =
-      match changes.Evolved with
-      | [] -> []
-      | evolved ->
-        [ Elem.div
-            [ Attr.class' "live-changes-file"; testid "live-changes-evolved" ]
-            [ Elem.span [ Attr.class' "live-changes-name" ] [ textEnc "Changed by the program" ]
-              Elem.ul
-                [ Attr.class' "live-changes-list" ]
-                [ for change in evolved ->
-                    Elem.li [] [ textEnc (sprintf "%s: %s → %s" (RowKey.text change.Row) change.Initial change.Now) ] ] ] ]
-    let actions =
-      match changes.Tweaks with
-      | [] -> []
-      | _ ->
-        [ batchButton "live-changes-save-all" "Write every tweak into its file. A value the program changed is not included." "Save all" (ChangesStrip.Batch.saveAll changes)
-          batchButton "live-changes-revert-all" "Put the file's value back for every tweak. A value the program changed is not included." "Revert all" (ChangesStrip.Batch.revertAll changes) ]
-    [ Elem.div
-        [ Attr.class' "live-changes"; testid "live-changes" ]
-        [ Elem.span [ Attr.class' "live-changes-count"; testid "live-changes-count" ] [ textEnc (ChangesStrip.summary changes) ]
-          yield! actions
-          yield! tweakLines
-          yield! evolvedLines ] ]
-
-/// The two numbers of a row whose file and running program disagree. A record, so the two cannot be swapped by mistake.
-type ValuesDiffer = { RunningValue: string; SavedValue: string }
-
-/// Whether a row's value exists only in the session, so the one way to change it is to evaluate new code there. A value that no
-/// file binds says so; a part the file does not spell, or a file list that is not known, is the state's job to explain.
-let changesOnlyByEvaluating (state: PersistenceState) : bool =
-  match state with
-  | PersistenceState.NotInAFile NotInFileWhy.NoOwnedFileBindsIt -> true
-  | PersistenceState.NotInAFile(NotInFileWhy.OwnedFilesUnknown _)
-  | PersistenceState.NotInAFile(NotInFileWhy.NotSpelledInTheFile _)
-  | PersistenceState.Held
-  | PersistenceState.InSource _
-  | PersistenceState.Derived _
-  | PersistenceState.Ambiguous _
-  | PersistenceState.Tweaked _
-  | PersistenceState.Evolved _
-  | PersistenceState.DiffersFromFile _
-  | PersistenceState.StaleAddress _
-  | PersistenceState.Refused _
-  | PersistenceState.Writing _ -> false
-
-/// The way to change a value no file holds: a button that opens the Evaluate box and puts the cursor in it. The page said "Change it
-/// with Evaluate, top of Output" in words, and every reviewer asked where; this is that place. Inside a summary a click would fold the
-/// row, so it stops the click from reaching it.
-let evaluateLink : XmlNode =
-  Elem.button
-    [ Attr.class' "session-btn session-btn-labeled live-evaluate-link"
-      Attr.type' "button"
-      testid "tweak-evaluate-link"
-      Attr.title "No file holds this value, so it changes only when you evaluate new code in this session. This opens the Evaluate box."
-      Sink.onClick ("event.preventDefault(); event.stopPropagation(); var d = document.getElementById('evaluate-section'); if (d) { d.open = true; var t = d.querySelector('textarea'); if (t) { t.focus() } }") ]
-    [ Text.raw "λ Edit in Evaluate" ]
-
-/// What a row that was written to a file nothing is watching says. Only a row that was written says it: said under every row of the
-/// file before any write, it was ten copies of one sentence. The pane says the same fact once, ahead of any edit, in its caption
-/// (`PaneNote.ChangesGoToAnUnwatchedFile`).
-let notWatchedSentence (values: ValuesDiffer) : string =
-  // The pane's caption names the changed bindings and both remedies once; the row says only its own two numbers.
-  sprintf "Saved as %s. The session still runs %s." values.SavedValue values.RunningValue
-
-/// The running value and the file's, while the two differ. The sentence names both numbers, because a row that shows 9.8 in its
-/// heading and 9.9 at its slider left three reviewers asking which was live.
-let differingValues (state: PersistenceState) : (string * string) option =
-  match state with
-  | PersistenceState.DiffersFromFile(running, file) -> Some(running, file.Text)
-  | PersistenceState.InSource _
-  | PersistenceState.NotInAFile _
-  | PersistenceState.Held
-  | PersistenceState.Derived _
-  | PersistenceState.Ambiguous _
-  | PersistenceState.Tweaked _
-  | PersistenceState.Evolved _
-  | PersistenceState.StaleAddress _
-  | PersistenceState.Refused _
-  | PersistenceState.Writing _ -> None
-
-/// The whole bindings that have a change saved to a file nothing watches and not run by the session. The pane's caption names them.
-let pendingChanges (view: TweakView) : string list =
-  view.Rows
-  |> Map.toList
-  |> List.choose (fun (key, row) ->
-    match differingValues row.State, row.Watching with
-    | Some _, WatchStatus.NotWatched when List.isEmpty key.Labels -> Some key.Binding
-    | Some _, WatchStatus.NotWatched
-    | Some _, WatchStatus.Watched
-    | None, _ -> None)
-
-let reloadNodes (view: RowView) : XmlNode list =
-  let watching : XmlNode list =
-    match view.Watching, view.Place, differingValues view.State with
-    | WatchStatus.NotWatched, PlaceOf.Placed _, Some(running, inFile) ->
-      [ Elem.span [ Attr.class' "live-reload live-tone-notice"; testid "tweak-watching" ] [ textEnc (notWatchedSentence { RunningValue = running; SavedValue = inFile }) ] ]
-    | WatchStatus.NotWatched, PlaceOf.Placed _, None
-    | WatchStatus.NotWatched, PlaceOf.NotPlaced, _
-    | WatchStatus.Watched, _, _ -> []
-  let line =
-    match describeReload view.Reload with
-    | ReloadLine.NoLine -> []
-    | ReloadLine.Line(text, tone, more) ->
-      [ Elem.span
-          [ Attr.class' (sprintf "live-reload %s" (Tone.cssClass tone))
-            testid "tweak-reload"
-            Attr.title (attrEnc more) ]
-          [ textEnc text ] ]
-  match view.Watching, view.Reload with
-  // A row nobody has written to says nothing, watched or not: the pane's caption says a file is not watched, once.
-  | WatchStatus.NotWatched, RowReload.NoWriteYet -> []
-  // Written, and nothing is watching the file: no verdict from hot reload can be about this file, so none is shown. One sentence says
-  // the file is ahead, for as long as it is. When the session holds the file's value (an Apply, or the person evaluated it), "the
-  // running session still has the old value" would be false, and nothing is said.
-  | WatchStatus.NotWatched, RowReload.Watching _ ->
-    match NumberLabels.ofState view.State with
-    | NumberLabels.RunningAndFile -> watching
-    | NumberLabels.OneNumber -> []
-  | WatchStatus.Watched, (RowReload.NoWriteYet | RowReload.Watching _) -> line
-
-/// Whether a formula reads a name: the whole word, so `antigravity` and `world.gravity` are other things. Written and checked in a
-/// SageFs session on real strings before it went into this file.
-let mentions (row: RowKey) (expression: string) : bool =
-  Text.RegularExpressions.Regex.IsMatch(expression, sprintf @"(?<![\w.])%s(?!\w)" (Text.RegularExpressions.Regex.Escape row.Binding))
-
-/// The formula a row is, when it is one the file works out from other values.
-let formulaOf (state: PersistenceState) : string option =
-  match state with
-  | PersistenceState.Derived(place, DerivedWhy.AFormula) -> Some place.Text
-  | PersistenceState.Derived(_, DerivedWhy.AContainer)
-  | PersistenceState.InSource _
-  | PersistenceState.NotInAFile _
-  | PersistenceState.Held
-  | PersistenceState.Ambiguous _
-  | PersistenceState.DiffersFromFile _
-  | PersistenceState.Tweaked _
-  | PersistenceState.Evolved _
-  | PersistenceState.StaleAddress _
-  | PersistenceState.Refused _
-  | PersistenceState.Writing _ -> None
-
-/// The whole bindings a row's formula reads that have a change saved and not yet applied. After a nudge, `jump = gravity * 2.0` kept
-/// showing 19.6 beside a gravity that was about to be 9.9, with nothing to say so.
-let pendingDependencies (view: TweakView) (key: RowKey) : string list =
-  match Map.tryFind key view.Rows |> Option.bind (fun row -> formulaOf row.State) with
-  | None -> []
-  | Some formula ->
-    view.Rows
-    |> Map.toList
-    |> List.choose (fun (other, row) ->
-      match differingValues row.State with
-      | Some _ when other <> key && List.isEmpty other.Labels && mentions other formula -> Some other.Binding
-      | Some _
-      | None -> None)
-
-/// The note under a formula that reads a binding with a change waiting.
-let dependencyNotes (view: TweakView) (key: RowKey) : XmlNode list =
-  match pendingDependencies view key with
-  | [] -> []
-  | names ->
-    [ Elem.div
-        [ Attr.class' "live-detail live-tone-notice"; testid "tweak-depends" ]
-        [ textEnc (sprintf "Reads %s, which has a saved change that is not live yet. This value changes when that change goes live." (String.concat ", " names)) ] ]
-
-/// The strip under a row: the state as a chip and a sentence, the knob where the state allows one, the row's undo and redo, and what
-/// the app did with its last write. Every row the pane has something to say about gets one, so no row is silent about its file.
-/// `notes` are extra sentences the caller knows and the row alone cannot (what else it depends on).
-let renderStripWith (notes: XmlNode list) (key: RowKey) (view: RowView) (placement: Placement) : XmlNode =
-  let described = describe view.State
-  let whereChip =
-    match view.Place with
-    | PlaceOf.Placed place -> [ Elem.span [ Attr.class' "live-where"; Attr.title (attrEnc place.File) ] [ textEnc (whereOf place) ] ]
-    // No file holds this value, so the Source cell says "n/a" and not nothing: an empty cell reads as a missing answer.
-    | PlaceOf.NotPlaced -> [ Elem.span [ Attr.class' "live-where"; Attr.title "No file holds this value, so there is no source line." ] [ textEnc "n/a" ] ]
-  let controls =
-    match placement with
-    | Placement.OnLeafRow ->
-      let knob = controlNodes key view
-      // While the file and the running program disagree, the knob's number is the file's, and it says so.
-      let fileTag =
-        match NumberLabels.ofState view.State, knob with
-        | NumberLabels.RunningAndFile, _ :: _ ->
-          [ Elem.span [ Attr.class' "live-number-tag"; Attr.title NumberLabels.fileMeaning; testid "tweak-file-tag" ] [ textEnc NumberLabels.fileWord ] ]
-        | NumberLabels.RunningAndFile, []
-        | NumberLabels.OneNumber, _ -> []
-      // Undo, redo and Apply are one group, so on the wide layout they take one cell under the slider.
-      let actions =
-        match historyNodes key view @ applyNodes key view @ tryNodes key view @ savingNodes key view with
-        | [] -> []
-        | nodes -> [ Elem.span [ Attr.class' "live-actions" ] nodes ]
-      fileTag @ knob @ actions
-    | Placement.InsideSummary -> []
-  let reload =
-    match placement with
-    | Placement.OnLeafRow -> reloadNodes view
-    | Placement.InsideSummary -> []
-  let shown = stripShown view.State
-  Elem.div
-    [ Attr.id (TweakSignals.stripId key)
-      Attr.class' (match shown with StripShown.Strip -> "live-tweak" | StripShown.Marker -> "live-tweak live-tweak-marker")
-      testid "tweak-row"
-      Sink.attr "data-state" (UserText.ofString (PersistenceState.token view.State))
-      Sink.attr "data-row" (UserText.ofString (RowKey.text key)) ]
-    (match shown with
-     // A marker row has no strip, but its Source cell says "n/a" when no file holds the value, so the column has an answer in every row.
-     | StripShown.Marker ->
-       (match view.Place with
-        | PlaceOf.NotPlaced -> whereChip
-        | PlaceOf.Placed _ -> [])
-     | StripShown.Strip ->
-       [ yield
-           Elem.span
-             [ Attr.class' (sprintf "live-state %s" (Tone.cssClass described.Tone))
-               testid "tweak-state"
-               // The label as data, so the stylesheet can give "has parts" and "formula" marks of their own.
-               Sink.attr "data-label" (UserText.ofString described.Label)
-               Attr.title (attrEnc (badgeTitle view.State)) ]
-             [ textEnc described.Label ]
-         yield! whereChip
-         yield! controls
-         yield! reload
-         match detailShown view.State with
-         | DetailShown.OnTheRow -> yield Elem.div [ Attr.class' "live-detail"; testid "tweak-detail" ] [ textEnc described.Detail ]
-         | DetailShown.InTheTooltipOnly -> ()
-         match NextStep.ofRow view, ApplyToSession.offerFor key view with
-         | NextStep.NoNextStep, _ -> ()
-         // The button is the next step and says so in its own words, so no second sentence repeats it: a reviewer counted the row's
-         // story four times (tag, sentence, "Press Apply…", button).
-         | _, ApplyOffer.Offered _ -> ()
-         | step, ApplyOffer.NotOffered -> yield Elem.div [ Attr.class' "live-detail"; testid "tweak-next" ] [ textEnc (NextStep.sentence step) ]
-         match describeThrough view.Through with
-         | Some through -> yield Elem.div [ Attr.class' (sprintf "live-detail %s" (Tone.cssClass through.Tone)); testid "tweak-through" ] [ textEnc through.Detail ]
-         | None -> ()
-         yield! notes ])
-
-let renderStrip (key: RowKey) (view: RowView) (placement: Placement) : XmlNode = renderStripWith [] key view placement
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs/LiveBindingsTweakView.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs/LiveBindingsTweakView.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// How a live binding&#39;s row shows what it knows about its file, and the knob it offers. Stage 1 of saving tweaked values back to</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">/// source: the persistence state (`BindingTweak.PersistenceState`) is said in words by ONE exhaustive function, so a state cannot be</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// added without deciding how it reads, and a row that cannot be tweaked says WHY instead of showing a control that does nothing.</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-comment">///</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">/// The controls are Datastar&#39;s typed helpers and nothing else. The client counts steps (a drag, the step buttons and the arrow</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">/// keys are all just a count in one signal per row), the page waits for the settle (one write per settle, with the hash the row</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">/// last showed), and the daemon turns the count into the literal with the same pure function the tests pin</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">/// (`BindingTweak.Stepping.literalAfter`). What the person is dragging lives in a signal, so the one `#main` morph never undoes</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">/// it; what the file holds is the server&#39;s, so the morph after a write shows the truth.</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">LiveBindingsTweakView</span>
+<a id="L11"></a><span class="ln">  11</span>  
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Globalization</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Datastar</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">LiteralEdit</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">Nudge</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">BindingTweak</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">BindingTweakRows</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">DashboardFragments</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">DashboardSinks</span>
+<a id="L26"></a><span class="ln">  26</span>  
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">// ── the page&#39;s signals ──</span>
+<a id="L28"></a><span class="ln">  28</span>  
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-comment">/// The signals a row&#39;s control stages before it posts, and the names of a row&#39;s own. Per-row names are written from the row&#39;s text</span>
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-comment">/// as lowercase hex, so two different rows never share one (a/b_c and a_b/c do not collide).</span>
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">TweakSignals</span> <span class="hljs-symbol">=</span>
+<a id="L32"></a><span class="ln">  32</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Row</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twRow&quot;</span>
+<a id="L33"></a><span class="ln">  33</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">File</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twFile&quot;</span>
+<a id="L34"></a><span class="ln">  34</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Address</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twAddress&quot;</span>
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Seen</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twSeen&quot;</span>
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">SeenText</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twSeenText&quot;</span>
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Verb</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twVerb&quot;</span>
+<a id="L38"></a><span class="ln">  38</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Value</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twValue&quot;</span>
+<a id="L39"></a><span class="ln">  39</span>    <span class="hljs-comment">/// The three texts a person typed to choose a number&#39;s range and step, staged for the post.</span>
+<a id="L40"></a><span class="ln">  40</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">LimLow</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twLimLow&quot;</span>
+<a id="L41"></a><span class="ln">  41</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">LimHigh</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twLimHigh&quot;</span>
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">LimStep</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twLimStep&quot;</span>
+<a id="L43"></a><span class="ln">  43</span>    <span class="hljs-comment">/// How a tried value is put into the session (`PushVia.token`), staged beside the row&#39;s request.</span>
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Via</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twVia&quot;</span>
+<a id="L45"></a><span class="ln">  45</span>    <span class="hljs-comment">/// The requests of &quot;Save all&quot; and &quot;Revert all&quot;, as one JSON list, staged for the post.</span>
+<a id="L46"></a><span class="ln">  46</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Batch</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twBatch&quot;</span>
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-comment">/// The row whose &quot;use this as the initial value&quot; is waiting for its confirmation, or empty when none is.</span>
+<a id="L48"></a><span class="ln">  48</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Adopt</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;twAdopt&quot;</span>
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-comment">/// Where a chosen range and step are posted.</span>
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">LimitsEndpoint</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/dashboard/tweak/limits&quot;</span>
+<a id="L51"></a><span class="ln">  51</span>    <span class="hljs-comment">/// Where a tried value, and a revert or reset of one, are posted: they evaluate code in the session and write nothing to the file.</span>
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">PushEndpoint</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/dashboard/tweak/push&quot;</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-comment">/// Where the strip&#39;s &quot;Save all&quot; and &quot;Revert all&quot; are posted.</span>
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">BatchEndpoint</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/dashboard/tweak/batch&quot;</span>
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-comment">/// Where the knob posts. A dashboard route, because the page posts to the origin it was served from.</span>
+<a id="L56"></a><span class="ln">  56</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Endpoint</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/dashboard/tweak&quot;</span>
+<a id="L57"></a><span class="ln">  57</span>    <span class="hljs-comment">/// How many steps a drag, the buttons or the keys may count from where the row stands, either way.</span>
+<a id="L58"></a><span class="ln">  58</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">MostSteps</span> <span class="hljs-symbol">=</span> <span class="hljs-number">100</span>
+<a id="L59"></a><span class="ln">  59</span>  
+<a id="L60"></a><span class="ln">  60</span>    <span class="hljs-comment">/// The initial value of every staging signal, for the page shell.</span>
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-keyword">let</span> initial <span class="hljs-symbol">:</span> <span class="hljs-title">XmlAttribute</span> list <span class="hljs-symbol">=</span>
+<a id="L62"></a><span class="ln">  62</span>      [ <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">Row</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L63"></a><span class="ln">  63</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">File</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L64"></a><span class="ln">  64</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">Address</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L65"></a><span class="ln">  65</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">Seen</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L66"></a><span class="ln">  66</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">SeenText</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L67"></a><span class="ln">  67</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">Verb</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L68"></a><span class="ln">  68</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">Value</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L69"></a><span class="ln">  69</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">LimLow</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L70"></a><span class="ln">  70</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">LimHigh</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L71"></a><span class="ln">  71</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">LimStep</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L72"></a><span class="ln">  72</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">Via</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L73"></a><span class="ln">  73</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">Batch</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L74"></a><span class="ln">  74</span>        <span class="hljs-title">Ds</span>.signal (<span class="hljs-title">Adopt</span>, <span class="hljs-string">&quot;&quot;</span>) ]
+<a id="L75"></a><span class="ln">  75</span>  
+<a id="L76"></a><span class="ln">  76</span>    <span class="hljs-keyword">let</span> hexOf (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-title">Convert</span>.<span class="hljs-title">ToHexStringLower</span>(<span class="hljs-title">Text</span>.<span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>.<span class="hljs-title">GetBytes</span> text)
+<a id="L77"></a><span class="ln">  77</span>  
+<a id="L78"></a><span class="ln">  78</span>    <span class="hljs-keyword">let</span> named (prefix<span class="hljs-symbol">:</span> string) (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;%s_%s&quot;</span> prefix (hexOf (<span class="hljs-title">RowKey</span>.text key))
+<a id="L79"></a><span class="ln">  79</span>  
+<a id="L80"></a><span class="ln">  80</span>    <span class="hljs-keyword">let</span> stepsOf (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;twSteps&quot;</span> key
+<a id="L81"></a><span class="ln">  81</span>    <span class="hljs-keyword">let</span> fieldOf (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;twField&quot;</span> key
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-keyword">let</span> busyOf (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;twBusy&quot;</span> key
+<a id="L83"></a><span class="ln">  83</span>    <span class="hljs-keyword">let</span> stripId (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;tw&quot;</span> key
+<a id="L84"></a><span class="ln">  84</span>    <span class="hljs-keyword">let</span> sliderId (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;twr&quot;</span> key
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-keyword">let</span> readoutId (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;twv&quot;</span> key
+<a id="L86"></a><span class="ln">  86</span>    <span class="hljs-comment">/// The row&#39;s own copies of the three texts, bound to the inputs of its range editor, and the note the route answers with.</span>
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-keyword">let</span> limLowOf (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;twLow&quot;</span> key
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-keyword">let</span> limHighOf (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;twHigh&quot;</span> key
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-keyword">let</span> limStepOf (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;twStep&quot;</span> key
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-keyword">let</span> limNoteOf (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;twLimNote&quot;</span> key
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-keyword">let</span> limitsId (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;twl&quot;</span> key
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-comment">/// The question a row asks before the program&#39;s value is written into the file. The element keeps a client attribute, so it has an id.</span>
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-keyword">let</span> adoptQuestionId (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> named <span class="hljs-string">&quot;twq&quot;</span> key
+<a id="L94"></a><span class="ln">  94</span>  
+<a id="L95"></a><span class="ln">  95</span>  <span class="hljs-comment">// ── said in words ──</span>
+<a id="L96"></a><span class="ln">  96</span>  
+<a id="L97"></a><span class="ln">  97</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L98"></a><span class="ln">  98</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span>
+<a id="L99"></a><span class="ln">  99</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Good</span>
+<a id="L100"></a><span class="ln"> 100</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Notice</span>
+<a id="L101"></a><span class="ln"> 101</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Bad</span>
+<a id="L102"></a><span class="ln"> 102</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Quiet</span>
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-comment">/// Something to know that is not a problem and not a warning: the program moved a value on its own.</span>
+<a id="L104"></a><span class="ln"> 104</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Info</span>
+<a id="L105"></a><span class="ln"> 105</span>  
+<a id="L106"></a><span class="ln"> 106</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span>
+<a id="L107"></a><span class="ln"> 107</span>    <span class="hljs-comment">/// One class per tone, from one exhaustive function.</span>
+<a id="L108"></a><span class="ln"> 108</span>    <span class="hljs-keyword">let</span> cssClass (tone<span class="hljs-symbol">:</span> <span class="hljs-title">Tone</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L109"></a><span class="ln"> 109</span>      <span class="hljs-keyword">match</span> tone <span class="hljs-keyword">with</span>
+<a id="L110"></a><span class="ln"> 110</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Good</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;live-tone-good&quot;</span>
+<a id="L111"></a><span class="ln"> 111</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Info</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;live-tone-info&quot;</span>
+<a id="L112"></a><span class="ln"> 112</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Notice</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;live-tone-notice&quot;</span>
+<a id="L113"></a><span class="ln"> 113</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Bad</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;live-tone-bad&quot;</span>
+<a id="L114"></a><span class="ln"> 114</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;live-tone-quiet&quot;</span>
+<a id="L115"></a><span class="ln"> 115</span>  
+<a id="L116"></a><span class="ln"> 116</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Described</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Label</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">Tone</span><span class="hljs-symbol">:</span> <span class="hljs-title">Tone</span>; <span class="hljs-title">Detail</span><span class="hljs-symbol">:</span> string }
+<a id="L117"></a><span class="ln"> 117</span>  
+<a id="L118"></a><span class="ln"> 118</span>  <span class="hljs-comment">/// Where an expression sits, for a person: the file&#39;s name and the line.</span>
+<a id="L119"></a><span class="ln"> 119</span>  <span class="hljs-keyword">let</span> whereOf (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L120"></a><span class="ln"> 120</span>    <span class="hljs-keyword">let</span> name <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> place.<span class="hljs-title">File</span>
+<a id="L121"></a><span class="ln"> 121</span>    <span class="hljs-keyword">match</span> place.<span class="hljs-title">Span</span>.<span class="hljs-title">Line</span> <span class="hljs-keyword">with</span>
+<a id="L122"></a><span class="ln"> 122</span>    <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> name
+<a id="L123"></a><span class="ln"> 123</span>    <span class="hljs-symbol">|</span> line <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s:%d&quot;</span> name line
+<a id="L124"></a><span class="ln"> 124</span>  
+<a id="L125"></a><span class="ln"> 125</span>  <span class="hljs-comment">/// Where an expression sits, in a sentence: the file&#39;s name and the line, spelled out (`Tuning.fs line 3`).</span>
+<a id="L126"></a><span class="ln"> 126</span>  <span class="hljs-keyword">let</span> whereInWords (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L127"></a><span class="ln"> 127</span>    <span class="hljs-keyword">let</span> name <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> place.<span class="hljs-title">File</span>
+<a id="L128"></a><span class="ln"> 128</span>    <span class="hljs-keyword">match</span> place.<span class="hljs-title">Span</span>.<span class="hljs-title">Line</span> <span class="hljs-keyword">with</span>
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> name
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-symbol">|</span> line <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s line %d&quot;</span> name line
+<a id="L131"></a><span class="ln"> 131</span>  
+<a id="L132"></a><span class="ln"> 132</span>  <span class="hljs-comment">/// A hash, short enough to read and long enough to compare.</span>
+<a id="L133"></a><span class="ln"> 133</span>  <span class="hljs-keyword">let</span> shortHash (hash<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-keyword">if</span> hash.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">8</span> <span class="hljs-keyword">then</span> hash.<span class="hljs-title">Substring</span>(<span class="hljs-number">0</span>, <span class="hljs-number">8</span>) <span class="hljs-keyword">else</span> hash
+<a id="L134"></a><span class="ln"> 134</span>  
+<a id="L135"></a><span class="ln"> 135</span>  <span class="hljs-comment">/// The words on a badge. One function, so the badge on a row and the line that explains it in the legend are the same text.</span>
+<a id="L136"></a><span class="ln"> 136</span>  <span class="hljs-keyword">let</span> tagLabel (tag<span class="hljs-symbol">:</span> <span class="hljs-title">StateTag</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-keyword">match</span> tag <span class="hljs-keyword">with</span>
+<a id="L138"></a><span class="ln"> 138</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">InSource</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;in the file&quot;</span>
+<a id="L139"></a><span class="ln"> 139</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">NotInAFile</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;not in a file&quot;</span>
+<a id="L140"></a><span class="ln"> 140</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">FilesUnknown</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;files unknown&quot;</span>
+<a id="L141"></a><span class="ln"> 141</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">NotSpelled</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;not spelled in the file&quot;</span>
+<a id="L142"></a><span class="ln"> 142</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Held</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;held&quot;</span>
+<a id="L143"></a><span class="ln"> 143</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Formula</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;formula&quot;</span>
+<a id="L144"></a><span class="ln"> 144</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">MadeOfParts</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;expandable&quot;</span>
+<a id="L145"></a><span class="ln"> 145</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Ambiguous</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;ambiguous&quot;</span>
+<a id="L146"></a><span class="ln"> 146</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Tweaked</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;tweaked&quot;</span>
+<a id="L147"></a><span class="ln"> 147</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Evolved</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;evolved&quot;</span>
+<a id="L148"></a><span class="ln"> 148</span>    <span class="hljs-comment">// What is true about the running app, not a comparison: &quot;differs from the file&quot; sat over a sentence that said &quot;Saved to the</span>
+<a id="L149"></a><span class="ln"> 149</span>    <span class="hljs-comment">// file&quot;, and read as the file not having been written.</span>
+<a id="L150"></a><span class="ln"> 150</span>    <span class="hljs-comment">// &quot;Not running&quot; read as the program being stopped (two reviewers), so the tag says the file&#39;s value has not been applied.</span>
+<a id="L151"></a><span class="ln"> 151</span>    <span class="hljs-comment">// The banner and the session card say &quot;saved but not live&quot; (LiveBindingsPane, SourceState): the row says it in the same words.</span>
+<a id="L152"></a><span class="ln"> 152</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">DiffersFromFile</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;saved but not live&quot;</span>
+<a id="L153"></a><span class="ln"> 153</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">FileChanged</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;file changed&quot;</span>
+<a id="L154"></a><span class="ln"> 154</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Refused</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;refused&quot;</span>
+<a id="L155"></a><span class="ln"> 155</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Writing</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;writing&quot;</span>
+<a id="L156"></a><span class="ln"> 156</span>  
+<a id="L157"></a><span class="ln"> 157</span>  <span class="hljs-comment">/// What a badge means, in one plain line: the badge&#39;s title and its line in the legend.</span>
+<a id="L158"></a><span class="ln"> 158</span>  <span class="hljs-keyword">let</span> tagMeaning (tag<span class="hljs-symbol">:</span> <span class="hljs-title">StateTag</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L159"></a><span class="ln"> 159</span>    <span class="hljs-keyword">match</span> tag <span class="hljs-keyword">with</span>
+<a id="L160"></a><span class="ln"> 160</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">InSource</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;A file holds this value, and the running program has the same one.&quot;</span>
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">NotInAFile</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;No file of the project defines this value. It exists only in the session, so there is nothing to edit.&quot;</span>
+<a id="L162"></a><span class="ln"> 162</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">FilesUnknown</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;The project&#39;s files could not all be read, so the pane cannot tell whether a file defines this.&quot;</span>
+<a id="L163"></a><span class="ln"> 163</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">NotSpelled</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;This part of the value is not written out in the file, so there is nothing here to edit.&quot;</span>
+<a id="L164"></a><span class="ln"> 164</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Held</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Reading this would run your code, so it has not been read. The run button reads it.&quot;</span>
+<a id="L165"></a><span class="ln"> 165</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Formula</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;The file works this value out from other values. You can edit the formula.&quot;</span>
+<a id="L166"></a><span class="ln"> 166</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">MadeOfParts</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;This value is made of smaller values. Each one is a row of its own.&quot;</span>
+<a id="L167"></a><span class="ln"> 167</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Ambiguous</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;More than one place in the files defines this name, so the pane will not pick one.&quot;</span>
+<a id="L168"></a><span class="ln"> 168</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Tweaked</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;The running app holds a value that is not in the file yet.&quot;</span>
+<a id="L169"></a><span class="ln"> 169</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Evolved</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;The program changed this value itself after it was set.&quot;</span>
+<a id="L170"></a><span class="ln"> 170</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">DiffersFromFile</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;The file and the running program hold different values.&quot;</span>
+<a id="L171"></a><span class="ln"> 171</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">FileChanged</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;The file changed after this row was drawn, so nothing was written.&quot;</span>
+<a id="L172"></a><span class="ln"> 172</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Refused</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;The last edit was refused. The sentence on the row says why.&quot;</span>
+<a id="L173"></a><span class="ln"> 173</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StateTag</span>.<span class="hljs-title">Writing</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;An edit is being written to the file.&quot;</span>
+<a id="L174"></a><span class="ln"> 174</span>  
+<a id="L175"></a><span class="ln"> 175</span>  <span class="hljs-comment">/// The one exhaustive saying of a state: a short label for the chip, a tone, and a sentence that says what is true and what to do.</span>
+<a id="L176"></a><span class="ln"> 176</span>  <span class="hljs-keyword">let</span> describe (state<span class="hljs-symbol">:</span> <span class="hljs-title">PersistenceState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Described</span> <span class="hljs-symbol">=</span>
+<a id="L177"></a><span class="ln"> 177</span>    <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L178"></a><span class="ln"> 178</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> place <span class="hljs-symbol">-&gt;</span>
+<a id="L179"></a><span class="ln"> 179</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">InSource</span>
+<a id="L180"></a><span class="ln"> 180</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Good</span>
+<a id="L181"></a><span class="ln"> 181</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;%s is %s in %s. A change here is written to that file.&quot;</span> (<span class="hljs-title">SourceRef</span>.addressText place) place.<span class="hljs-title">Text</span> (whereOf place) }
+<a id="L182"></a><span class="ln"> 182</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span> <span class="hljs-title">NotInFileWhy</span>.<span class="hljs-title">NoOwnedFileBindsIt</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L183"></a><span class="ln"> 183</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">NotInAFile</span>
+<a id="L184"></a><span class="ln"> 184</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span>
+<a id="L185"></a><span class="ln"> 185</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Bound in the REPL. No file of this session holds a literal, a record field or a formula by this name, so there is nothing to save it to.&quot;</span> }
+<a id="L186"></a><span class="ln"> 186</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span>(<span class="hljs-title">NotInFileWhy</span>.<span class="hljs-title">OwnedFilesUnknown</span> reason) <span class="hljs-symbol">-&gt;</span>
+<a id="L187"></a><span class="ln"> 187</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">FilesUnknown</span>
+<a id="L188"></a><span class="ln"> 188</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Notice</span>
+<a id="L189"></a><span class="ln"> 189</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span>
+<a id="L190"></a><span class="ln"> 190</span>          sprintf <span class="hljs-string">&quot;The session&#39;s files could not all be read, so the pane cannot say whether one holds this. The problem: %s. This row has no control until the files read cleanly, so fix the file it names.&quot;</span> reason }
+<a id="L191"></a><span class="ln"> 191</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span>(<span class="hljs-title">NotInFileWhy</span>.<span class="hljs-title">NotSpelledInTheFile</span> owner) <span class="hljs-symbol">-&gt;</span>
+<a id="L192"></a><span class="ln"> 192</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">NotSpelled</span>
+<a id="L193"></a><span class="ln"> 193</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span>
+<a id="L194"></a><span class="ln"> 194</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;%s is in %s, but this part is not a literal or a record field the file spells, so there is nothing here to write.&quot;</span> (<span class="hljs-title">SourceRef</span>.addressText owner) (whereOf owner) }
+<a id="L195"></a><span class="ln"> 195</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Held</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L196"></a><span class="ln"> 196</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">Held</span>
+<a id="L197"></a><span class="ln"> 197</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span>
+<a id="L198"></a><span class="ln"> 198</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Reading it runs your code, so it has not been read. Run it with the button, under a deadline.&quot;</span> }
+<a id="L199"></a><span class="ln"> 199</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span>(place, <span class="hljs-title">DerivedWhy</span>.<span class="hljs-title">AFormula</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L200"></a><span class="ln"> 200</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">Formula</span>
+<a id="L201"></a><span class="ln"> 201</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span>
+<a id="L202"></a><span class="ln"> 202</span>        <span class="hljs-comment">// One short line: the field beside it already shows the expression and the column beside that names the file.</span>
+<a id="L203"></a><span class="ln"> 203</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;Worked out from other values in %s. Edit the formula; it is not type-checked, so a reload reports an error.&quot;</span> (whereOf place) }
+<a id="L204"></a><span class="ln"> 204</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span>(place, <span class="hljs-title">DerivedWhy</span>.<span class="hljs-title">AContainer</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L205"></a><span class="ln"> 205</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">MadeOfParts</span>
+<a id="L206"></a><span class="ln"> 206</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span>
+<a id="L207"></a><span class="ln"> 207</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;%s in %s. Its parts are the rows below: the ones the file spells as literals can be changed.&quot;</span> (<span class="hljs-title">SourceRef</span>.addressText place) (whereOf place) }
+<a id="L208"></a><span class="ln"> 208</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Ambiguous</span> places <span class="hljs-symbol">-&gt;</span>
+<a id="L209"></a><span class="ln"> 209</span>      <span class="hljs-keyword">let</span> where <span class="hljs-symbol">=</span> places <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map whereOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span>
+<a id="L210"></a><span class="ln"> 210</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">Ambiguous</span>
+<a id="L211"></a><span class="ln"> 211</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Bad</span>
+<a id="L212"></a><span class="ln"> 212</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span>
+<a id="L213"></a><span class="ln"> 213</span>          sprintf <span class="hljs-string">&quot;%d places declare this name: %s. The pane will not pick one. Remove or rename all but one, or edit the file by hand.&quot;</span> places.<span class="hljs-title">Length</span> where }
+<a id="L214"></a><span class="ln"> 214</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Tweaked</span>(live, place) <span class="hljs-symbol">-&gt;</span>
+<a id="L215"></a><span class="ln"> 215</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">Tweaked</span>
+<a id="L216"></a><span class="ln"> 216</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Notice</span>
+<a id="L217"></a><span class="ln"> 217</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span>
+<a id="L218"></a><span class="ln"> 218</span>          sprintf <span class="hljs-string">&quot;The running app holds %s, which was pushed into it, and %s still says %s. The file does not have the tweak yet.&quot;</span> live (whereOf place) place.<span class="hljs-title">Text</span> }
+<a id="L219"></a><span class="ln"> 219</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Evolved</span>(live, <span class="hljs-title">EvolvedBy</span>.<span class="hljs-title">OvertookTweak</span> pushed, place) <span class="hljs-symbol">-&gt;</span>
+<a id="L220"></a><span class="ln"> 220</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">Evolved</span>
+<a id="L221"></a><span class="ln"> 221</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Info</span>
+<a id="L222"></a><span class="ln"> 222</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span>
+<a id="L223"></a><span class="ln"> 223</span>          sprintf <span class="hljs-string">&quot;You pushed %s, and the program has since changed it to %s. %s still says %s. The pane does not write the program&#39;s value into the file, because that would record the program&#39;s change as your decision.&quot;</span> pushed live (whereInWords place) place.<span class="hljs-title">Text</span> }
+<a id="L224"></a><span class="ln"> 224</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Evolved</span>(live, <span class="hljs-title">EvolvedBy</span>.<span class="hljs-title">MovedWhileRunning</span>, place) <span class="hljs-symbol">-&gt;</span>
+<a id="L225"></a><span class="ln"> 225</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">Evolved</span>
+<a id="L226"></a><span class="ln"> 226</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Info</span>
+<a id="L227"></a><span class="ln"> 227</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span>
+<a id="L228"></a><span class="ln"> 228</span>          sprintf <span class="hljs-string">&quot;The running value is %s and %s says %s: something assigned it while the app ran. The pane does not write that value into the file, because it would record the program&#39;s change as your decision.&quot;</span> live (whereInWords place) place.<span class="hljs-title">Text</span> }
+<a id="L229"></a><span class="ln"> 229</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">DiffersFromFile</span>(live, place) <span class="hljs-symbol">-&gt;</span>
+<a id="L230"></a><span class="ln"> 230</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">DiffersFromFile</span>
+<a id="L231"></a><span class="ln"> 231</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Notice</span>
+<a id="L232"></a><span class="ln"> 232</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;%s holds %s. The running program has %s.&quot;</span> (whereInWords place) place.<span class="hljs-title">Text</span> live }
+<a id="L233"></a><span class="ln"> 233</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">StaleAddress</span> stale <span class="hljs-symbol">-&gt;</span>
+<a id="L234"></a><span class="ln"> 234</span>      <span class="hljs-keyword">let</span> nowText <span class="hljs-symbol">=</span>
+<a id="L235"></a><span class="ln"> 235</span>        <span class="hljs-keyword">match</span> stale.<span class="hljs-title">Now</span> <span class="hljs-keyword">with</span>
+<a id="L236"></a><span class="ln"> 236</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">StaleNow</span>.<span class="hljs-title">Edited</span>(text, _) <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;the file now holds %s&quot;</span> text
+<a id="L237"></a><span class="ln"> 237</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">StaleNow</span>.<span class="hljs-title">MovedTo</span> candidate <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;the same expression is now at %s&quot;</span> (<span class="hljs-title">NudgeAddress</span>.format candidate)
+<a id="L238"></a><span class="ln"> 238</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">StaleNow</span>.<span class="hljs-title">Gone</span> reason <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;that expression is gone: %s&quot;</span> reason
+<a id="L239"></a><span class="ln"> 239</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">FileChanged</span>
+<a id="L240"></a><span class="ln"> 240</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Bad</span>
+<a id="L241"></a><span class="ln"> 241</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;The file changed after this row was drawn. The row showed %s, and %s. Nothing was written.&quot;</span> stale.<span class="hljs-title">Seen</span>.<span class="hljs-title">Text</span> nowText }
+<a id="L242"></a><span class="ln"> 242</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Refused</span>(refusal, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L243"></a><span class="ln"> 243</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">Refused</span>
+<a id="L244"></a><span class="ln"> 244</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Bad</span>
+<a id="L245"></a><span class="ln"> 245</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;%s %s&quot;</span> (<span class="hljs-title">NudgeRefusal</span>.rule refusal) (<span class="hljs-title">NudgeRefusal</span>.nextAction refusal) }
+<a id="L246"></a><span class="ln"> 246</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Writing</span>(kind, place) <span class="hljs-symbol">-&gt;</span>
+<a id="L247"></a><span class="ln"> 247</span>      <span class="hljs-keyword">let</span> what <span class="hljs-symbol">=</span>
+<a id="L248"></a><span class="ln"> 248</span>        <span class="hljs-keyword">match</span> kind <span class="hljs-keyword">with</span>
+<a id="L249"></a><span class="ln"> 249</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">WriteKind</span>.<span class="hljs-title">SetTo</span> text <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Setting %s to %s&quot;</span> (<span class="hljs-title">SourceRef</span>.addressText place) text
+<a id="L250"></a><span class="ln"> 250</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">WriteKind</span>.<span class="hljs-title">UndoStep</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Undoing the last write in %s&quot;</span> (<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> place.<span class="hljs-title">File</span>)
+<a id="L251"></a><span class="ln"> 251</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">WriteKind</span>.<span class="hljs-title">RedoStep</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Putting the undone write back in %s&quot;</span> (<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> place.<span class="hljs-title">File</span>)
+<a id="L252"></a><span class="ln"> 252</span>      { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">Writing</span>
+<a id="L253"></a><span class="ln"> 253</span>        <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Tone</span>.<span class="hljs-title">Notice</span>
+<a id="L254"></a><span class="ln"> 254</span>        <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;%s in %s…&quot;</span> what (whereOf place) }
+<a id="L255"></a><span class="ln"> 255</span>  
+<a id="L256"></a><span class="ln"> 256</span>  <span class="hljs-comment">/// Whether the numbers on a row need a word each. A row whose running value and file value agree shows one number and needs none. A</span>
+<a id="L257"></a><span class="ln"> 257</span>  <span class="hljs-comment">/// row where they differ shows two: the value in the heading is what the running program holds and the value in the knob is what the</span>
+<a id="L258"></a><span class="ln"> 258</span>  <span class="hljs-comment">/// file holds, and each carries its word, so which number the program uses is said in one place and never left to be guessed.</span>
+<a id="L259"></a><span class="ln"> 259</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L260"></a><span class="ln"> 260</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">NumberLabels</span> <span class="hljs-symbol">=</span>
+<a id="L261"></a><span class="ln"> 261</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OneNumber</span>
+<a id="L262"></a><span class="ln"> 262</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RunningAndFile</span>
+<a id="L263"></a><span class="ln"> 263</span>  
+<a id="L264"></a><span class="ln"> 264</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">NumberLabels</span> <span class="hljs-symbol">=</span>
+<a id="L265"></a><span class="ln"> 265</span>    <span class="hljs-keyword">let</span> ofState (state<span class="hljs-symbol">:</span> <span class="hljs-title">PersistenceState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">NumberLabels</span> <span class="hljs-symbol">=</span>
+<a id="L266"></a><span class="ln"> 266</span>      <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L267"></a><span class="ln"> 267</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Tweaked</span> _
+<a id="L268"></a><span class="ln"> 268</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Evolved</span> _
+<a id="L269"></a><span class="ln"> 269</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">DiffersFromFile</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">NumberLabels</span>.<span class="hljs-title">RunningAndFile</span>
+<a id="L270"></a><span class="ln"> 270</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> _
+<a id="L271"></a><span class="ln"> 271</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span> _
+<a id="L272"></a><span class="ln"> 272</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Held</span>
+<a id="L273"></a><span class="ln"> 273</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span> _
+<a id="L274"></a><span class="ln"> 274</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Ambiguous</span> _
+<a id="L275"></a><span class="ln"> 275</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">StaleAddress</span> _
+<a id="L276"></a><span class="ln"> 276</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Refused</span> _
+<a id="L277"></a><span class="ln"> 277</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Writing</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">NumberLabels</span>.<span class="hljs-title">OneNumber</span>
+<a id="L278"></a><span class="ln"> 278</span>  
+<a id="L279"></a><span class="ln"> 279</span>    <span class="hljs-comment">/// The word beside the value in the heading.</span>
+<a id="L280"></a><span class="ln"> 280</span>    <span class="hljs-comment">// &quot;running&quot; beside a value read as a health badge for the whole program (three reviewers); this is where the session holds it.</span>
+<a id="L281"></a><span class="ln"> 281</span>    <span class="hljs-keyword">let</span> runningWord <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;running value&quot;</span>
+<a id="L282"></a><span class="ln"> 282</span>    <span class="hljs-comment">/// The word beside the number in the knob.</span>
+<a id="L283"></a><span class="ln"> 283</span>    <span class="hljs-comment">// &quot;in the file&quot; beside a value that was just changed read as &quot;everything is fine&quot; next to &quot;saved, not applied&quot;: it is the saved value.</span>
+<a id="L284"></a><span class="ln"> 284</span>    <span class="hljs-keyword">let</span> fileWord <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;saved value&quot;</span>
+<a id="L285"></a><span class="ln"> 285</span>    <span class="hljs-keyword">let</span> runningMeaning <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;The value the running program holds.&quot;</span>
+<a id="L286"></a><span class="ln"> 286</span>    <span class="hljs-keyword">let</span> fileMeaning <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;The value in the file. The control below changes it.&quot;</span>
+<a id="L287"></a><span class="ln"> 287</span>  
+<a id="L288"></a><span class="ln"> 288</span>  <span class="hljs-comment">/// What a person can do next about a row, in terms of the controls that row really draws. Each case names a control that is on the</span>
+<a id="L289"></a><span class="ln"> 289</span>  <span class="hljs-comment">/// screen or says plainly that none is, so a sentence built from it never points at a control that does not exist.</span>
+<a id="L290"></a><span class="ln"> 290</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L291"></a><span class="ln"> 291</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">NextStep</span> <span class="hljs-symbol">=</span>
+<a id="L292"></a><span class="ln"> 292</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoNextStep</span>
+<a id="L293"></a><span class="ln"> 293</span>    <span class="hljs-comment">/// The Undo button on the row takes back the last write. To run the file&#39;s value instead, the person evaluates the binding again or</span>
+<a id="L294"></a><span class="ln"> 294</span>    <span class="hljs-comment">/// uses Rebuild and reload on the session card.</span>
+<a id="L295"></a><span class="ln"> 295</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UndoOrReload</span>
+<a id="L296"></a><span class="ln"> 296</span>    <span class="hljs-comment">/// Nothing on this page applies the file&#39;s value to the running program: the person evaluates the binding again or uses Rebuild and</span>
+<a id="L297"></a><span class="ln"> 297</span>    <span class="hljs-comment">/// reload on the session card.</span>
+<a id="L298"></a><span class="ln"> 298</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadOnly</span>
+<a id="L299"></a><span class="ln"> 299</span>    <span class="hljs-comment">/// The control on the row sets what the file says.</span>
+<a id="L300"></a><span class="ln"> 300</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UseTheControl</span>
+<a id="L301"></a><span class="ln"> 301</span>    <span class="hljs-comment">/// The control on the row now starts from what the file holds.</span>
+<a id="L302"></a><span class="ln"> 302</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UseTheControlAgain</span>
+<a id="L303"></a><span class="ln"> 303</span>  
+<a id="L304"></a><span class="ln"> 304</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">NextStep</span> <span class="hljs-symbol">=</span>
+<a id="L305"></a><span class="ln"> 305</span>    <span class="hljs-comment">/// The next step for a row, from its state and the controls it draws now.</span>
+<a id="L306"></a><span class="ln"> 306</span>    <span class="hljs-keyword">let</span> ofRow (view<span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">NextStep</span> <span class="hljs-symbol">=</span>
+<a id="L307"></a><span class="ln"> 307</span>      <span class="hljs-keyword">let</span> knob <span class="hljs-symbol">=</span> <span class="hljs-title">TweakView</span>.rowHasKnob view
+<a id="L308"></a><span class="ln"> 308</span>      <span class="hljs-keyword">match</span> view.<span class="hljs-title">State</span> <span class="hljs-keyword">with</span>
+<a id="L309"></a><span class="ln"> 309</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">DiffersFromFile</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L310"></a><span class="ln"> 310</span>        <span class="hljs-keyword">match</span> view.<span class="hljs-title">Undo</span> <span class="hljs-keyword">with</span>
+<a id="L311"></a><span class="ln"> 311</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">StepAvailable</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">UndoOrReload</span>
+<a id="L312"></a><span class="ln"> 312</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">OtherRowFirst</span> _
+<a id="L313"></a><span class="ln"> 313</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">ReloadOnly</span>
+<a id="L314"></a><span class="ln"> 314</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Tweaked</span> _
+<a id="L315"></a><span class="ln"> 315</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Evolved</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">if</span> knob <span class="hljs-keyword">then</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">UseTheControl</span> <span class="hljs-keyword">else</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">NoNextStep</span>
+<a id="L316"></a><span class="ln"> 316</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">StaleAddress</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">if</span> knob <span class="hljs-keyword">then</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">UseTheControlAgain</span> <span class="hljs-keyword">else</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">NoNextStep</span>
+<a id="L317"></a><span class="ln"> 317</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> _
+<a id="L318"></a><span class="ln"> 318</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span> _
+<a id="L319"></a><span class="ln"> 319</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Held</span>
+<a id="L320"></a><span class="ln"> 320</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span> _
+<a id="L321"></a><span class="ln"> 321</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Ambiguous</span> _
+<a id="L322"></a><span class="ln"> 322</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Refused</span> _
+<a id="L323"></a><span class="ln"> 323</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Writing</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">NoNextStep</span>
+<a id="L324"></a><span class="ln"> 324</span>  
+<a id="L325"></a><span class="ln"> 325</span>    <span class="hljs-keyword">let</span> sentence (step<span class="hljs-symbol">:</span> <span class="hljs-title">NextStep</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L326"></a><span class="ln"> 326</span>      <span class="hljs-keyword">match</span> step <span class="hljs-keyword">with</span>
+<a id="L327"></a><span class="ln"> 327</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">NoNextStep</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L328"></a><span class="ln"> 328</span>      <span class="hljs-comment">// One remedy in plain words. The Undo button, when there is one, is on the row and says what it does, so the sentence does not</span>
+<a id="L329"></a><span class="ln"> 329</span>      <span class="hljs-comment">// explain it a second time.</span>
+<a id="L330"></a><span class="ln"> 330</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">UndoOrReload</span>
+<a id="L331"></a><span class="ln"> 331</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">ReloadOnly</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L332"></a><span class="ln"> 332</span>        <span class="hljs-string">&quot;To run the file&#39;s value, evaluate the binding again with λ Evaluate, or press Rebuild and reload.&quot;</span>
+<a id="L333"></a><span class="ln"> 333</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">UseTheControl</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;The control on this row sets what the file says.&quot;</span>
+<a id="L334"></a><span class="ln"> 334</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">UseTheControlAgain</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;The control on this row now starts from what the file holds. Change it again from there.&quot;</span>
+<a id="L335"></a><span class="ln"> 335</span>  
+<a id="L336"></a><span class="ln"> 336</span>  <span class="hljs-comment">/// Why a row&#39;s file value cannot be applied to the session by evaluating it.</span>
+<a id="L337"></a><span class="ln"> 337</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L338"></a><span class="ln"> 338</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ApplyRefusal</span> <span class="hljs-symbol">=</span>
+<a id="L339"></a><span class="ln"> 339</span>    <span class="hljs-comment">/// A record field or list item is not a binding of its own, so evaluating it alone would not rebind anything.</span>
+<a id="L340"></a><span class="ln"> 340</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PartOfAValue</span>
+<a id="L341"></a><span class="ln"> 341</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SpansLines</span>
+<a id="L342"></a><span class="ln"> 342</span>    <span class="hljs-comment">/// A `;;` inside the text would end the statement before the expression does.</span>
+<a id="L343"></a><span class="ln"> 343</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CarriesStatementEnd</span>
+<a id="L344"></a><span class="ln"> 344</span>  
+<a id="L345"></a><span class="ln"> 345</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">ApplyRefusal</span> <span class="hljs-symbol">=</span>
+<a id="L346"></a><span class="ln"> 346</span>    <span class="hljs-keyword">let</span> text (refusal<span class="hljs-symbol">:</span> <span class="hljs-title">ApplyRefusal</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L347"></a><span class="ln"> 347</span>      <span class="hljs-keyword">match</span> refusal <span class="hljs-keyword">with</span>
+<a id="L348"></a><span class="ln"> 348</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ApplyRefusal</span>.<span class="hljs-title">PartOfAValue</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;A part of a value cannot be applied alone. Evaluate the whole binding, or press Rebuild and reload.&quot;</span>
+<a id="L349"></a><span class="ln"> 349</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ApplyRefusal</span>.<span class="hljs-title">SpansLines</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;The file&#39;s expression spans lines, so it cannot be evaluated from here. Evaluate the binding yourself, or press Rebuild and reload.&quot;</span>
+<a id="L350"></a><span class="ln"> 350</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ApplyRefusal</span>.<span class="hljs-title">CarriesStatementEnd</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;The file&#39;s expression contains &#39;;;&#39;, so it cannot be evaluated from here. Press Rebuild and reload.&quot;</span>
+<a id="L351"></a><span class="ln"> 351</span>  
+<a id="L352"></a><span class="ln"> 352</span>  <span class="hljs-comment">/// Whether a row offers to apply the file&#39;s value to the running session, and the code that would.</span>
+<a id="L353"></a><span class="ln"> 353</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L354"></a><span class="ln"> 354</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ApplyOffer</span> <span class="hljs-symbol">=</span>
+<a id="L355"></a><span class="ln"> 355</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Offered</span> <span class="hljs-keyword">of</span> code<span class="hljs-symbol">:</span> string
+<a id="L356"></a><span class="ln"> 356</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotOffered</span>
+<a id="L357"></a><span class="ln"> 357</span>  
+<a id="L358"></a><span class="ln"> 358</span>  <span class="hljs-comment">/// A file nothing watches never reaches the session, so the row offers to evaluate what the file holds. This is what a REPL session</span>
+<a id="L359"></a><span class="ln"> 359</span>  <span class="hljs-comment">/// wants: its bindings are not compiled code that hot reload can patch, they are values the session was handed, and rebinding the</span>
+<a id="L360"></a><span class="ln"> 360</span>  <span class="hljs-comment">/// name to the file&#39;s expression is how the session takes the file&#39;s value.</span>
+<a id="L361"></a><span class="ln"> 361</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">ApplyToSession</span> <span class="hljs-symbol">=</span>
+<a id="L362"></a><span class="ln"> 362</span>    <span class="hljs-comment">/// Where the button posts. Its own route, because it evaluates code in the session and writes nothing to the file.</span>
+<a id="L363"></a><span class="ln"> 363</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">Endpoint</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/dashboard/tweak/apply&quot;</span>
+<a id="L364"></a><span class="ln"> 364</span>    <span class="hljs-keyword">let</span> words <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Apply to this session&quot;</span>
+<a id="L365"></a><span class="ln"> 365</span>  
+<a id="L366"></a><span class="ln"> 366</span>    <span class="hljs-comment">/// The statement that rebinds the row&#39;s name to the file&#39;s expression.</span>
+<a id="L367"></a><span class="ln"> 367</span>    <span class="hljs-keyword">let</span> codeFor (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (fileText<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, <span class="hljs-title">ApplyRefusal</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L368"></a><span class="ln"> 368</span>      <span class="hljs-keyword">let</span> text <span class="hljs-symbol">=</span> fileText.<span class="hljs-title">Trim</span>()
+<a id="L369"></a><span class="ln"> 369</span>      <span class="hljs-keyword">match</span> key.<span class="hljs-title">Labels</span>, text.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;\n&quot;</span>, text.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;;;&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L370"></a><span class="ln"> 370</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">::</span> _, _, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> <span class="hljs-title">ApplyRefusal</span>.<span class="hljs-title">PartOfAValue</span>
+<a id="L371"></a><span class="ln"> 371</span>      <span class="hljs-symbol">|</span> [], <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> <span class="hljs-title">ApplyRefusal</span>.<span class="hljs-title">SpansLines</span>
+<a id="L372"></a><span class="ln"> 372</span>      <span class="hljs-symbol">|</span> [], <span class="hljs-literal">false</span>, <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span> <span class="hljs-title">ApplyRefusal</span>.<span class="hljs-title">CarriesStatementEnd</span>
+<a id="L373"></a><span class="ln"> 373</span>      <span class="hljs-symbol">|</span> [], <span class="hljs-literal">false</span>, <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span>(sprintf <span class="hljs-string">&quot;let %s = %s;;&quot;</span> key.<span class="hljs-title">Binding</span> text)
+<a id="L374"></a><span class="ln"> 374</span>  
+<a id="L375"></a><span class="ln"> 375</span>    <span class="hljs-keyword">let</span> offerFor (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (view<span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ApplyOffer</span> <span class="hljs-symbol">=</span>
+<a id="L376"></a><span class="ln"> 376</span>      <span class="hljs-keyword">match</span> view.<span class="hljs-title">State</span> <span class="hljs-keyword">with</span>
+<a id="L377"></a><span class="ln"> 377</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">DiffersFromFile</span>(_, file) <span class="hljs-symbol">-&gt;</span>
+<a id="L378"></a><span class="ln"> 378</span>        <span class="hljs-keyword">match</span> view.<span class="hljs-title">Watching</span>, view.<span class="hljs-title">Place</span> <span class="hljs-keyword">with</span>
+<a id="L379"></a><span class="ln"> 379</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">NotWatched</span>, <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L380"></a><span class="ln"> 380</span>          <span class="hljs-keyword">match</span> codeFor key file.<span class="hljs-title">Text</span> <span class="hljs-keyword">with</span>
+<a id="L381"></a><span class="ln"> 381</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> code <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ApplyOffer</span>.<span class="hljs-title">Offered</span> code
+<a id="L382"></a><span class="ln"> 382</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ApplyOffer</span>.<span class="hljs-title">NotOffered</span>
+<a id="L383"></a><span class="ln"> 383</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">NotWatched</span>, <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span>
+<a id="L384"></a><span class="ln"> 384</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">Watched</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ApplyOffer</span>.<span class="hljs-title">NotOffered</span>
+<a id="L385"></a><span class="ln"> 385</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> _
+<a id="L386"></a><span class="ln"> 386</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span> _
+<a id="L387"></a><span class="ln"> 387</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Held</span>
+<a id="L388"></a><span class="ln"> 388</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span> _
+<a id="L389"></a><span class="ln"> 389</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Ambiguous</span> _
+<a id="L390"></a><span class="ln"> 390</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Tweaked</span> _
+<a id="L391"></a><span class="ln"> 391</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Evolved</span> _
+<a id="L392"></a><span class="ln"> 392</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">StaleAddress</span> _
+<a id="L393"></a><span class="ln"> 393</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Refused</span> _
+<a id="L394"></a><span class="ln"> 394</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Writing</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ApplyOffer</span>.<span class="hljs-title">NotOffered</span>
+<a id="L395"></a><span class="ln"> 395</span>  
+<a id="L396"></a><span class="ln"> 396</span>  <span class="hljs-comment">/// What a row owes to a call, said once: which callee builds the value and how many places call it, or why the call was not</span>
+<a id="L397"></a><span class="ln"> 397</span>  <span class="hljs-comment">/// followed. A row not built by a call, and a right-hand side that is not a call at all, say nothing. A write here is not a problem,</span>
+<a id="L398"></a><span class="ln"> 398</span>  <span class="hljs-comment">/// only something to know, so it takes the notice colour and never the warning one.</span>
+<a id="L399"></a><span class="ln"> 399</span>  <span class="hljs-keyword">let</span> describeThrough (through<span class="hljs-symbol">:</span> <span class="hljs-title">ThroughCall</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Described</span> option <span class="hljs-symbol">=</span>
+<a id="L400"></a><span class="ln"> 400</span>    <span class="hljs-keyword">let</span> said (tone<span class="hljs-symbol">:</span> <span class="hljs-title">Tone</span>) (detail<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Described</span> option <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;call&quot;</span>; <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> tone; <span class="hljs-title">Detail</span> <span class="hljs-symbol">=</span> detail }
+<a id="L401"></a><span class="ln"> 401</span>    <span class="hljs-keyword">match</span> through <span class="hljs-keyword">with</span>
+<a id="L402"></a><span class="ln"> 402</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">NoCall</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L403"></a><span class="ln"> 403</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">Through</span> followed <span class="hljs-symbol">-&gt;</span>
+<a id="L404"></a><span class="ln"> 404</span>      <span class="hljs-keyword">match</span> followed.<span class="hljs-title">Callers</span> <span class="hljs-keyword">with</span>
+<a id="L405"></a><span class="ln"> 405</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CallerCount</span>.<span class="hljs-title">Counted</span> <span class="hljs-number">1</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L406"></a><span class="ln"> 406</span>        said <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span> (sprintf <span class="hljs-string">&quot;%s builds this value. Only one place calls %s, so changing it changes nothing else.&quot;</span> followed.<span class="hljs-title">Callee</span> followed.<span class="hljs-title">Callee</span>)
+<a id="L407"></a><span class="ln"> 407</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CallerCount</span>.<span class="hljs-title">Counted</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L408"></a><span class="ln"> 408</span>        said <span class="hljs-title">Tone</span>.<span class="hljs-title">Info</span> (sprintf <span class="hljs-string">&quot;%s builds this value. No call to %s was found in the files, so changing it changes whatever calls it.&quot;</span> followed.<span class="hljs-title">Callee</span> followed.<span class="hljs-title">Callee</span>)
+<a id="L409"></a><span class="ln"> 409</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CallerCount</span>.<span class="hljs-title">Counted</span> n <span class="hljs-symbol">-&gt;</span>
+<a id="L410"></a><span class="ln"> 410</span>        said <span class="hljs-title">Tone</span>.<span class="hljs-title">Info</span> (sprintf <span class="hljs-string">&quot;%s builds this value. %d places call %s, so changing it changes all of them.&quot;</span> followed.<span class="hljs-title">Callee</span> n followed.<span class="hljs-title">Callee</span>)
+<a id="L411"></a><span class="ln"> 411</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CallerCount</span>.<span class="hljs-title">NotCounted</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L412"></a><span class="ln"> 412</span>        said <span class="hljs-title">Tone</span>.<span class="hljs-title">Info</span> (sprintf <span class="hljs-string">&quot;%s builds this value. Every place that calls %s gets the change. The calls could not be counted: %s&quot;</span> followed.<span class="hljs-title">Callee</span> followed.<span class="hljs-title">Callee</span> reason)
+<a id="L413"></a><span class="ln"> 413</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">CouldNotFollow</span> refusal <span class="hljs-symbol">-&gt;</span>
+<a id="L414"></a><span class="ln"> 414</span>      <span class="hljs-keyword">match</span> refusal <span class="hljs-keyword">with</span>
+<a id="L415"></a><span class="ln"> 415</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Refusal</span>.<span class="hljs-title">NotAPlainCall</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L416"></a><span class="ln"> 416</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Refusal</span>.<span class="hljs-title">NoCalleeInFiles</span> name <span class="hljs-symbol">-&gt;</span>
+<a id="L417"></a><span class="ln"> 417</span>        said <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span> (sprintf <span class="hljs-string">&quot;Built by %s, which no file of the session declares, so there is nothing here to change.&quot;</span> name)
+<a id="L418"></a><span class="ln"> 418</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Refusal</span>.<span class="hljs-title">CalleeFilesUnknown</span> reason <span class="hljs-symbol">-&gt;</span>
+<a id="L419"></a><span class="ln"> 419</span>        said <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span> (sprintf <span class="hljs-string">&quot;Built by a function call, and the session&#39;s files could not all be read, so the function cannot be found: %s&quot;</span> reason)
+<a id="L420"></a><span class="ln"> 420</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Refusal</span>.<span class="hljs-title">CalleeDeclaredSeveralTimes</span>(name, places) <span class="hljs-symbol">-&gt;</span>
+<a id="L421"></a><span class="ln"> 421</span>        said <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span> (sprintf <span class="hljs-string">&quot;%d places declare %s: %s. The pane will not pick one, so there is nothing to change here.&quot;</span> places.<span class="hljs-title">Length</span> name (places <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map whereOf <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span>))
+<a id="L422"></a><span class="ln"> 422</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Refusal</span>.<span class="hljs-title">CalleeNotRead</span>(name, file) <span class="hljs-symbol">-&gt;</span>
+<a id="L423"></a><span class="ln"> 423</span>        said <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span> (sprintf <span class="hljs-string">&quot;%s is declared in %s, which has not been read, so what it builds is not known.&quot;</span> name (<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> file))
+<a id="L424"></a><span class="ln"> 424</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Refusal</span>.<span class="hljs-title">ResultNotSpelled</span> callee <span class="hljs-symbol">-&gt;</span>
+<a id="L425"></a><span class="ln"> 425</span>        said <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span> (sprintf <span class="hljs-string">&quot;%s (%s) does not spell this part as a plain value, so there is nothing to change here.&quot;</span> callee.<span class="hljs-title">Address</span>.<span class="hljs-title">BindingName</span> (whereOf callee))
+<a id="L426"></a><span class="ln"> 426</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Refusal</span>.<span class="hljs-title">ResultIsAnExpression</span> expression <span class="hljs-symbol">-&gt;</span>
+<a id="L427"></a><span class="ln"> 427</span>        said <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span> (sprintf <span class="hljs-string">&quot;%s spells this part as %s (%s), an expression that can use the call&#39;s arguments, so there is no plain value to change.&quot;</span> expression.<span class="hljs-title">Address</span>.<span class="hljs-title">BindingName</span> expression.<span class="hljs-title">Text</span> (whereOf expression))
+<a id="L428"></a><span class="ln"> 428</span>  
+<a id="L429"></a><span class="ln"> 429</span>  <span class="hljs-comment">/// Whether a state&#39;s sentence is written under the row. A value that is simply in its file, and a record that is made of the rows</span>
+<a id="L430"></a><span class="ln"> 430</span>  <span class="hljs-comment">/// below it, are fine as they are: their sentence is the chip&#39;s tooltip, so a long tree is not a wall of repeated text. Everything</span>
+<a id="L431"></a><span class="ln"> 431</span>  <span class="hljs-comment">/// a person has to act on or understand (why there is no knob, what differs, what was refused) is on the row.</span>
+<a id="L432"></a><span class="ln"> 432</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L433"></a><span class="ln"> 433</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DetailShown</span> <span class="hljs-symbol">=</span>
+<a id="L434"></a><span class="ln"> 434</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OnTheRow</span>
+<a id="L435"></a><span class="ln"> 435</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InTheTooltipOnly</span>
+<a id="L436"></a><span class="ln"> 436</span>  
+<a id="L437"></a><span class="ln"> 437</span>  <span class="hljs-keyword">let</span> detailShown (state<span class="hljs-symbol">:</span> <span class="hljs-title">PersistenceState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">DetailShown</span> <span class="hljs-symbol">=</span>
+<a id="L438"></a><span class="ln"> 438</span>    <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L439"></a><span class="ln"> 439</span>    <span class="hljs-comment">// A row that differs from its file labels both numbers (&quot;running&quot;, &quot;file&quot;) and says the next step in its own line, so its sentence</span>
+<a id="L440"></a><span class="ln"> 440</span>    <span class="hljs-comment">// would say a third time what the row already shows. A formula&#39;s expression is in the field beside its tag.</span>
+<a id="L441"></a><span class="ln"> 441</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> _
+<a id="L442"></a><span class="ln"> 442</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">DiffersFromFile</span> _
+<a id="L443"></a><span class="ln"> 443</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span>(_, <span class="hljs-title">DerivedWhy</span>.<span class="hljs-title">AFormula</span>)
+<a id="L444"></a><span class="ln"> 444</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span>(_, <span class="hljs-title">DerivedWhy</span>.<span class="hljs-title">AContainer</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DetailShown</span>.<span class="hljs-title">InTheTooltipOnly</span>
+<a id="L445"></a><span class="ln"> 445</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span> _
+<a id="L446"></a><span class="ln"> 446</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Held</span>
+<a id="L447"></a><span class="ln"> 447</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Ambiguous</span> _
+<a id="L448"></a><span class="ln"> 448</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Tweaked</span> _
+<a id="L449"></a><span class="ln"> 449</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Evolved</span> _
+<a id="L450"></a><span class="ln"> 450</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">StaleAddress</span> _
+<a id="L451"></a><span class="ln"> 451</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Refused</span> _
+<a id="L452"></a><span class="ln"> 452</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Writing</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DetailShown</span>.<span class="hljs-title">OnTheRow</span>
+<a id="L453"></a><span class="ln"> 453</span>  
+<a id="L454"></a><span class="ln"> 454</span>  <span class="hljs-comment">/// Whether a row draws a strip under it, or only a marker. A binding no file holds is the common case in a REPL session, and the</span>
+<a id="L455"></a><span class="ln"> 455</span>  <span class="hljs-comment">/// title bar says it once with a count, so a strip saying it on every row would cost a line each. The marker keeps the state</span>
+<a id="L456"></a><span class="ln"> 456</span>  <span class="hljs-comment">/// readable (`data-state`) for a browser test or an editor, and keeps the id the morph finds the row by when the state changes.</span>
+<a id="L457"></a><span class="ln"> 457</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L458"></a><span class="ln"> 458</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StripShown</span> <span class="hljs-symbol">=</span>
+<a id="L459"></a><span class="ln"> 459</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Strip</span>
+<a id="L460"></a><span class="ln"> 460</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Marker</span>
+<a id="L461"></a><span class="ln"> 461</span>  
+<a id="L462"></a><span class="ln"> 462</span>  <span class="hljs-keyword">let</span> stripShown (state<span class="hljs-symbol">:</span> <span class="hljs-title">PersistenceState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">StripShown</span> <span class="hljs-symbol">=</span>
+<a id="L463"></a><span class="ln"> 463</span>    <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L464"></a><span class="ln"> 464</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span> <span class="hljs-title">NotInFileWhy</span>.<span class="hljs-title">NoOwnedFileBindsIt</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">StripShown</span>.<span class="hljs-title">Marker</span>
+<a id="L465"></a><span class="ln"> 465</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> _
+<a id="L466"></a><span class="ln"> 466</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span>(<span class="hljs-title">NotInFileWhy</span>.<span class="hljs-title">OwnedFilesUnknown</span> _)
+<a id="L467"></a><span class="ln"> 467</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span>(<span class="hljs-title">NotInFileWhy</span>.<span class="hljs-title">NotSpelledInTheFile</span> _)
+<a id="L468"></a><span class="ln"> 468</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Held</span>
+<a id="L469"></a><span class="ln"> 469</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span> _
+<a id="L470"></a><span class="ln"> 470</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Ambiguous</span> _
+<a id="L471"></a><span class="ln"> 471</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Tweaked</span> _
+<a id="L472"></a><span class="ln"> 472</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Evolved</span> _
+<a id="L473"></a><span class="ln"> 473</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">DiffersFromFile</span> _
+<a id="L474"></a><span class="ln"> 474</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">StaleAddress</span> _
+<a id="L475"></a><span class="ln"> 475</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Refused</span> _
+<a id="L476"></a><span class="ln"> 476</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Writing</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">StripShown</span>.<span class="hljs-title">Strip</span>
+<a id="L477"></a><span class="ln"> 477</span>  
+<a id="L478"></a><span class="ln"> 478</span>  <span class="hljs-comment">/// Where a row&#39;s badge is drawn. A row whose strip is drawn carries its badge in the strip. A row whose strip is only a marker draws</span>
+<a id="L479"></a><span class="ln"> 479</span>  <span class="hljs-comment">/// no strip text at all, so its badge goes on the row&#39;s own line: every row the chip in the title bar counts shows the badge the</span>
+<a id="L480"></a><span class="ln"> 480</span>  <span class="hljs-comment">/// chip is talking about, and the badge costs no line of its own.</span>
+<a id="L481"></a><span class="ln"> 481</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L482"></a><span class="ln"> 482</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">BadgePlace</span> <span class="hljs-symbol">=</span>
+<a id="L483"></a><span class="ln"> 483</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InTheStrip</span>
+<a id="L484"></a><span class="ln"> 484</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OnTheRow</span>
+<a id="L485"></a><span class="ln"> 485</span>  
+<a id="L486"></a><span class="ln"> 486</span>  <span class="hljs-keyword">let</span> badgePlace (state<span class="hljs-symbol">:</span> <span class="hljs-title">PersistenceState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">BadgePlace</span> <span class="hljs-symbol">=</span>
+<a id="L487"></a><span class="ln"> 487</span>    <span class="hljs-keyword">match</span> stripShown state <span class="hljs-keyword">with</span>
+<a id="L488"></a><span class="ln"> 488</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StripShown</span>.<span class="hljs-title">Strip</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">BadgePlace</span>.<span class="hljs-title">InTheStrip</span>
+<a id="L489"></a><span class="ln"> 489</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">StripShown</span>.<span class="hljs-title">Marker</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">BadgePlace</span>.<span class="hljs-title">OnTheRow</span>
+<a id="L490"></a><span class="ln"> 490</span>  
+<a id="L491"></a><span class="ln"> 491</span>  <span class="hljs-comment">/// The title a badge carries: what the badge means in plain words, and for a state whose sentence is not drawn on the row, that</span>
+<a id="L492"></a><span class="ln"> 492</span>  <span class="hljs-comment">/// sentence too, so the row&#39;s own facts stay one hover away.</span>
+<a id="L493"></a><span class="ln"> 493</span>  <span class="hljs-keyword">let</span> badgeTitle (state<span class="hljs-symbol">:</span> <span class="hljs-title">PersistenceState</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L494"></a><span class="ln"> 494</span>    <span class="hljs-keyword">let</span> meaning <span class="hljs-symbol">=</span> tagMeaning (<span class="hljs-title">StateTag</span>.ofState state)
+<a id="L495"></a><span class="ln"> 495</span>    <span class="hljs-keyword">match</span> detailShown state <span class="hljs-keyword">with</span>
+<a id="L496"></a><span class="ln"> 496</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DetailShown</span>.<span class="hljs-title">OnTheRow</span> <span class="hljs-symbol">-&gt;</span> meaning
+<a id="L497"></a><span class="ln"> 497</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DetailShown</span>.<span class="hljs-title">InTheTooltipOnly</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;%s %s&quot;</span> meaning (describe state).<span class="hljs-title">Detail</span>
+<a id="L498"></a><span class="ln"> 498</span>  
+<a id="L499"></a><span class="ln"> 499</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L500"></a><span class="ln"> 500</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ReloadLine</span> <span class="hljs-symbol">=</span>
+<a id="L501"></a><span class="ln"> 501</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoLine</span>
+<a id="L502"></a><span class="ln"> 502</span>    <span class="hljs-comment">/// The line, its tone, and the longer text for the tooltip (the worker&#39;s own wording of what happened and what to do).</span>
+<a id="L503"></a><span class="ln"> 503</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Line</span> <span class="hljs-keyword">of</span> text<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">Tone</span> <span class="hljs-symbol">*</span> more<span class="hljs-symbol">:</span> string
+<a id="L504"></a><span class="ln"> 504</span>  
+<a id="L505"></a><span class="ln"> 505</span>  <span class="hljs-comment">/// What a reload verdict comes to for the one value that was written, as a person would tell it. Two verdicts that a person cannot</span>
+<a id="L506"></a><span class="ln"> 506</span>  <span class="hljs-comment">/// tell apart are one situation with one sentence: a patch that is applied and has not been seen running yet (`PatchPending`) and</span>
+<a id="L507"></a><span class="ln"> 507</span>  <span class="hljs-comment">/// one that is applied and never ran (`NeverEntered`) both leave the app showing the old value, and the verdict&#39;s own name is the</span>
+<a id="L508"></a><span class="ln"> 508</span>  <span class="hljs-comment">/// tooltip. Every situation speaks about the running app, never about the session&#39;s build, which the header speaks for.</span>
+<a id="L509"></a><span class="ln"> 509</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L510"></a><span class="ln"> 510</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ReloadSituation</span> <span class="hljs-symbol">=</span>
+<a id="L511"></a><span class="ln"> 511</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AppRunsIt</span>
+<a id="L512"></a><span class="ln"> 512</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PatchedNotRun</span>
+<a id="L513"></a><span class="ln"> 513</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AppRestarted</span>
+<a id="L514"></a><span class="ln"> 514</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NothingChanged</span>
+<a id="L515"></a><span class="ln"> 515</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NeedsRestart</span>
+<a id="L516"></a><span class="ln"> 516</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DidNotCompile</span>
+<a id="L517"></a><span class="ln"> 517</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">EvalDidNotFinish</span>
+<a id="L518"></a><span class="ln"> 518</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">LiveValueKept</span>
+<a id="L519"></a><span class="ln"> 519</span>  
+<a id="L520"></a><span class="ln"> 520</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">ReloadSituation</span> <span class="hljs-symbol">=</span>
+<a id="L521"></a><span class="ln"> 521</span>    <span class="hljs-keyword">let</span> ofCase (case<span class="hljs-symbol">:</span> <span class="hljs-title">ReloadCase</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ReloadSituation</span> <span class="hljs-symbol">=</span>
+<a id="L522"></a><span class="ln"> 522</span>      <span class="hljs-keyword">match</span> case <span class="hljs-keyword">with</span>
+<a id="L523"></a><span class="ln"> 523</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadCase</span>.<span class="hljs-title">Patched</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">AppRunsIt</span>
+<a id="L524"></a><span class="ln"> 524</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadCase</span>.<span class="hljs-title">PatchPending</span>
+<a id="L525"></a><span class="ln"> 525</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadCase</span>.<span class="hljs-title">NeverEntered</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">PatchedNotRun</span>
+<a id="L526"></a><span class="ln"> 526</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadCase</span>.<span class="hljs-title">Restarted</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">AppRestarted</span>
+<a id="L527"></a><span class="ln"> 527</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadCase</span>.<span class="hljs-title">NoEffect</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">NothingChanged</span>
+<a id="L528"></a><span class="ln"> 528</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadCase</span>.<span class="hljs-title">RestartRequired</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">NeedsRestart</span>
+<a id="L529"></a><span class="ln"> 529</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadCase</span>.<span class="hljs-title">CompileFailed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">DidNotCompile</span>
+<a id="L530"></a><span class="ln"> 530</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadCase</span>.<span class="hljs-title">EvalFailed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">EvalDidNotFinish</span>
+<a id="L531"></a><span class="ln"> 531</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadCase</span>.<span class="hljs-title">KeptLiveState</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">LiveValueKept</span>
+<a id="L532"></a><span class="ln"> 532</span>  
+<a id="L533"></a><span class="ln"> 533</span>    <span class="hljs-comment">/// The one sentence for a situation, and its tone. Each begins with what the write did (it is in the file), then what hot reload did</span>
+<a id="L534"></a><span class="ln"> 534</span>    <span class="hljs-comment">/// with it in the running app, and ends with what to do when something has to be done.</span>
+<a id="L535"></a><span class="ln"> 535</span>    <span class="hljs-keyword">let</span> sentence (situation<span class="hljs-symbol">:</span> <span class="hljs-title">ReloadSituation</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span>
+<a id="L536"></a><span class="ln"> 536</span>      <span class="hljs-keyword">match</span> situation <span class="hljs-keyword">with</span>
+<a id="L537"></a><span class="ln"> 537</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">AppRunsIt</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Saved to the file, and the running app is using the change.&quot;</span>, <span class="hljs-title">Tone</span>.<span class="hljs-title">Good</span>
+<a id="L538"></a><span class="ln"> 538</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">PatchedNotRun</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L539"></a><span class="ln"> 539</span>        <span class="hljs-string">&quot;Saved to the file. Hot reload patched the app, but the patched code has not run yet, so the app still shows the old value.&quot;</span>, <span class="hljs-title">Tone</span>.<span class="hljs-title">Notice</span>
+<a id="L540"></a><span class="ln"> 540</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">AppRestarted</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Saved to the file. Hot reload restarted the app to take it.&quot;</span>, <span class="hljs-title">Tone</span>.<span class="hljs-title">Notice</span>
+<a id="L541"></a><span class="ln"> 541</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">NothingChanged</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Saved to the file. Hot reload found nothing in the running app to change.&quot;</span>, <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span>
+<a id="L542"></a><span class="ln"> 542</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">NeedsRestart</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Saved to the file, but the app has to be restarted to take it. Restart the app.&quot;</span>, <span class="hljs-title">Tone</span>.<span class="hljs-title">Bad</span>
+<a id="L543"></a><span class="ln"> 543</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">DidNotCompile</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Saved to the file, but it did not compile, so the app keeps its last working code. Fix the file or undo the write.&quot;</span>, <span class="hljs-title">Tone</span>.<span class="hljs-title">Bad</span>
+<a id="L544"></a><span class="ln"> 544</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">EvalDidNotFinish</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L545"></a><span class="ln"> 545</span>        <span class="hljs-string">&quot;Saved to the file, but evaluating it did not finish, so the app keeps its last working code. Fix the file or undo the write.&quot;</span>, <span class="hljs-title">Tone</span>.<span class="hljs-title">Bad</span>
+<a id="L546"></a><span class="ln"> 546</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadSituation</span>.<span class="hljs-title">LiveValueKept</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Saved to the file. A live value was kept instead of being reset.&quot;</span>, <span class="hljs-title">Tone</span>.<span class="hljs-title">Notice</span>
+<a id="L547"></a><span class="ln"> 547</span>  
+<a id="L548"></a><span class="ln"> 548</span>  <span class="hljs-comment">/// What a reload verdict means for the one value that was written, as a sentence a person reads without knowing the verdict&#39;s name.</span>
+<a id="L549"></a><span class="ln"> 549</span>  <span class="hljs-keyword">let</span> reloadMeaning (case<span class="hljs-symbol">:</span> <span class="hljs-title">ReloadCase</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> <span class="hljs-title">Tone</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ReloadSituation</span>.sentence (<span class="hljs-title">ReloadSituation</span>.ofCase case)
+<a id="L550"></a><span class="ln"> 550</span>  
+<a id="L551"></a><span class="ln"> 551</span>  <span class="hljs-comment">/// What the app did with the row&#39;s write, in words. The sentence says what happened and never names the verdict&#39;s case; the case, the</span>
+<a id="L552"></a><span class="ln"> 552</span>  <span class="hljs-comment">/// declarations a patch named and the worker&#39;s own longer wording are the tooltip.</span>
+<a id="L553"></a><span class="ln"> 553</span>  <span class="hljs-keyword">let</span> describeReload (reload<span class="hljs-symbol">:</span> <span class="hljs-title">RowReload</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">ReloadLine</span> <span class="hljs-symbol">=</span>
+<a id="L554"></a><span class="ln"> 554</span>    <span class="hljs-keyword">match</span> reload <span class="hljs-keyword">with</span>
+<a id="L555"></a><span class="ln"> 555</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">NoWriteYet</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReloadLine</span>.<span class="hljs-title">NoLine</span>
+<a id="L556"></a><span class="ln"> 556</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">Watching</span>(_, <span class="hljs-title">ReloadWatch</span>.<span class="hljs-title">AwaitingReload</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReloadLine</span>.<span class="hljs-title">Line</span>(<span class="hljs-string">&quot;Saved to the file. Waiting for the app to take it.&quot;</span>, <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L557"></a><span class="ln"> 557</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">Watching</span>(_, <span class="hljs-title">ReloadWatch</span>.<span class="hljs-title">Compiling</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ReloadLine</span>.<span class="hljs-title">Line</span>(<span class="hljs-string">&quot;Saved to the file. Hot reload is compiling it.&quot;</span>, <span class="hljs-title">Tone</span>.<span class="hljs-title">Notice</span>, <span class="hljs-string">&quot;&quot;</span>)
+<a id="L558"></a><span class="ln"> 558</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">Watching</span>(_, <span class="hljs-title">ReloadWatch</span>.<span class="hljs-title">NoNewReport</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L559"></a><span class="ln"> 559</span>      <span class="hljs-title">ReloadLine</span>.<span class="hljs-title">Line</span>(
+<a id="L560"></a><span class="ln"> 560</span>        <span class="hljs-string">&quot;Saved to the file. Hot reload has not said whether the app took it.&quot;</span>,
+<a id="L561"></a><span class="ln"> 561</span>        <span class="hljs-title">Tone</span>.<span class="hljs-title">Quiet</span>,
+<a id="L562"></a><span class="ln"> 562</span>        <span class="hljs-string">&quot;Hot reload may not be running, or its verdict is the same as the last one&#39;s, which cannot be told apart from no verdict.&quot;</span>
+<a id="L563"></a><span class="ln"> 563</span>      )
+<a id="L564"></a><span class="ln"> 564</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">Watching</span>(_, <span class="hljs-title">ReloadWatch</span>.<span class="hljs-title">Reported</span> facts) <span class="hljs-symbol">-&gt;</span>
+<a id="L565"></a><span class="ln"> 565</span>      <span class="hljs-keyword">let</span> named <span class="hljs-symbol">=</span>
+<a id="L566"></a><span class="ln"> 566</span>        <span class="hljs-keyword">match</span> facts.<span class="hljs-title">Declarations</span> <span class="hljs-keyword">with</span>
+<a id="L567"></a><span class="ln"> 567</span>        <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L568"></a><span class="ln"> 568</span>        <span class="hljs-symbol">|</span> declarations <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Changed: %s. &quot;</span> (<span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span> (declarations <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.truncate <span class="hljs-number">3</span>))
+<a id="L569"></a><span class="ln"> 569</span>      <span class="hljs-keyword">let</span> meaning, tone <span class="hljs-symbol">=</span> reloadMeaning facts.<span class="hljs-title">Case</span>
+<a id="L570"></a><span class="ln"> 570</span>      <span class="hljs-title">ReloadLine</span>.<span class="hljs-title">Line</span>(meaning, tone, sprintf <span class="hljs-string">&quot;%s: %s%s %s&quot;</span> (<span class="hljs-title">ReloadCase</span>.token facts.<span class="hljs-title">Case</span>) named facts.<span class="hljs-title">Message</span> facts.<span class="hljs-title">SuggestedAction</span>)
+<a id="L571"></a><span class="ln"> 571</span>  
+<a id="L572"></a><span class="ln"> 572</span>  <span class="hljs-comment">// ── script text ──</span>
+<a id="L573"></a><span class="ln"> 573</span>  
+<a id="L574"></a><span class="ln"> 574</span>  <span class="hljs-comment">/// The inside of a single-quoted JS string literal for text that came from a file or a person. A newline, a quote, a backslash and</span>
+<a id="L575"></a><span class="ln"> 575</span>  <span class="hljs-comment">/// the two line separators JS treats as line ends are all escaped, so the literal is always one line and always the same text.</span>
+<a id="L576"></a><span class="ln"> 576</span>  <span class="hljs-keyword">let</span> jsInner (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-title">Encode</span>.jsInner text
+<a id="L577"></a><span class="ln"> 577</span>  
+<a id="L578"></a><span class="ln"> 578</span>  <span class="hljs-comment">/// A single-quoted JS string literal for that text.</span>
+<a id="L579"></a><span class="ln"> 579</span>  <span class="hljs-keyword">let</span> jsText (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-title">Encode</span>.jsString text
+<a id="L580"></a><span class="ln"> 580</span>  
+<a id="L581"></a><span class="ln"> 581</span>  <span class="hljs-comment">/// A signal&#39;s initial value from text that came from a file or a person: `Sink.signal`, escaped once for the script and once</span>
+<a id="L582"></a><span class="ln"> 582</span>  <span class="hljs-comment">/// for the attribute.</span>
+<a id="L583"></a><span class="ln"> 583</span>  <span class="hljs-keyword">let</span> signalFromText (name<span class="hljs-symbol">:</span> string) (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlAttribute</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Sink</span>.signal name (<span class="hljs-title">UserText</span>.ofString text)
+<a id="L584"></a><span class="ln"> 584</span>  
+<a id="L585"></a><span class="ln"> 585</span>  <span class="hljs-comment">// ── the controls ──</span>
+<a id="L586"></a><span class="ln"> 586</span>  
+<a id="L587"></a><span class="ln"> 587</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L588"></a><span class="ln"> 588</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Placement</span> <span class="hljs-symbol">=</span>
+<a id="L589"></a><span class="ln"> 589</span>    <span class="hljs-comment">/// A row with no parts: the controls can be clicked.</span>
+<a id="L590"></a><span class="ln"> 590</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">OnLeafRow</span>
+<a id="L591"></a><span class="ln"> 591</span>    <span class="hljs-comment">/// Inside a `&lt;summary&gt;`: a click there toggles the details, so the state is said and nothing is offered.</span>
+<a id="L592"></a><span class="ln"> 592</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InsideSummary</span>
+<a id="L593"></a><span class="ln"> 593</span>  
+<a id="L594"></a><span class="ln"> 594</span>  <span class="hljs-keyword">let</span> invariant (value<span class="hljs-symbol">:</span> float) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> value.<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;R&quot;</span>, <span class="hljs-title">CultureInfo</span>.<span class="hljs-title">InvariantCulture</span>)
+<a id="L595"></a><span class="ln"> 595</span>  
+<a id="L596"></a><span class="ln"> 596</span>  <span class="hljs-comment">/// What a staged post says: the verb, and a JS expression for its value. A record, so the two cannot be swapped by mistake.</span>
+<a id="L597"></a><span class="ln"> 597</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Staged</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Verb</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">ValueJs</span><span class="hljs-symbol">:</span> string }
+<a id="L598"></a><span class="ln"> 598</span>  
+<a id="L599"></a><span class="ln"> 599</span>  <span class="hljs-comment">/// The script that stages a row&#39;s request in the page&#39;s signals and posts it to `endpoint`.</span>
+<a id="L600"></a><span class="ln"> 600</span>  <span class="hljs-keyword">let</span> stagePostTo (endpoint<span class="hljs-symbol">:</span> string) (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) (staged<span class="hljs-symbol">:</span> <span class="hljs-title">Staged</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L601"></a><span class="ln"> 601</span>    sprintf
+<a id="L602"></a><span class="ln"> 602</span>      <span class="hljs-string">&quot;$%s = %s; $%s = %s; $%s = %s; $%s = %s; $%s = %s; $%s = %s; $%s = %s; %s&quot;</span>
+<a id="L603"></a><span class="ln"> 603</span>      <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Row</span> (jsText (<span class="hljs-title">RowKey</span>.text key))
+<a id="L604"></a><span class="ln"> 604</span>      <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">File</span> (jsText place.<span class="hljs-title">File</span>)
+<a id="L605"></a><span class="ln"> 605</span>      <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Address</span> (jsText (<span class="hljs-title">SourceRef</span>.addressText place))
+<a id="L606"></a><span class="ln"> 606</span>      <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Seen</span> (jsText place.<span class="hljs-title">Hash</span>)
+<a id="L607"></a><span class="ln"> 607</span>      <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">SeenText</span> (jsText place.<span class="hljs-title">Text</span>)
+<a id="L608"></a><span class="ln"> 608</span>      <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Verb</span> (jsText staged.<span class="hljs-title">Verb</span>)
+<a id="L609"></a><span class="ln"> 609</span>      <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Value</span> staged.<span class="hljs-title">ValueJs</span>
+<a id="L610"></a><span class="ln"> 610</span>      (<span class="hljs-title">Sink</span>.post endpoint)
+<a id="L611"></a><span class="ln"> 611</span>  
+<a id="L612"></a><span class="ln"> 612</span>  <span class="hljs-comment">/// The script for the knob&#39;s own route.</span>
+<a id="L613"></a><span class="ln"> 613</span>  <span class="hljs-keyword">let</span> stagePostJs <span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SourceRef</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Staged</span> <span class="hljs-symbol">-&gt;</span> string <span class="hljs-symbol">=</span> stagePostTo <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Endpoint</span>
+<a id="L614"></a><span class="ln"> 614</span>  
+<a id="L615"></a><span class="ln"> 615</span>  <span class="hljs-comment">/// The same, for a handler: the `Sink` it goes through escapes it for the attribute.</span>
+<a id="L616"></a><span class="ln"> 616</span>  <span class="hljs-keyword">let</span> stageAndPost (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) (staged<span class="hljs-symbol">:</span> <span class="hljs-title">Staged</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L617"></a><span class="ln"> 617</span>    stagePostJs key place staged
+<a id="L618"></a><span class="ln"> 618</span>  
+<a id="L619"></a><span class="ln"> 619</span>  <span class="hljs-comment">/// One write per settle: the handler runs once, a moment after the last change event, not on every one. Datastar&#39;s own modifier</span>
+<a id="L620"></a><span class="ln"> 620</span>  <span class="hljs-comment">/// (`data-on:change__debounce.300ms`), written by the typed helper. The pause is the one the as-you-type typecheck waits after</span>
+<a id="L621"></a><span class="ln"> 621</span>  <span class="hljs-comment">/// the last keystroke (`Timeouts.liveTestFcsDebounce`): short enough to feel direct, long enough that five quick presses are one write.</span>
+<a id="L622"></a><span class="ln"> 622</span>  <span class="hljs-keyword">let</span> settled <span class="hljs-symbol">:</span> <span class="hljs-title">OnEventModifier</span> list <span class="hljs-symbol">=</span>
+<a id="L623"></a><span class="ln"> 623</span>    [ <span class="hljs-title">OnEventModifier</span>.<span class="hljs-title">Debounce</span> { <span class="hljs-title">TimeSpan</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Timeouts</span>.liveTestFcsDebounce; <span class="hljs-title">Leading</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>; <span class="hljs-title">NoTrailing</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span> } ]
+<a id="L624"></a><span class="ln"> 624</span>  
+<a id="L625"></a><span class="ln"> 625</span>  <span class="hljs-comment">/// How many steps a side of the handle holds, whether or not something stops it there.</span>
+<a id="L626"></a><span class="ln"> 626</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> stepsOf (run<span class="hljs-symbol">:</span> <span class="hljs-title">Run</span>) <span class="hljs-symbol">:</span> int <span class="hljs-symbol">=</span>
+<a id="L627"></a><span class="ln"> 627</span>    <span class="hljs-keyword">match</span> run <span class="hljs-keyword">with</span>
+<a id="L628"></a><span class="ln"> 628</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Run</span>.<span class="hljs-title">Ends</span>(steps, _)
+<a id="L629"></a><span class="ln"> 629</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Run</span>.<span class="hljs-title">Open</span> steps <span class="hljs-symbol">-&gt;</span> steps
+<a id="L630"></a><span class="ln"> 630</span>  
+<a id="L631"></a><span class="ln"> 631</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L632"></a><span class="ln"> 632</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StepDirection</span> <span class="hljs-symbol">=</span>
+<a id="L633"></a><span class="ln"> 633</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Down</span>
+<a id="L634"></a><span class="ln"> 634</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Up</span>
+<a id="L635"></a><span class="ln"> 635</span>  
+<a id="L636"></a><span class="ln"> 636</span>  <span class="hljs-comment">/// A step button. At the end of the handle&#39;s reach it is disabled: it cannot go further, and a button that does nothing says so.</span>
+<a id="L637"></a><span class="ln"> 637</span>  <span class="hljs-keyword">let</span> stepButton (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (glyph<span class="hljs-symbol">:</span> string) (label<span class="hljs-symbol">:</span> string) (testName<span class="hljs-symbol">:</span> string) (reach<span class="hljs-symbol">:</span> <span class="hljs-title">Reach</span>) (direction<span class="hljs-symbol">:</span> <span class="hljs-title">StepDirection</span>) (landing<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L638"></a><span class="ln"> 638</span>    <span class="hljs-keyword">let</span> steps <span class="hljs-symbol">=</span> <span class="hljs-title">TweakSignals</span>.stepsOf key
+<a id="L639"></a><span class="ln"> 639</span>    <span class="hljs-keyword">let</span> below <span class="hljs-symbol">=</span> stepsOf reach.<span class="hljs-title">Below</span>
+<a id="L640"></a><span class="ln"> 640</span>    <span class="hljs-keyword">let</span> above <span class="hljs-symbol">=</span> stepsOf reach.<span class="hljs-title">Above</span>
+<a id="L641"></a><span class="ln"> 641</span>    <span class="hljs-keyword">let</span> delta <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> direction <span class="hljs-keyword">with</span> <span class="hljs-title">StepDirection</span>.<span class="hljs-title">Down</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-symbol">-</span><span class="hljs-number">1</span> <span class="hljs-symbol">|</span> <span class="hljs-title">StepDirection</span>.<span class="hljs-title">Up</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">1</span>
+<a id="L642"></a><span class="ln"> 642</span>    <span class="hljs-keyword">let</span> atTheEnd <span class="hljs-symbol">=</span>
+<a id="L643"></a><span class="ln"> 643</span>      <span class="hljs-keyword">match</span> direction <span class="hljs-keyword">with</span>
+<a id="L644"></a><span class="ln"> 644</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StepDirection</span>.<span class="hljs-title">Down</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Number($%s || 0) &lt;= %d&quot;</span> steps (<span class="hljs-symbol">-</span>below)
+<a id="L645"></a><span class="ln"> 645</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">StepDirection</span>.<span class="hljs-title">Up</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;Number($%s || 0) &gt;= %d&quot;</span> steps above
+<a id="L646"></a><span class="ln"> 646</span>    <span class="hljs-title">Elem</span>.button
+<a id="L647"></a><span class="ln"> 647</span>      [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn live-step&quot;</span>
+<a id="L648"></a><span class="ln"> 648</span>        <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;button&quot;</span>
+<a id="L649"></a><span class="ln"> 649</span>        testid testName
+<a id="L650"></a><span class="ln"> 650</span>        <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;aria-label&quot;</span> (<span class="hljs-title">UserText</span>.ofString label)
+<a id="L651"></a><span class="ln"> 651</span>        <span class="hljs-title">Attr</span>.title (attrEnc label)
+<a id="L652"></a><span class="ln"> 652</span>        <span class="hljs-title">Ds</span>.attr&#39; (<span class="hljs-string">&quot;disabled&quot;</span>, sprintf <span class="hljs-string">&quot;$%s || %s&quot;</span> (<span class="hljs-title">TweakSignals</span>.busyOf key) atTheEnd)
+<a id="L653"></a><span class="ln"> 653</span>        <span class="hljs-title">Sink</span>.onClick (
+<a id="L654"></a><span class="ln"> 654</span>          (
+<a id="L655"></a><span class="ln"> 655</span>            sprintf
+<a id="L656"></a><span class="ln"> 656</span>              <span class="hljs-string">&quot;$%s = Math.max(%d, Math.min(%d, Number($%s || 0) + (%d))); document.getElementById(%s).value = %s; document.getElementById(%s).dispatchEvent(new Event(&#39;change&#39;))&quot;</span>
+<a id="L657"></a><span class="ln"> 657</span>              steps (<span class="hljs-symbol">-</span>below) above steps delta
+<a id="L658"></a><span class="ln"> 658</span>              (jsText (<span class="hljs-title">TweakSignals</span>.readoutId key)) landing
+<a id="L659"></a><span class="ln"> 659</span>              (jsText (<span class="hljs-title">TweakSignals</span>.sliderId key))
+<a id="L660"></a><span class="ln"> 660</span>          )
+<a id="L661"></a><span class="ln"> 661</span>        ) ]
+<a id="L662"></a><span class="ln"> 662</span>      [ <span class="hljs-title">Text</span>.raw glyph ]
+<a id="L663"></a><span class="ln"> 663</span>  
+<a id="L664"></a><span class="ln"> 664</span>  <span class="hljs-comment">/// The size of one step, written the way a person writes it (`0.1`, `5`).</span>
+<a id="L665"></a><span class="ln"> 665</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> sizeText (size<span class="hljs-symbol">:</span> float) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> size.<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;0.###############&quot;</span>, <span class="hljs-title">CultureInfo</span>.<span class="hljs-title">InvariantCulture</span>)
+<a id="L666"></a><span class="ln"> 666</span>  
+<a id="L667"></a><span class="ln"> 667</span>  <span class="hljs-comment">/// What the ends of the handle stand for, under the track: the lowest number, the step, the highest. An end that nothing stops is</span>
+<a id="L668"></a><span class="ln"> 668</span>  <span class="hljs-comment">/// said to have none, and the title says what that means.</span>
+<a id="L669"></a><span class="ln"> 669</span>  <span class="hljs-keyword">let</span> rangeCaption (chosen<span class="hljs-symbol">:</span> bool) (reach<span class="hljs-symbol">:</span> <span class="hljs-title">Reach</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L670"></a><span class="ln"> 670</span>    <span class="hljs-keyword">let</span> endText (run<span class="hljs-symbol">:</span> <span class="hljs-title">Run</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L671"></a><span class="ln"> 671</span>      <span class="hljs-keyword">match</span> run <span class="hljs-keyword">with</span>
+<a id="L672"></a><span class="ln"> 672</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Run</span>.<span class="hljs-title">Ends</span>(_, at) <span class="hljs-symbol">-&gt;</span> at.<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;F&quot;</span> <span class="hljs-symbol">+</span> string reach.<span class="hljs-title">Places</span>, <span class="hljs-title">CultureInfo</span>.<span class="hljs-title">InvariantCulture</span>)
+<a id="L673"></a><span class="ln"> 673</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Run</span>.<span class="hljs-title">Open</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L674"></a><span class="ln"> 674</span>    <span class="hljs-keyword">let</span> openSide <span class="hljs-symbol">=</span>
+<a id="L675"></a><span class="ln"> 675</span>      <span class="hljs-keyword">match</span> reach.<span class="hljs-title">Below</span>, reach.<span class="hljs-title">Above</span> <span class="hljs-keyword">with</span>
+<a id="L676"></a><span class="ln"> 676</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Run</span>.<span class="hljs-title">Open</span> _, _
+<a id="L677"></a><span class="ln"> 677</span>      <span class="hljs-symbol">|</span> _, <span class="hljs-title">Run</span>.<span class="hljs-title">Open</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot; A side marked &#39;no end&#39; has no range set: the handle covers 100 steps that way. Choose a range to give it one.&quot;</span>
+<a id="L678"></a><span class="ln"> 678</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Run</span>.<span class="hljs-title">Ends</span> _, <span class="hljs-title">Run</span>.<span class="hljs-title">Ends</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L679"></a><span class="ln"> 679</span>    <span class="hljs-title">Elem</span>.span
+<a id="L680"></a><span class="ln"> 680</span>      [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-range&quot;</span>
+<a id="L681"></a><span class="ln"> 681</span>        testid <span class="hljs-string">&quot;tweak-range&quot;</span>
+<a id="L682"></a><span class="ln"> 682</span>        <span class="hljs-title">Attr</span>.title (attrEnc (sprintf <span class="hljs-string">&quot;The handle&#39;s two ends: the lowest and the highest this number can take. One step moves it %s.%s&quot;</span> (sizeText reach.<span class="hljs-title">Size</span>) openSide)) ]
+<a id="L683"></a><span class="ln"> 683</span>      [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-range-lo&quot;</span> ] [ textEnc (endText reach.<span class="hljs-title">Below</span>) ]
+<a id="L684"></a><span class="ln"> 684</span>        <span class="hljs-comment">// With no range chosen the caption says how to choose one, in words: the caption is the control that opens the editor.</span>
+<a id="L685"></a><span class="ln"> 685</span>        <span class="hljs-title">Elem</span>.span
+<a id="L686"></a><span class="ln"> 686</span>          [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-range-step&quot;</span> ]
+<a id="L687"></a><span class="ln"> 687</span>          (<span class="hljs-keyword">match</span> chosen <span class="hljs-keyword">with</span>
+<a id="L688"></a><span class="ln"> 688</span>           <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> [ textEnc (sprintf <span class="hljs-string">&quot;step %s&quot;</span> (sizeText reach.<span class="hljs-title">Size</span>)) ]
+<a id="L689"></a><span class="ln"> 689</span>           <span class="hljs-comment">// Two short lines, so the caption never leaves one word alone on a second line: the step, then the way to choose a range.</span>
+<a id="L690"></a><span class="ln"> 690</span>           <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L691"></a><span class="ln"> 691</span>             [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-range-line&quot;</span> ] [ textEnc (sprintf <span class="hljs-string">&quot;step %s&quot;</span> (sizeText reach.<span class="hljs-title">Size</span>)) ]
+<a id="L692"></a><span class="ln"> 692</span>               <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-range-line live-range-action&quot;</span> ] [ textEnc <span class="hljs-string">&quot;set a range&quot;</span> ] ])
+<a id="L693"></a><span class="ln"> 693</span>        <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-range-hi&quot;</span> ] [ textEnc (endText reach.<span class="hljs-title">Above</span>) ] ]
+<a id="L694"></a><span class="ln"> 694</span>  
+<a id="L695"></a><span class="ln"> 695</span>  <span class="hljs-comment">/// A number: a drag handle that counts steps from where the row stands, the two step buttons, and a readout that shows where the</span>
+<a id="L696"></a><span class="ln"> 696</span>  <span class="hljs-comment">/// count would land. The handle&#39;s two ends are the lowest and highest the number may take, so where it sits is where the number sits</span>
+<a id="L697"></a><span class="ln"> 697</span>  <span class="hljs-comment">/// in its range. The arrow keys are the range input&#39;s own. One write per settle.</span>
+<a id="L698"></a><span class="ln"> 698</span>  <span class="hljs-keyword">let</span> stepper (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) (reach<span class="hljs-symbol">:</span> <span class="hljs-title">Reach</span>) (editor<span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>) (current<span class="hljs-symbol">:</span> string) (landing<span class="hljs-symbol">:</span> string) (label<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L699"></a><span class="ln"> 699</span>    <span class="hljs-keyword">let</span> steps <span class="hljs-symbol">=</span> <span class="hljs-title">TweakSignals</span>.stepsOf key
+<a id="L700"></a><span class="ln"> 700</span>    <span class="hljs-keyword">let</span> below <span class="hljs-symbol">=</span> stepsOf reach.<span class="hljs-title">Below</span>
+<a id="L701"></a><span class="ln"> 701</span>    <span class="hljs-keyword">let</span> above <span class="hljs-symbol">=</span> stepsOf reach.<span class="hljs-title">Above</span>
+<a id="L702"></a><span class="ln"> 702</span>    <span class="hljs-keyword">let</span> size <span class="hljs-symbol">=</span> sizeText reach.<span class="hljs-title">Size</span>
+<a id="L703"></a><span class="ln"> 703</span>    <span class="hljs-comment">// With neither end stopping the handle, where the thumb sits means nothing: the page draws the track out of sight (still reachable</span>
+<a id="L704"></a><span class="ln"> 704</span>    <span class="hljs-comment">// by keyboard) and the row reads as `- value +`. One end chosen gives the track a meaning, so it stays.</span>
+<a id="L705"></a><span class="ln"> 705</span>    <span class="hljs-keyword">let</span> ranged <span class="hljs-symbol">=</span>
+<a id="L706"></a><span class="ln"> 706</span>      <span class="hljs-keyword">match</span> reach.<span class="hljs-title">Below</span>, reach.<span class="hljs-title">Above</span> <span class="hljs-keyword">with</span>
+<a id="L707"></a><span class="ln"> 707</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Run</span>.<span class="hljs-title">Open</span> _, <span class="hljs-title">Run</span>.<span class="hljs-title">Open</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;false&quot;</span>
+<a id="L708"></a><span class="ln"> 708</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Run</span>.<span class="hljs-title">Ends</span> _, _
+<a id="L709"></a><span class="ln"> 709</span>      <span class="hljs-symbol">|</span> _, <span class="hljs-title">Run</span>.<span class="hljs-title">Ends</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;true&quot;</span>
+<a id="L710"></a><span class="ln"> 710</span>    <span class="hljs-title">Elem</span>.span
+<a id="L711"></a><span class="ln"> 711</span>      [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-knob&quot;</span>
+<a id="L712"></a><span class="ln"> 712</span>        <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;data-ranged&quot;</span> (<span class="hljs-title">UserText</span>.ofString ranged)
+<a id="L713"></a><span class="ln"> 713</span>        <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;role&quot;</span> <span class="hljs-string">&quot;group&quot;</span>
+<a id="L714"></a><span class="ln"> 714</span>        <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;aria-label&quot;</span> (<span class="hljs-title">UserText</span>.ofString (sprintf <span class="hljs-string">&quot;Change %s&quot;</span> label))
+<a id="L715"></a><span class="ln"> 715</span>        <span class="hljs-title">Ds</span>.signal (steps, <span class="hljs-number">0</span>) ]
+<a id="L716"></a><span class="ln"> 716</span>      [ stepButton key <span class="hljs-string">&quot;−&quot;</span> (sprintf <span class="hljs-string">&quot;Step %s down by %s&quot;</span> label size) <span class="hljs-string">&quot;tweak-step-down&quot;</span> reach <span class="hljs-title">StepDirection</span>.<span class="hljs-title">Down</span> landing
+<a id="L717"></a><span class="ln"> 717</span>        <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-slider-wrap&quot;</span> ] [
+<a id="L718"></a><span class="ln"> 718</span>          <span class="hljs-title">Elem</span>.input
+<a id="L719"></a><span class="ln"> 719</span>            [ <span class="hljs-title">Attr</span>.id (<span class="hljs-title">TweakSignals</span>.sliderId key)
+<a id="L720"></a><span class="ln"> 720</span>              <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-slider&quot;</span>
+<a id="L721"></a><span class="ln"> 721</span>              <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;range&quot;</span>
+<a id="L722"></a><span class="ln"> 722</span>              <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;min&quot;</span> (<span class="hljs-title">UserText</span>.ofString (string (<span class="hljs-symbol">-</span>below)))
+<a id="L723"></a><span class="ln"> 723</span>              <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;max&quot;</span> (<span class="hljs-title">UserText</span>.ofString (string above))
+<a id="L724"></a><span class="ln"> 724</span>              <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;step&quot;</span> <span class="hljs-string">&quot;1&quot;</span>
+<a id="L725"></a><span class="ln"> 725</span>              testid <span class="hljs-string">&quot;tweak-slider&quot;</span>
+<a id="L726"></a><span class="ln"> 726</span>              <span class="hljs-title">Attr</span>.title (attrEnc (sprintf <span class="hljs-string">&quot;Drag to change %s by steps of %s. The two ends are the lowest and highest it can take.&quot;</span> label size))
+<a id="L727"></a><span class="ln"> 727</span>              <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;aria-label&quot;</span> (<span class="hljs-title">UserText</span>.ofString (sprintf <span class="hljs-string">&quot;Drag to change %s. Arrow keys step it by %s. It is written when you let go.&quot;</span> label size))
+<a id="L728"></a><span class="ln"> 728</span>              <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;aria-valuetext&quot;</span> (<span class="hljs-title">UserText</span>.ofString (sprintf <span class="hljs-string">&quot;%s steps from %s&quot;</span> label current))
+<a id="L729"></a><span class="ln"> 729</span>              <span class="hljs-title">Ds</span>.bind steps
+<a id="L730"></a><span class="ln"> 730</span>              <span class="hljs-title">Ds</span>.indicator (<span class="hljs-title">TweakSignals</span>.busyOf key)
+<a id="L731"></a><span class="ln"> 731</span>              <span class="hljs-title">Ds</span>.attr&#39; (<span class="hljs-string">&quot;disabled&quot;</span>, sprintf <span class="hljs-string">&quot;$%s&quot;</span> (<span class="hljs-title">TweakSignals</span>.busyOf key))
+<a id="L732"></a><span class="ln"> 732</span>              <span class="hljs-comment">// While the handle moves the box reads where it would land: set here, from the handle&#39;s own value, so no reactive effect</span>
+<a id="L733"></a><span class="ln"> 733</span>              <span class="hljs-comment">// is involved (an effect that wrote the box overflowed the stack in the browser).</span>
+<a id="L734"></a><span class="ln"> 734</span>              <span class="hljs-title">Sink</span>.onEvent (<span class="hljs-title">DomEvent</span>.<span class="hljs-title">Input</span>, (sprintf <span class="hljs-string">&quot;$%s = Number(event.target.value); document.getElementById(%s).value = %s&quot;</span> steps (jsText (<span class="hljs-title">TweakSignals</span>.readoutId key)) landing))
+<a id="L735"></a><span class="ln"> 735</span>              <span class="hljs-title">Sink</span>.onEventWith (<span class="hljs-title">DomEvent</span>.<span class="hljs-title">Change</span>, stageAndPost key place { <span class="hljs-title">Verb</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;steps&quot;</span>; <span class="hljs-title">ValueJs</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;String(Number($%s || 0))&quot;</span> steps }, settled) ]
+<a id="L736"></a><span class="ln"> 736</span>          <span class="hljs-comment">// Under the track: the lowest, the step and the highest. It is also the button that opens the range editor.</span>
+<a id="L737"></a><span class="ln"> 737</span>          editor ]
+<a id="L738"></a><span class="ln"> 738</span>        <span class="hljs-comment">// The value is a box: type a number and press Enter to write it, Escape to put back what the file holds. The step buttons and the</span>
+<a id="L739"></a><span class="ln"> 739</span>        <span class="hljs-comment">// handle write the same box from their own handlers, so it reads where a step would land. The door holds a typed number to the same range</span>
+<a id="L740"></a><span class="ln"> 740</span>        <span class="hljs-comment">// and the same type as a step, and says why on the row when it refuses one.</span>
+<a id="L741"></a><span class="ln"> 741</span>        <span class="hljs-title">Elem</span>.input
+<a id="L742"></a><span class="ln"> 742</span>          [ <span class="hljs-title">Attr</span>.id (<span class="hljs-title">TweakSignals</span>.readoutId key)
+<a id="L743"></a><span class="ln"> 743</span>            <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-readout&quot;</span>
+<a id="L744"></a><span class="ln"> 744</span>            <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;text&quot;</span>
+<a id="L745"></a><span class="ln"> 745</span>            <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;inputmode&quot;</span> <span class="hljs-string">&quot;decimal&quot;</span>
+<a id="L746"></a><span class="ln"> 746</span>            <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;autocomplete&quot;</span> <span class="hljs-string">&quot;off&quot;</span>
+<a id="L747"></a><span class="ln"> 747</span>            <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;spellcheck&quot;</span> <span class="hljs-string">&quot;false&quot;</span>
+<a id="L748"></a><span class="ln"> 748</span>            <span class="hljs-title">Attr</span>.value (attrEnc current)
+<a id="L749"></a><span class="ln"> 749</span>            <span class="hljs-title">Attr</span>.title <span class="hljs-string">&quot;The value in the file. Type a number and press Enter to write it.&quot;</span>
+<a id="L750"></a><span class="ln"> 750</span>            testid <span class="hljs-string">&quot;tweak-readout&quot;</span>
+<a id="L751"></a><span class="ln"> 751</span>            <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;aria-label&quot;</span> (<span class="hljs-title">UserText</span>.ofString (sprintf <span class="hljs-string">&quot;%s value. Type a number and press Enter to write it to the file, Escape puts back what the file holds.&quot;</span> label))
+<a id="L752"></a><span class="ln"> 752</span>            <span class="hljs-title">Ds</span>.indicator (<span class="hljs-title">TweakSignals</span>.busyOf key)
+<a id="L753"></a><span class="ln"> 753</span>            <span class="hljs-title">Ds</span>.attr&#39; (<span class="hljs-string">&quot;disabled&quot;</span>, sprintf <span class="hljs-string">&quot;$%s&quot;</span> (<span class="hljs-title">TweakSignals</span>.busyOf key))
+<a id="L754"></a><span class="ln"> 754</span>            <span class="hljs-title">Sink</span>.onEvent (
+<a id="L755"></a><span class="ln"> 755</span>              <span class="hljs-title">DomEvent</span>.<span class="hljs-title">KeyDown</span>,
+<a id="L756"></a><span class="ln"> 756</span>              (
+<a id="L757"></a><span class="ln"> 757</span>                sprintf
+<a id="L758"></a><span class="ln"> 758</span>                  <span class="hljs-string">&quot;if (event.key === &#39;Enter&#39;) { event.preventDefault(); %s } else if (event.key === &#39;Escape&#39;) { event.target.value = %s; $%s = 0; event.target.blur() }&quot;</span>
+<a id="L759"></a><span class="ln"> 759</span>                  (stagePostJs key place { <span class="hljs-title">Verb</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;set&quot;</span>; <span class="hljs-title">ValueJs</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;event.target.value&quot;</span> })
+<a id="L760"></a><span class="ln"> 760</span>                  (jsText current) steps
+<a id="L761"></a><span class="ln"> 761</span>              )
+<a id="L762"></a><span class="ln"> 762</span>            ) ]
+<a id="L763"></a><span class="ln"> 763</span>        stepButton key <span class="hljs-string">&quot;+&quot;</span> (sprintf <span class="hljs-string">&quot;Step %s up by %s&quot;</span> label size) <span class="hljs-string">&quot;tweak-step-up&quot;</span> reach <span class="hljs-title">StepDirection</span>.<span class="hljs-title">Up</span> landing ]
+<a id="L764"></a><span class="ln"> 764</span>  
+<a id="L765"></a><span class="ln"> 765</span>  <span class="hljs-comment">/// Choose a number&#39;s range and step. A small popover under the row: three boxes (lowest, highest, step), Save and Clear. It posts the</span>
+<a id="L766"></a><span class="ln"> 766</span>  <span class="hljs-comment">/// three texts, and the route answers with a note when they cannot be used. Empty means none chosen.</span>
+<a id="L767"></a><span class="ln"> 767</span>  <span class="hljs-keyword">let</span> limitsEditor (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (limits<span class="hljs-symbol">:</span> <span class="hljs-title">NumberLimits</span>) (reach<span class="hljs-symbol">:</span> <span class="hljs-title">Reach</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L768"></a><span class="ln"> 768</span>    <span class="hljs-keyword">let</span> low <span class="hljs-symbol">=</span> <span class="hljs-title">TweakSignals</span>.limLowOf key
+<a id="L769"></a><span class="ln"> 769</span>    <span class="hljs-keyword">let</span> high <span class="hljs-symbol">=</span> <span class="hljs-title">TweakSignals</span>.limHighOf key
+<a id="L770"></a><span class="ln"> 770</span>    <span class="hljs-keyword">let</span> step <span class="hljs-symbol">=</span> <span class="hljs-title">TweakSignals</span>.limStepOf key
+<a id="L771"></a><span class="ln"> 771</span>    <span class="hljs-keyword">let</span> note <span class="hljs-symbol">=</span> <span class="hljs-title">TweakSignals</span>.limNoteOf key
+<a id="L772"></a><span class="ln"> 772</span>    <span class="hljs-keyword">let</span> stage (lowJs<span class="hljs-symbol">:</span> string) (highJs<span class="hljs-symbol">:</span> string) (stepJs<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L773"></a><span class="ln"> 773</span>      sprintf <span class="hljs-string">&quot;$%s = %s; $%s = %s; $%s = %s; $%s = %s; %s&quot;</span>
+<a id="L774"></a><span class="ln"> 774</span>        <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Row</span> (jsText (<span class="hljs-title">RowKey</span>.text key))
+<a id="L775"></a><span class="ln"> 775</span>        <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">LimLow</span> lowJs
+<a id="L776"></a><span class="ln"> 776</span>        <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">LimHigh</span> highJs
+<a id="L777"></a><span class="ln"> 777</span>        <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">LimStep</span> stepJs
+<a id="L778"></a><span class="ln"> 778</span>        (<span class="hljs-title">Sink</span>.post <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">LimitsEndpoint</span>)
+<a id="L779"></a><span class="ln"> 779</span>    <span class="hljs-comment">// The button says only &quot;range&quot;: the handle&#39;s ends already show the numbers, and a button wide enough to repeat them squeezed the</span>
+<a id="L780"></a><span class="ln"> 780</span>    <span class="hljs-comment">// slider. A chosen range fills it, so a row with one reads differently from one without.</span>
+<a id="L781"></a><span class="ln"> 781</span>    <span class="hljs-keyword">let</span> chosen <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> <span class="hljs-title">NumberLimits</span>.isUnlimited limits <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;false&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;true&quot;</span>
+<a id="L782"></a><span class="ln"> 782</span>    <span class="hljs-keyword">let</span> box (label<span class="hljs-symbol">:</span> string) (signal<span class="hljs-symbol">:</span> string) (testName<span class="hljs-symbol">:</span> string) (placeholder<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L783"></a><span class="ln"> 783</span>      <span class="hljs-title">Elem</span>.label [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-limits-field&quot;</span> ] [
+<a id="L784"></a><span class="ln"> 784</span>        <span class="hljs-title">Elem</span>.span [] [ textEnc label ]
+<a id="L785"></a><span class="ln"> 785</span>        <span class="hljs-title">Elem</span>.input
+<a id="L786"></a><span class="ln"> 786</span>          [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-limits-input&quot;</span>
+<a id="L787"></a><span class="ln"> 787</span>            <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;text&quot;</span>
+<a id="L788"></a><span class="ln"> 788</span>            <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;inputmode&quot;</span> <span class="hljs-string">&quot;decimal&quot;</span>
+<a id="L789"></a><span class="ln"> 789</span>            <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;autocomplete&quot;</span> <span class="hljs-string">&quot;off&quot;</span>
+<a id="L790"></a><span class="ln"> 790</span>            <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;spellcheck&quot;</span> <span class="hljs-string">&quot;false&quot;</span>
+<a id="L791"></a><span class="ln"> 791</span>            <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;placeholder&quot;</span> (<span class="hljs-title">UserText</span>.ofString placeholder)
+<a id="L792"></a><span class="ln"> 792</span>            testid testName
+<a id="L793"></a><span class="ln"> 793</span>            <span class="hljs-title">Ds</span>.bind signal ] ]
+<a id="L794"></a><span class="ln"> 794</span>    <span class="hljs-title">Elem</span>.details
+<a id="L795"></a><span class="ln"> 795</span>      [ <span class="hljs-title">Attr</span>.id (<span class="hljs-title">TweakSignals</span>.limitsId key)
+<a id="L796"></a><span class="ln"> 796</span>        <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-limits&quot;</span>
+<a id="L797"></a><span class="ln"> 797</span>        <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;data-preserve-attr&quot;</span> <span class="hljs-string">&quot;open&quot;</span>
+<a id="L798"></a><span class="ln"> 798</span>        <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;data-chosen&quot;</span> (<span class="hljs-title">UserText</span>.ofString chosen)
+<a id="L799"></a><span class="ln"> 799</span>        testid <span class="hljs-string">&quot;tweak-limits&quot;</span>
+<a id="L800"></a><span class="ln"> 800</span>        signalFromText low (<span class="hljs-title">NumberLimits</span>.edgeText limits.<span class="hljs-title">Lowest</span>)
+<a id="L801"></a><span class="ln"> 801</span>        signalFromText high (<span class="hljs-title">NumberLimits</span>.edgeText limits.<span class="hljs-title">Highest</span>)
+<a id="L802"></a><span class="ln"> 802</span>        signalFromText step (<span class="hljs-title">NumberLimits</span>.stepText limits.<span class="hljs-title">Step</span>)
+<a id="L803"></a><span class="ln"> 803</span>        signalFromText note <span class="hljs-string">&quot;&quot;</span> ]
+<a id="L804"></a><span class="ln"> 804</span>      [ <span class="hljs-title">Elem</span>.summary
+<a id="L805"></a><span class="ln"> 805</span>          [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-limits-summary&quot;</span>
+<a id="L806"></a><span class="ln"> 806</span>            <span class="hljs-title">Attr</span>.title <span class="hljs-string">&quot;Choose the lowest and highest this number may take, and how far one step moves it. It is kept in .SageFs/tweak-limits.json, beside the project.&quot;</span> ]
+<a id="L807"></a><span class="ln"> 807</span>          [ rangeCaption (chosen <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;true&quot;</span>) reach ]
+<a id="L808"></a><span class="ln"> 808</span>        <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-limits-body&quot;</span> ] [
+<a id="L809"></a><span class="ln"> 809</span>          box <span class="hljs-string">&quot;Lowest&quot;</span> low <span class="hljs-string">&quot;tweak-limit-low&quot;</span> <span class="hljs-string">&quot;none&quot;</span>
+<a id="L810"></a><span class="ln"> 810</span>          box <span class="hljs-string">&quot;Highest&quot;</span> high <span class="hljs-string">&quot;tweak-limit-high&quot;</span> <span class="hljs-string">&quot;none&quot;</span>
+<a id="L811"></a><span class="ln"> 811</span>          box <span class="hljs-string">&quot;Step&quot;</span> step <span class="hljs-string">&quot;tweak-limit-step&quot;</span> (sizeText reach.<span class="hljs-title">Size</span>)
+<a id="L812"></a><span class="ln"> 812</span>          <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-limits-actions&quot;</span> ] [
+<a id="L813"></a><span class="ln"> 813</span>            <span class="hljs-title">Elem</span>.button
+<a id="L814"></a><span class="ln"> 814</span>              [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn session-btn-labeled live-limits-save&quot;</span>
+<a id="L815"></a><span class="ln"> 815</span>                <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;button&quot;</span>
+<a id="L816"></a><span class="ln"> 816</span>                testid <span class="hljs-string">&quot;tweak-limits-save&quot;</span>
+<a id="L817"></a><span class="ln"> 817</span>                <span class="hljs-title">Sink</span>.onClick (stage (sprintf <span class="hljs-string">&quot;$%s&quot;</span> low) (sprintf <span class="hljs-string">&quot;$%s&quot;</span> high) (sprintf <span class="hljs-string">&quot;$%s&quot;</span> step)) ]
+<a id="L818"></a><span class="ln"> 818</span>              [ <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;Save&quot;</span> ]
+<a id="L819"></a><span class="ln"> 819</span>            <span class="hljs-title">Elem</span>.button
+<a id="L820"></a><span class="ln"> 820</span>              [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn session-btn-labeled live-limits-clear&quot;</span>
+<a id="L821"></a><span class="ln"> 821</span>                <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;button&quot;</span>
+<a id="L822"></a><span class="ln"> 822</span>                testid <span class="hljs-string">&quot;tweak-limits-clear&quot;</span>
+<a id="L823"></a><span class="ln"> 823</span>                <span class="hljs-title">Sink</span>.onClick (sprintf <span class="hljs-string">&quot;$%s = &#39;&#39;; $%s = &#39;&#39;; $%s = &#39;&#39;; %s&quot;</span> low high step (stage <span class="hljs-string">&quot;&#39;&#39;&quot;</span> <span class="hljs-string">&quot;&#39;&#39;&quot;</span> <span class="hljs-string">&quot;&#39;&#39;&quot;</span>)) ]
+<a id="L824"></a><span class="ln"> 824</span>              [ <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;Clear&quot;</span> ] ]
+<a id="L825"></a><span class="ln"> 825</span>          <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-limits-note&quot;</span>; testid <span class="hljs-string">&quot;tweak-limits-note&quot;</span>; <span class="hljs-title">Ds</span>.text (sprintf <span class="hljs-string">&quot;$%s&quot;</span> note) ] []
+<a id="L826"></a><span class="ln"> 826</span>          <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-limits-hint&quot;</span> ] [
+<a id="L827"></a><span class="ln"> 827</span>            <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;Empty means none. The ends are the lowest and highest this number may take; a number is never written outside them or outside its own type.&quot;</span> ] ] ]
+<a id="L828"></a><span class="ln"> 828</span>  
+<a id="L829"></a><span class="ln"> 829</span>  <span class="hljs-comment">/// The word a switch shows for a value. The file spells a bool `true` or `false`, so the switch says the same.</span>
+<a id="L830"></a><span class="ln"> 830</span>  <span class="hljs-keyword">let</span> switchWord (value<span class="hljs-symbol">:</span> bool) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L831"></a><span class="ln"> 831</span>    <span class="hljs-keyword">match</span> value <span class="hljs-keyword">with</span>
+<a id="L832"></a><span class="ln"> 832</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;true&quot;</span>
+<a id="L833"></a><span class="ln"> 833</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;false&quot;</span>
+<a id="L834"></a><span class="ln"> 834</span>  
+<a id="L835"></a><span class="ln"> 835</span>  <span class="hljs-comment">/// A switch: the checkbox and, beside it, the word for where it stands, so on and off are told apart by reading and not by the shade of</span>
+<a id="L836"></a><span class="ln"> 836</span>  <span class="hljs-comment">/// a box. The word and `aria-checked` follow the row&#39;s own signal, so they change the moment it is switched; the server&#39;s next push</span>
+<a id="L837"></a><span class="ln"> 837</span>  <span class="hljs-comment">/// sets the signal to what the file holds.</span>
+<a id="L838"></a><span class="ln"> 838</span>  <span class="hljs-keyword">let</span> toggle (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) (value<span class="hljs-symbol">:</span> bool) (label<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L839"></a><span class="ln"> 839</span>    <span class="hljs-keyword">let</span> signal <span class="hljs-symbol">=</span> <span class="hljs-title">TweakSignals</span>.fieldOf key
+<a id="L840"></a><span class="ln"> 840</span>    <span class="hljs-keyword">let</span> wordExpr <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;$%s ? &#39;true&#39; : &#39;false&#39;&quot;</span> signal
+<a id="L841"></a><span class="ln"> 841</span>    <span class="hljs-title">Elem</span>.label [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-knob live-switch&quot;</span>; <span class="hljs-title">Sink</span>.signalFlag signal value ] [
+<a id="L842"></a><span class="ln"> 842</span>      <span class="hljs-title">Elem</span>.input
+<a id="L843"></a><span class="ln"> 843</span>        ([ <span class="hljs-title">Attr</span>.id (<span class="hljs-title">TweakSignals</span>.sliderId key)
+<a id="L844"></a><span class="ln"> 844</span>           <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-toggle&quot;</span>
+<a id="L845"></a><span class="ln"> 845</span>           <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;checkbox&quot;</span>
+<a id="L846"></a><span class="ln"> 846</span>           <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;role&quot;</span> <span class="hljs-string">&quot;switch&quot;</span>
+<a id="L847"></a><span class="ln"> 847</span>           <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;aria-checked&quot;</span> (<span class="hljs-title">UserText</span>.ofString (switchWord value))
+<a id="L848"></a><span class="ln"> 848</span>           <span class="hljs-title">Ds</span>.attr&#39; (<span class="hljs-string">&quot;aria-checked&quot;</span>, wordExpr)
+<a id="L849"></a><span class="ln"> 849</span>           testid <span class="hljs-string">&quot;tweak-toggle&quot;</span>
+<a id="L850"></a><span class="ln"> 850</span>           <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;aria-label&quot;</span> (<span class="hljs-title">UserText</span>.ofString (sprintf <span class="hljs-string">&quot;Switch %s&quot;</span> label))
+<a id="L851"></a><span class="ln"> 851</span>           <span class="hljs-title">Ds</span>.bind signal
+<a id="L852"></a><span class="ln"> 852</span>           <span class="hljs-title">Ds</span>.indicator (<span class="hljs-title">TweakSignals</span>.busyOf key)
+<a id="L853"></a><span class="ln"> 853</span>           <span class="hljs-title">Ds</span>.attr&#39; (<span class="hljs-string">&quot;disabled&quot;</span>, sprintf <span class="hljs-string">&quot;$%s&quot;</span> (<span class="hljs-title">TweakSignals</span>.busyOf key))
+<a id="L854"></a><span class="ln"> 854</span>           <span class="hljs-title">Sink</span>.onEvent (<span class="hljs-title">DomEvent</span>.<span class="hljs-title">Change</span>, stageAndPost key place { <span class="hljs-title">Verb</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;set&quot;</span>; <span class="hljs-title">ValueJs</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;event.target.checked ? &#39;true&#39; : &#39;false&#39;&quot;</span> }) ]
+<a id="L855"></a><span class="ln"> 855</span>         <span class="hljs-symbol">@</span> (<span class="hljs-keyword">match</span> value <span class="hljs-keyword">with</span>
+<a id="L856"></a><span class="ln"> 856</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;checked&quot;</span> <span class="hljs-string">&quot;&quot;</span> ]
+<a id="L857"></a><span class="ln"> 857</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> []))
+<a id="L858"></a><span class="ln"> 858</span>      <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-switch-word&quot;</span>; testid <span class="hljs-string">&quot;tweak-toggle-word&quot;</span>; <span class="hljs-title">Ds</span>.text wordExpr ] [ textEnc (switchWord value) ]
+<a id="L859"></a><span class="ln"> 859</span>    ]
+<a id="L860"></a><span class="ln"> 860</span>  
+<a id="L861"></a><span class="ln"> 861</span>  <span class="hljs-comment">/// A field for a string, a character, a union case or an expression. Enter applies, Escape puts back what the file holds, and a hint</span>
+<a id="L862"></a><span class="ln"> 862</span>  <span class="hljs-comment">/// shows while what is typed differs from it.</span>
+<a id="L863"></a><span class="ln"> 863</span>  <span class="hljs-keyword">let</span> field (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) (value<span class="hljs-symbol">:</span> string) (verb<span class="hljs-symbol">:</span> string) (testName<span class="hljs-symbol">:</span> string) (label<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L864"></a><span class="ln"> 864</span>    <span class="hljs-keyword">let</span> signal <span class="hljs-symbol">=</span> <span class="hljs-title">TweakSignals</span>.fieldOf key
+<a id="L865"></a><span class="ln"> 865</span>    <span class="hljs-keyword">let</span> hint <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;%s-hint&quot;</span> (<span class="hljs-title">TweakSignals</span>.sliderId key)
+<a id="L866"></a><span class="ln"> 866</span>    <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-knob live-field-wrap&quot;</span> ] [
+<a id="L867"></a><span class="ln"> 867</span>      <span class="hljs-title">Elem</span>.input
+<a id="L868"></a><span class="ln"> 868</span>        [ <span class="hljs-title">Attr</span>.id (<span class="hljs-title">TweakSignals</span>.sliderId key)
+<a id="L869"></a><span class="ln"> 869</span>          <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-field&quot;</span>
+<a id="L870"></a><span class="ln"> 870</span>          <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;text&quot;</span>
+<a id="L871"></a><span class="ln"> 871</span>          <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;spellcheck&quot;</span> <span class="hljs-string">&quot;false&quot;</span>
+<a id="L872"></a><span class="ln"> 872</span>          <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;autocomplete&quot;</span> <span class="hljs-string">&quot;off&quot;</span>
+<a id="L873"></a><span class="ln"> 873</span>          testid testName
+<a id="L874"></a><span class="ln"> 874</span>          <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;aria-label&quot;</span> (<span class="hljs-title">UserText</span>.ofString (sprintf <span class="hljs-string">&quot;%s. Enter saves it to the file, Escape puts back what the file holds.&quot;</span> label))
+<a id="L875"></a><span class="ln"> 875</span>          signalFromText signal value
+<a id="L876"></a><span class="ln"> 876</span>          <span class="hljs-title">Ds</span>.bind signal
+<a id="L877"></a><span class="ln"> 877</span>          <span class="hljs-title">Ds</span>.indicator (<span class="hljs-title">TweakSignals</span>.busyOf key)
+<a id="L878"></a><span class="ln"> 878</span>          <span class="hljs-title">Ds</span>.attr&#39; (<span class="hljs-string">&quot;disabled&quot;</span>, sprintf <span class="hljs-string">&quot;$%s&quot;</span> (<span class="hljs-title">TweakSignals</span>.busyOf key))
+<a id="L879"></a><span class="ln"> 879</span>          <span class="hljs-title">Sink</span>.onEvent (
+<a id="L880"></a><span class="ln"> 880</span>            <span class="hljs-title">DomEvent</span>.<span class="hljs-title">KeyDown</span>,
+<a id="L881"></a><span class="ln"> 881</span>            (
+<a id="L882"></a><span class="ln"> 882</span>              sprintf
+<a id="L883"></a><span class="ln"> 883</span>                <span class="hljs-string">&quot;if (event.key === &#39;Enter&#39;) { event.preventDefault(); %s } else if (event.key === &#39;Escape&#39;) { $%s = %s; event.target.blur() }&quot;</span>
+<a id="L884"></a><span class="ln"> 884</span>                (stagePostJs key place { <span class="hljs-title">Verb</span> <span class="hljs-symbol">=</span> verb; <span class="hljs-title">ValueJs</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;$%s&quot;</span> signal })
+<a id="L885"></a><span class="ln"> 885</span>                signal (jsText value)
+<a id="L886"></a><span class="ln"> 886</span>            )
+<a id="L887"></a><span class="ln"> 887</span>          ) ]
+<a id="L888"></a><span class="ln"> 888</span>      <span class="hljs-title">Elem</span>.span
+<a id="L889"></a><span class="ln"> 889</span>        [ <span class="hljs-title">Attr</span>.id hint
+<a id="L890"></a><span class="ln"> 890</span>          <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-field-hint&quot;</span>
+<a id="L891"></a><span class="ln"> 891</span>          <span class="hljs-title">Attr</span>.style <span class="hljs-string">&quot;display:none&quot;</span>
+<a id="L892"></a><span class="ln"> 892</span>          <span class="hljs-title">Ds</span>.preserveAttr <span class="hljs-string">&quot;style&quot;</span>
+<a id="L893"></a><span class="ln"> 893</span>          <span class="hljs-title">Sink</span>.show ((sprintf <span class="hljs-string">&quot;$%s !== %s&quot;</span> signal (jsText value))) ]
+<a id="L894"></a><span class="ln"> 894</span>        [ <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;Enter saves to the file, Escape cancels&quot;</span> ]
+<a id="L895"></a><span class="ln"> 895</span>    ]
+<a id="L896"></a><span class="ln"> 896</span>  
+<a id="L897"></a><span class="ln"> 897</span>  <span class="hljs-comment">/// The word on an undo or redo button, from the verb the button posts: `undo` is shown `Undo`.</span>
+<a id="L898"></a><span class="ln"> 898</span>  <span class="hljs-keyword">let</span> historyWord (verb<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L899"></a><span class="ln"> 899</span>    <span class="hljs-keyword">match</span> verb <span class="hljs-keyword">with</span>
+<a id="L900"></a><span class="ln"> 900</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> verb
+<a id="L901"></a><span class="ln"> 901</span>    <span class="hljs-symbol">|</span> word <span class="hljs-symbol">-&gt;</span> string (<span class="hljs-title">Char</span>.<span class="hljs-title">ToUpperInvariant</span> word.[<span class="hljs-number">0</span>]) <span class="hljs-symbol">+</span> word.<span class="hljs-title">Substring</span> <span class="hljs-number">1</span>
+<a id="L902"></a><span class="ln"> 902</span>  
+<a id="L903"></a><span class="ln"> 903</span>  <span class="hljs-comment">/// Why an undo or redo is not available, in words that stay on screen. A step that can be taken has no reason.</span>
+<a id="L904"></a><span class="ln"> 904</span>  <span class="hljs-keyword">let</span> historyWhy (verb<span class="hljs-symbol">:</span> string) (step<span class="hljs-symbol">:</span> <span class="hljs-title">HistoryStep</span>) <span class="hljs-symbol">:</span> string option <span class="hljs-symbol">=</span>
+<a id="L905"></a><span class="ln"> 905</span>    <span class="hljs-keyword">match</span> step <span class="hljs-keyword">with</span>
+<a id="L906"></a><span class="ln"> 906</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">StepAvailable</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L907"></a><span class="ln"> 907</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">OtherRowFirst</span> address <span class="hljs-symbol">-&gt;</span>
+<a id="L908"></a><span class="ln"> 908</span>      <span class="hljs-title">Some</span>(sprintf <span class="hljs-string">&quot;%s waits: the newest write in this file is to %s, so that one comes first.&quot;</span> (historyWord verb) address)
+<a id="L909"></a><span class="ln"> 909</span>    <span class="hljs-comment">// No write in the history means no button at all (`historyNodes`), so there is nothing to explain.</span>
+<a id="L910"></a><span class="ln"> 910</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L911"></a><span class="ln"> 911</span>  
+<a id="L912"></a><span class="ln"> 912</span>  <span class="hljs-comment">/// An undo or redo button with its word on it. A button that a later write blocks keeps its word and its reason is written next to it</span>
+<a id="L913"></a><span class="ln"> 913</span>  <span class="hljs-comment">/// (`historyReason`), because a title shows only to a pointer.</span>
+<a id="L914"></a><span class="ln"> 914</span>  <span class="hljs-keyword">let</span> historyButton (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) (glyph<span class="hljs-symbol">:</span> string) (verb<span class="hljs-symbol">:</span> string) (testName<span class="hljs-symbol">:</span> string) (step<span class="hljs-symbol">:</span> <span class="hljs-title">HistoryStep</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L915"></a><span class="ln"> 915</span>    <span class="hljs-keyword">let</span> common <span class="hljs-symbol">=</span>
+<a id="L916"></a><span class="ln"> 916</span>      [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn session-btn-labeled live-history&quot;</span>
+<a id="L917"></a><span class="ln"> 917</span>        <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;button&quot;</span>
+<a id="L918"></a><span class="ln"> 918</span>        testid testName ]
+<a id="L919"></a><span class="ln"> 919</span>    <span class="hljs-keyword">let</span> content <span class="hljs-symbol">=</span> [ <span class="hljs-title">Text</span>.raw glyph; <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn-label&quot;</span> ] [ textEnc (historyWord verb) ] ]
+<a id="L920"></a><span class="ln"> 920</span>    <span class="hljs-keyword">match</span> step <span class="hljs-keyword">with</span>
+<a id="L921"></a><span class="ln"> 921</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">StepAvailable</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L922"></a><span class="ln"> 922</span>      <span class="hljs-title">Elem</span>.button
+<a id="L923"></a><span class="ln"> 923</span>        (common
+<a id="L924"></a><span class="ln"> 924</span>         <span class="hljs-symbol">@</span> [ <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;aria-label&quot;</span> (<span class="hljs-title">UserText</span>.ofString (sprintf <span class="hljs-string">&quot;%s the last write to this value&quot;</span> (historyWord verb)))
+<a id="L925"></a><span class="ln"> 925</span>             <span class="hljs-title">Attr</span>.title (attrEnc (sprintf <span class="hljs-string">&quot;%s the last write to this value&quot;</span> (historyWord verb)))
+<a id="L926"></a><span class="ln"> 926</span>             <span class="hljs-title">Ds</span>.indicator (<span class="hljs-title">TweakSignals</span>.busyOf key)
+<a id="L927"></a><span class="ln"> 927</span>             <span class="hljs-title">Ds</span>.attr&#39; (<span class="hljs-string">&quot;disabled&quot;</span>, sprintf <span class="hljs-string">&quot;$%s&quot;</span> (<span class="hljs-title">TweakSignals</span>.busyOf key))
+<a id="L928"></a><span class="ln"> 928</span>             <span class="hljs-title">Sink</span>.onClick (stageAndPost key place { <span class="hljs-title">Verb</span> <span class="hljs-symbol">=</span> verb; <span class="hljs-title">ValueJs</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&#39;&#39;&quot;</span> }) ])
+<a id="L929"></a><span class="ln"> 929</span>        content
+<a id="L930"></a><span class="ln"> 930</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">OtherRowFirst</span> _
+<a id="L931"></a><span class="ln"> 931</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L932"></a><span class="ln"> 932</span>      <span class="hljs-title">Elem</span>.button
+<a id="L933"></a><span class="ln"> 933</span>        (common
+<a id="L934"></a><span class="ln"> 934</span>         <span class="hljs-symbol">@</span> [ <span class="hljs-title">Attr</span>.create <span class="hljs-string">&quot;disabled&quot;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L935"></a><span class="ln"> 935</span>             <span class="hljs-title">Attr</span>.title (attrEnc (historyWhy verb step <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>)) ])
+<a id="L936"></a><span class="ln"> 936</span>        content
+<a id="L937"></a><span class="ln"> 937</span>  
+<a id="L938"></a><span class="ln"> 938</span>  <span class="hljs-comment">/// The reason a history button cannot be pressed, as text beside the buttons. Nothing when the step is available.</span>
+<a id="L939"></a><span class="ln"> 939</span>  <span class="hljs-keyword">let</span> historyReason (verb<span class="hljs-symbol">:</span> string) (step<span class="hljs-symbol">:</span> <span class="hljs-title">HistoryStep</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> list <span class="hljs-symbol">=</span>
+<a id="L940"></a><span class="ln"> 940</span>    <span class="hljs-keyword">match</span> historyWhy verb step <span class="hljs-keyword">with</span>
+<a id="L941"></a><span class="ln"> 941</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> why <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-history-why live-tone-quiet&quot;</span>; testid (sprintf <span class="hljs-string">&quot;tweak-%s-why&quot;</span> verb) ] [ textEnc why ] ]
+<a id="L942"></a><span class="ln"> 942</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L943"></a><span class="ln"> 943</span>  
+<a id="L944"></a><span class="ln"> 944</span>  <span class="hljs-keyword">let</span> controlNodes (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (view<span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> list <span class="hljs-symbol">=</span>
+<a id="L945"></a><span class="ln"> 945</span>    <span class="hljs-keyword">match</span> view.<span class="hljs-title">Place</span> <span class="hljs-keyword">with</span>
+<a id="L946"></a><span class="ln"> 946</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L947"></a><span class="ln"> 947</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> place <span class="hljs-symbol">-&gt;</span>
+<a id="L948"></a><span class="ln"> 948</span>      <span class="hljs-keyword">let</span> label <span class="hljs-symbol">=</span> <span class="hljs-title">RowKey</span>.text key
+<a id="L949"></a><span class="ln"> 949</span>      <span class="hljs-keyword">match</span> view.<span class="hljs-title">Control</span> <span class="hljs-keyword">with</span>
+<a id="L950"></a><span class="ln"> 950</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">RealStepper</span> _
+<a id="L951"></a><span class="ln"> 951</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">IntegerStepper</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L952"></a><span class="ln"> 952</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Stepping</span>.reachOf (typeRangeOfText place.<span class="hljs-title">Text</span>) view.<span class="hljs-title">Limits</span> view.<span class="hljs-title">Control</span> <span class="hljs-keyword">with</span>
+<a id="L953"></a><span class="ln"> 953</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Dial</span>.<span class="hljs-title">NoDial</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L954"></a><span class="ln"> 954</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Dial</span>.<span class="hljs-title">Dial</span> reach <span class="hljs-symbol">-&gt;</span>
+<a id="L955"></a><span class="ln"> 955</span>          <span class="hljs-keyword">let</span> steps <span class="hljs-symbol">=</span> <span class="hljs-title">TweakSignals</span>.stepsOf key
+<a id="L956"></a><span class="ln"> 956</span>          <span class="hljs-keyword">let</span> size <span class="hljs-symbol">=</span> invariant reach.<span class="hljs-title">Size</span>
+<a id="L957"></a><span class="ln"> 957</span>          <span class="hljs-keyword">match</span> view.<span class="hljs-title">Control</span> <span class="hljs-keyword">with</span>
+<a id="L958"></a><span class="ln"> 958</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">RealStepper</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L959"></a><span class="ln"> 959</span>            <span class="hljs-comment">// A real is shown with at least one decimal, the way F# spells it (`80.0`), so the box agrees with the value text in the row.</span>
+<a id="L960"></a><span class="ln"> 960</span>            <span class="hljs-keyword">let</span> places <span class="hljs-symbol">=</span> max <span class="hljs-number">1</span> reach.<span class="hljs-title">Places</span>
+<a id="L961"></a><span class="ln"> 961</span>            <span class="hljs-keyword">let</span> landing <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;(%s + Number($%s || 0) * %s).toFixed(%d)&quot;</span> (invariant reach.<span class="hljs-title">Value</span>) steps size places
+<a id="L962"></a><span class="ln"> 962</span>            [ stepper key place reach (limitsEditor key view.<span class="hljs-title">Limits</span> reach) (reach.<span class="hljs-title">Value</span>.<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;F&quot;</span> <span class="hljs-symbol">+</span> string places, <span class="hljs-title">CultureInfo</span>.<span class="hljs-title">InvariantCulture</span>)) landing label ]
+<a id="L963"></a><span class="ln"> 963</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">IntegerStepper</span> _
+<a id="L964"></a><span class="ln"> 964</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">Toggle</span> _
+<a id="L965"></a><span class="ln"> 965</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">LiteralField</span> _
+<a id="L966"></a><span class="ln"> 966</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">ExpressionField</span> _
+<a id="L967"></a><span class="ln"> 967</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">NoControl</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L968"></a><span class="ln"> 968</span>            <span class="hljs-keyword">let</span> landing <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;String(%s + Number($%s || 0) * %s)&quot;</span> (invariant reach.<span class="hljs-title">Value</span>) steps size
+<a id="L969"></a><span class="ln"> 969</span>            [ stepper key place reach (limitsEditor key view.<span class="hljs-title">Limits</span> reach) (invariant reach.<span class="hljs-title">Value</span>) landing label ]
+<a id="L970"></a><span class="ln"> 970</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">Toggle</span> value <span class="hljs-symbol">-&gt;</span> [ toggle key place value label ]
+<a id="L971"></a><span class="ln"> 971</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">LiteralField</span>(_, value) <span class="hljs-symbol">-&gt;</span> [ field key place value <span class="hljs-string">&quot;set&quot;</span> <span class="hljs-string">&quot;tweak-field&quot;</span> (sprintf <span class="hljs-string">&quot;New value for %s&quot;</span> label) ]
+<a id="L972"></a><span class="ln"> 972</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">ExpressionField</span> text <span class="hljs-symbol">-&gt;</span> [ field key place text <span class="hljs-string">&quot;expression&quot;</span> <span class="hljs-string">&quot;tweak-expression&quot;</span> (sprintf <span class="hljs-string">&quot;Expression for %s&quot;</span> label) ]
+<a id="L973"></a><span class="ln"> 973</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">NoControl</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L974"></a><span class="ln"> 974</span>  
+<a id="L975"></a><span class="ln"> 975</span>  <span class="hljs-comment">/// Undo and redo appear only where there is something for them to act on, and the same way on every row: a row with no write in its</span>
+<a id="L976"></a><span class="ln"> 976</span>  <span class="hljs-comment">/// history has neither, a row with a write to take back has Undo, and a row with an undone write has Redo. A step that a later write</span>
+<a id="L977"></a><span class="ln"> 977</span>  <span class="hljs-comment">/// blocks keeps its button and says why in text, and no step says &quot;nothing to do&quot; beside a button that was never needed.</span>
+<a id="L978"></a><span class="ln"> 978</span>  <span class="hljs-keyword">let</span> historyNodes (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (view<span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> list <span class="hljs-symbol">=</span>
+<a id="L979"></a><span class="ln"> 979</span>    <span class="hljs-keyword">match</span> view.<span class="hljs-title">Place</span> <span class="hljs-keyword">with</span>
+<a id="L980"></a><span class="ln"> 980</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L981"></a><span class="ln"> 981</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> place <span class="hljs-symbol">-&gt;</span>
+<a id="L982"></a><span class="ln"> 982</span>      [ <span class="hljs-keyword">match</span> view.<span class="hljs-title">Undo</span> <span class="hljs-keyword">with</span>
+<a id="L983"></a><span class="ln"> 983</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L984"></a><span class="ln"> 984</span>        <span class="hljs-symbol">|</span> undo <span class="hljs-symbol">-&gt;</span>
+<a id="L985"></a><span class="ln"> 985</span>          <span class="hljs-keyword">yield</span> historyButton key place <span class="hljs-string">&quot;↶&quot;</span> <span class="hljs-string">&quot;undo&quot;</span> <span class="hljs-string">&quot;tweak-undo&quot;</span> undo
+<a id="L986"></a><span class="ln"> 986</span>          <span class="hljs-keyword">yield</span><span class="hljs-symbol">!</span> historyReason <span class="hljs-string">&quot;undo&quot;</span> undo
+<a id="L987"></a><span class="ln"> 987</span>        <span class="hljs-keyword">match</span> view.<span class="hljs-title">Redo</span> <span class="hljs-keyword">with</span>
+<a id="L988"></a><span class="ln"> 988</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L989"></a><span class="ln"> 989</span>        <span class="hljs-symbol">|</span> redo <span class="hljs-symbol">-&gt;</span>
+<a id="L990"></a><span class="ln"> 990</span>          <span class="hljs-keyword">yield</span> historyButton key place <span class="hljs-string">&quot;↷&quot;</span> <span class="hljs-string">&quot;redo&quot;</span> <span class="hljs-string">&quot;tweak-redo&quot;</span> redo
+<a id="L991"></a><span class="ln"> 991</span>          <span class="hljs-keyword">yield</span><span class="hljs-symbol">!</span> historyReason <span class="hljs-string">&quot;redo&quot;</span> redo ]
+<a id="L992"></a><span class="ln"> 992</span>  
+<a id="L993"></a><span class="ln"> 993</span>  <span class="hljs-comment">/// The button that applies the file&#39;s value to the session, where the row offers it. It evaluates code in the session and changes</span>
+<a id="L994"></a><span class="ln"> 994</span>  <span class="hljs-comment">/// nothing in the file, and its title says both.</span>
+<a id="L995"></a><span class="ln"> 995</span>  <span class="hljs-keyword">let</span> applyNodes (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (view<span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> list <span class="hljs-symbol">=</span>
+<a id="L996"></a><span class="ln"> 996</span>    <span class="hljs-keyword">match</span> view.<span class="hljs-title">Place</span>, <span class="hljs-title">ApplyToSession</span>.offerFor key view <span class="hljs-keyword">with</span>
+<a id="L997"></a><span class="ln"> 997</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> place, <span class="hljs-title">ApplyOffer</span>.<span class="hljs-title">Offered</span> code <span class="hljs-symbol">-&gt;</span>
+<a id="L998"></a><span class="ln"> 998</span>      [ <span class="hljs-title">Elem</span>.button
+<a id="L999"></a><span class="ln"> 999</span>          [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn session-btn-labeled live-history live-apply&quot;</span>
+<a id="L1000"></a><span class="ln">1000</span>            <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;button&quot;</span>
+<a id="L1001"></a><span class="ln">1001</span>            testid <span class="hljs-string">&quot;tweak-apply&quot;</span>
+<a id="L1002"></a><span class="ln">1002</span>            <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;aria-label&quot;</span> (<span class="hljs-title">UserText</span>.ofString (sprintf <span class="hljs-string">&quot;%s: evaluates %s in the session&quot;</span> <span class="hljs-title">ApplyToSession</span>.words code))
+<a id="L1003"></a><span class="ln">1003</span>            <span class="hljs-title">Attr</span>.title (attrEnc (sprintf <span class="hljs-string">&quot;Evaluates %s in the running session. The file is not changed.&quot;</span> code))
+<a id="L1004"></a><span class="ln">1004</span>            <span class="hljs-title">Ds</span>.indicator (<span class="hljs-title">TweakSignals</span>.busyOf key)
+<a id="L1005"></a><span class="ln">1005</span>            <span class="hljs-title">Ds</span>.attr&#39; (<span class="hljs-string">&quot;disabled&quot;</span>, sprintf <span class="hljs-string">&quot;$%s&quot;</span> (<span class="hljs-title">TweakSignals</span>.busyOf key))
+<a id="L1006"></a><span class="ln">1006</span>            <span class="hljs-title">Sink</span>.onClick ((stagePostTo <span class="hljs-title">ApplyToSession</span>.<span class="hljs-title">Endpoint</span> key place { <span class="hljs-title">Verb</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;apply&quot;</span>; <span class="hljs-title">ValueJs</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&#39;&#39;&quot;</span> })) ]
+<a id="L1007"></a><span class="ln">1007</span>          [ <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;▶&quot;</span>; <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn-label&quot;</span> ] [ textEnc <span class="hljs-title">ApplyToSession</span>.words ] ] ]
+<a id="L1008"></a><span class="ln">1008</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> _, <span class="hljs-title">ApplyOffer</span>.<span class="hljs-title">NotOffered</span>
+<a id="L1009"></a><span class="ln">1009</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span>, _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L1010"></a><span class="ln">1010</span>  
+<a id="L1011"></a><span class="ln">1011</span>  <span class="hljs-comment">// ── trying a value, saving a tweak, resetting a value the program moved ──</span>
+<a id="L1012"></a><span class="ln">1012</span>  
+<a id="L1013"></a><span class="ln">1013</span>  <span class="hljs-comment">/// What a request to the push route does: try a typed value in the session, or put the file&#39;s value back. Neither writes the file.</span>
+<a id="L1014"></a><span class="ln">1014</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1015"></a><span class="ln">1015</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">PushVerb</span> <span class="hljs-symbol">=</span>
+<a id="L1016"></a><span class="ln">1016</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Push</span>
+<a id="L1017"></a><span class="ln">1017</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Revert</span>
+<a id="L1018"></a><span class="ln">1018</span>  
+<a id="L1019"></a><span class="ln">1019</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L1020"></a><span class="ln">1020</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">PushVerb</span> <span class="hljs-symbol">=</span>
+<a id="L1021"></a><span class="ln">1021</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">PushToken</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;push&quot;</span>
+<a id="L1022"></a><span class="ln">1022</span>    <span class="hljs-keyword">let</span> [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Literal</span><span class="hljs-symbol">&gt;</span>] <span class="hljs-title">RevertToken</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;revert&quot;</span>
+<a id="L1023"></a><span class="ln">1023</span>  
+<a id="L1024"></a><span class="ln">1024</span>    <span class="hljs-keyword">let</span> token (verb<span class="hljs-symbol">:</span> <span class="hljs-title">PushVerb</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1025"></a><span class="ln">1025</span>      <span class="hljs-keyword">match</span> verb <span class="hljs-keyword">with</span>
+<a id="L1026"></a><span class="ln">1026</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PushVerb</span>.<span class="hljs-title">Push</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">PushToken</span>
+<a id="L1027"></a><span class="ln">1027</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PushVerb</span>.<span class="hljs-title">Revert</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RevertToken</span>
+<a id="L1028"></a><span class="ln">1028</span>  
+<a id="L1029"></a><span class="ln">1029</span>    <span class="hljs-keyword">let</span> ofToken (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">PushVerb</span>, <span class="hljs-title">ConfigError</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L1030"></a><span class="ln">1030</span>      <span class="hljs-keyword">match</span> text <span class="hljs-keyword">with</span>
+<a id="L1031"></a><span class="ln">1031</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PushToken</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">PushVerb</span>.<span class="hljs-title">Push</span>
+<a id="L1032"></a><span class="ln">1032</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RevertToken</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span> <span class="hljs-title">PushVerb</span>.<span class="hljs-title">Revert</span>
+<a id="L1033"></a><span class="ln">1033</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span>(<span class="hljs-title">NotAMember</span>(other, [ <span class="hljs-title">PushToken</span>; <span class="hljs-title">RevertToken</span> ]))
+<a id="L1034"></a><span class="ln">1034</span>  
+<a id="L1035"></a><span class="ln">1035</span>  <span class="hljs-comment">/// The words on the buttons that act on a value the session holds and the file does not. Each says what it writes and where, so a</span>
+<a id="L1036"></a><span class="ln">1036</span>  <span class="hljs-comment">/// button never reads as &quot;Save&quot; with the person left to guess what to what.</span>
+<a id="L1037"></a><span class="ln">1037</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">TweakWords</span> <span class="hljs-symbol">=</span>
+<a id="L1038"></a><span class="ln">1038</span>    <span class="hljs-keyword">let</span> tryWord <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Try&quot;</span>
+<a id="L1039"></a><span class="ln">1039</span>    <span class="hljs-keyword">let</span> tryTitle <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Put the number in the box into the running session. The file is not changed, and the row says tweaked until you save it.&quot;</span>
+<a id="L1040"></a><span class="ln">1040</span>  
+<a id="L1041"></a><span class="ln">1041</span>    <span class="hljs-comment">/// &quot;Save 9.5 to Tuning.fs:5&quot;: the value and the line it goes to.</span>
+<a id="L1042"></a><span class="ln">1042</span>    <span class="hljs-keyword">let</span> save (live<span class="hljs-symbol">:</span> string) (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;Save %s to %s&quot;</span> live (whereOf place)
+<a id="L1043"></a><span class="ln">1043</span>  
+<a id="L1044"></a><span class="ln">1044</span>    <span class="hljs-comment">/// What puts the file&#39;s own value back into the session.</span>
+<a id="L1045"></a><span class="ln">1045</span>    <span class="hljs-keyword">let</span> revert (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;Revert to %s&quot;</span> place.<span class="hljs-title">Text</span>
+<a id="L1046"></a><span class="ln">1046</span>  
+<a id="L1047"></a><span class="ln">1047</span>    <span class="hljs-comment">/// The same act on a value the program moved: back to the value it started with.</span>
+<a id="L1048"></a><span class="ln">1048</span>    <span class="hljs-keyword">let</span> reset (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;Reset to %s&quot;</span> place.<span class="hljs-title">Text</span>
+<a id="L1049"></a><span class="ln">1049</span>  
+<a id="L1050"></a><span class="ln">1050</span>    <span class="hljs-comment">/// The one that writes what the program holds into the file, as the value it starts with.</span>
+<a id="L1051"></a><span class="ln">1051</span>    <span class="hljs-keyword">let</span> adopt (live<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;Use %s as the initial value&quot;</span> live
+<a id="L1052"></a><span class="ln">1052</span>  
+<a id="L1053"></a><span class="ln">1053</span>    <span class="hljs-keyword">let</span> adoptConfirm <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Write it&quot;</span>
+<a id="L1054"></a><span class="ln">1054</span>    <span class="hljs-keyword">let</span> adoptCancel <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Leave the file as it is&quot;</span>
+<a id="L1055"></a><span class="ln">1055</span>  
+<a id="L1056"></a><span class="ln">1056</span>  <span class="hljs-comment">/// What writing a value the program changed into the file means, said before it is done. It names the line, the function when the</span>
+<a id="L1057"></a><span class="ln">1057</span>  <span class="hljs-comment">/// literal is in one, the callers that share it, and that the code that moved the value still runs.</span>
+<a id="L1058"></a><span class="ln">1058</span>  <span class="hljs-keyword">let</span> adoptConfirmation (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (live<span class="hljs-symbol">:</span> string) (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) (through<span class="hljs-symbol">:</span> <span class="hljs-title">ThroughCall</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1059"></a><span class="ln">1059</span>    <span class="hljs-keyword">let</span> valueName <span class="hljs-symbol">=</span>
+<a id="L1060"></a><span class="ln">1060</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">List</span>.tryLast key.<span class="hljs-title">Labels</span> <span class="hljs-keyword">with</span>
+<a id="L1061"></a><span class="ln">1061</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> label <span class="hljs-symbol">-&gt;</span> label
+<a id="L1062"></a><span class="ln">1062</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> key.<span class="hljs-title">Binding</span>
+<a id="L1063"></a><span class="ln">1063</span>    <span class="hljs-keyword">let</span> inFunction, callers <span class="hljs-symbol">=</span>
+<a id="L1064"></a><span class="ln">1064</span>      <span class="hljs-keyword">match</span> through <span class="hljs-keyword">with</span>
+<a id="L1065"></a><span class="ln">1065</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">Through</span> followed <span class="hljs-symbol">-&gt;</span>
+<a id="L1066"></a><span class="ln">1066</span>        <span class="hljs-keyword">let</span> shared <span class="hljs-symbol">=</span>
+<a id="L1067"></a><span class="ln">1067</span>          <span class="hljs-keyword">match</span> followed.<span class="hljs-title">Callers</span> <span class="hljs-keyword">with</span>
+<a id="L1068"></a><span class="ln">1068</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">CallerCount</span>.<span class="hljs-title">Counted</span> n <span class="hljs-keyword">when</span> n <span class="hljs-symbol">&gt;</span> <span class="hljs-number">1</span> <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot; %d callers use this literal.&quot;</span> n
+<a id="L1069"></a><span class="ln">1069</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">CallerCount</span>.<span class="hljs-title">Counted</span> _
+<a id="L1070"></a><span class="ln">1070</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">CallerCount</span>.<span class="hljs-title">NotCounted</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L1071"></a><span class="ln">1071</span>        sprintf <span class="hljs-string">&quot; in %s&quot;</span> followed.<span class="hljs-title">Callee</span>, shared
+<a id="L1072"></a><span class="ln">1072</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">NoCall</span>
+<a id="L1073"></a><span class="ln">1073</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">CouldNotFollow</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>, <span class="hljs-string">&quot;&quot;</span>
+<a id="L1074"></a><span class="ln">1074</span>    sprintf <span class="hljs-string">&quot;Write %s%s so the program starts with %s = %s? The code that changed it still runs, so it can move again.%s&quot;</span> (whereOf place) inFunction valueName live callers
+<a id="L1075"></a><span class="ln">1075</span>  
+<a id="L1076"></a><span class="ln">1076</span>  <span class="hljs-comment">/// The script that stages a push (or a revert) of a row and posts it to the route that evaluates it in the session.</span>
+<a id="L1077"></a><span class="ln">1077</span>  <span class="hljs-keyword">let</span> pushScript (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (place<span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span>) (via<span class="hljs-symbol">:</span> <span class="hljs-title">PushVia</span>) (verb<span class="hljs-symbol">:</span> string) (valueJs<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1078"></a><span class="ln">1078</span>    sprintf <span class="hljs-string">&quot;$%s = %s; %s&quot;</span> <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Via</span> (jsText (<span class="hljs-title">PushVia</span>.token via)) (stagePostTo <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">PushEndpoint</span> key place { <span class="hljs-title">Verb</span> <span class="hljs-symbol">=</span> verb; <span class="hljs-title">ValueJs</span> <span class="hljs-symbol">=</span> valueJs })
+<a id="L1079"></a><span class="ln">1079</span>  
+<a id="L1080"></a><span class="ln">1080</span>  <span class="hljs-comment">/// Where a row&#39;s typed value lives in the page, as a script: the number&#39;s box, or the text field&#39;s signal.</span>
+<a id="L1081"></a><span class="ln">1081</span>  <span class="hljs-keyword">let</span> typedValueJs (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (control<span class="hljs-symbol">:</span> <span class="hljs-title">Control</span>) <span class="hljs-symbol">:</span> string option <span class="hljs-symbol">=</span>
+<a id="L1082"></a><span class="ln">1082</span>    <span class="hljs-keyword">match</span> control <span class="hljs-keyword">with</span>
+<a id="L1083"></a><span class="ln">1083</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">RealStepper</span> _
+<a id="L1084"></a><span class="ln">1084</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">IntegerStepper</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span>(sprintf <span class="hljs-string">&quot;document.getElementById(%s).value&quot;</span> (jsText (<span class="hljs-title">TweakSignals</span>.readoutId key)))
+<a id="L1085"></a><span class="ln">1085</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">LiteralField</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span>(sprintf <span class="hljs-string">&quot;$%s&quot;</span> (<span class="hljs-title">TweakSignals</span>.fieldOf key))
+<a id="L1086"></a><span class="ln">1086</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">Toggle</span> _
+<a id="L1087"></a><span class="ln">1087</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">ExpressionField</span> _
+<a id="L1088"></a><span class="ln">1088</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Control</span>.<span class="hljs-title">NoControl</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1089"></a><span class="ln">1089</span>  
+<a id="L1090"></a><span class="ln">1090</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> wordButton (testName<span class="hljs-symbol">:</span> string) (title<span class="hljs-symbol">:</span> string) (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (word<span class="hljs-symbol">:</span> string) (onClick<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L1091"></a><span class="ln">1091</span>    <span class="hljs-title">Elem</span>.button
+<a id="L1092"></a><span class="ln">1092</span>      [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn session-btn-labeled live-history live-act&quot;</span>
+<a id="L1093"></a><span class="ln">1093</span>        <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;button&quot;</span>
+<a id="L1094"></a><span class="ln">1094</span>        testid testName
+<a id="L1095"></a><span class="ln">1095</span>        <span class="hljs-title">Attr</span>.title (attrEnc title)
+<a id="L1096"></a><span class="ln">1096</span>        <span class="hljs-title">Ds</span>.indicator (<span class="hljs-title">TweakSignals</span>.busyOf key)
+<a id="L1097"></a><span class="ln">1097</span>        <span class="hljs-title">Ds</span>.attr&#39; (<span class="hljs-string">&quot;disabled&quot;</span>, sprintf <span class="hljs-string">&quot;$%s&quot;</span> (<span class="hljs-title">TweakSignals</span>.busyOf key))
+<a id="L1098"></a><span class="ln">1098</span>        <span class="hljs-title">Sink</span>.onClick (onClick) ]
+<a id="L1099"></a><span class="ln">1099</span>      [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn-label&quot;</span> ] [ textEnc word ] ]
+<a id="L1100"></a><span class="ln">1100</span>  
+<a id="L1101"></a><span class="ln">1101</span>  <span class="hljs-comment">/// The button that tries the typed value in the session, where the row offers it. It changes nothing in the file.</span>
+<a id="L1102"></a><span class="ln">1102</span>  <span class="hljs-keyword">let</span> tryNodes (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (view<span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> list <span class="hljs-symbol">=</span>
+<a id="L1103"></a><span class="ln">1103</span>    <span class="hljs-keyword">match</span> view.<span class="hljs-title">Place</span>, view.<span class="hljs-title">Push</span>, typedValueJs key view.<span class="hljs-title">Control</span> <span class="hljs-keyword">with</span>
+<a id="L1104"></a><span class="ln">1104</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> place, <span class="hljs-title">PushOffer</span>.<span class="hljs-title">Offered</span>, <span class="hljs-title">Some</span> valueJs <span class="hljs-symbol">-&gt;</span>
+<a id="L1105"></a><span class="ln">1105</span>      [ wordButton <span class="hljs-string">&quot;tweak-try&quot;</span> <span class="hljs-title">TweakWords</span>.tryTitle key <span class="hljs-title">TweakWords</span>.tryWord (pushScript key place view.<span class="hljs-title">Via</span> <span class="hljs-title">PushVerb</span>.<span class="hljs-title">PushToken</span> valueJs) ]
+<a id="L1106"></a><span class="ln">1106</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> _, _, _
+<a id="L1107"></a><span class="ln">1107</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span>, _, _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L1108"></a><span class="ln">1108</span>  
+<a id="L1109"></a><span class="ln">1109</span>  <span class="hljs-comment">/// What a row offers for a value the session holds that the file does not. A tweak is saved by name and reverted; a value the program</span>
+<a id="L1110"></a><span class="ln">1110</span>  <span class="hljs-comment">/// moved is never saved plainly: it is reset, or adopted after the person has read what that writes.</span>
+<a id="L1111"></a><span class="ln">1111</span>  <span class="hljs-keyword">let</span> savingNodes (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (view<span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> list <span class="hljs-symbol">=</span>
+<a id="L1112"></a><span class="ln">1112</span>    <span class="hljs-keyword">match</span> view.<span class="hljs-title">Place</span> <span class="hljs-keyword">with</span>
+<a id="L1113"></a><span class="ln">1113</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L1114"></a><span class="ln">1114</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> place <span class="hljs-symbol">-&gt;</span>
+<a id="L1115"></a><span class="ln">1115</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">SaveOffer</span>.ofState view.<span class="hljs-title">State</span> <span class="hljs-keyword">with</span>
+<a id="L1116"></a><span class="ln">1116</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SaveOffer</span>.<span class="hljs-title">WriteTweak</span>(live, tweakPlace) <span class="hljs-symbol">-&gt;</span>
+<a id="L1117"></a><span class="ln">1117</span>        [ wordButton
+<a id="L1118"></a><span class="ln">1118</span>            <span class="hljs-string">&quot;tweak-save&quot;</span>
+<a id="L1119"></a><span class="ln">1119</span>            (sprintf <span class="hljs-string">&quot;Write %s into %s. The file changes and the running session keeps the value.&quot;</span> live (whereInWords tweakPlace))
+<a id="L1120"></a><span class="ln">1120</span>            key
+<a id="L1121"></a><span class="ln">1121</span>            (<span class="hljs-title">TweakWords</span>.save live tweakPlace)
+<a id="L1122"></a><span class="ln">1122</span>            (stagePostJs key place { <span class="hljs-title">Verb</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;set&quot;</span>; <span class="hljs-title">ValueJs</span> <span class="hljs-symbol">=</span> jsText (<span class="hljs-title">PushCode</span>.doorText place.<span class="hljs-title">Text</span> live) })
+<a id="L1123"></a><span class="ln">1123</span>          wordButton <span class="hljs-string">&quot;tweak-revert&quot;</span> <span class="hljs-string">&quot;Put the file&#39;s value back into the running session.&quot;</span> key (<span class="hljs-title">TweakWords</span>.revert place) (pushScript key place view.<span class="hljs-title">Via</span> <span class="hljs-title">PushVerb</span>.<span class="hljs-title">RevertToken</span> <span class="hljs-string">&quot;&#39;&#39;&quot;</span>) ]
+<a id="L1124"></a><span class="ln">1124</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SaveOffer</span>.<span class="hljs-title">ResetOrAdopt</span>(live, evolvedPlace) <span class="hljs-symbol">-&gt;</span>
+<a id="L1125"></a><span class="ln">1125</span>        <span class="hljs-keyword">let</span> rowText <span class="hljs-symbol">=</span> <span class="hljs-title">RowKey</span>.text key
+<a id="L1126"></a><span class="ln">1126</span>        <span class="hljs-keyword">let</span> waiting <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;$%s === %s&quot;</span> <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Adopt</span> (jsText rowText)
+<a id="L1127"></a><span class="ln">1127</span>        [ wordButton <span class="hljs-string">&quot;tweak-reset&quot;</span> <span class="hljs-string">&quot;Put the value the program started with back into the running session.&quot;</span> key (<span class="hljs-title">TweakWords</span>.reset place) (pushScript key place view.<span class="hljs-title">Via</span> <span class="hljs-title">PushVerb</span>.<span class="hljs-title">RevertToken</span> <span class="hljs-string">&quot;&#39;&#39;&quot;</span>)
+<a id="L1128"></a><span class="ln">1128</span>          wordButton
+<a id="L1129"></a><span class="ln">1129</span>            <span class="hljs-string">&quot;tweak-adopt&quot;</span>
+<a id="L1130"></a><span class="ln">1130</span>            <span class="hljs-string">&quot;Write the value the program holds into the file as the value it starts with. This asks first.&quot;</span>
+<a id="L1131"></a><span class="ln">1131</span>            key
+<a id="L1132"></a><span class="ln">1132</span>            (<span class="hljs-title">TweakWords</span>.adopt live)
+<a id="L1133"></a><span class="ln">1133</span>            (sprintf <span class="hljs-string">&quot;$%s = %s&quot;</span> <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Adopt</span> (jsText rowText))
+<a id="L1134"></a><span class="ln">1134</span>          <span class="hljs-title">Elem</span>.div
+<a id="L1135"></a><span class="ln">1135</span>            [ <span class="hljs-title">Attr</span>.id (<span class="hljs-title">TweakSignals</span>.adoptQuestionId key)
+<a id="L1136"></a><span class="ln">1136</span>              <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-detail live-tone-notice live-adopt&quot;</span>
+<a id="L1137"></a><span class="ln">1137</span>              testid <span class="hljs-string">&quot;tweak-adopt-confirm&quot;</span>
+<a id="L1138"></a><span class="ln">1138</span>              <span class="hljs-title">Attr</span>.style <span class="hljs-string">&quot;display:none&quot;</span>
+<a id="L1139"></a><span class="ln">1139</span>              <span class="hljs-title">Ds</span>.preserveAttr <span class="hljs-string">&quot;style&quot;</span>
+<a id="L1140"></a><span class="ln">1140</span>              <span class="hljs-title">Sink</span>.show (waiting) ]
+<a id="L1141"></a><span class="ln">1141</span>            [ <span class="hljs-title">Elem</span>.span [ testid <span class="hljs-string">&quot;tweak-adopt-sentence&quot;</span> ] [ textEnc (adoptConfirmation key live evolvedPlace view.<span class="hljs-title">Through</span>) ]
+<a id="L1142"></a><span class="ln">1142</span>              wordButton
+<a id="L1143"></a><span class="ln">1143</span>                <span class="hljs-string">&quot;tweak-adopt-yes&quot;</span>
+<a id="L1144"></a><span class="ln">1144</span>                <span class="hljs-string">&quot;Write it into the file.&quot;</span>
+<a id="L1145"></a><span class="ln">1145</span>                key
+<a id="L1146"></a><span class="ln">1146</span>                <span class="hljs-title">TweakWords</span>.adoptConfirm
+<a id="L1147"></a><span class="ln">1147</span>                (sprintf <span class="hljs-string">&quot;$%s = &#39;&#39;; %s&quot;</span> <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Adopt</span> (stagePostJs key place { <span class="hljs-title">Verb</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;set&quot;</span>; <span class="hljs-title">ValueJs</span> <span class="hljs-symbol">=</span> jsText (<span class="hljs-title">PushCode</span>.doorText place.<span class="hljs-title">Text</span> live) }))
+<a id="L1148"></a><span class="ln">1148</span>              wordButton <span class="hljs-string">&quot;tweak-adopt-no&quot;</span> <span class="hljs-string">&quot;Close this question and change nothing.&quot;</span> key <span class="hljs-title">TweakWords</span>.adoptCancel (sprintf <span class="hljs-string">&quot;$%s = &#39;&#39;&quot;</span> <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Adopt</span>) ] ]
+<a id="L1149"></a><span class="ln">1149</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SaveOffer</span>.<span class="hljs-title">NothingToSave</span>
+<a id="L1150"></a><span class="ln">1150</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SaveOffer</span>.<span class="hljs-title">EditFormula</span> _
+<a id="L1151"></a><span class="ln">1151</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">SaveOffer</span>.<span class="hljs-title">NoSave</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L1152"></a><span class="ln">1152</span>  
+<a id="L1153"></a><span class="ln">1153</span>  <span class="hljs-comment">// ── the changes strip ──</span>
+<a id="L1154"></a><span class="ln">1154</span>  
+<a id="L1155"></a><span class="ln">1155</span>  <span class="hljs-comment">/// The strip above the tree. Nothing when there is nothing to say, because a strip that says &quot;0&quot; on every page is noise. Save all and</span>
+<a id="L1156"></a><span class="ln">1156</span>  <span class="hljs-comment">/// Revert all are drawn only when there are tweaks, and act on those alone.</span>
+<a id="L1157"></a><span class="ln">1157</span>  <span class="hljs-keyword">let</span> changesStrip (changes<span class="hljs-symbol">:</span> <span class="hljs-title">ChangesStrip</span>.<span class="hljs-title">Changes</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> list <span class="hljs-symbol">=</span>
+<a id="L1158"></a><span class="ln">1158</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">ChangesStrip</span>.<span class="hljs-title">Changes</span>.isEmpty changes <span class="hljs-keyword">with</span>
+<a id="L1159"></a><span class="ln">1159</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L1160"></a><span class="ln">1160</span>    <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1161"></a><span class="ln">1161</span>      <span class="hljs-keyword">let</span> batchButton (testName<span class="hljs-symbol">:</span> string) (title<span class="hljs-symbol">:</span> string) (word<span class="hljs-symbol">:</span> string) (items<span class="hljs-symbol">:</span> <span class="hljs-title">ChangesStrip</span>.<span class="hljs-title">BatchItem</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L1162"></a><span class="ln">1162</span>        <span class="hljs-keyword">let</span> json <span class="hljs-symbol">=</span> <span class="hljs-title">Json</span>.serialize <span class="hljs-title">Json</span>.camelCase items
+<a id="L1163"></a><span class="ln">1163</span>        <span class="hljs-title">Elem</span>.button
+<a id="L1164"></a><span class="ln">1164</span>          [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn session-btn-labeled live-history live-act&quot;</span>
+<a id="L1165"></a><span class="ln">1165</span>            <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;button&quot;</span>
+<a id="L1166"></a><span class="ln">1166</span>            testid testName
+<a id="L1167"></a><span class="ln">1167</span>            <span class="hljs-title">Attr</span>.title (attrEnc title)
+<a id="L1168"></a><span class="ln">1168</span>            <span class="hljs-title">Sink</span>.onClick ((sprintf <span class="hljs-string">&quot;$%s = %s; %s&quot;</span> <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">Batch</span> (jsText json) (<span class="hljs-title">Sink</span>.post <span class="hljs-title">TweakSignals</span>.<span class="hljs-title">BatchEndpoint</span>))) ]
+<a id="L1169"></a><span class="ln">1169</span>          [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn-label&quot;</span> ] [ textEnc word ] ]
+<a id="L1170"></a><span class="ln">1170</span>      <span class="hljs-keyword">let</span> tweakLines <span class="hljs-symbol">=</span>
+<a id="L1171"></a><span class="ln">1171</span>        <span class="hljs-title">ChangesStrip</span>.<span class="hljs-title">Changes</span>.byFile changes.<span class="hljs-title">Tweaks</span>
+<a id="L1172"></a><span class="ln">1172</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (file, tweaks) <span class="hljs-symbol">-&gt;</span>
+<a id="L1173"></a><span class="ln">1173</span>          <span class="hljs-title">Elem</span>.div
+<a id="L1174"></a><span class="ln">1174</span>            [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-changes-file&quot;</span>; testid <span class="hljs-string">&quot;live-changes-file&quot;</span> ]
+<a id="L1175"></a><span class="ln">1175</span>            [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-changes-name&quot;</span>; <span class="hljs-title">Attr</span>.title (attrEnc file) ] [ textEnc (<span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> file) ]
+<a id="L1176"></a><span class="ln">1176</span>              <span class="hljs-title">Elem</span>.ul
+<a id="L1177"></a><span class="ln">1177</span>                [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-changes-list&quot;</span> ]
+<a id="L1178"></a><span class="ln">1178</span>                [ <span class="hljs-keyword">for</span> tweak <span class="hljs-keyword">in</span> tweaks <span class="hljs-symbol">-&gt;</span>
+<a id="L1179"></a><span class="ln">1179</span>                    <span class="hljs-title">Elem</span>.li
+<a id="L1180"></a><span class="ln">1180</span>                      [ testid <span class="hljs-string">&quot;live-changes-tweak&quot;</span> ]
+<a id="L1181"></a><span class="ln">1181</span>                      [ textEnc (sprintf <span class="hljs-string">&quot;%s: %s → %s&quot;</span> (<span class="hljs-title">RowKey</span>.text tweak.<span class="hljs-title">Row</span>) tweak.<span class="hljs-title">Before</span> tweak.<span class="hljs-title">After</span>) ] ] ])
+<a id="L1182"></a><span class="ln">1182</span>      <span class="hljs-keyword">let</span> evolvedLines <span class="hljs-symbol">=</span>
+<a id="L1183"></a><span class="ln">1183</span>        <span class="hljs-keyword">match</span> changes.<span class="hljs-title">Evolved</span> <span class="hljs-keyword">with</span>
+<a id="L1184"></a><span class="ln">1184</span>        <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> []
+<a id="L1185"></a><span class="ln">1185</span>        <span class="hljs-symbol">|</span> evolved <span class="hljs-symbol">-&gt;</span>
+<a id="L1186"></a><span class="ln">1186</span>          [ <span class="hljs-title">Elem</span>.div
+<a id="L1187"></a><span class="ln">1187</span>              [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-changes-file&quot;</span>; testid <span class="hljs-string">&quot;live-changes-evolved&quot;</span> ]
+<a id="L1188"></a><span class="ln">1188</span>              [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-changes-name&quot;</span> ] [ textEnc <span class="hljs-string">&quot;Changed by the program&quot;</span> ]
+<a id="L1189"></a><span class="ln">1189</span>                <span class="hljs-title">Elem</span>.ul
+<a id="L1190"></a><span class="ln">1190</span>                  [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-changes-list&quot;</span> ]
+<a id="L1191"></a><span class="ln">1191</span>                  [ <span class="hljs-keyword">for</span> change <span class="hljs-keyword">in</span> evolved <span class="hljs-symbol">-&gt;</span>
+<a id="L1192"></a><span class="ln">1192</span>                      <span class="hljs-title">Elem</span>.li [] [ textEnc (sprintf <span class="hljs-string">&quot;%s: %s → %s&quot;</span> (<span class="hljs-title">RowKey</span>.text change.<span class="hljs-title">Row</span>) change.<span class="hljs-title">Initial</span> change.<span class="hljs-title">Now</span>) ] ] ] ]
+<a id="L1193"></a><span class="ln">1193</span>      <span class="hljs-keyword">let</span> actions <span class="hljs-symbol">=</span>
+<a id="L1194"></a><span class="ln">1194</span>        <span class="hljs-keyword">match</span> changes.<span class="hljs-title">Tweaks</span> <span class="hljs-keyword">with</span>
+<a id="L1195"></a><span class="ln">1195</span>        <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> []
+<a id="L1196"></a><span class="ln">1196</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1197"></a><span class="ln">1197</span>          [ batchButton <span class="hljs-string">&quot;live-changes-save-all&quot;</span> <span class="hljs-string">&quot;Write every tweak into its file. A value the program changed is not included.&quot;</span> <span class="hljs-string">&quot;Save all&quot;</span> (<span class="hljs-title">ChangesStrip</span>.<span class="hljs-title">Batch</span>.saveAll changes)
+<a id="L1198"></a><span class="ln">1198</span>            batchButton <span class="hljs-string">&quot;live-changes-revert-all&quot;</span> <span class="hljs-string">&quot;Put the file&#39;s value back for every tweak. A value the program changed is not included.&quot;</span> <span class="hljs-string">&quot;Revert all&quot;</span> (<span class="hljs-title">ChangesStrip</span>.<span class="hljs-title">Batch</span>.revertAll changes) ]
+<a id="L1199"></a><span class="ln">1199</span>      [ <span class="hljs-title">Elem</span>.div
+<a id="L1200"></a><span class="ln">1200</span>          [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-changes&quot;</span>; testid <span class="hljs-string">&quot;live-changes&quot;</span> ]
+<a id="L1201"></a><span class="ln">1201</span>          [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-changes-count&quot;</span>; testid <span class="hljs-string">&quot;live-changes-count&quot;</span> ] [ textEnc (<span class="hljs-title">ChangesStrip</span>.summary changes) ]
+<a id="L1202"></a><span class="ln">1202</span>            <span class="hljs-keyword">yield</span><span class="hljs-symbol">!</span> actions
+<a id="L1203"></a><span class="ln">1203</span>            <span class="hljs-keyword">yield</span><span class="hljs-symbol">!</span> tweakLines
+<a id="L1204"></a><span class="ln">1204</span>            <span class="hljs-keyword">yield</span><span class="hljs-symbol">!</span> evolvedLines ] ]
+<a id="L1205"></a><span class="ln">1205</span>  
+<a id="L1206"></a><span class="ln">1206</span>  <span class="hljs-comment">/// The two numbers of a row whose file and running program disagree. A record, so the two cannot be swapped by mistake.</span>
+<a id="L1207"></a><span class="ln">1207</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ValuesDiffer</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">RunningValue</span><span class="hljs-symbol">:</span> string; <span class="hljs-title">SavedValue</span><span class="hljs-symbol">:</span> string }
+<a id="L1208"></a><span class="ln">1208</span>  
+<a id="L1209"></a><span class="ln">1209</span>  <span class="hljs-comment">/// Whether a row&#39;s value exists only in the session, so the one way to change it is to evaluate new code there. A value that no</span>
+<a id="L1210"></a><span class="ln">1210</span>  <span class="hljs-comment">/// file binds says so; a part the file does not spell, or a file list that is not known, is the state&#39;s job to explain.</span>
+<a id="L1211"></a><span class="ln">1211</span>  <span class="hljs-keyword">let</span> changesOnlyByEvaluating (state<span class="hljs-symbol">:</span> <span class="hljs-title">PersistenceState</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L1212"></a><span class="ln">1212</span>    <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L1213"></a><span class="ln">1213</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span> <span class="hljs-title">NotInFileWhy</span>.<span class="hljs-title">NoOwnedFileBindsIt</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L1214"></a><span class="ln">1214</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span>(<span class="hljs-title">NotInFileWhy</span>.<span class="hljs-title">OwnedFilesUnknown</span> _)
+<a id="L1215"></a><span class="ln">1215</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span>(<span class="hljs-title">NotInFileWhy</span>.<span class="hljs-title">NotSpelledInTheFile</span> _)
+<a id="L1216"></a><span class="ln">1216</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Held</span>
+<a id="L1217"></a><span class="ln">1217</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> _
+<a id="L1218"></a><span class="ln">1218</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span> _
+<a id="L1219"></a><span class="ln">1219</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Ambiguous</span> _
+<a id="L1220"></a><span class="ln">1220</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Tweaked</span> _
+<a id="L1221"></a><span class="ln">1221</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Evolved</span> _
+<a id="L1222"></a><span class="ln">1222</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">DiffersFromFile</span> _
+<a id="L1223"></a><span class="ln">1223</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">StaleAddress</span> _
+<a id="L1224"></a><span class="ln">1224</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Refused</span> _
+<a id="L1225"></a><span class="ln">1225</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Writing</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L1226"></a><span class="ln">1226</span>  
+<a id="L1227"></a><span class="ln">1227</span>  <span class="hljs-comment">/// The way to change a value no file holds: a button that opens the Evaluate box and puts the cursor in it. The page said &quot;Change it</span>
+<a id="L1228"></a><span class="ln">1228</span>  <span class="hljs-comment">/// with Evaluate, top of Output&quot; in words, and every reviewer asked where; this is that place. Inside a summary a click would fold the</span>
+<a id="L1229"></a><span class="ln">1229</span>  <span class="hljs-comment">/// row, so it stops the click from reaching it.</span>
+<a id="L1230"></a><span class="ln">1230</span>  <span class="hljs-keyword">let</span> evaluateLink <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L1231"></a><span class="ln">1231</span>    <span class="hljs-title">Elem</span>.button
+<a id="L1232"></a><span class="ln">1232</span>      [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;session-btn session-btn-labeled live-evaluate-link&quot;</span>
+<a id="L1233"></a><span class="ln">1233</span>        <span class="hljs-title">Attr</span>.type&#39; <span class="hljs-string">&quot;button&quot;</span>
+<a id="L1234"></a><span class="ln">1234</span>        testid <span class="hljs-string">&quot;tweak-evaluate-link&quot;</span>
+<a id="L1235"></a><span class="ln">1235</span>        <span class="hljs-title">Attr</span>.title <span class="hljs-string">&quot;No file holds this value, so it changes only when you evaluate new code in this session. This opens the Evaluate box.&quot;</span>
+<a id="L1236"></a><span class="ln">1236</span>        <span class="hljs-title">Sink</span>.onClick (<span class="hljs-string">&quot;event.preventDefault(); event.stopPropagation(); var d = document.getElementById(&#39;evaluate-section&#39;); if (d) { d.open = true; var t = d.querySelector(&#39;textarea&#39;); if (t) { t.focus() } }&quot;</span>) ]
+<a id="L1237"></a><span class="ln">1237</span>      [ <span class="hljs-title">Text</span>.raw <span class="hljs-string">&quot;λ Edit in Evaluate&quot;</span> ]
+<a id="L1238"></a><span class="ln">1238</span>  
+<a id="L1239"></a><span class="ln">1239</span>  <span class="hljs-comment">/// What a row that was written to a file nothing is watching says. Only a row that was written says it: said under every row of the</span>
+<a id="L1240"></a><span class="ln">1240</span>  <span class="hljs-comment">/// file before any write, it was ten copies of one sentence. The pane says the same fact once, ahead of any edit, in its caption</span>
+<a id="L1241"></a><span class="ln">1241</span>  <span class="hljs-comment">/// (`PaneNote.ChangesGoToAnUnwatchedFile`).</span>
+<a id="L1242"></a><span class="ln">1242</span>  <span class="hljs-keyword">let</span> notWatchedSentence (values<span class="hljs-symbol">:</span> <span class="hljs-title">ValuesDiffer</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L1243"></a><span class="ln">1243</span>    <span class="hljs-comment">// The pane&#39;s caption names the changed bindings and both remedies once; the row says only its own two numbers.</span>
+<a id="L1244"></a><span class="ln">1244</span>    sprintf <span class="hljs-string">&quot;Saved as %s. The session still runs %s.&quot;</span> values.<span class="hljs-title">SavedValue</span> values.<span class="hljs-title">RunningValue</span>
+<a id="L1245"></a><span class="ln">1245</span>  
+<a id="L1246"></a><span class="ln">1246</span>  <span class="hljs-comment">/// The running value and the file&#39;s, while the two differ. The sentence names both numbers, because a row that shows 9.8 in its</span>
+<a id="L1247"></a><span class="ln">1247</span>  <span class="hljs-comment">/// heading and 9.9 at its slider left three reviewers asking which was live.</span>
+<a id="L1248"></a><span class="ln">1248</span>  <span class="hljs-keyword">let</span> differingValues (state<span class="hljs-symbol">:</span> <span class="hljs-title">PersistenceState</span>) <span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> string) option <span class="hljs-symbol">=</span>
+<a id="L1249"></a><span class="ln">1249</span>    <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L1250"></a><span class="ln">1250</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">DiffersFromFile</span>(running, file) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span>(running, file.<span class="hljs-title">Text</span>)
+<a id="L1251"></a><span class="ln">1251</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> _
+<a id="L1252"></a><span class="ln">1252</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span> _
+<a id="L1253"></a><span class="ln">1253</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Held</span>
+<a id="L1254"></a><span class="ln">1254</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span> _
+<a id="L1255"></a><span class="ln">1255</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Ambiguous</span> _
+<a id="L1256"></a><span class="ln">1256</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Tweaked</span> _
+<a id="L1257"></a><span class="ln">1257</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Evolved</span> _
+<a id="L1258"></a><span class="ln">1258</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">StaleAddress</span> _
+<a id="L1259"></a><span class="ln">1259</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Refused</span> _
+<a id="L1260"></a><span class="ln">1260</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Writing</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1261"></a><span class="ln">1261</span>  
+<a id="L1262"></a><span class="ln">1262</span>  <span class="hljs-comment">/// The whole bindings that have a change saved to a file nothing watches and not run by the session. The pane&#39;s caption names them.</span>
+<a id="L1263"></a><span class="ln">1263</span>  <span class="hljs-keyword">let</span> pendingChanges (view<span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span>) <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L1264"></a><span class="ln">1264</span>    view.<span class="hljs-title">Rows</span>
+<a id="L1265"></a><span class="ln">1265</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList
+<a id="L1266"></a><span class="ln">1266</span>    <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> (key, row) <span class="hljs-symbol">-&gt;</span>
+<a id="L1267"></a><span class="ln">1267</span>      <span class="hljs-keyword">match</span> differingValues row.<span class="hljs-title">State</span>, row.<span class="hljs-title">Watching</span> <span class="hljs-keyword">with</span>
+<a id="L1268"></a><span class="ln">1268</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _, <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">NotWatched</span> <span class="hljs-keyword">when</span> <span class="hljs-title">List</span>.isEmpty key.<span class="hljs-title">Labels</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> key.<span class="hljs-title">Binding</span>
+<a id="L1269"></a><span class="ln">1269</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _, <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">NotWatched</span>
+<a id="L1270"></a><span class="ln">1270</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _, <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">Watched</span>
+<a id="L1271"></a><span class="ln">1271</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1272"></a><span class="ln">1272</span>  
+<a id="L1273"></a><span class="ln">1273</span>  <span class="hljs-keyword">let</span> reloadNodes (view<span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> list <span class="hljs-symbol">=</span>
+<a id="L1274"></a><span class="ln">1274</span>    <span class="hljs-keyword">let</span> watching <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> list <span class="hljs-symbol">=</span>
+<a id="L1275"></a><span class="ln">1275</span>      <span class="hljs-keyword">match</span> view.<span class="hljs-title">Watching</span>, view.<span class="hljs-title">Place</span>, differingValues view.<span class="hljs-title">State</span> <span class="hljs-keyword">with</span>
+<a id="L1276"></a><span class="ln">1276</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">NotWatched</span>, <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> _, <span class="hljs-title">Some</span>(running, inFile) <span class="hljs-symbol">-&gt;</span>
+<a id="L1277"></a><span class="ln">1277</span>        [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-reload live-tone-notice&quot;</span>; testid <span class="hljs-string">&quot;tweak-watching&quot;</span> ] [ textEnc (notWatchedSentence { <span class="hljs-title">RunningValue</span> <span class="hljs-symbol">=</span> running; <span class="hljs-title">SavedValue</span> <span class="hljs-symbol">=</span> inFile }) ] ]
+<a id="L1278"></a><span class="ln">1278</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">NotWatched</span>, <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> _, <span class="hljs-title">None</span>
+<a id="L1279"></a><span class="ln">1279</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">NotWatched</span>, <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span>, _
+<a id="L1280"></a><span class="ln">1280</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">Watched</span>, _, _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L1281"></a><span class="ln">1281</span>    <span class="hljs-keyword">let</span> line <span class="hljs-symbol">=</span>
+<a id="L1282"></a><span class="ln">1282</span>      <span class="hljs-keyword">match</span> describeReload view.<span class="hljs-title">Reload</span> <span class="hljs-keyword">with</span>
+<a id="L1283"></a><span class="ln">1283</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadLine</span>.<span class="hljs-title">NoLine</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L1284"></a><span class="ln">1284</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ReloadLine</span>.<span class="hljs-title">Line</span>(text, tone, more) <span class="hljs-symbol">-&gt;</span>
+<a id="L1285"></a><span class="ln">1285</span>        [ <span class="hljs-title">Elem</span>.span
+<a id="L1286"></a><span class="ln">1286</span>            [ <span class="hljs-title">Attr</span>.class&#39; (sprintf <span class="hljs-string">&quot;live-reload %s&quot;</span> (<span class="hljs-title">Tone</span>.cssClass tone))
+<a id="L1287"></a><span class="ln">1287</span>              testid <span class="hljs-string">&quot;tweak-reload&quot;</span>
+<a id="L1288"></a><span class="ln">1288</span>              <span class="hljs-title">Attr</span>.title (attrEnc more) ]
+<a id="L1289"></a><span class="ln">1289</span>            [ textEnc text ] ]
+<a id="L1290"></a><span class="ln">1290</span>    <span class="hljs-keyword">match</span> view.<span class="hljs-title">Watching</span>, view.<span class="hljs-title">Reload</span> <span class="hljs-keyword">with</span>
+<a id="L1291"></a><span class="ln">1291</span>    <span class="hljs-comment">// A row nobody has written to says nothing, watched or not: the pane&#39;s caption says a file is not watched, once.</span>
+<a id="L1292"></a><span class="ln">1292</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">NotWatched</span>, <span class="hljs-title">RowReload</span>.<span class="hljs-title">NoWriteYet</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L1293"></a><span class="ln">1293</span>    <span class="hljs-comment">// Written, and nothing is watching the file: no verdict from hot reload can be about this file, so none is shown. One sentence says</span>
+<a id="L1294"></a><span class="ln">1294</span>    <span class="hljs-comment">// the file is ahead, for as long as it is. When the session holds the file&#39;s value (an Apply, or the person evaluated it), &quot;the</span>
+<a id="L1295"></a><span class="ln">1295</span>    <span class="hljs-comment">// running session still has the old value&quot; would be false, and nothing is said.</span>
+<a id="L1296"></a><span class="ln">1296</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">NotWatched</span>, <span class="hljs-title">RowReload</span>.<span class="hljs-title">Watching</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1297"></a><span class="ln">1297</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">NumberLabels</span>.ofState view.<span class="hljs-title">State</span> <span class="hljs-keyword">with</span>
+<a id="L1298"></a><span class="ln">1298</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NumberLabels</span>.<span class="hljs-title">RunningAndFile</span> <span class="hljs-symbol">-&gt;</span> watching
+<a id="L1299"></a><span class="ln">1299</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NumberLabels</span>.<span class="hljs-title">OneNumber</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L1300"></a><span class="ln">1300</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">Watched</span>, (<span class="hljs-title">RowReload</span>.<span class="hljs-title">NoWriteYet</span> <span class="hljs-symbol">|</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">Watching</span> _) <span class="hljs-symbol">-&gt;</span> line
+<a id="L1301"></a><span class="ln">1301</span>  
+<a id="L1302"></a><span class="ln">1302</span>  <span class="hljs-comment">/// Whether a formula reads a name: the whole word, so `antigravity` and `world.gravity` are other things. Written and checked in a</span>
+<a id="L1303"></a><span class="ln">1303</span>  <span class="hljs-comment">/// SageFs session on real strings before it went into this file.</span>
+<a id="L1304"></a><span class="ln">1304</span>  <span class="hljs-keyword">let</span> mentions (row<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (expression<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L1305"></a><span class="ln">1305</span>    <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">IsMatch</span>(expression, sprintf <span class="hljs-string">@&quot;(?&lt;![\w.])%s(?!\w)&quot;</span> (<span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Escape</span> row.<span class="hljs-title">Binding</span>))
+<a id="L1306"></a><span class="ln">1306</span>  
+<a id="L1307"></a><span class="ln">1307</span>  <span class="hljs-comment">/// The formula a row is, when it is one the file works out from other values.</span>
+<a id="L1308"></a><span class="ln">1308</span>  <span class="hljs-keyword">let</span> formulaOf (state<span class="hljs-symbol">:</span> <span class="hljs-title">PersistenceState</span>) <span class="hljs-symbol">:</span> string option <span class="hljs-symbol">=</span>
+<a id="L1309"></a><span class="ln">1309</span>    <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L1310"></a><span class="ln">1310</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span>(place, <span class="hljs-title">DerivedWhy</span>.<span class="hljs-title">AFormula</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> place.<span class="hljs-title">Text</span>
+<a id="L1311"></a><span class="ln">1311</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Derived</span>(_, <span class="hljs-title">DerivedWhy</span>.<span class="hljs-title">AContainer</span>)
+<a id="L1312"></a><span class="ln">1312</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> _
+<a id="L1313"></a><span class="ln">1313</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span> _
+<a id="L1314"></a><span class="ln">1314</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Held</span>
+<a id="L1315"></a><span class="ln">1315</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Ambiguous</span> _
+<a id="L1316"></a><span class="ln">1316</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">DiffersFromFile</span> _
+<a id="L1317"></a><span class="ln">1317</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Tweaked</span> _
+<a id="L1318"></a><span class="ln">1318</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Evolved</span> _
+<a id="L1319"></a><span class="ln">1319</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">StaleAddress</span> _
+<a id="L1320"></a><span class="ln">1320</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Refused</span> _
+<a id="L1321"></a><span class="ln">1321</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Writing</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L1322"></a><span class="ln">1322</span>  
+<a id="L1323"></a><span class="ln">1323</span>  <span class="hljs-comment">/// The whole bindings a row&#39;s formula reads that have a change saved and not yet applied. After a nudge, `jump = gravity * 2.0` kept</span>
+<a id="L1324"></a><span class="ln">1324</span>  <span class="hljs-comment">/// showing 19.6 beside a gravity that was about to be 9.9, with nothing to say so.</span>
+<a id="L1325"></a><span class="ln">1325</span>  <span class="hljs-keyword">let</span> pendingDependencies (view<span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span>) (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> string list <span class="hljs-symbol">=</span>
+<a id="L1326"></a><span class="ln">1326</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind key view.<span class="hljs-title">Rows</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.bind (<span class="hljs-keyword">fun</span> row <span class="hljs-symbol">-&gt;</span> formulaOf row.<span class="hljs-title">State</span>) <span class="hljs-keyword">with</span>
+<a id="L1327"></a><span class="ln">1327</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L1328"></a><span class="ln">1328</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> formula <span class="hljs-symbol">-&gt;</span>
+<a id="L1329"></a><span class="ln">1329</span>      view.<span class="hljs-title">Rows</span>
+<a id="L1330"></a><span class="ln">1330</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList
+<a id="L1331"></a><span class="ln">1331</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> (other, row) <span class="hljs-symbol">-&gt;</span>
+<a id="L1332"></a><span class="ln">1332</span>        <span class="hljs-keyword">match</span> differingValues row.<span class="hljs-title">State</span> <span class="hljs-keyword">with</span>
+<a id="L1333"></a><span class="ln">1333</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-keyword">when</span> other <span class="hljs-symbol">&lt;&gt;</span> key <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">List</span>.isEmpty other.<span class="hljs-title">Labels</span> <span class="hljs-symbol">&amp;&amp;</span> mentions other formula <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> other.<span class="hljs-title">Binding</span>
+<a id="L1334"></a><span class="ln">1334</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _
+<a id="L1335"></a><span class="ln">1335</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L1336"></a><span class="ln">1336</span>  
+<a id="L1337"></a><span class="ln">1337</span>  <span class="hljs-comment">/// The note under a formula that reads a binding with a change waiting.</span>
+<a id="L1338"></a><span class="ln">1338</span>  <span class="hljs-keyword">let</span> dependencyNotes (view<span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span>) (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> list <span class="hljs-symbol">=</span>
+<a id="L1339"></a><span class="ln">1339</span>    <span class="hljs-keyword">match</span> pendingDependencies view key <span class="hljs-keyword">with</span>
+<a id="L1340"></a><span class="ln">1340</span>    <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> []
+<a id="L1341"></a><span class="ln">1341</span>    <span class="hljs-symbol">|</span> names <span class="hljs-symbol">-&gt;</span>
+<a id="L1342"></a><span class="ln">1342</span>      [ <span class="hljs-title">Elem</span>.div
+<a id="L1343"></a><span class="ln">1343</span>          [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-detail live-tone-notice&quot;</span>; testid <span class="hljs-string">&quot;tweak-depends&quot;</span> ]
+<a id="L1344"></a><span class="ln">1344</span>          [ textEnc (sprintf <span class="hljs-string">&quot;Reads %s, which has a saved change that is not live yet. This value changes when that change goes live.&quot;</span> (<span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span> names)) ] ]
+<a id="L1345"></a><span class="ln">1345</span>  
+<a id="L1346"></a><span class="ln">1346</span>  <span class="hljs-comment">/// The strip under a row: the state as a chip and a sentence, the knob where the state allows one, the row&#39;s undo and redo, and what</span>
+<a id="L1347"></a><span class="ln">1347</span>  <span class="hljs-comment">/// the app did with its last write. Every row the pane has something to say about gets one, so no row is silent about its file.</span>
+<a id="L1348"></a><span class="ln">1348</span>  <span class="hljs-comment">/// `notes` are extra sentences the caller knows and the row alone cannot (what else it depends on).</span>
+<a id="L1349"></a><span class="ln">1349</span>  <span class="hljs-keyword">let</span> renderStripWith (notes<span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> list) (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (view<span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span>) (placement<span class="hljs-symbol">:</span> <span class="hljs-title">Placement</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span>
+<a id="L1350"></a><span class="ln">1350</span>    <span class="hljs-keyword">let</span> described <span class="hljs-symbol">=</span> describe view.<span class="hljs-title">State</span>
+<a id="L1351"></a><span class="ln">1351</span>    <span class="hljs-keyword">let</span> whereChip <span class="hljs-symbol">=</span>
+<a id="L1352"></a><span class="ln">1352</span>      <span class="hljs-keyword">match</span> view.<span class="hljs-title">Place</span> <span class="hljs-keyword">with</span>
+<a id="L1353"></a><span class="ln">1353</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> place <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-where&quot;</span>; <span class="hljs-title">Attr</span>.title (attrEnc place.<span class="hljs-title">File</span>) ] [ textEnc (whereOf place) ] ]
+<a id="L1354"></a><span class="ln">1354</span>      <span class="hljs-comment">// No file holds this value, so the Source cell says &quot;n/a&quot; and not nothing: an empty cell reads as a missing answer.</span>
+<a id="L1355"></a><span class="ln">1355</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span> <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-where&quot;</span>; <span class="hljs-title">Attr</span>.title <span class="hljs-string">&quot;No file holds this value, so there is no source line.&quot;</span> ] [ textEnc <span class="hljs-string">&quot;n/a&quot;</span> ] ]
+<a id="L1356"></a><span class="ln">1356</span>    <span class="hljs-keyword">let</span> controls <span class="hljs-symbol">=</span>
+<a id="L1357"></a><span class="ln">1357</span>      <span class="hljs-keyword">match</span> placement <span class="hljs-keyword">with</span>
+<a id="L1358"></a><span class="ln">1358</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Placement</span>.<span class="hljs-title">OnLeafRow</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1359"></a><span class="ln">1359</span>        <span class="hljs-keyword">let</span> knob <span class="hljs-symbol">=</span> controlNodes key view
+<a id="L1360"></a><span class="ln">1360</span>        <span class="hljs-comment">// While the file and the running program disagree, the knob&#39;s number is the file&#39;s, and it says so.</span>
+<a id="L1361"></a><span class="ln">1361</span>        <span class="hljs-keyword">let</span> fileTag <span class="hljs-symbol">=</span>
+<a id="L1362"></a><span class="ln">1362</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">NumberLabels</span>.ofState view.<span class="hljs-title">State</span>, knob <span class="hljs-keyword">with</span>
+<a id="L1363"></a><span class="ln">1363</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">NumberLabels</span>.<span class="hljs-title">RunningAndFile</span>, _ <span class="hljs-symbol">::</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1364"></a><span class="ln">1364</span>            [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-number-tag&quot;</span>; <span class="hljs-title">Attr</span>.title <span class="hljs-title">NumberLabels</span>.fileMeaning; testid <span class="hljs-string">&quot;tweak-file-tag&quot;</span> ] [ textEnc <span class="hljs-title">NumberLabels</span>.fileWord ] ]
+<a id="L1365"></a><span class="ln">1365</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">NumberLabels</span>.<span class="hljs-title">RunningAndFile</span>, []
+<a id="L1366"></a><span class="ln">1366</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">NumberLabels</span>.<span class="hljs-title">OneNumber</span>, _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L1367"></a><span class="ln">1367</span>        <span class="hljs-comment">// Undo, redo and Apply are one group, so on the wide layout they take one cell under the slider.</span>
+<a id="L1368"></a><span class="ln">1368</span>        <span class="hljs-keyword">let</span> actions <span class="hljs-symbol">=</span>
+<a id="L1369"></a><span class="ln">1369</span>          <span class="hljs-keyword">match</span> historyNodes key view <span class="hljs-symbol">@</span> applyNodes key view <span class="hljs-symbol">@</span> tryNodes key view <span class="hljs-symbol">@</span> savingNodes key view <span class="hljs-keyword">with</span>
+<a id="L1370"></a><span class="ln">1370</span>          <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> []
+<a id="L1371"></a><span class="ln">1371</span>          <span class="hljs-symbol">|</span> nodes <span class="hljs-symbol">-&gt;</span> [ <span class="hljs-title">Elem</span>.span [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-actions&quot;</span> ] nodes ]
+<a id="L1372"></a><span class="ln">1372</span>        fileTag <span class="hljs-symbol">@</span> knob <span class="hljs-symbol">@</span> actions
+<a id="L1373"></a><span class="ln">1373</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Placement</span>.<span class="hljs-title">InsideSummary</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L1374"></a><span class="ln">1374</span>    <span class="hljs-keyword">let</span> reload <span class="hljs-symbol">=</span>
+<a id="L1375"></a><span class="ln">1375</span>      <span class="hljs-keyword">match</span> placement <span class="hljs-keyword">with</span>
+<a id="L1376"></a><span class="ln">1376</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Placement</span>.<span class="hljs-title">OnLeafRow</span> <span class="hljs-symbol">-&gt;</span> reloadNodes view
+<a id="L1377"></a><span class="ln">1377</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Placement</span>.<span class="hljs-title">InsideSummary</span> <span class="hljs-symbol">-&gt;</span> []
+<a id="L1378"></a><span class="ln">1378</span>    <span class="hljs-keyword">let</span> shown <span class="hljs-symbol">=</span> stripShown view.<span class="hljs-title">State</span>
+<a id="L1379"></a><span class="ln">1379</span>    <span class="hljs-title">Elem</span>.div
+<a id="L1380"></a><span class="ln">1380</span>      [ <span class="hljs-title">Attr</span>.id (<span class="hljs-title">TweakSignals</span>.stripId key)
+<a id="L1381"></a><span class="ln">1381</span>        <span class="hljs-title">Attr</span>.class&#39; (<span class="hljs-keyword">match</span> shown <span class="hljs-keyword">with</span> <span class="hljs-title">StripShown</span>.<span class="hljs-title">Strip</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;live-tweak&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-title">StripShown</span>.<span class="hljs-title">Marker</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;live-tweak live-tweak-marker&quot;</span>)
+<a id="L1382"></a><span class="ln">1382</span>        testid <span class="hljs-string">&quot;tweak-row&quot;</span>
+<a id="L1383"></a><span class="ln">1383</span>        <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;data-state&quot;</span> (<span class="hljs-title">UserText</span>.ofString (<span class="hljs-title">PersistenceState</span>.token view.<span class="hljs-title">State</span>))
+<a id="L1384"></a><span class="ln">1384</span>        <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;data-row&quot;</span> (<span class="hljs-title">UserText</span>.ofString (<span class="hljs-title">RowKey</span>.text key)) ]
+<a id="L1385"></a><span class="ln">1385</span>      (<span class="hljs-keyword">match</span> shown <span class="hljs-keyword">with</span>
+<a id="L1386"></a><span class="ln">1386</span>       <span class="hljs-comment">// A marker row has no strip, but its Source cell says &quot;n/a&quot; when no file holds the value, so the column has an answer in every row.</span>
+<a id="L1387"></a><span class="ln">1387</span>       <span class="hljs-symbol">|</span> <span class="hljs-title">StripShown</span>.<span class="hljs-title">Marker</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1388"></a><span class="ln">1388</span>         (<span class="hljs-keyword">match</span> view.<span class="hljs-title">Place</span> <span class="hljs-keyword">with</span>
+<a id="L1389"></a><span class="ln">1389</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span> <span class="hljs-symbol">-&gt;</span> whereChip
+<a id="L1390"></a><span class="ln">1390</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> _ <span class="hljs-symbol">-&gt;</span> [])
+<a id="L1391"></a><span class="ln">1391</span>       <span class="hljs-symbol">|</span> <span class="hljs-title">StripShown</span>.<span class="hljs-title">Strip</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1392"></a><span class="ln">1392</span>         [ <span class="hljs-keyword">yield</span>
+<a id="L1393"></a><span class="ln">1393</span>             <span class="hljs-title">Elem</span>.span
+<a id="L1394"></a><span class="ln">1394</span>               [ <span class="hljs-title">Attr</span>.class&#39; (sprintf <span class="hljs-string">&quot;live-state %s&quot;</span> (<span class="hljs-title">Tone</span>.cssClass described.<span class="hljs-title">Tone</span>))
+<a id="L1395"></a><span class="ln">1395</span>                 testid <span class="hljs-string">&quot;tweak-state&quot;</span>
+<a id="L1396"></a><span class="ln">1396</span>                 <span class="hljs-comment">// The label as data, so the stylesheet can give &quot;has parts&quot; and &quot;formula&quot; marks of their own.</span>
+<a id="L1397"></a><span class="ln">1397</span>                 <span class="hljs-title">Sink</span>.attr <span class="hljs-string">&quot;data-label&quot;</span> (<span class="hljs-title">UserText</span>.ofString described.<span class="hljs-title">Label</span>)
+<a id="L1398"></a><span class="ln">1398</span>                 <span class="hljs-title">Attr</span>.title (attrEnc (badgeTitle view.<span class="hljs-title">State</span>)) ]
+<a id="L1399"></a><span class="ln">1399</span>               [ textEnc described.<span class="hljs-title">Label</span> ]
+<a id="L1400"></a><span class="ln">1400</span>           <span class="hljs-keyword">yield</span><span class="hljs-symbol">!</span> whereChip
+<a id="L1401"></a><span class="ln">1401</span>           <span class="hljs-keyword">yield</span><span class="hljs-symbol">!</span> controls
+<a id="L1402"></a><span class="ln">1402</span>           <span class="hljs-keyword">yield</span><span class="hljs-symbol">!</span> reload
+<a id="L1403"></a><span class="ln">1403</span>           <span class="hljs-keyword">match</span> detailShown view.<span class="hljs-title">State</span> <span class="hljs-keyword">with</span>
+<a id="L1404"></a><span class="ln">1404</span>           <span class="hljs-symbol">|</span> <span class="hljs-title">DetailShown</span>.<span class="hljs-title">OnTheRow</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">yield</span> <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-detail&quot;</span>; testid <span class="hljs-string">&quot;tweak-detail&quot;</span> ] [ textEnc described.<span class="hljs-title">Detail</span> ]
+<a id="L1405"></a><span class="ln">1405</span>           <span class="hljs-symbol">|</span> <span class="hljs-title">DetailShown</span>.<span class="hljs-title">InTheTooltipOnly</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1406"></a><span class="ln">1406</span>           <span class="hljs-keyword">match</span> <span class="hljs-title">NextStep</span>.ofRow view, <span class="hljs-title">ApplyToSession</span>.offerFor key view <span class="hljs-keyword">with</span>
+<a id="L1407"></a><span class="ln">1407</span>           <span class="hljs-symbol">|</span> <span class="hljs-title">NextStep</span>.<span class="hljs-title">NoNextStep</span>, _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1408"></a><span class="ln">1408</span>           <span class="hljs-comment">// The button is the next step and says so in its own words, so no second sentence repeats it: a reviewer counted the row&#39;s</span>
+<a id="L1409"></a><span class="ln">1409</span>           <span class="hljs-comment">// story four times (tag, sentence, &quot;Press Apply…&quot;, button).</span>
+<a id="L1410"></a><span class="ln">1410</span>           <span class="hljs-symbol">|</span> _, <span class="hljs-title">ApplyOffer</span>.<span class="hljs-title">Offered</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1411"></a><span class="ln">1411</span>           <span class="hljs-symbol">|</span> step, <span class="hljs-title">ApplyOffer</span>.<span class="hljs-title">NotOffered</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">yield</span> <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.class&#39; <span class="hljs-string">&quot;live-detail&quot;</span>; testid <span class="hljs-string">&quot;tweak-next&quot;</span> ] [ textEnc (<span class="hljs-title">NextStep</span>.sentence step) ]
+<a id="L1412"></a><span class="ln">1412</span>           <span class="hljs-keyword">match</span> describeThrough view.<span class="hljs-title">Through</span> <span class="hljs-keyword">with</span>
+<a id="L1413"></a><span class="ln">1413</span>           <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> through <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">yield</span> <span class="hljs-title">Elem</span>.div [ <span class="hljs-title">Attr</span>.class&#39; (sprintf <span class="hljs-string">&quot;live-detail %s&quot;</span> (<span class="hljs-title">Tone</span>.cssClass through.<span class="hljs-title">Tone</span>)); testid <span class="hljs-string">&quot;tweak-through&quot;</span> ] [ textEnc through.<span class="hljs-title">Detail</span> ]
+<a id="L1414"></a><span class="ln">1414</span>           <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L1415"></a><span class="ln">1415</span>           <span class="hljs-keyword">yield</span><span class="hljs-symbol">!</span> notes ])
+<a id="L1416"></a><span class="ln">1416</span>  
+<a id="L1417"></a><span class="ln">1417</span>  <span class="hljs-keyword">let</span> renderStrip (key<span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span>) (view<span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span>) (placement<span class="hljs-symbol">:</span> <span class="hljs-title">Placement</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span> <span class="hljs-symbol">=</span> renderStripWith [] key view placement
+<a id="L1418"></a><span class="ln">1418</span>  
+</pre></body></html>

@@ -12,7 +12,7 @@
   <path d="M0 0 H1600 V92 L1440 104 L1240 86 L1040 108 L830 88 L620 106 L400 86 L190 108 L0 90 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
   <path d="M0 900 V820 L180 838 L360 812 L540 834 L730 810 L920 836 L1110 812 L1300 834 L1460 810 L1600 828 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
 
-  <text x="800" y="156" fill="#f2a33a" font-family="sans-serif" font-size="38" font-weight="700" text-anchor="middle">one source sheet, cut into two processes</text>
+  <text x="800" y="156" fill="#f2a33a" font-family="sans-serif" font-size="43.43" font-weight="700" text-anchor="middle">one source sheet, cut into two processes</text>
 
   <!-- worker silhouette -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
@@ -44,8 +44,8 @@
     <circle cx="202" cy="352" r="64" fill="#3d2c1e"/>
     <path d="M138 332 Q200 270 266 332 L252 310 Q204 280 152 310 Z" fill="#1a120c" stroke="none"/>
   </g>
-  <text x="202" y="734" fill="#f0e6d2" font-family="sans-serif" font-size="30" font-weight="700" text-anchor="middle">worker</text>
-  <text x="202" y="766" fill="#9cc27f" font-family="sans-serif" font-size="22" text-anchor="middle">SageFs.Core</text>
+  <text x="202" y="734" fill="#f0e6d2" font-family="sans-serif" font-size="34.29" font-weight="700" text-anchor="middle">worker</text>
+  <text x="202" y="766" fill="#9cc27f" font-family="sans-serif" font-size="25.14" text-anchor="middle">SageFs.Core</text>
 
   <!-- the folded copies behind the one sheet -->
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
@@ -57,13 +57,13 @@
     <path d="M420 242 L1010 230 L1030 582 L438 596 Z" fill="#f0e6d2"/>
   </g>
   <path d="M970 236 L972 589" stroke="#1a120c" stroke-width="5" stroke-dasharray="14 14" opacity="0.55"/>
-  <text x="724" y="318" fill="#1a120c" font-family="sans-serif" font-size="48" font-weight="700" text-anchor="middle">FsiProtocol.fs</text>
-  <text x="724" y="374" fill="#1a120c" font-family="sans-serif" font-size="32" font-weight="700" text-anchor="middle">Request / Response</text>
+  <text x="724" y="318" fill="#1a120c" font-family="sans-serif" font-size="54.86" font-weight="700" text-anchor="middle">FsiProtocol.fs</text>
+  <text x="724" y="374" fill="#1a120c" font-family="sans-serif" font-size="36.57" font-weight="700" text-anchor="middle">Request / Response</text>
   <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
     <path d="M498 426 L950 416 L958 498 L506 510 Z" fill="#9cc27f"/>
   </g>
-  <text x="728" y="472" fill="#1a120c" font-family="sans-serif" font-size="27" font-weight="700" text-anchor="middle">BCL + FSharp.Core only</text>
-  <text x="728" y="548" fill="#1a120c" font-family="sans-serif" font-size="25" text-anchor="middle">one source ships in both processes</text>
+  <text x="728" y="472" fill="#1a120c" font-family="sans-serif" font-size="30.86" font-weight="700" text-anchor="middle">BCL + FSharp.Core only</text>
+  <text x="728" y="548" fill="#1a120c" font-family="sans-serif" font-size="28.57" text-anchor="middle">one source ships in both processes</text>
 
   <!-- the two copies reach the two processes -->
   <path d="M420 470 L322 470 M1030 470 L1118 470" stroke="#f2a33a" stroke-width="9" stroke-linecap="round"/>
@@ -78,8 +78,8 @@
     <path d="M1096 240 L1540 240 L1540 344 L1096 344 Z" fill="#1a120c" transform="translate(9 11)"/>
     <path d="M1096 240 L1540 240 L1540 344 L1096 344 Z" fill="#f0e6d2"/>
   </g>
-  <text x="1318" y="310" fill="#1a120c" font-family="sans-serif" font-size="36" font-weight="700" text-anchor="middle">checkSupported</text>
-  <text x="1318" y="386" fill="#f0e6d2" font-family="sans-serif" font-size="24" text-anchor="middle">at host start</text>
+  <text x="1318" y="310" fill="#1a120c" font-family="sans-serif" font-size="41.14" font-weight="700" text-anchor="middle">checkSupported</text>
+  <text x="1318" y="386" fill="#f0e6d2" font-family="sans-serif" font-size="27.43" text-anchor="middle">at host start</text>
   <!-- the door slab, still closed -->
   <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
     <path d="M1220 344 L1418 344 L1418 700 L1220 700 Z" fill="#1a120c" transform="translate(9 11)"/>
@@ -91,9 +91,9 @@
     <path d="M1124 514 L1388 504 L1398 636 L1134 648 Z" fill="#1a120c" transform="translate(9 11)"/>
     <path d="M1124 514 L1388 504 L1398 636 L1134 648 Z" fill="#ee7048"/>
   </g>
-  <text x="1261" y="566" fill="#1a120c" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">NotRepresentable</text>
-  <text x="1261" y="606" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">stops before a reply</text>
-  <text x="1150" y="760" fill="#ee7048" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">door stays shut</text>
+  <text x="1261" y="566" fill="#1a120c" font-family="sans-serif" font-size="29.71" font-weight="700" text-anchor="middle">NotRepresentable</text>
+  <text x="1261" y="606" fill="#1a120c" font-family="sans-serif" font-size="25.14" font-weight="700" text-anchor="middle">stops before a reply</text>
+  <text x="1150" y="760" fill="#ee7048" font-family="sans-serif" font-size="29.71" font-weight="700" text-anchor="middle">door stays shut</text>
 
   <!-- host silhouette behind the closed door -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round" opacity="0.85">
@@ -124,14 +124,14 @@
     <circle cx="1478" cy="556" r="46" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <circle cx="1478" cy="556" r="46" fill="#3d2c1e"/>
   </g>
-  <text x="1480" y="790" fill="#f0e6d2" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">isolated host</text>
+  <text x="1480" y="790" fill="#f0e6d2" font-family="sans-serif" font-size="29.71" font-weight="700" text-anchor="middle">isolated host</text>
 
   <!-- the plan, paid for once -->
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
     <path d="M540 696 L920 696 L936 788 L556 788 Z" fill="#1a120c" transform="translate(9 10)"/>
     <path d="M540 696 L920 696 L936 788 L556 788 Z" fill="#f2a33a"/>
   </g>
-  <text x="738" y="738" fill="#1a120c" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">one plan per type</text>
-  <text x="738" y="772" fill="#1a120c" font-family="sans-serif" font-size="21" text-anchor="middle">later values ride through it</text>
-  <text x="800" y="860" fill="#9cc27f" font-family="sans-serif" font-size="23" text-anchor="middle">the shape is proved before the host takes a request</text>
+  <text x="738" y="738" fill="#1a120c" font-family="sans-serif" font-size="29.71" font-weight="700" text-anchor="middle">one plan per type</text>
+  <text x="738" y="772" fill="#1a120c" font-family="sans-serif" font-size="24.00" text-anchor="middle">later values ride through it</text>
+  <text x="800" y="860" fill="#9cc27f" font-family="sans-serif" font-size="26.29" text-anchor="middle">the shape is proved before the host takes a request</text>
 </svg>

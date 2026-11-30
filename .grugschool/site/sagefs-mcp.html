@@ -12,7 +12,7 @@
   </head>
   <body data-page="sagefs-mcp">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="sagefs-mcp.html" data-page="sagefs-mcp" aria-current="page">tool calls route to workers with typed refusals</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
@@ -56,11 +56,11 @@
   <figcaption>The catalog lists tools; four call-time gates admit the call into one worker.</figcaption>
 </figure>
 <p>Caller identity comes from the bound connection. A member token names the member, a stdio client key survives reconnects, and the transport session id names an ordinary MCP connection. The self-declared agent name is the fallback for an unbound direct call (<a href="SageFs/McpAmbientCaller.fs.html#L28"><code>SageFs/McpAmbientCaller.fs:28#BOUND</code></a>, <a href="SageFs.Core/MemberTable.fs.html#L160"><code>SageFs.Core/MemberTable.fs:160#ConnectionIdentity</code></a>). <code>SessionMap</code> uses that resolved key, so two connections can claim the same label without sharing a session.</p>
-<p>Notification fan-out judges each connection by its own writes. A failed send releases the connection. A backlog past 262,144 unfinished bytes releases it too. A slow send under the ceiling stays alive because a starved pool or a busy reader can take time (<a href="SageFs.Core/McpFanout.fs.html#L159"><code>SageFs.Core/McpFanout.fs:159#262_144L</code></a>, <a href="SageFs.Core/McpFanout.fs.html#L238"><code>SageFs.Core/McpFanout.fs:238#slow</code></a>). The ledger tracks unfinished bytes and late faults so the next broadcast can drop a connection that failed after the previous wait ended (<a href="SageFs/McpServer.fs.html#L48"><code>SageFs/McpServer.fs:48#FanoutLedger</code></a>).</p>
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses stamps for identity, a route through a session manager to a worker with no embedded FSI, a call-time probe and a state check, with typed refusals beneath.">
-  <figcaption>Tool work crosses one route into a worker, and refusals keep their type beside the error.</figcaption>
+  <img src="art/cadence-a-host-id.svg" alt="A dispatch desk stamps ids, an admission gate refuses a full queue, and a read loop matches each reply to its waiter.">
+  <figcaption>An admission gate refuses when it is full and the read loop routes each reply by id. A tool call reaches one worker through four gates.</figcaption>
 </figure>
+<p>Notification fan-out judges each connection by its own writes. A failed send releases the connection. A backlog past 262,144 unfinished bytes releases it too. A slow send under the ceiling stays alive because a starved pool or a busy reader can take time (<a href="SageFs.Core/McpFanout.fs.html#L159"><code>SageFs.Core/McpFanout.fs:159#262_144L</code></a>, <a href="SageFs.Core/McpFanout.fs.html#L238"><code>SageFs.Core/McpFanout.fs:238#slow</code></a>). The ledger tracks unfinished bytes and late faults so the next broadcast can drop a connection that failed after the previous wait ended (<a href="SageFs/McpServer.fs.html#L48"><code>SageFs/McpServer.fs:48#FanoutLedger</code></a>).</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A local FSI session inside the MCP layer gives the daemon two sources of truth. The dashboard and the tool answer can disagree, and a worker crash becomes hard to tell from a tool bug.</p>
 <p>Classifying rendered text makes telemetry depend on wording. A message edit can silently move an event into another blocker. The exhaustive map keeps the decision beside the error algebra.</p>
@@ -68,11 +68,11 @@
 <p>Keying <code>SessionMap</code> by the declared name lets two clients share one entry. One client's session id becomes the other's, and a later call lands in the wrong REPL.</p>
 <p>A blocking send to every subscriber lets one stalled reader stop the rest. A fixed short cancel also drops clients that are reading when the pool is busy. The backlog policy drops connections that stopped reading and leaves slow healthy writes alone.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>Read <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a> first for the message and effect path that a tool call joins. Then read <code>SageFs/Mcp.fs</code> for routing, <code>SageFs/McpAmbientCaller.fs</code> and <code>SageFs.Core/MemberTable.fs</code> for identity, and <code>SageFs/McpTools.fs</code> for typed refusals. <code>SageFs/McpServer.fs</code> and <code>SageFs.Core/McpFanout.fs</code> own notification delivery. <a href="sagefs-session-target.html">one connection names the session it is watching</a> shows the dashboard's own per-connection naming of the same sessions. <code>confirmation-boundary-owner</code> names the two decisions a tool call crosses before its body runs. <code>work-admission-alternatives</code> weighs the lease a tool call may ask for before expensive work.</p>
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-mcp-gate.svg" alt="A fan-out ledger drops a connection past its buffered-byte ceiling while leaving a slow healthy write alone.">
-  <figcaption>The fan-out ledger drops a stalled connection and leaves a slow healthy write alone.</figcaption>
+  <img src="art/cadence-a-wire-plan.svg" alt="Three large replies pass through one plan for Response; reflection tools sit aside after the first build, and malformed input lands in MissingField or NotJson trays.">
+  <figcaption>One plan carries later replies and bad shapes land in typed trays. The fan-out ledger keeps each connection's buffered writes bounded.</figcaption>
 </figure>
+<p>Read <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a> first for the message path a tool call joins. Then read <code>SageFs/Mcp.fs</code> for routing, <code>SageFs/McpAmbientCaller.fs</code> and <code>SageFs.Core/MemberTable.fs</code> for identity, and <code>SageFs/McpTools.fs</code> for typed refusals. <code>SageFs/McpServer.fs</code> and <code>SageFs.Core/McpFanout.fs</code> own delivery. <code>confirmation-boundary-owner</code> names the two decisions before a tool body runs.</p>
 <h2 id="try-it">try it</h2>
 <p>The first arms show the shape of the mapping. <code>AmbiguousSessions</code> has its own blocker, and the match has no wildcard arm.</p>
 <p>the decisive line is <a href="SageFs/McpTools.fs.html#L43"><code>SageFs/McpTools.fs:43#AmbiguousSessions.</code></a></p>
@@ -133,43 +133,38 @@ flowchart LR
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="sagefs-mcp" data-total="5"><p class="grill-score"></p>
-          <div class="q" id="q-worker-per-session" data-q="sagefs-mcp/q-worker-per-session" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
+          <div class="q" id="q-worker-per-session" data-q="sagefs-mcp/q-worker-per-session" data-level="5" data-kind="choice" data-answer-hash="360caa42" data-why="Session state belongs to a process the daemon supervises, so the MCP layer only routes and never hosts FSI." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q1 · </b>grug calls an MCP tool for a session. where does the code that runs it live?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">in the caller process, which loads the project before it sends a request</button></li><li><button type="button" class="opt" data-i="2">in a shared worker that all sessions take turns using</button></li><li><button type="button" class="opt" data-i="3">in the session's worker process, reached through the session manager</button></li><li><button type="button" class="opt" data-i="4">in the MCP server process, which keeps a local FSI session for speed</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. in the session's worker process, reached through the session manager</p><div class="why-answer"><b>why</b><p>Session state belongs to a process the daemon supervises, so the MCP layer only routes and never hosts FSI.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-typed-refusal" data-q="sagefs-mcp/q-typed-refusal" data-level="5" data-kind="choice" data-answer="4" data-transfer="true">
+          <div class="q" id="q-typed-refusal" data-q="sagefs-mcp/q-typed-refusal" data-level="5" data-kind="choice" data-answer-hash="310ca263" data-why="The error union is closed, so a new case forces a classification at compile time and text never decides." data-transfer="true">
             <div class="qt"><strong class="tag lv must lv5">level 5 of 6</strong><b>Q2 · </b>a tool fails with a new SageFsError case and nobody maps it to a blocker. what happens?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the runtime scans the error text for a keyword and guesses a blocker</button></li><li><button type="button" class="opt" data-i="2">the event is recorded with the last blocker kind that was used</button></li><li><button type="button" class="opt" data-i="3">the failure is dropped because no blocker kind can describe it</button></li><li><button type="button" class="opt" data-i="4">the compiler refuses the module until the new case has an arm</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. the compiler refuses the module until the new case has an arm</p><div class="why-answer"><b>why</b><p>The error union is closed, so a new case forces a classification at compile time and text never decides.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-call-time-tool-gate" data-q="sagefs-mcp/q-call-time-tool-gate" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+          <div class="q" id="q-call-time-tool-gate" data-q="sagefs-mcp/q-call-time-tool-gate" data-level="5" data-kind="choice" data-answer-hash="370cabd5" data-why="Discovery and admission answer different questions. The list tells an agent what exists, while the gate probes the target session and waits through a swap before it decides." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q3 · </b>an agent sees send_fsharp_code in tools/list while its session is warming. what should happen when it calls the tool?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the gate hides the tool from future lists and returns no answer to this call</button></li><li><button type="button" class="opt" data-i="2">the call-time gate waits for Ready, then admits or refuses against the released state</button></li><li><button type="button" class="opt" data-i="3">the catalog call succeeds immediately because tools/list already proved the tool applies</button></li><li><button type="button" class="opt" data-i="4">the gate marks the session crashed and removes it from the registry</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the call-time gate waits for Ready, then admits or refuses against the released state</p><div class="why-answer"><b>why</b><p>Discovery and admission answer different questions. The list tells an agent what exists, while the gate probes the target session and waits through a swap before it decides.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-connection-identity" data-q="sagefs-mcp/q-connection-identity" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+          <div class="q" id="q-connection-identity" data-q="sagefs-mcp/q-connection-identity" data-level="5" data-kind="choice" data-answer-hash="370cabd5" data-why="The transport binds the caller, so a reused label cannot point at another client's session." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q4 · </b>two MCP clients declare the same agent name. how does the daemon tell them apart?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">it appends a counter to the name when the second client connects</button></li><li><button type="button" class="opt" data-i="2">it keys the session map by the bound connection identity</button></li><li><button type="button" class="opt" data-i="3">it refuses the second client until the first one disconnects</button></li><li><button type="button" class="opt" data-i="4">it trusts the declared name and treats both calls as one client</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. it keys the session map by the bound connection identity</p><div class="why-answer"><b>why</b><p>The transport binds the caller, so a reused label cannot point at another client's session.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-fanout-ledger" data-q="sagefs-mcp/q-fanout-ledger" data-level="5" data-kind="choice" data-answer="1" data-transfer="false">
+          <div class="q" id="q-fanout-ledger" data-q="sagefs-mcp/q-fanout-ledger" data-level="5" data-kind="choice" data-answer-hash="340ca71c" data-why="A stalled reader must not hold the others, so the policy releases a connection that falls behind." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q5 · </b>one dashboard tab stops reading its notification stream. what does the fan-out do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">it drops that connection and keeps sending to the rest</button></li><li><button type="button" class="opt" data-i="2">it buffers every event until the tab reconnects</button></li><li><button type="button" class="opt" data-i="3">it restarts the daemon so all tabs reconnect cleanly</button></li><li><button type="button" class="opt" data-i="4">it waits for that tab before it sends to the other tabs</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. it drops that connection and keeps sending to the rest</p><div class="why-answer"><b>why</b><p>A stalled reader must not hold the others, so the policy releases a connection that falls behind.</p>
 </div></div></details>
           </div>

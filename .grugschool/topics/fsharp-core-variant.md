@@ -14,7 +14,7 @@ tools: proof, grill, quiz-why
 a project can pin a newer FSharp.Core. an extra dependency manifest cannot replace the host's app-local copy, and the runtime refuses a second FSharp.Core in the default context. the variant makes the project's copy the host's own FSharp.Core (SageFs.Core/FsiHostBuild.fs:408#ensureFSharpCoreVariant). the host DLL and its manifests stay real copies because the runtime finds the app folder from the host's real path (SageFs.Core/FsiHostBuild.fs:378#FsiHost.deps.json).
 
 the variant folder is content-addressed by the host folder and the SHA-256 of the project's FSharp.Core. a cross-process lock builds it once, and only the files that must be real are copied while the rest are symbolic links (SageFs.Core/FsiHostBuild.fs:406#symbolic).
-
+---
 the decisive line is SageFs.Core/FsiHostBuild.fs:406#symbolic.
 
 ```proof

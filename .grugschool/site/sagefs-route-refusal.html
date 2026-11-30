@@ -12,7 +12,7 @@
   </head>
   <body data-page="sagefs-route-refusal">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="sagefs-route-refusal.html" data-page="sagefs-route-refusal" aria-current="page">a mutating route names its session, or it refuses with the candidates</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
@@ -106,19 +106,17 @@ flowchart LR
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="sagefs-route-refusal" data-total="2"><p class="grill-score"></p>
-          <div class="q" id="q-name-the-session" data-q="sagefs-route-refusal/q-name-the-session" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+          <div class="q" id="q-name-the-session" data-q="sagefs-route-refusal/q-name-the-session" data-level="4" data-kind="choice" data-answer-hash="370cabd5" data-why="An explicit id removes the ambient pointer, and a refusal tells the caller which sessions exist." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>two sessions are live and a mutating request names none. what does the route do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">it acts on the session the daemon marked active most recently</button></li><li><button type="button" class="opt" data-i="2">it refuses and lists the sessions the caller could name</button></li><li><button type="button" class="opt" data-i="3">it applies the change to both sessions and reports each result</button></li><li><button type="button" class="opt" data-i="4">it creates a new session and applies the change there</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. it refuses and lists the sessions the caller could name</p><div class="why-answer"><b>why</b><p>An explicit id removes the ambient pointer, and a refusal tells the caller which sessions exist.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-eval-refusal" data-q="sagefs-route-refusal/q-eval-refusal" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+          <div class="q" id="q-eval-refusal" data-q="sagefs-route-refusal/q-eval-refusal" data-level="4" data-kind="choice" data-answer-hash="370cabd5" data-why="Each refusal is its own typed answer, and none of them costs the typed code. The reader fixes the one reason that fired." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>the code box holds code, the page names no session, and Evaluate is pressed. what happens?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the code runs against every live session in turn</button></li><li><button type="button" class="opt" data-i="2">the code is refused with NoSessionInView and stays in the box</button></li><li><button type="button" class="opt" data-i="3">the code runs against the last session the daemon served</button></li><li><button type="button" class="opt" data-i="4">the code is cleared and the reader retypes it</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the code is refused with NoSessionInView and stays in the box</p><div class="why-answer"><b>why</b><p>Each refusal is its own typed answer, and none of them costs the typed code. The reader fixes the one reason that fired.</p>
 </div></div></details>
           </div>

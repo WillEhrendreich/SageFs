@@ -249,3 +249,12 @@ art/cadence-b-mcp-gate.svg	art/cadence-b-mcp-gate.svg
 art/cadence-b-recorder-edge.svg	art/cadence-b-recorder-edge.svg
 art/cadence-b-loop-seam.svg	art/cadence-b-loop-seam.svg
 art/cadence-b-shell-morph.svg	art/cadence-b-shell-morph.svg
+doc.md	doc.md
+docs/plans/doc.md	docs/plans/doc.md
+docs/doc.md	docs/doc.md
+skills/sagefs/doc.md	skills/sagefs/doc.md
+tools/agent-hooks/doc.md	tools/agent-hooks/doc.md
+sagefs-vscode/doc.md	sagefs-vscode/doc.md
+docs/_librarian/doc.md	docs/_librarian/doc.md
+docs/designs/doc.md	docs/designs/doc.md
+art/doc.md	art/doc.md

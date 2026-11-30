@@ -28,7 +28,7 @@ claims: wire-codec-plan-cache-history, wire-compat-range-gate
 the host runs user code beside as little SageFs as possible. FsiProtocol.fs therefore compiles into both processes and may reference only the BCL and FSharp.Core (SageFs.FsiHost/FsiProtocol.fs:3#BCL). Request and Response are the protocol's only message definition, from EvalConfig's host-only evaluation to Ready's runtime and core pair (SageFs.FsiHost/FsiProtocol.fs:139#daemon, SageFs.FsiHost/FsiProtocol.fs:192#fsharpCore). the generic codec reads those types, so a new case or field changes both directions together.
 
 the codec refuses a type it cannot carry before the host starts. checkSupported walks Request and Response through strings, integers, booleans, dates, durations, lists, arrays, records and unions (SageFs.FsiHost/FsiProtocol.fs:281#Proves). an unsupported member becomes NotRepresentable, so the failure arrives during the proof instead of during a user's reply.
-
+---
 the decisive line is SageFs.FsiHost/FsiProtocol.fs:281#Proves.
 
 ```proof

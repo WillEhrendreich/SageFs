@@ -12,7 +12,7 @@
   <path d="M0 0 H1600 V88 L1420 104 L1210 84 L1000 106 L790 86 L580 108 L370 88 L160 106 L0 90 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
   <path d="M0 900 V824 L190 840 L380 814 L570 836 L760 810 L950 838 L1140 814 L1330 836 L1520 812 L1600 828 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
 
-  <text x="800" y="152" fill="#f2a33a" font-family="sans-serif" font-size="38" font-weight="700" text-anchor="middle">same version, different length, one narrow cut</text>
+  <text x="800" y="152" fill="#f2a33a" font-family="sans-serif" font-size="57.00" font-weight="700" text-anchor="middle">same version, different length, one narrow cut</text>
 
   <!-- two cores -->
   <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
@@ -21,14 +21,14 @@
     <path d="M70 524 L360 512 L372 790 L82 802 Z" fill="#1a120c" transform="translate(10 11)"/>
     <path d="M70 524 L360 512 L372 790 L82 802 Z" fill="#8d7f68"/>
   </g>
-  <text x="220" y="316" fill="#1a120c" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">host core</text>
-  <text x="220" y="360" fill="#1a120c" font-family="sans-serif" font-size="23" text-anchor="middle">version 13.1</text>
-  <text x="220" y="414" fill="#1a120c" font-family="sans-serif" font-size="22" text-anchor="middle">shorter file</text>
-  <text x="220" y="576" fill="#1a120c" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">project core</text>
-  <text x="220" y="620" fill="#1a120c" font-family="sans-serif" font-size="23" text-anchor="middle">version 13.1</text>
-  <text x="220" y="674" fill="#1a120c" font-family="sans-serif" font-size="22" text-anchor="middle">longer file</text>
-  <text x="220" y="744" fill="#1a120c" font-family="sans-serif" font-size="21" text-anchor="middle">length proves a difference</text>
-  <text x="220" y="776" fill="#1a120c" font-family="sans-serif" font-size="19" text-anchor="middle">it proves no missing call</text>
+  <text x="220" y="316" fill="#1a120c" font-family="sans-serif" font-size="39.00" font-weight="700" text-anchor="middle">host core</text>
+  <text x="220" y="360" fill="#1a120c" font-family="sans-serif" font-size="34.50" text-anchor="middle">version 13.1</text>
+  <text x="220" y="414" fill="#1a120c" font-family="sans-serif" font-size="33.00" text-anchor="middle">shorter file</text>
+  <text x="220" y="576" fill="#1a120c" font-family="sans-serif" font-size="39.00" font-weight="700" text-anchor="middle">project core</text>
+  <text x="220" y="620" fill="#1a120c" font-family="sans-serif" font-size="34.50" text-anchor="middle">version 13.1</text>
+  <text x="220" y="674" fill="#1a120c" font-family="sans-serif" font-size="33.00" text-anchor="middle">longer file</text>
+  <text x="220" y="744" fill="#1a120c" font-family="sans-serif" font-size="31.50" text-anchor="middle">length proves a difference</text>
+  <text x="220" y="776" fill="#1a120c" font-family="sans-serif" font-size="28.50" text-anchor="middle">it proves no missing call</text>
 
   <!-- ledger of missing keys -->
   <path d="M376 470 L442 470" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
@@ -37,21 +37,21 @@
     <path d="M454 232 L790 220 L802 652 L466 664 Z" fill="#1a120c" transform="translate(11 12)"/>
     <path d="M454 232 L790 220 L802 652 L466 664 Z" fill="#f0e6d2"/>
   </g>
-  <text x="628" y="286" fill="#1a120c" font-family="sans-serif" font-size="28" font-weight="700" text-anchor="middle">method-key ledger</text>
-  <text x="628" y="324" fill="#1a120c" font-family="sans-serif" font-size="20" text-anchor="middle">project keys minus host keys</text>
+  <text x="628" y="286" fill="#1a120c" font-family="sans-serif" font-size="42.00" font-weight="700" text-anchor="middle">method-key ledger</text>
+  <text x="628" y="324" fill="#1a120c" font-family="sans-serif" font-size="30.00" text-anchor="middle">project keys minus host keys</text>
   <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
     <path d="M490 362 L766 356 L772 416 L496 422 Z" fill="#ee7048"/>
     <path d="M490 436 L766 430 L772 490 L496 496 Z" fill="#9cc27f"/>
   </g>
-  <text x="628" y="400" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">TaskBuilderBase.Using</text>
-  <text x="628" y="474" fill="#1a120c" font-family="sans-serif" font-size="21" font-weight="700" text-anchor="middle">Expecto call stays put</text>
-  <text x="628" y="530" fill="#1a120c" font-family="sans-serif" font-size="17" text-anchor="middle">generic parameters keyed by position</text>
-  <text x="628" y="568" fill="#1a120c" font-family="sans-serif" font-size="20" text-anchor="middle">so both metadata forms meet</text>
+  <text x="628" y="400" fill="#1a120c" font-family="sans-serif" font-size="33.00" font-weight="700" text-anchor="middle">TaskBuilderBase.Using</text>
+  <text x="628" y="474" fill="#1a120c" font-family="sans-serif" font-size="31.50" font-weight="700" text-anchor="middle">Expecto call stays put</text>
+  <text x="628" y="530" fill="#1a120c" font-family="sans-serif" font-size="25.50" text-anchor="middle">generic parameters keyed by position</text>
+  <text x="628" y="568" fill="#1a120c" font-family="sans-serif" font-size="30.00" text-anchor="middle">so both metadata forms meet</text>
   <!-- nested closure box and the cut -->
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
     <path d="M490 600 L766 594 L772 636 L496 642 Z" fill="#f2a33a"/>
   </g>
-  <text x="628" y="630" fill="#1a120c" font-family="sans-serif" font-size="21" font-weight="700" text-anchor="middle">walk NestedTypes too</text>
+  <text x="628" y="630" fill="#1a120c" font-family="sans-serif" font-size="31.50" font-weight="700" text-anchor="middle">walk NestedTypes too</text>
   <path d="M816 320 L846 300 L856 330 L826 348 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
 
   <!-- the scalpel cut on a nested closure -->
@@ -60,29 +60,29 @@
     <path d="M866 240 L1136 228 L1148 498 L878 510 Z" fill="#3d2c1e"/>
     <path d="M900 278 L1104 270 L1112 456 L908 464 Z" fill="#f0e6d2"/>
   </g>
-  <text x="1006" y="320" fill="#1a120c" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">Repro</text>
+  <text x="1006" y="320" fill="#1a120c" font-family="sans-serif" font-size="36.00" font-weight="700" text-anchor="middle">Repro</text>
   <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
     <path d="M920 348 L1092 342 L1098 410 L926 416 Z" fill="#f2a33a"/>
   </g>
-  <text x="1009" y="388" fill="#1a120c" font-family="sans-serif" font-size="21" font-weight="700" text-anchor="middle">nested Invoke</text>
-  <text x="1009" y="444" fill="#1a120c" font-family="sans-serif" font-size="20" text-anchor="middle">User call lives here</text>
+  <text x="1009" y="388" fill="#1a120c" font-family="sans-serif" font-size="31.50" font-weight="700" text-anchor="middle">nested Invoke</text>
+  <text x="1009" y="444" fill="#1a120c" font-family="sans-serif" font-size="30.00" text-anchor="middle">User call lives here</text>
   <path d="M884 356 L840 342 M884 394 L840 404" stroke="#ee7048" stroke-width="8" stroke-linecap="round"/>
-  <text x="1006" y="534" fill="#ee7048" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">retarget that call alone</text>
+  <text x="1006" y="534" fill="#ee7048" font-family="sans-serif" font-size="33.00" font-weight="700" text-anchor="middle">retarget that call alone</text>
 
   <!-- hint strips and the shadow shelf -->
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
     <path d="M1180 254 L1536 244 L1544 344 L1188 354 Z" fill="#ee7048"/>
   </g>
-  <text x="1362" y="302" fill="#1a120c" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">strip optimization hints</text>
-  <text x="1362" y="332" fill="#1a120c" font-family="sans-serif" font-size="16" text-anchor="middle">FCS cannot inline against the host core</text>
+  <text x="1362" y="302" fill="#1a120c" font-family="sans-serif" font-size="36.00" font-weight="700" text-anchor="middle">strip optimization hints</text>
+  <text x="1362" y="332" fill="#1a120c" font-family="sans-serif" font-size="24.00" text-anchor="middle">FCS cannot inline against the host core</text>
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
     <path d="M1180 390 L1536 380 L1548 672 L1192 682 Z" fill="#1a120c" transform="translate(10 11)"/>
     <path d="M1180 390 L1536 380 L1548 672 L1192 682 Z" fill="#9cc27f"/>
   </g>
-  <text x="1364" y="446" fill="#1a120c" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">shadow shelf</text>
-  <text x="1364" y="494" fill="#1a120c" font-family="sans-serif" font-size="21" text-anchor="middle">written assembly</text>
-  <text x="1364" y="530" fill="#1a120c" font-family="sans-serif" font-size="21" text-anchor="middle">renamed core beside it</text>
-  <text x="1364" y="578" fill="#1a120c" font-family="sans-serif" font-size="23" font-weight="700" text-anchor="middle">--lib, not -r</text>
-  <text x="1364" y="616" fill="#1a120c" font-family="sans-serif" font-size="19" text-anchor="middle">the CLR finds it at run time</text>
-  <text x="800" y="754" fill="#9cc27f" font-family="sans-serif" font-size="25" font-weight="700" text-anchor="middle">the host core stays untouched; the project's shadow copy changes</text>
+  <text x="1364" y="446" fill="#1a120c" font-family="sans-serif" font-size="39.00" font-weight="700" text-anchor="middle">shadow shelf</text>
+  <text x="1364" y="494" fill="#1a120c" font-family="sans-serif" font-size="31.50" text-anchor="middle">written assembly</text>
+  <text x="1364" y="530" fill="#1a120c" font-family="sans-serif" font-size="31.50" text-anchor="middle">renamed core beside it</text>
+  <text x="1364" y="578" fill="#1a120c" font-family="sans-serif" font-size="34.50" font-weight="700" text-anchor="middle">--lib, not -r</text>
+  <text x="1364" y="616" fill="#1a120c" font-family="sans-serif" font-size="28.50" text-anchor="middle">the CLR finds it at run time</text>
+  <text x="800" y="754" fill="#9cc27f" font-family="sans-serif" font-size="37.50" font-weight="700" text-anchor="middle">the host core stays untouched; the project's shadow copy changes</text>
 </svg>

@@ -740,7 +740,7 @@ If the config already exists, SageFs opens or points you at the file instead of 
 
 You don't need to know F# already. Find your background below for a guide that maps concepts you know to F#, with runnable examples.
 
-> **Quick orientation:** Every sample in [`/samples`](samples/) is a runnable `.fsx` script.
+> **Quick orientation:** Every sample in [`/samples`](https://github.com/WillEhrendreich/SageFs/tree/master/samples) is a runnable `.fsx` script.
 > Open it in a supported editor with SageFs connected, hit **Alt+Enter** on any expression, and results appear inline instantly.
 
 | Background | One-liner | Guide |

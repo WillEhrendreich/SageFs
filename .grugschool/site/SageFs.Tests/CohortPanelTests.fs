@@ -1,357 +1,370 @@
-/// Cohort dashboard panel (cohort-integration-plan.md Slice 4): pure render
-/// tests for `renderCohortPanel`. These drive `Cohort.decide`/`project`
-/// directly to build sample frames — no owner, no daemon — the same "pure
-/// core, no IO" discipline `CohortOwnerTests.fs` uses, applied to the render
-/// side instead of the actor side.
-module SageFs.Tests.CohortPanelTests
-
-open System
-open Expecto
-open Expecto.Flip
-open Falco.Markup
-open SageFs
-open SageFs.Cohort
-open SageFs.Measures
-open SageFs.MemberTable
-open SageFs.Server
-open SageFs.Server.DashboardFragments
-
-let private render (node: XmlNode) = renderNode node
-
-let private epoch = DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
-let private alice = MemberId.Minted "alice"
-let private bob = MemberId.Minted "bob"
-
-/// These panel fixtures drive the pure core with no session and no working
-/// directory, so the cohort is the v1 machine-wide one — the scope
-/// `frameAfterWith` opens below. A `Repository` or `Named` scope would make every
-/// panel test a test of scoping rather than of rendering.
-let private machine = CohortScope.Machine
-
-/// Folds `decide` over a fixed command list starting from an empty state —
-/// no owner, no ledger, no IO — then projects the resulting `LedgerHead`
-/// into a `CohortFrame` exactly as `CohortOwner.frameOf` does. `snapshots`
-/// is `project`'s other input — the per-session Pass/Fail/Stale test
-/// outcomes that become the frame's matrix bitplanes (§5.7); `frameAfter`
-/// passes none, for tests that don't care about the matrix.
-let private frameAfterWith (commands: CohortCommand<MemberId> list) (snapshots: SessionSnapshot<MemberId>[]) : CohortFrame<MemberId> =
-  let finalState, seq =
-    commands
-    |> List.fold
-      (fun (state, seq) cmd ->
-        match decide epoch [| byte seq |] state cmd with
-        | Ok(newState, _, _) -> newState, seq + 1L<ledgerSeq>
-        | Error err -> failwithf "unexpected refusal building test frame: %A" err)
-      (CohortState.forScope machine, 0L<ledgerSeq>)
-  project { Seq = (if seq = 0L<ledgerSeq> then 0L<ledgerSeq> else seq - 1L<ledgerSeq>); State = finalState } snapshots
-
-let private frameAfter (commands: CohortCommand<MemberId> list) : CohortFrame<MemberId> =
-  frameAfterWith commands [||]
-
-/// The same fold as `frameAfterWith`, opened at `scope` rather than at
-/// `machine`. This exists for the scope cases at the foot of the list and
-/// nothing else: every panel test above is about RENDERING a frame, and one
-/// machine-wide cohort renders them all, so threading a `scope` argument
-/// through `frameAfter` would put a choice on every call site with no
-/// assertion behind it. The reducer refuses a command naming a different scope
-/// than the one the cohort was opened at, so this helper cannot build a frame
-/// whose commands and state disagree — the fold's `failwithf` says so loudly
-/// rather than quietly projecting a frame that never existed.
-let private frameIn (scope: CohortScope) (commands: CohortCommand<MemberId> list) : CohortFrame<MemberId> =
-  let finalState, seq =
-    commands
-    |> List.fold
-      (fun (state, seq) cmd ->
-        match decide epoch [| byte seq |] state cmd with
-        | Ok(newState, _, _) -> newState, seq + 1L<ledgerSeq>
-        | Error err -> failwithf "unexpected refusal building test frame: %A" err)
-      (CohortState.forScope scope, 0L<ledgerSeq>)
-  project { Seq = (if seq = 0L<ledgerSeq> then 0L<ledgerSeq> else seq - 1L<ledgerSeq>); State = finalState } [||]
-
-let private emptyFrame : CohortFrame<MemberId> =
-  project (replayHead []) [||]
-
-[<Tests>]
-let cohortPanelTests =
-  testList "Cohort dashboard panel" [
-
-    testCase "WHY — a conductor whose connection is gone is named in the seat line with the command that replaces it" <| fun _ ->
-      let frame =
-        frameAfter [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine)
-                     CohortCommand.Join(bob, JoinableRole.Implementer, None, machine) ]
-      let silent = Features.CohortStatusText.HolderSilence.SilentSince(epoch, epoch.Add Timeouts.cohortLeaseWindow)
-      let html = renderCohortPanelFor silent (epoch.AddMinutes 12.0) frame |> render
-      html |> Expect.stringContains "the holder is named as silent" "silent for 12 min"
-      html |> Expect.stringContains "and the command to replace it is on the panel" (sprintf "--replace %s" (MemberId.display alice))
-      (renderCohortPanel frame |> render).Contains "--replace" |> Expect.isFalse "a holder nobody calls silent gets no replace advice"
-
-    testCase "WHY — an empty cohort renders a tasteful empty state, never a blank or broken panel" <| fun _ ->
-      let html = renderCohortPanel emptyFrame |> render
-      html |> Expect.stringContains "shows the panel heading with zero members" "Agent team — 0 members"
-      html |> Expect.stringContains "explains how to join, instead of rendering nothing" "join_cohort"
-
-    testCase "WHY — a member who LEFT is not counted as a member, so the panel can go away" <| fun _ ->
-      // `frame.MemberIds` deliberately keeps a departed member (a claim they held must stay
-      // resolvable). The heading counted THAT array, so it said "Agent team — 1 member" after the
-      // only member had left, contradicted the VACANT conductor line beside it, and the panel
-      // could never disappear — which read as "the dashboard is not updating".
-      let m = MemberId.Minted "agent-1"
-      let frame =
-        frameAfter
-          [ CohortCommand.Join(m, JoinableRole.Implementer, None, machine)
-            CohortCommand.Depart(m, machine) ]
-      let html = renderCohortPanel frame |> render
-      html |> Expect.stringContains "the heading counts only PRESENT members" "Agent team — 0 members"
-      html |> Expect.stringContains "so the panel falls back to its empty state" "join_cohort"
-
-    testCase "WHY — a claim whose holder DEPARTED renders as an orphan, and says so" <| fun _ ->
-      // The counterexample to the fix above, and the reason the holder index must not be
-      // bounded by the PRESENT count: `MemberIds` keeps departed members, but DEPARTING
-      // ORPHANS the claim (`ClaimState.Orphaned`), which is what sets `ClaimHolderIndex` to
-      // -1. So the row must fall through to the orphan label, not name a holder — and it must
-      // still be RENDERED, which is what the `hasAnythingToShow` gate protects: a cohort with
-      // no present members and one orphaned claim still has something to say.
-      let m = MemberId.Minted "agent-1"
-      let frame =
-        frameAfter
-          // bob conducts and leaves last, empty-handed: a conductor holding a claim may not leave.
-          [ CohortCommand.Join(bob, JoinableRole.Implementer, None, machine)
-            CohortCommand.Join(m, JoinableRole.Implementer, None, machine)
-            CohortCommand.AcquireClaim(m, ClaimScope.File "src/F1.fs", "editing", machine)
-            CohortCommand.Depart(m, machine)
-            CohortCommand.Depart(bob, machine) ]
-      let html = renderCohortPanel frame |> render
-      html |> Expect.stringContains "the claim is still counted" "Claims (1)"
-      html |> Expect.stringContains "and is labelled orphaned, not dropped" "orphaned"
-      (html.Contains "held by agent-1")
-      |> Expect.isFalse "an orphaned claim names no holder — the holder has gone"
-
-    testCase "WHY — a burst of orphaned claims renders a BOUNDED list with an honest overflow line, never 43 rows" <| fun _ ->
-      // The live symptom: 43 orphaned claims, hours old, all listed. Each of
-      // 43 members holds one claim, then departs (orphaning it).
-      let members = [ for i in 1 .. 43 -> MemberId.Minted (sprintf "agent-%d" i) ]
-      let frame =
-        frameAfter
-          // bob conducts and leaves last, empty-handed: a conductor holding a claim may not leave.
-          [ yield CohortCommand.Join(bob, JoinableRole.Implementer, None, machine)
-            for m in members -> CohortCommand.Join(m, JoinableRole.Implementer, None, machine)
-            for i, m in List.indexed members -> CohortCommand.AcquireClaim(m, ClaimScope.File (sprintf "src/F%d.fs" i), "editing", machine)
-            for m in members -> CohortCommand.Depart(m, machine)
-            yield CohortCommand.Depart(bob, machine) ]
-      let html = renderCohortPanel frame |> render
-      html |> Expect.stringContains "the heading still reports the TRUE total" "Claims (43)"
-      let cap = Features.CohortBoundedView.rowCap
-      (html.Split("fence ").Length - 1)
-      |> Expect.equal "only `rowCap` claim rows are drawn" cap
-      html |> Expect.stringContains "the overflow line says how many were hidden and why" (sprintf "+%d more claims (%d orphaned)" (43 - cap) (43 - cap))
-      html |> Expect.stringContains "members are bounded the same way" (sprintf "+%d more members (%d departed)" (44 - cap) (44 - cap))
-
-    testCase "WHY — get_cohort_status text is bounded the same way, with the true totals and a '+N more' line" <| fun _ ->
-      let members = [ for i in 1 .. 43 -> MemberId.Minted (sprintf "agent-%d" i) ]
-      let frame =
-        frameAfter
-          // bob conducts and leaves last, empty-handed: a conductor holding a claim may not leave.
-          [ yield CohortCommand.Join(bob, JoinableRole.Implementer, None, machine)
-            for m in members -> CohortCommand.Join(m, JoinableRole.Implementer, None, machine)
-            for i, m in List.indexed members -> CohortCommand.AcquireClaim(m, ClaimScope.File (sprintf "src/F%d.fs" i), "editing", machine)
-            for m in members -> CohortCommand.Depart(m, machine)
-            yield CohortCommand.Depart(bob, machine) ]
-      let text = Features.CohortStatusText.render frame
-      let cap = Features.CohortBoundedView.rowCap
-      text |> Expect.stringContains "the header keeps the true claim total" "Claims (43):"
-      (text.Split("held-by=").Length - 1) |> Expect.equal "only `rowCap` claim rows are listed" cap
-      text |> Expect.stringContains "the hidden claims are counted, not dropped" (sprintf "+%d more claims (%d orphaned)" (43 - cap) (43 - cap))
-
-    testCase "WHY — a joined member renders their id and role" <| fun _ ->
-      let frame = frameAfter [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine) ]
-      let html = renderCohortPanel frame |> render
-      html |> Expect.stringContains "shows the singular member count in the heading" "Agent team — 1 member"
-      html |> Expect.stringContains "shows the member's display id" (MemberId.display alice)
-      html |> Expect.stringContains "shows the member's role" "Implementer"
-
-    testCase "WHY — two members pluralize the heading count" <| fun _ ->
-      let frame =
-        frameAfter [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine); CohortCommand.Join(bob, JoinableRole.Verifier, None, machine) ]
-      let html = renderCohortPanel frame |> render
-      html |> Expect.stringContains "pluralizes members in the heading" "Agent team — 2 members"
-      html |> Expect.stringContains "shows the second member's role" "Verifier"
-
-    testCase "WHY — a held claim renders its scope and the holder's display id, not the raw MemberId case" <| fun _ ->
-      let frame =
-        frameAfter
-          [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine)
-            CohortCommand.AcquireClaim(alice, ClaimScope.File "src/Foo.fs", "editing", machine) ]
-      let html = renderCohortPanel frame |> render
-      html |> Expect.stringContains "shows the claimed file path" "src/Foo.fs"
-      html |> Expect.stringContains "shows who holds the claim" (sprintf "held by %s" (MemberId.display alice))
-
-    testCase "WHY — the ledger version in the panel is the frame's Version (the ledger Seq), not a fabricated counter" <| fun _ ->
-      let frame =
-        frameAfter
-          [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine)
-            CohortCommand.AcquireClaim(alice, ClaimScope.Project "src/Foo.fsproj", "working", machine) ]
-      frame.Version |> Expect.equal "two applied commands land ledger seq 1 (0-indexed)" 1L<ledgerSeq>
-      let html = renderCohortPanel frame |> render
-      html |> Expect.stringContains "renders the ledger version" (sprintf "Ledger v%d" (int64 frame.Version))
-
-    testCase "WHY — renderMainContent always includes the cohort panel, so it can never be a blank/missing sidebar section" <| fun _ ->
-      let frame = frameAfter [ CohortCommand.Join(alice, JoinableRole.Observer, None, machine) ]
-      let cohortPanel = renderCohortPanel frame
-      let snap : DashboardTypes.DashboardSnapshot =
-        { DashboardTypes.DashboardSnapshot.Version = "0.0.0"
-          InView = FixtureViews.none
-          SessionId = ""; WorkingDir = ""
-          WarmupProgress = ""; WorkflowLabel = "Interactive"
-          EvalStats = FixtureStats.noEvals
-          AlarmPanel = Elem.div [] []; DaemonHealth = Elem.div [] []
-          FailureNarrativesPanel = Elem.div [] []; DiagnosticsPanel = Elem.div [] []
-          FilmstripPanel = Elem.div [] []; ThemeName = "default"; ConnectionLabel = None
-          HotReloadPanel = Elem.div [] []; LiveTestingPanel = Elem.div [] []
-          SessionContextPanel = Elem.div [] []; OutputPanel = Elem.div [] []
-          SessionsPanel = Elem.div [] []; SessionPicker = Elem.div [] []
-          ThemePicker = Elem.div [] []; ThemeVars = Elem.div [] []
-          BindingsPanel = Elem.div [] []; FrictionPanel = Elem.div [] []
-          CohortPanel = cohortPanel
-          HygienePanel = Elem.div [] []
-          ActiveProject = None; ProjectRoles = []; App = AppRun.AppRunState.NotRunning
-          EvalToPixelP50Ms = None; EvalToPixelP99Ms = None }
-      let html = renderMainContent snap |> render
-      html |> Expect.stringContains "renderMainContent carries the cohort-panel dom id" "cohort-panel"
-      html |> Expect.stringContains "renderMainContent carries the joined member's id" (MemberId.display alice)
-
-    // §6.5 "Matrix view — a picture, with a text fallback" (Phase 2 item 16).
-    testCase "WHY — a frame with projected test outcomes renders the matrix picture and its text fallback" <| fun _ ->
-      let snapshots =
-        [| { Member = None; SessionId = "integration"; Generation = 1L
-             PassingTests = [ Cohort.TestId "t1" ]; FailingTests = [ Cohort.TestId "t2" ]; StaleTests = [] }
-           { Member = Some alice; SessionId = "sess-alice"; Generation = 1L
-             PassingTests = [ Cohort.TestId "t1" ]; FailingTests = []; StaleTests = [ Cohort.TestId "t2" ] } |]
-      let frame = frameAfterWith [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine) ] snapshots
-      frame.TestIds.Length |> Expect.equal "two distinct tests were projected" 2
-      let html = renderCohortPanel frame |> render
-      html |> Expect.stringContains "carries the cohort-matrix dom id" "cohort-matrix"
-      html |> Expect.stringContains "embeds the matrix as an inline PNG data URI, no served route" "data:image/png;base64,"
-      html |> Expect.stringContains "labels the text fallback" "Text fallback"
-      html
-      |> Expect.stringContains
-        "the visible text fallback is exactly CohortMatrixRender.toCharGrid's own output"
-        (Features.CohortMatrixRender.toCharGrid frame.Pass frame.Fail frame.Stale)
-
-    testCase "WHY — a frame with zero projected test outcomes renders no matrix section at all" <| fun _ ->
-      let frame = frameAfter [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine) ]
-      frame.TestIds.Length |> Expect.equal "no snapshots were projected" 0
-      let html = renderCohortPanel frame |> render
-      (html.Contains "cohort-matrix") |> Expect.isFalse "no matrix dom id when there are no test outcomes to show"
-      (html.Contains "data:image/png") |> Expect.isFalse "no PNG data URI when there are no test outcomes to show"
-
-    // ── Scope ──────────────────────────────────────────────────────────────
-    //
-    // Everything above builds ONE machine-wide cohort, which is what a v1
-    // panel fixture was. These cases are the only ones that talk about two,
-    // and they assert the thing the scope gate exists for: two cohorts that
-    // cannot see each other. `machine` stays the right choice above — a
-    // `Repository` scope there would make each of them a test of scoping
-    // rather than a test of the rendering it was written for.
-
-    testCase "WHY — the same member in two different scopes is two independent cohorts, not one shared table" <| fun _ ->
-      let repoX = Scope.ofWorkingDirectory Scope.PerRepository "/tmp/x"
-      let repoY = Scope.ofWorkingDirectory Scope.PerRepository "/tmp/y"
-      let frameX = frameIn repoX [ CohortCommand.Join(alice, JoinableRole.Implementer, None, repoX) ]
-      let frameY = frameIn repoY [ CohortCommand.Join(bob, JoinableRole.Verifier, None, repoY) ]
-      // The panel is rendered from ONE frame, so if the scopes had collapsed
-      // into one cohort the member list would carry both names.
-      let htmlX = renderCohortPanel frameX |> render
-      htmlX |> Expect.stringContains "the first scope's member is present in its own frame" (MemberId.display alice)
-      (htmlX.Contains(MemberId.display bob)) |> Expect.isFalse "the other scope's member is NOT in this frame"
-      htmlX |> Expect.stringContains "and it is genuinely that scope's cohort, not an empty one" "Agent team — 1 member"
-      // Symmetrically: bob's cohort holds bob and has never heard of alice.
-      let htmlY = renderCohortPanel frameY |> render
-      htmlY |> Expect.stringContains "the second scope's member is present in its own frame" (MemberId.display bob)
-      (htmlY.Contains(MemberId.display alice)) |> Expect.isFalse "the first scope's member is NOT in this frame"
-      // Each cohort's conductor seat is its OWN: alice binds one in repoX and
-      // bob binds one in repoY. Shared, bob would be refused as joining a
-      // cohort whose seat is already filled.
-      frameX.Conductor |> Expect.equal "repoX's conductor seat is bound by its own first joiner" (ConductorBinding.Bound alice)
-      frameY.Conductor |> Expect.equal "repoY's conductor seat is bound by its own first joiner" (ConductorBinding.Bound bob)
-
-    testCase "WHY — a command addressed to a different scope is refused WrongCohortScope, so two cohorts cannot cross-contaminate" <| fun _ ->
-      let repoX = Scope.ofWorkingDirectory Scope.PerRepository "/tmp/x"
-      let repoY = Scope.ofWorkingDirectory Scope.PerRepository "/tmp/y"
-      // repoX's cohort: alice has joined and holds a claim.
-      let state =
-        [ CohortCommand.Join(alice, JoinableRole.Implementer, None, repoX)
-          CohortCommand.AcquireClaim(alice, ClaimScope.File "src/Foo.fs", "editing", repoX) ]
-        |> List.fold
-          (fun state cmd ->
-            match decide epoch [| byte 0 |] state cmd with
-            | Ok(newState, _, _) -> newState
-            | Error err -> failwithf "unexpected refusal building the fixture cohort: %A" err)
-          (CohortState.forScope repoX)
-      // A claim over a file in /tmp/y, sent INTO repoX's cohort. It is refused
-      // for the scope, not for the path — a crossing command must not get far
-      // enough to become a row in this cohort's claim table.
-      match decide epoch [| byte 3 |] state (CohortCommand.AcquireClaim(bob, ClaimScope.File "src/Other.fs", "editing", repoY)) with
-      | Error(CohortError.WrongCohortScope(requested, cohort)) ->
-        requested |> Expect.equal "the refusal names the scope the command was addressed to" repoY
-        cohort |> Expect.equal "and the scope of the cohort that refused it" repoX
-      | other -> failtestf "expected WrongCohortScope, got %A" other
-      let html = renderCohortPanel (frameIn repoX []) |> render
-      (html.Contains(MemberId.display bob)) |> Expect.isFalse "the refused command left no member in the cohort"
-      (html.Contains("src/Other.fs")) |> Expect.isFalse "the refused command left no claim in the cohort"
-
-    testCase "WHY — the same path spelled two ways is ONE cohort, so canonicalization is what stops an agent escaping its own claim table" <| fun _ ->
-      // Under PerRepository, a directory with no .git anywhere above it has no
-      // repository, so the fallback is the path itself as a `Named` scope —
-      // which is exactly the case that has to be canonicalized: without it,
-      // "/tmp/x" and "/tmp/x/" would be two cohorts holding one repository's
-      // claims, and the collision `CohortScope` exists to remove would come
-      // back wearing a trailing separator.
-      let plain = Scope.ofWorkingDirectory Scope.PerRepository "/tmp/x"
-      let trailing = Scope.ofWorkingDirectory Scope.PerRepository "/tmp/x/"
-      let roundabout = Scope.ofWorkingDirectory Scope.PerRepository "/tmp/x/../x"
-      Scope.equal plain trailing |> Expect.isTrue "a trailing separator is the same scope, not a second cohort"
-      Scope.equal plain roundabout |> Expect.isTrue "a path that walks through .. and back is the same scope"
-      // And the consequences in the reducer, not just in the label: the same
-      // member joining under two spellings is a DUPLICATE join, because it is
-      // one cohort — not two clean memberships.
-      let state =
-        match decide epoch [| byte 0 |] (CohortState.forScope plain) (CohortCommand.Join(alice, JoinableRole.Implementer, None, trailing)) with
-        | Ok(newState, _, _) -> newState
-        | Error err -> failwithf "unexpected refusal joining under the second spelling: %A" err
-      match decide epoch [| byte 1 |] state (CohortCommand.Join(alice, JoinableRole.Verifier, None, roundabout)) with
-      | Error(CohortError.DuplicateJoin who) -> who |> Expect.equal "the second join names the member that was already there" alice
-      | other -> failtestf "expected DuplicateJoin for the same member under a second spelling, got %A" other
-
-    testCase "WHY — a Machine scope is one cohort whatever path an agent says it is in, so a working directory cannot fork the machine-wide cohort" <| fun _ ->
-      // The whole-machine scope is not a function of any path, which is the
-      // contrast with the case above: renaming a checkout must not renumber the
-      // machine cohort's ledger or empty its claim table.
-      let wholeMachine = Scope.ofWorkingDirectory Scope.WholeMachine "/tmp/x"
-      wholeMachine |> Expect.equal "any working directory maps to the one machine scope" CohortScope.Machine
-      Scope.equal wholeMachine CohortScope.Machine |> Expect.isTrue "and it is the machine scope, not a path-derived one"
-      // The proof that matters is in the reducer, not the label: there is one
-      // machine cohort however it is spelled, so a claim on a path another
-      // member already holds collides in ONE claim table.
-      let state =
-        [ CohortCommand.Join(alice, JoinableRole.Implementer, None, machine)
-          CohortCommand.AcquireClaim(alice, ClaimScope.File "src/Foo.fs", "editing", machine)
-          // bob joins BEFORE he claims: the reducer refuses a claim from a
-          // non-member before it ever looks at the claim table, so the
-          // fixture has to be a well-formed cohort or this would assert
-          // MemberNotPresent and prove nothing about sharing.
-          CohortCommand.Join(bob, JoinableRole.Verifier, None, machine) ]
-        |> List.fold
-          (fun state cmd ->
-            match decide epoch [| byte 0 |] state cmd with
-            | Ok(newState, _, _) -> newState
-            | Error err -> failwithf "unexpected refusal building the machine cohort: %A" err)
-          (CohortState.forScope machine)
-      // bob claims the file alice already holds. He is refused, and the refusal
-      // names HER — one shared table, whichever directory either of them says
-      // they are working in.
-      match decide epoch [| byte 1 |] state (CohortCommand.AcquireClaim(bob, ClaimScope.File "src/Foo.fs", "editing", machine)) with
-      | Error(CohortError.ClaimConflict(claimed, holder)) ->
-        claimed |> Expect.equal "the conflict names the path both members claimed" (ClaimScope.File "src/Foo.fs")
-        holder |> Expect.equal "and the member already holding it" alice
-      | other -> failtestf "expected ClaimConflict on the machine cohort, got %A" other
-  ]
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Tests/CohortPanelTests.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/CohortPanelTests.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// Cohort dashboard panel (cohort-integration-plan.md Slice 4): pure render</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">/// tests for `renderCohortPanel`. These drive `Cohort.decide`/`project`</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// directly to build sample frames — no owner, no daemon — the same &quot;pure</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-comment">/// core, no IO&quot; discipline `CohortOwnerTests.fs` uses, applied to the render</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">/// side instead of the actor side.</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">CohortPanelTests</span>
+<a id="L7"></a><span class="ln">   7</span>  
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>.<span class="hljs-title">Flip</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Cohort</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Measures</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">MemberTable</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">DashboardFragments</span>
+<a id="L18"></a><span class="ln">  18</span>  
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> render (node<span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>) <span class="hljs-symbol">=</span> renderNode node
+<a id="L20"></a><span class="ln">  20</span>  
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> epoch <span class="hljs-symbol">=</span> <span class="hljs-title">DateTime</span>(<span class="hljs-number">2026</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>, <span class="hljs-number">0</span>, <span class="hljs-title">DateTimeKind</span>.<span class="hljs-title">Utc</span>)
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> alice <span class="hljs-symbol">=</span> <span class="hljs-title">MemberId</span>.<span class="hljs-title">Minted</span> <span class="hljs-string">&quot;alice&quot;</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> bob <span class="hljs-symbol">=</span> <span class="hljs-title">MemberId</span>.<span class="hljs-title">Minted</span> <span class="hljs-string">&quot;bob&quot;</span>
+<a id="L24"></a><span class="ln">  24</span>  
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-comment">/// These panel fixtures drive the pure core with no session and no working</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-comment">/// directory, so the cohort is the v1 machine-wide one — the scope</span>
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">/// `frameAfterWith` opens below. A `Repository` or `Named` scope would make every</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-comment">/// panel test a test of scoping rather than of rendering.</span>
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> machine <span class="hljs-symbol">=</span> <span class="hljs-title">CohortScope</span>.<span class="hljs-title">Machine</span>
+<a id="L30"></a><span class="ln">  30</span>  
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-comment">/// Folds `decide` over a fixed command list starting from an empty state —</span>
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-comment">/// no owner, no ledger, no IO — then projects the resulting `LedgerHead`</span>
+<a id="L33"></a><span class="ln">  33</span>  <span class="hljs-comment">/// into a `CohortFrame` exactly as `CohortOwner.frameOf` does. `snapshots`</span>
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-comment">/// is `project`&#39;s other input — the per-session Pass/Fail/Stale test</span>
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-comment">/// outcomes that become the frame&#39;s matrix bitplanes (&#167;5.7); `frameAfter`</span>
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-comment">/// passes none, for tests that don&#39;t care about the matrix.</span>
+<a id="L37"></a><span class="ln">  37</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> frameAfterWith (commands<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MemberId</span><span class="hljs-symbol">&gt;</span> list) (snapshots<span class="hljs-symbol">:</span> <span class="hljs-title">SessionSnapshot</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MemberId</span><span class="hljs-symbol">&gt;</span>[]) <span class="hljs-symbol">:</span> <span class="hljs-title">CohortFrame</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MemberId</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L38"></a><span class="ln">  38</span>    <span class="hljs-keyword">let</span> finalState, seq <span class="hljs-symbol">=</span>
+<a id="L39"></a><span class="ln">  39</span>      commands
+<a id="L40"></a><span class="ln">  40</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
+<a id="L41"></a><span class="ln">  41</span>        (<span class="hljs-keyword">fun</span> (state, seq) cmd <span class="hljs-symbol">-&gt;</span>
+<a id="L42"></a><span class="ln">  42</span>          <span class="hljs-keyword">match</span> decide epoch [<span class="hljs-symbol">|</span> byte seq <span class="hljs-symbol">|</span>] state cmd <span class="hljs-keyword">with</span>
+<a id="L43"></a><span class="ln">  43</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(newState, _, _) <span class="hljs-symbol">-&gt;</span> newState, seq <span class="hljs-symbol">+</span> <span class="hljs-number">1L</span><span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span>
+<a id="L44"></a><span class="ln">  44</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> failwithf <span class="hljs-string">&quot;unexpected refusal building test frame: %A&quot;</span> err)
+<a id="L45"></a><span class="ln">  45</span>        (<span class="hljs-title">CohortState</span>.forScope machine, <span class="hljs-number">0L</span><span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span>)
+<a id="L46"></a><span class="ln">  46</span>    project { <span class="hljs-title">Seq</span> <span class="hljs-symbol">=</span> (<span class="hljs-keyword">if</span> seq <span class="hljs-symbol">=</span> <span class="hljs-number">0L</span><span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span> <span class="hljs-number">0L</span><span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">else</span> seq <span class="hljs-symbol">-</span> <span class="hljs-number">1L</span><span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span>); <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> finalState } snapshots
+<a id="L47"></a><span class="ln">  47</span>  
+<a id="L48"></a><span class="ln">  48</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> frameAfter (commands<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MemberId</span><span class="hljs-symbol">&gt;</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">CohortFrame</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MemberId</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L49"></a><span class="ln">  49</span>    frameAfterWith commands [<span class="hljs-symbol">||</span>]
+<a id="L50"></a><span class="ln">  50</span>  
+<a id="L51"></a><span class="ln">  51</span>  <span class="hljs-comment">/// The same fold as `frameAfterWith`, opened at `scope` rather than at</span>
+<a id="L52"></a><span class="ln">  52</span>  <span class="hljs-comment">/// `machine`. This exists for the scope cases at the foot of the list and</span>
+<a id="L53"></a><span class="ln">  53</span>  <span class="hljs-comment">/// nothing else: every panel test above is about RENDERING a frame, and one</span>
+<a id="L54"></a><span class="ln">  54</span>  <span class="hljs-comment">/// machine-wide cohort renders them all, so threading a `scope` argument</span>
+<a id="L55"></a><span class="ln">  55</span>  <span class="hljs-comment">/// through `frameAfter` would put a choice on every call site with no</span>
+<a id="L56"></a><span class="ln">  56</span>  <span class="hljs-comment">/// assertion behind it. The reducer refuses a command naming a different scope</span>
+<a id="L57"></a><span class="ln">  57</span>  <span class="hljs-comment">/// than the one the cohort was opened at, so this helper cannot build a frame</span>
+<a id="L58"></a><span class="ln">  58</span>  <span class="hljs-comment">/// whose commands and state disagree — the fold&#39;s `failwithf` says so loudly</span>
+<a id="L59"></a><span class="ln">  59</span>  <span class="hljs-comment">/// rather than quietly projecting a frame that never existed.</span>
+<a id="L60"></a><span class="ln">  60</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> frameIn (scope<span class="hljs-symbol">:</span> <span class="hljs-title">CohortScope</span>) (commands<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MemberId</span><span class="hljs-symbol">&gt;</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">CohortFrame</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MemberId</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-keyword">let</span> finalState, seq <span class="hljs-symbol">=</span>
+<a id="L62"></a><span class="ln">  62</span>      commands
+<a id="L63"></a><span class="ln">  63</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
+<a id="L64"></a><span class="ln">  64</span>        (<span class="hljs-keyword">fun</span> (state, seq) cmd <span class="hljs-symbol">-&gt;</span>
+<a id="L65"></a><span class="ln">  65</span>          <span class="hljs-keyword">match</span> decide epoch [<span class="hljs-symbol">|</span> byte seq <span class="hljs-symbol">|</span>] state cmd <span class="hljs-keyword">with</span>
+<a id="L66"></a><span class="ln">  66</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(newState, _, _) <span class="hljs-symbol">-&gt;</span> newState, seq <span class="hljs-symbol">+</span> <span class="hljs-number">1L</span><span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span>
+<a id="L67"></a><span class="ln">  67</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> failwithf <span class="hljs-string">&quot;unexpected refusal building test frame: %A&quot;</span> err)
+<a id="L68"></a><span class="ln">  68</span>        (<span class="hljs-title">CohortState</span>.forScope scope, <span class="hljs-number">0L</span><span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span>)
+<a id="L69"></a><span class="ln">  69</span>    project { <span class="hljs-title">Seq</span> <span class="hljs-symbol">=</span> (<span class="hljs-keyword">if</span> seq <span class="hljs-symbol">=</span> <span class="hljs-number">0L</span><span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">then</span> <span class="hljs-number">0L</span><span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span> <span class="hljs-keyword">else</span> seq <span class="hljs-symbol">-</span> <span class="hljs-number">1L</span><span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span>); <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> finalState } [<span class="hljs-symbol">||</span>]
+<a id="L70"></a><span class="ln">  70</span>  
+<a id="L71"></a><span class="ln">  71</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> emptyFrame <span class="hljs-symbol">:</span> <span class="hljs-title">CohortFrame</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MemberId</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L72"></a><span class="ln">  72</span>    project (replayHead []) [<span class="hljs-symbol">||</span>]
+<a id="L73"></a><span class="ln">  73</span>  
+<a id="L74"></a><span class="ln">  74</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L75"></a><span class="ln">  75</span>  <span class="hljs-keyword">let</span> cohortPanelTests <span class="hljs-symbol">=</span>
+<a id="L76"></a><span class="ln">  76</span>    testList <span class="hljs-string">&quot;Cohort dashboard panel&quot;</span> [
+<a id="L77"></a><span class="ln">  77</span>  
+<a id="L78"></a><span class="ln">  78</span>      testCase <span class="hljs-string">&quot;WHY — a conductor whose connection is gone is named in the seat line with the command that replaces it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L79"></a><span class="ln">  79</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span>
+<a id="L80"></a><span class="ln">  80</span>          frameAfter [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L81"></a><span class="ln">  81</span>                       <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(bob, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine) ]
+<a id="L82"></a><span class="ln">  82</span>        <span class="hljs-keyword">let</span> silent <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CohortStatusText</span>.<span class="hljs-title">HolderSilence</span>.<span class="hljs-title">SilentSince</span>(epoch, epoch.<span class="hljs-title">Add</span> <span class="hljs-title">Timeouts</span>.cohortLeaseWindow)
+<a id="L83"></a><span class="ln">  83</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanelFor silent (epoch.<span class="hljs-title">AddMinutes</span> <span class="hljs-number">12.0</span>) frame <span class="hljs-symbol">|&gt;</span> render
+<a id="L84"></a><span class="ln">  84</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the holder is named as silent&quot;</span> <span class="hljs-string">&quot;silent for 12 min&quot;</span>
+<a id="L85"></a><span class="ln">  85</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;and the command to replace it is on the panel&quot;</span> (sprintf <span class="hljs-string">&quot;--replace %s&quot;</span> (<span class="hljs-title">MemberId</span>.display alice))
+<a id="L86"></a><span class="ln">  86</span>        (renderCohortPanel frame <span class="hljs-symbol">|&gt;</span> render).<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;--replace&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;a holder nobody calls silent gets no replace advice&quot;</span>
+<a id="L87"></a><span class="ln">  87</span>  
+<a id="L88"></a><span class="ln">  88</span>      testCase <span class="hljs-string">&quot;WHY — an empty cohort renders a tasteful empty state, never a blank or broken panel&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L89"></a><span class="ln">  89</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanel emptyFrame <span class="hljs-symbol">|&gt;</span> render
+<a id="L90"></a><span class="ln">  90</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;shows the panel heading with zero members&quot;</span> <span class="hljs-string">&quot;Agent team — 0 members&quot;</span>
+<a id="L91"></a><span class="ln">  91</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;explains how to join, instead of rendering nothing&quot;</span> <span class="hljs-string">&quot;join_cohort&quot;</span>
+<a id="L92"></a><span class="ln">  92</span>  
+<a id="L93"></a><span class="ln">  93</span>      testCase <span class="hljs-string">&quot;WHY — a member who LEFT is not counted as a member, so the panel can go away&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L94"></a><span class="ln">  94</span>        <span class="hljs-comment">// `frame.MemberIds` deliberately keeps a departed member (a claim they held must stay</span>
+<a id="L95"></a><span class="ln">  95</span>        <span class="hljs-comment">// resolvable). The heading counted THAT array, so it said &quot;Agent team — 1 member&quot; after the</span>
+<a id="L96"></a><span class="ln">  96</span>        <span class="hljs-comment">// only member had left, contradicted the VACANT conductor line beside it, and the panel</span>
+<a id="L97"></a><span class="ln">  97</span>        <span class="hljs-comment">// could never disappear — which read as &quot;the dashboard is not updating&quot;.</span>
+<a id="L98"></a><span class="ln">  98</span>        <span class="hljs-keyword">let</span> m <span class="hljs-symbol">=</span> <span class="hljs-title">MemberId</span>.<span class="hljs-title">Minted</span> <span class="hljs-string">&quot;agent-1&quot;</span>
+<a id="L99"></a><span class="ln">  99</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span>
+<a id="L100"></a><span class="ln"> 100</span>          frameAfter
+<a id="L101"></a><span class="ln"> 101</span>            [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(m, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L102"></a><span class="ln"> 102</span>              <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(m, machine) ]
+<a id="L103"></a><span class="ln"> 103</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanel frame <span class="hljs-symbol">|&gt;</span> render
+<a id="L104"></a><span class="ln"> 104</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the heading counts only PRESENT members&quot;</span> <span class="hljs-string">&quot;Agent team — 0 members&quot;</span>
+<a id="L105"></a><span class="ln"> 105</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;so the panel falls back to its empty state&quot;</span> <span class="hljs-string">&quot;join_cohort&quot;</span>
+<a id="L106"></a><span class="ln"> 106</span>  
+<a id="L107"></a><span class="ln"> 107</span>      testCase <span class="hljs-string">&quot;WHY — a claim whose holder DEPARTED renders as an orphan, and says so&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L108"></a><span class="ln"> 108</span>        <span class="hljs-comment">// The counterexample to the fix above, and the reason the holder index must not be</span>
+<a id="L109"></a><span class="ln"> 109</span>        <span class="hljs-comment">// bounded by the PRESENT count: `MemberIds` keeps departed members, but DEPARTING</span>
+<a id="L110"></a><span class="ln"> 110</span>        <span class="hljs-comment">// ORPHANS the claim (`ClaimState.Orphaned`), which is what sets `ClaimHolderIndex` to</span>
+<a id="L111"></a><span class="ln"> 111</span>        <span class="hljs-comment">// -1. So the row must fall through to the orphan label, not name a holder — and it must</span>
+<a id="L112"></a><span class="ln"> 112</span>        <span class="hljs-comment">// still be RENDERED, which is what the `hasAnythingToShow` gate protects: a cohort with</span>
+<a id="L113"></a><span class="ln"> 113</span>        <span class="hljs-comment">// no present members and one orphaned claim still has something to say.</span>
+<a id="L114"></a><span class="ln"> 114</span>        <span class="hljs-keyword">let</span> m <span class="hljs-symbol">=</span> <span class="hljs-title">MemberId</span>.<span class="hljs-title">Minted</span> <span class="hljs-string">&quot;agent-1&quot;</span>
+<a id="L115"></a><span class="ln"> 115</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span>
+<a id="L116"></a><span class="ln"> 116</span>          frameAfter
+<a id="L117"></a><span class="ln"> 117</span>            <span class="hljs-comment">// bob conducts and leaves last, empty-handed: a conductor holding a claim may not leave.</span>
+<a id="L118"></a><span class="ln"> 118</span>            [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(bob, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L119"></a><span class="ln"> 119</span>              <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(m, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L120"></a><span class="ln"> 120</span>              <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AcquireClaim</span>(m, <span class="hljs-title">ClaimScope</span>.<span class="hljs-title">File</span> <span class="hljs-string">&quot;src/F1.fs&quot;</span>, <span class="hljs-string">&quot;editing&quot;</span>, machine)
+<a id="L121"></a><span class="ln"> 121</span>              <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(m, machine)
+<a id="L122"></a><span class="ln"> 122</span>              <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(bob, machine) ]
+<a id="L123"></a><span class="ln"> 123</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanel frame <span class="hljs-symbol">|&gt;</span> render
+<a id="L124"></a><span class="ln"> 124</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the claim is still counted&quot;</span> <span class="hljs-string">&quot;Claims (1)&quot;</span>
+<a id="L125"></a><span class="ln"> 125</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;and is labelled orphaned, not dropped&quot;</span> <span class="hljs-string">&quot;orphaned&quot;</span>
+<a id="L126"></a><span class="ln"> 126</span>        (html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;held by agent-1&quot;</span>)
+<a id="L127"></a><span class="ln"> 127</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;an orphaned claim names no holder — the holder has gone&quot;</span>
+<a id="L128"></a><span class="ln"> 128</span>  
+<a id="L129"></a><span class="ln"> 129</span>      testCase <span class="hljs-string">&quot;WHY — a burst of orphaned claims renders a BOUNDED list with an honest overflow line, never 43 rows&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L130"></a><span class="ln"> 130</span>        <span class="hljs-comment">// The live symptom: 43 orphaned claims, hours old, all listed. Each of</span>
+<a id="L131"></a><span class="ln"> 131</span>        <span class="hljs-comment">// 43 members holds one claim, then departs (orphaning it).</span>
+<a id="L132"></a><span class="ln"> 132</span>        <span class="hljs-keyword">let</span> members <span class="hljs-symbol">=</span> [ <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-number">1</span> .. <span class="hljs-number">43</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">MemberId</span>.<span class="hljs-title">Minted</span> (sprintf <span class="hljs-string">&quot;agent-%d&quot;</span> i) ]
+<a id="L133"></a><span class="ln"> 133</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span>
+<a id="L134"></a><span class="ln"> 134</span>          frameAfter
+<a id="L135"></a><span class="ln"> 135</span>            <span class="hljs-comment">// bob conducts and leaves last, empty-handed: a conductor holding a claim may not leave.</span>
+<a id="L136"></a><span class="ln"> 136</span>            [ <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(bob, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L137"></a><span class="ln"> 137</span>              <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> members <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(m, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L138"></a><span class="ln"> 138</span>              <span class="hljs-keyword">for</span> i, m <span class="hljs-keyword">in</span> <span class="hljs-title">List</span>.indexed members <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AcquireClaim</span>(m, <span class="hljs-title">ClaimScope</span>.<span class="hljs-title">File</span> (sprintf <span class="hljs-string">&quot;src/F%d.fs&quot;</span> i), <span class="hljs-string">&quot;editing&quot;</span>, machine)
+<a id="L139"></a><span class="ln"> 139</span>              <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> members <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(m, machine)
+<a id="L140"></a><span class="ln"> 140</span>              <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(bob, machine) ]
+<a id="L141"></a><span class="ln"> 141</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanel frame <span class="hljs-symbol">|&gt;</span> render
+<a id="L142"></a><span class="ln"> 142</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the heading still reports the TRUE total&quot;</span> <span class="hljs-string">&quot;Claims (43)&quot;</span>
+<a id="L143"></a><span class="ln"> 143</span>        <span class="hljs-keyword">let</span> cap <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CohortBoundedView</span>.rowCap
+<a id="L144"></a><span class="ln"> 144</span>        (html.<span class="hljs-title">Split</span>(<span class="hljs-string">&quot;fence &quot;</span>).<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> <span class="hljs-number">1</span>)
+<a id="L145"></a><span class="ln"> 145</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;only `rowCap` claim rows are drawn&quot;</span> cap
+<a id="L146"></a><span class="ln"> 146</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the overflow line says how many were hidden and why&quot;</span> (sprintf <span class="hljs-string">&quot;+%d more claims (%d orphaned)&quot;</span> (<span class="hljs-number">43</span> <span class="hljs-symbol">-</span> cap) (<span class="hljs-number">43</span> <span class="hljs-symbol">-</span> cap))
+<a id="L147"></a><span class="ln"> 147</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;members are bounded the same way&quot;</span> (sprintf <span class="hljs-string">&quot;+%d more members (%d departed)&quot;</span> (<span class="hljs-number">44</span> <span class="hljs-symbol">-</span> cap) (<span class="hljs-number">44</span> <span class="hljs-symbol">-</span> cap))
+<a id="L148"></a><span class="ln"> 148</span>  
+<a id="L149"></a><span class="ln"> 149</span>      testCase <span class="hljs-string">&quot;WHY — get_cohort_status text is bounded the same way, with the true totals and a &#39;+N more&#39; line&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L150"></a><span class="ln"> 150</span>        <span class="hljs-keyword">let</span> members <span class="hljs-symbol">=</span> [ <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-number">1</span> .. <span class="hljs-number">43</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">MemberId</span>.<span class="hljs-title">Minted</span> (sprintf <span class="hljs-string">&quot;agent-%d&quot;</span> i) ]
+<a id="L151"></a><span class="ln"> 151</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span>
+<a id="L152"></a><span class="ln"> 152</span>          frameAfter
+<a id="L153"></a><span class="ln"> 153</span>            <span class="hljs-comment">// bob conducts and leaves last, empty-handed: a conductor holding a claim may not leave.</span>
+<a id="L154"></a><span class="ln"> 154</span>            [ <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(bob, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L155"></a><span class="ln"> 155</span>              <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> members <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(m, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L156"></a><span class="ln"> 156</span>              <span class="hljs-keyword">for</span> i, m <span class="hljs-keyword">in</span> <span class="hljs-title">List</span>.indexed members <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AcquireClaim</span>(m, <span class="hljs-title">ClaimScope</span>.<span class="hljs-title">File</span> (sprintf <span class="hljs-string">&quot;src/F%d.fs&quot;</span> i), <span class="hljs-string">&quot;editing&quot;</span>, machine)
+<a id="L157"></a><span class="ln"> 157</span>              <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> members <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(m, machine)
+<a id="L158"></a><span class="ln"> 158</span>              <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(bob, machine) ]
+<a id="L159"></a><span class="ln"> 159</span>        <span class="hljs-keyword">let</span> text <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CohortStatusText</span>.render frame
+<a id="L160"></a><span class="ln"> 160</span>        <span class="hljs-keyword">let</span> cap <span class="hljs-symbol">=</span> <span class="hljs-title">Features</span>.<span class="hljs-title">CohortBoundedView</span>.rowCap
+<a id="L161"></a><span class="ln"> 161</span>        text <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the header keeps the true claim total&quot;</span> <span class="hljs-string">&quot;Claims (43):&quot;</span>
+<a id="L162"></a><span class="ln"> 162</span>        (text.<span class="hljs-title">Split</span>(<span class="hljs-string">&quot;held-by=&quot;</span>).<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> <span class="hljs-number">1</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;only `rowCap` claim rows are listed&quot;</span> cap
+<a id="L163"></a><span class="ln"> 163</span>        text <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the hidden claims are counted, not dropped&quot;</span> (sprintf <span class="hljs-string">&quot;+%d more claims (%d orphaned)&quot;</span> (<span class="hljs-number">43</span> <span class="hljs-symbol">-</span> cap) (<span class="hljs-number">43</span> <span class="hljs-symbol">-</span> cap))
+<a id="L164"></a><span class="ln"> 164</span>  
+<a id="L165"></a><span class="ln"> 165</span>      testCase <span class="hljs-string">&quot;WHY — a joined member renders their id and role&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L166"></a><span class="ln"> 166</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span> frameAfter [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine) ]
+<a id="L167"></a><span class="ln"> 167</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanel frame <span class="hljs-symbol">|&gt;</span> render
+<a id="L168"></a><span class="ln"> 168</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;shows the singular member count in the heading&quot;</span> <span class="hljs-string">&quot;Agent team — 1 member&quot;</span>
+<a id="L169"></a><span class="ln"> 169</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;shows the member&#39;s display id&quot;</span> (<span class="hljs-title">MemberId</span>.display alice)
+<a id="L170"></a><span class="ln"> 170</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;shows the member&#39;s role&quot;</span> <span class="hljs-string">&quot;Implementer&quot;</span>
+<a id="L171"></a><span class="ln"> 171</span>  
+<a id="L172"></a><span class="ln"> 172</span>      testCase <span class="hljs-string">&quot;WHY — two members pluralize the heading count&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L173"></a><span class="ln"> 173</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span>
+<a id="L174"></a><span class="ln"> 174</span>          frameAfter [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine); <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(bob, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Verifier</span>, <span class="hljs-title">None</span>, machine) ]
+<a id="L175"></a><span class="ln"> 175</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanel frame <span class="hljs-symbol">|&gt;</span> render
+<a id="L176"></a><span class="ln"> 176</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;pluralizes members in the heading&quot;</span> <span class="hljs-string">&quot;Agent team — 2 members&quot;</span>
+<a id="L177"></a><span class="ln"> 177</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;shows the second member&#39;s role&quot;</span> <span class="hljs-string">&quot;Verifier&quot;</span>
+<a id="L178"></a><span class="ln"> 178</span>  
+<a id="L179"></a><span class="ln"> 179</span>      testCase <span class="hljs-string">&quot;WHY — a held claim renders its scope and the holder&#39;s display id, not the raw MemberId case&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L180"></a><span class="ln"> 180</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span>
+<a id="L181"></a><span class="ln"> 181</span>          frameAfter
+<a id="L182"></a><span class="ln"> 182</span>            [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L183"></a><span class="ln"> 183</span>              <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AcquireClaim</span>(alice, <span class="hljs-title">ClaimScope</span>.<span class="hljs-title">File</span> <span class="hljs-string">&quot;src/Foo.fs&quot;</span>, <span class="hljs-string">&quot;editing&quot;</span>, machine) ]
+<a id="L184"></a><span class="ln"> 184</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanel frame <span class="hljs-symbol">|&gt;</span> render
+<a id="L185"></a><span class="ln"> 185</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;shows the claimed file path&quot;</span> <span class="hljs-string">&quot;src/Foo.fs&quot;</span>
+<a id="L186"></a><span class="ln"> 186</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;shows who holds the claim&quot;</span> (sprintf <span class="hljs-string">&quot;held by %s&quot;</span> (<span class="hljs-title">MemberId</span>.display alice))
+<a id="L187"></a><span class="ln"> 187</span>  
+<a id="L188"></a><span class="ln"> 188</span>      testCase <span class="hljs-string">&quot;WHY — the ledger version in the panel is the frame&#39;s Version (the ledger Seq), not a fabricated counter&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L189"></a><span class="ln"> 189</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span>
+<a id="L190"></a><span class="ln"> 190</span>          frameAfter
+<a id="L191"></a><span class="ln"> 191</span>            [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L192"></a><span class="ln"> 192</span>              <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AcquireClaim</span>(alice, <span class="hljs-title">ClaimScope</span>.<span class="hljs-title">Project</span> <span class="hljs-string">&quot;src/Foo.fsproj&quot;</span>, <span class="hljs-string">&quot;working&quot;</span>, machine) ]
+<a id="L193"></a><span class="ln"> 193</span>        frame.<span class="hljs-title">Version</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;two applied commands land ledger seq 1 (0-indexed)&quot;</span> <span class="hljs-number">1L</span><span class="hljs-symbol">&lt;</span>ledgerSeq<span class="hljs-symbol">&gt;</span>
+<a id="L194"></a><span class="ln"> 194</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanel frame <span class="hljs-symbol">|&gt;</span> render
+<a id="L195"></a><span class="ln"> 195</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;renders the ledger version&quot;</span> (sprintf <span class="hljs-string">&quot;Ledger v%d&quot;</span> (int64 frame.<span class="hljs-title">Version</span>))
+<a id="L196"></a><span class="ln"> 196</span>  
+<a id="L197"></a><span class="ln"> 197</span>      testCase <span class="hljs-string">&quot;WHY — renderMainContent always includes the cohort panel, so it can never be a blank/missing sidebar section&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L198"></a><span class="ln"> 198</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span> frameAfter [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Observer</span>, <span class="hljs-title">None</span>, machine) ]
+<a id="L199"></a><span class="ln"> 199</span>        <span class="hljs-keyword">let</span> cohortPanel <span class="hljs-symbol">=</span> renderCohortPanel frame
+<a id="L200"></a><span class="ln"> 200</span>        <span class="hljs-keyword">let</span> snap <span class="hljs-symbol">:</span> <span class="hljs-title">DashboardTypes</span>.<span class="hljs-title">DashboardSnapshot</span> <span class="hljs-symbol">=</span>
+<a id="L201"></a><span class="ln"> 201</span>          { <span class="hljs-title">DashboardTypes</span>.<span class="hljs-title">DashboardSnapshot</span>.<span class="hljs-title">Version</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;0.0.0&quot;</span>
+<a id="L202"></a><span class="ln"> 202</span>            <span class="hljs-title">InView</span> <span class="hljs-symbol">=</span> <span class="hljs-title">FixtureViews</span>.none
+<a id="L203"></a><span class="ln"> 203</span>            <span class="hljs-title">SessionId</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>; <span class="hljs-title">WorkingDir</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L204"></a><span class="ln"> 204</span>            <span class="hljs-title">WarmupProgress</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>; <span class="hljs-title">WorkflowLabel</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Interactive&quot;</span>
+<a id="L205"></a><span class="ln"> 205</span>            <span class="hljs-title">EvalStats</span> <span class="hljs-symbol">=</span> <span class="hljs-title">FixtureStats</span>.noEvals
+<a id="L206"></a><span class="ln"> 206</span>            <span class="hljs-title">AlarmPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []; <span class="hljs-title">DaemonHealth</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []
+<a id="L207"></a><span class="ln"> 207</span>            <span class="hljs-title">FailureNarrativesPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []; <span class="hljs-title">DiagnosticsPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []
+<a id="L208"></a><span class="ln"> 208</span>            <span class="hljs-title">FilmstripPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []; <span class="hljs-title">ThemeName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;default&quot;</span>; <span class="hljs-title">ConnectionLabel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>
+<a id="L209"></a><span class="ln"> 209</span>            <span class="hljs-title">HotReloadPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []; <span class="hljs-title">LiveTestingPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []
+<a id="L210"></a><span class="ln"> 210</span>            <span class="hljs-title">SessionContextPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []; <span class="hljs-title">OutputPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []
+<a id="L211"></a><span class="ln"> 211</span>            <span class="hljs-title">SessionsPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []; <span class="hljs-title">SessionPicker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []
+<a id="L212"></a><span class="ln"> 212</span>            <span class="hljs-title">ThemePicker</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []; <span class="hljs-title">ThemeVars</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []
+<a id="L213"></a><span class="ln"> 213</span>            <span class="hljs-title">BindingsPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []; <span class="hljs-title">FrictionPanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []
+<a id="L214"></a><span class="ln"> 214</span>            <span class="hljs-title">CohortPanel</span> <span class="hljs-symbol">=</span> cohortPanel
+<a id="L215"></a><span class="ln"> 215</span>            <span class="hljs-title">HygienePanel</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Elem</span>.div [] []
+<a id="L216"></a><span class="ln"> 216</span>            <span class="hljs-title">ActiveProject</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">ProjectRoles</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">App</span> <span class="hljs-symbol">=</span> <span class="hljs-title">AppRun</span>.<span class="hljs-title">AppRunState</span>.<span class="hljs-title">NotRunning</span>
+<a id="L217"></a><span class="ln"> 217</span>            <span class="hljs-title">EvalToPixelP50Ms</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">EvalToPixelP99Ms</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span> }
+<a id="L218"></a><span class="ln"> 218</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderMainContent snap <span class="hljs-symbol">|&gt;</span> render
+<a id="L219"></a><span class="ln"> 219</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;renderMainContent carries the cohort-panel dom id&quot;</span> <span class="hljs-string">&quot;cohort-panel&quot;</span>
+<a id="L220"></a><span class="ln"> 220</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;renderMainContent carries the joined member&#39;s id&quot;</span> (<span class="hljs-title">MemberId</span>.display alice)
+<a id="L221"></a><span class="ln"> 221</span>  
+<a id="L222"></a><span class="ln"> 222</span>      <span class="hljs-comment">// &#167;6.5 &quot;Matrix view — a picture, with a text fallback&quot; (Phase 2 item 16).</span>
+<a id="L223"></a><span class="ln"> 223</span>      testCase <span class="hljs-string">&quot;WHY — a frame with projected test outcomes renders the matrix picture and its text fallback&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L224"></a><span class="ln"> 224</span>        <span class="hljs-keyword">let</span> snapshots <span class="hljs-symbol">=</span>
+<a id="L225"></a><span class="ln"> 225</span>          [<span class="hljs-symbol">|</span> { <span class="hljs-title">Member</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">SessionId</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;integration&quot;</span>; <span class="hljs-title">Generation</span> <span class="hljs-symbol">=</span> <span class="hljs-number">1L</span>
+<a id="L226"></a><span class="ln"> 226</span>               <span class="hljs-title">PassingTests</span> <span class="hljs-symbol">=</span> [ <span class="hljs-title">Cohort</span>.<span class="hljs-title">TestId</span> <span class="hljs-string">&quot;t1&quot;</span> ]; <span class="hljs-title">FailingTests</span> <span class="hljs-symbol">=</span> [ <span class="hljs-title">Cohort</span>.<span class="hljs-title">TestId</span> <span class="hljs-string">&quot;t2&quot;</span> ]; <span class="hljs-title">StaleTests</span> <span class="hljs-symbol">=</span> [] }
+<a id="L227"></a><span class="ln"> 227</span>             { <span class="hljs-title">Member</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> alice; <span class="hljs-title">SessionId</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;sess-alice&quot;</span>; <span class="hljs-title">Generation</span> <span class="hljs-symbol">=</span> <span class="hljs-number">1L</span>
+<a id="L228"></a><span class="ln"> 228</span>               <span class="hljs-title">PassingTests</span> <span class="hljs-symbol">=</span> [ <span class="hljs-title">Cohort</span>.<span class="hljs-title">TestId</span> <span class="hljs-string">&quot;t1&quot;</span> ]; <span class="hljs-title">FailingTests</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">StaleTests</span> <span class="hljs-symbol">=</span> [ <span class="hljs-title">Cohort</span>.<span class="hljs-title">TestId</span> <span class="hljs-string">&quot;t2&quot;</span> ] } <span class="hljs-symbol">|</span>]
+<a id="L229"></a><span class="ln"> 229</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span> frameAfterWith [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine) ] snapshots
+<a id="L230"></a><span class="ln"> 230</span>        frame.<span class="hljs-title">TestIds</span>.<span class="hljs-title">Length</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;two distinct tests were projected&quot;</span> <span class="hljs-number">2</span>
+<a id="L231"></a><span class="ln"> 231</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanel frame <span class="hljs-symbol">|&gt;</span> render
+<a id="L232"></a><span class="ln"> 232</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;carries the cohort-matrix dom id&quot;</span> <span class="hljs-string">&quot;cohort-matrix&quot;</span>
+<a id="L233"></a><span class="ln"> 233</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;embeds the matrix as an inline PNG data URI, no served route&quot;</span> <span class="hljs-string">&quot;data:image/png;base64,&quot;</span>
+<a id="L234"></a><span class="ln"> 234</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;labels the text fallback&quot;</span> <span class="hljs-string">&quot;Text fallback&quot;</span>
+<a id="L235"></a><span class="ln"> 235</span>        html
+<a id="L236"></a><span class="ln"> 236</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains
+<a id="L237"></a><span class="ln"> 237</span>          <span class="hljs-string">&quot;the visible text fallback is exactly CohortMatrixRender.toCharGrid&#39;s own output&quot;</span>
+<a id="L238"></a><span class="ln"> 238</span>          (<span class="hljs-title">Features</span>.<span class="hljs-title">CohortMatrixRender</span>.toCharGrid frame.<span class="hljs-title">Pass</span> frame.<span class="hljs-title">Fail</span> frame.<span class="hljs-title">Stale</span>)
+<a id="L239"></a><span class="ln"> 239</span>  
+<a id="L240"></a><span class="ln"> 240</span>      testCase <span class="hljs-string">&quot;WHY — a frame with zero projected test outcomes renders no matrix section at all&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L241"></a><span class="ln"> 241</span>        <span class="hljs-keyword">let</span> frame <span class="hljs-symbol">=</span> frameAfter [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine) ]
+<a id="L242"></a><span class="ln"> 242</span>        frame.<span class="hljs-title">TestIds</span>.<span class="hljs-title">Length</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no snapshots were projected&quot;</span> <span class="hljs-number">0</span>
+<a id="L243"></a><span class="ln"> 243</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanel frame <span class="hljs-symbol">|&gt;</span> render
+<a id="L244"></a><span class="ln"> 244</span>        (html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;cohort-matrix&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no matrix dom id when there are no test outcomes to show&quot;</span>
+<a id="L245"></a><span class="ln"> 245</span>        (html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;data:image/png&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no PNG data URI when there are no test outcomes to show&quot;</span>
+<a id="L246"></a><span class="ln"> 246</span>  
+<a id="L247"></a><span class="ln"> 247</span>      <span class="hljs-comment">// ── Scope ──────────────────────────────────────────────────────────────</span>
+<a id="L248"></a><span class="ln"> 248</span>      <span class="hljs-comment">//</span>
+<a id="L249"></a><span class="ln"> 249</span>      <span class="hljs-comment">// Everything above builds ONE machine-wide cohort, which is what a v1</span>
+<a id="L250"></a><span class="ln"> 250</span>      <span class="hljs-comment">// panel fixture was. These cases are the only ones that talk about two,</span>
+<a id="L251"></a><span class="ln"> 251</span>      <span class="hljs-comment">// and they assert the thing the scope gate exists for: two cohorts that</span>
+<a id="L252"></a><span class="ln"> 252</span>      <span class="hljs-comment">// cannot see each other. `machine` stays the right choice above — a</span>
+<a id="L253"></a><span class="ln"> 253</span>      <span class="hljs-comment">// `Repository` scope there would make each of them a test of scoping</span>
+<a id="L254"></a><span class="ln"> 254</span>      <span class="hljs-comment">// rather than a test of the rendering it was written for.</span>
+<a id="L255"></a><span class="ln"> 255</span>  
+<a id="L256"></a><span class="ln"> 256</span>      testCase <span class="hljs-string">&quot;WHY — the same member in two different scopes is two independent cohorts, not one shared table&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L257"></a><span class="ln"> 257</span>        <span class="hljs-keyword">let</span> repoX <span class="hljs-symbol">=</span> <span class="hljs-title">Scope</span>.ofWorkingDirectory <span class="hljs-title">Scope</span>.<span class="hljs-title">PerRepository</span> <span class="hljs-string">&quot;/tmp/x&quot;</span>
+<a id="L258"></a><span class="ln"> 258</span>        <span class="hljs-keyword">let</span> repoY <span class="hljs-symbol">=</span> <span class="hljs-title">Scope</span>.ofWorkingDirectory <span class="hljs-title">Scope</span>.<span class="hljs-title">PerRepository</span> <span class="hljs-string">&quot;/tmp/y&quot;</span>
+<a id="L259"></a><span class="ln"> 259</span>        <span class="hljs-keyword">let</span> frameX <span class="hljs-symbol">=</span> frameIn repoX [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, repoX) ]
+<a id="L260"></a><span class="ln"> 260</span>        <span class="hljs-keyword">let</span> frameY <span class="hljs-symbol">=</span> frameIn repoY [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(bob, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Verifier</span>, <span class="hljs-title">None</span>, repoY) ]
+<a id="L261"></a><span class="ln"> 261</span>        <span class="hljs-comment">// The panel is rendered from ONE frame, so if the scopes had collapsed</span>
+<a id="L262"></a><span class="ln"> 262</span>        <span class="hljs-comment">// into one cohort the member list would carry both names.</span>
+<a id="L263"></a><span class="ln"> 263</span>        <span class="hljs-keyword">let</span> htmlX <span class="hljs-symbol">=</span> renderCohortPanel frameX <span class="hljs-symbol">|&gt;</span> render
+<a id="L264"></a><span class="ln"> 264</span>        htmlX <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the first scope&#39;s member is present in its own frame&quot;</span> (<span class="hljs-title">MemberId</span>.display alice)
+<a id="L265"></a><span class="ln"> 265</span>        (htmlX.<span class="hljs-title">Contains</span>(<span class="hljs-title">MemberId</span>.display bob)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the other scope&#39;s member is NOT in this frame&quot;</span>
+<a id="L266"></a><span class="ln"> 266</span>        htmlX <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;and it is genuinely that scope&#39;s cohort, not an empty one&quot;</span> <span class="hljs-string">&quot;Agent team — 1 member&quot;</span>
+<a id="L267"></a><span class="ln"> 267</span>        <span class="hljs-comment">// Symmetrically: bob&#39;s cohort holds bob and has never heard of alice.</span>
+<a id="L268"></a><span class="ln"> 268</span>        <span class="hljs-keyword">let</span> htmlY <span class="hljs-symbol">=</span> renderCohortPanel frameY <span class="hljs-symbol">|&gt;</span> render
+<a id="L269"></a><span class="ln"> 269</span>        htmlY <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the second scope&#39;s member is present in its own frame&quot;</span> (<span class="hljs-title">MemberId</span>.display bob)
+<a id="L270"></a><span class="ln"> 270</span>        (htmlY.<span class="hljs-title">Contains</span>(<span class="hljs-title">MemberId</span>.display alice)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the first scope&#39;s member is NOT in this frame&quot;</span>
+<a id="L271"></a><span class="ln"> 271</span>        <span class="hljs-comment">// Each cohort&#39;s conductor seat is its OWN: alice binds one in repoX and</span>
+<a id="L272"></a><span class="ln"> 272</span>        <span class="hljs-comment">// bob binds one in repoY. Shared, bob would be refused as joining a</span>
+<a id="L273"></a><span class="ln"> 273</span>        <span class="hljs-comment">// cohort whose seat is already filled.</span>
+<a id="L274"></a><span class="ln"> 274</span>        frameX.<span class="hljs-title">Conductor</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;repoX&#39;s conductor seat is bound by its own first joiner&quot;</span> (<span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> alice)
+<a id="L275"></a><span class="ln"> 275</span>        frameY.<span class="hljs-title">Conductor</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;repoY&#39;s conductor seat is bound by its own first joiner&quot;</span> (<span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> bob)
+<a id="L276"></a><span class="ln"> 276</span>  
+<a id="L277"></a><span class="ln"> 277</span>      testCase <span class="hljs-string">&quot;WHY — a command addressed to a different scope is refused WrongCohortScope, so two cohorts cannot cross-contaminate&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L278"></a><span class="ln"> 278</span>        <span class="hljs-keyword">let</span> repoX <span class="hljs-symbol">=</span> <span class="hljs-title">Scope</span>.ofWorkingDirectory <span class="hljs-title">Scope</span>.<span class="hljs-title">PerRepository</span> <span class="hljs-string">&quot;/tmp/x&quot;</span>
+<a id="L279"></a><span class="ln"> 279</span>        <span class="hljs-keyword">let</span> repoY <span class="hljs-symbol">=</span> <span class="hljs-title">Scope</span>.ofWorkingDirectory <span class="hljs-title">Scope</span>.<span class="hljs-title">PerRepository</span> <span class="hljs-string">&quot;/tmp/y&quot;</span>
+<a id="L280"></a><span class="ln"> 280</span>        <span class="hljs-comment">// repoX&#39;s cohort: alice has joined and holds a claim.</span>
+<a id="L281"></a><span class="ln"> 281</span>        <span class="hljs-keyword">let</span> state <span class="hljs-symbol">=</span>
+<a id="L282"></a><span class="ln"> 282</span>          [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, repoX)
+<a id="L283"></a><span class="ln"> 283</span>            <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AcquireClaim</span>(alice, <span class="hljs-title">ClaimScope</span>.<span class="hljs-title">File</span> <span class="hljs-string">&quot;src/Foo.fs&quot;</span>, <span class="hljs-string">&quot;editing&quot;</span>, repoX) ]
+<a id="L284"></a><span class="ln"> 284</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
+<a id="L285"></a><span class="ln"> 285</span>            (<span class="hljs-keyword">fun</span> state cmd <span class="hljs-symbol">-&gt;</span>
+<a id="L286"></a><span class="ln"> 286</span>              <span class="hljs-keyword">match</span> decide epoch [<span class="hljs-symbol">|</span> byte <span class="hljs-number">0</span> <span class="hljs-symbol">|</span>] state cmd <span class="hljs-keyword">with</span>
+<a id="L287"></a><span class="ln"> 287</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(newState, _, _) <span class="hljs-symbol">-&gt;</span> newState
+<a id="L288"></a><span class="ln"> 288</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> failwithf <span class="hljs-string">&quot;unexpected refusal building the fixture cohort: %A&quot;</span> err)
+<a id="L289"></a><span class="ln"> 289</span>            (<span class="hljs-title">CohortState</span>.forScope repoX)
+<a id="L290"></a><span class="ln"> 290</span>        <span class="hljs-comment">// A claim over a file in /tmp/y, sent INTO repoX&#39;s cohort. It is refused</span>
+<a id="L291"></a><span class="ln"> 291</span>        <span class="hljs-comment">// for the scope, not for the path — a crossing command must not get far</span>
+<a id="L292"></a><span class="ln"> 292</span>        <span class="hljs-comment">// enough to become a row in this cohort&#39;s claim table.</span>
+<a id="L293"></a><span class="ln"> 293</span>        <span class="hljs-keyword">match</span> decide epoch [<span class="hljs-symbol">|</span> byte <span class="hljs-number">3</span> <span class="hljs-symbol">|</span>] state (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AcquireClaim</span>(bob, <span class="hljs-title">ClaimScope</span>.<span class="hljs-title">File</span> <span class="hljs-string">&quot;src/Other.fs&quot;</span>, <span class="hljs-string">&quot;editing&quot;</span>, repoY)) <span class="hljs-keyword">with</span>
+<a id="L294"></a><span class="ln"> 294</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span>(<span class="hljs-title">CohortError</span>.<span class="hljs-title">WrongCohortScope</span>(requested, cohort)) <span class="hljs-symbol">-&gt;</span>
+<a id="L295"></a><span class="ln"> 295</span>          requested <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the refusal names the scope the command was addressed to&quot;</span> repoY
+<a id="L296"></a><span class="ln"> 296</span>          cohort <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;and the scope of the cohort that refused it&quot;</span> repoX
+<a id="L297"></a><span class="ln"> 297</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected WrongCohortScope, got %A&quot;</span> other
+<a id="L298"></a><span class="ln"> 298</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderCohortPanel (frameIn repoX []) <span class="hljs-symbol">|&gt;</span> render
+<a id="L299"></a><span class="ln"> 299</span>        (html.<span class="hljs-title">Contains</span>(<span class="hljs-title">MemberId</span>.display bob)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the refused command left no member in the cohort&quot;</span>
+<a id="L300"></a><span class="ln"> 300</span>        (html.<span class="hljs-title">Contains</span>(<span class="hljs-string">&quot;src/Other.fs&quot;</span>)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the refused command left no claim in the cohort&quot;</span>
+<a id="L301"></a><span class="ln"> 301</span>  
+<a id="L302"></a><span class="ln"> 302</span>      testCase <span class="hljs-string">&quot;WHY — the same path spelled two ways is ONE cohort, so canonicalization is what stops an agent escaping its own claim table&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L303"></a><span class="ln"> 303</span>        <span class="hljs-comment">// Under PerRepository, a directory with no .git anywhere above it has no</span>
+<a id="L304"></a><span class="ln"> 304</span>        <span class="hljs-comment">// repository, so the fallback is the path itself as a `Named` scope —</span>
+<a id="L305"></a><span class="ln"> 305</span>        <span class="hljs-comment">// which is exactly the case that has to be canonicalized: without it,</span>
+<a id="L306"></a><span class="ln"> 306</span>        <span class="hljs-comment">// &quot;/tmp/x&quot; and &quot;/tmp/x/&quot; would be two cohorts holding one repository&#39;s</span>
+<a id="L307"></a><span class="ln"> 307</span>        <span class="hljs-comment">// claims, and the collision `CohortScope` exists to remove would come</span>
+<a id="L308"></a><span class="ln"> 308</span>        <span class="hljs-comment">// back wearing a trailing separator.</span>
+<a id="L309"></a><span class="ln"> 309</span>        <span class="hljs-keyword">let</span> plain <span class="hljs-symbol">=</span> <span class="hljs-title">Scope</span>.ofWorkingDirectory <span class="hljs-title">Scope</span>.<span class="hljs-title">PerRepository</span> <span class="hljs-string">&quot;/tmp/x&quot;</span>
+<a id="L310"></a><span class="ln"> 310</span>        <span class="hljs-keyword">let</span> trailing <span class="hljs-symbol">=</span> <span class="hljs-title">Scope</span>.ofWorkingDirectory <span class="hljs-title">Scope</span>.<span class="hljs-title">PerRepository</span> <span class="hljs-string">&quot;/tmp/x/&quot;</span>
+<a id="L311"></a><span class="ln"> 311</span>        <span class="hljs-keyword">let</span> roundabout <span class="hljs-symbol">=</span> <span class="hljs-title">Scope</span>.ofWorkingDirectory <span class="hljs-title">Scope</span>.<span class="hljs-title">PerRepository</span> <span class="hljs-string">&quot;/tmp/x/../x&quot;</span>
+<a id="L312"></a><span class="ln"> 312</span>        <span class="hljs-title">Scope</span>.equal plain trailing <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;a trailing separator is the same scope, not a second cohort&quot;</span>
+<a id="L313"></a><span class="ln"> 313</span>        <span class="hljs-title">Scope</span>.equal plain roundabout <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;a path that walks through .. and back is the same scope&quot;</span>
+<a id="L314"></a><span class="ln"> 314</span>        <span class="hljs-comment">// And the consequences in the reducer, not just in the label: the same</span>
+<a id="L315"></a><span class="ln"> 315</span>        <span class="hljs-comment">// member joining under two spellings is a DUPLICATE join, because it is</span>
+<a id="L316"></a><span class="ln"> 316</span>        <span class="hljs-comment">// one cohort — not two clean memberships.</span>
+<a id="L317"></a><span class="ln"> 317</span>        <span class="hljs-keyword">let</span> state <span class="hljs-symbol">=</span>
+<a id="L318"></a><span class="ln"> 318</span>          <span class="hljs-keyword">match</span> decide epoch [<span class="hljs-symbol">|</span> byte <span class="hljs-number">0</span> <span class="hljs-symbol">|</span>] (<span class="hljs-title">CohortState</span>.forScope plain) (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, trailing)) <span class="hljs-keyword">with</span>
+<a id="L319"></a><span class="ln"> 319</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(newState, _, _) <span class="hljs-symbol">-&gt;</span> newState
+<a id="L320"></a><span class="ln"> 320</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> failwithf <span class="hljs-string">&quot;unexpected refusal joining under the second spelling: %A&quot;</span> err
+<a id="L321"></a><span class="ln"> 321</span>        <span class="hljs-keyword">match</span> decide epoch [<span class="hljs-symbol">|</span> byte <span class="hljs-number">1</span> <span class="hljs-symbol">|</span>] state (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Verifier</span>, <span class="hljs-title">None</span>, roundabout)) <span class="hljs-keyword">with</span>
+<a id="L322"></a><span class="ln"> 322</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span>(<span class="hljs-title">CohortError</span>.<span class="hljs-title">DuplicateJoin</span> who) <span class="hljs-symbol">-&gt;</span> who <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the second join names the member that was already there&quot;</span> alice
+<a id="L323"></a><span class="ln"> 323</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected DuplicateJoin for the same member under a second spelling, got %A&quot;</span> other
+<a id="L324"></a><span class="ln"> 324</span>  
+<a id="L325"></a><span class="ln"> 325</span>      testCase <span class="hljs-string">&quot;WHY — a Machine scope is one cohort whatever path an agent says it is in, so a working directory cannot fork the machine-wide cohort&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L326"></a><span class="ln"> 326</span>        <span class="hljs-comment">// The whole-machine scope is not a function of any path, which is the</span>
+<a id="L327"></a><span class="ln"> 327</span>        <span class="hljs-comment">// contrast with the case above: renaming a checkout must not renumber the</span>
+<a id="L328"></a><span class="ln"> 328</span>        <span class="hljs-comment">// machine cohort&#39;s ledger or empty its claim table.</span>
+<a id="L329"></a><span class="ln"> 329</span>        <span class="hljs-keyword">let</span> wholeMachine <span class="hljs-symbol">=</span> <span class="hljs-title">Scope</span>.ofWorkingDirectory <span class="hljs-title">Scope</span>.<span class="hljs-title">WholeMachine</span> <span class="hljs-string">&quot;/tmp/x&quot;</span>
+<a id="L330"></a><span class="ln"> 330</span>        wholeMachine <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;any working directory maps to the one machine scope&quot;</span> <span class="hljs-title">CohortScope</span>.<span class="hljs-title">Machine</span>
+<a id="L331"></a><span class="ln"> 331</span>        <span class="hljs-title">Scope</span>.equal wholeMachine <span class="hljs-title">CohortScope</span>.<span class="hljs-title">Machine</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;and it is the machine scope, not a path-derived one&quot;</span>
+<a id="L332"></a><span class="ln"> 332</span>        <span class="hljs-comment">// The proof that matters is in the reducer, not the label: there is one</span>
+<a id="L333"></a><span class="ln"> 333</span>        <span class="hljs-comment">// machine cohort however it is spelled, so a claim on a path another</span>
+<a id="L334"></a><span class="ln"> 334</span>        <span class="hljs-comment">// member already holds collides in ONE claim table.</span>
+<a id="L335"></a><span class="ln"> 335</span>        <span class="hljs-keyword">let</span> state <span class="hljs-symbol">=</span>
+<a id="L336"></a><span class="ln"> 336</span>          [ <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(alice, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>, <span class="hljs-title">None</span>, machine)
+<a id="L337"></a><span class="ln"> 337</span>            <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AcquireClaim</span>(alice, <span class="hljs-title">ClaimScope</span>.<span class="hljs-title">File</span> <span class="hljs-string">&quot;src/Foo.fs&quot;</span>, <span class="hljs-string">&quot;editing&quot;</span>, machine)
+<a id="L338"></a><span class="ln"> 338</span>            <span class="hljs-comment">// bob joins BEFORE he claims: the reducer refuses a claim from a</span>
+<a id="L339"></a><span class="ln"> 339</span>            <span class="hljs-comment">// non-member before it ever looks at the claim table, so the</span>
+<a id="L340"></a><span class="ln"> 340</span>            <span class="hljs-comment">// fixture has to be a well-formed cohort or this would assert</span>
+<a id="L341"></a><span class="ln"> 341</span>            <span class="hljs-comment">// MemberNotPresent and prove nothing about sharing.</span>
+<a id="L342"></a><span class="ln"> 342</span>            <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(bob, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Verifier</span>, <span class="hljs-title">None</span>, machine) ]
+<a id="L343"></a><span class="ln"> 343</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
+<a id="L344"></a><span class="ln"> 344</span>            (<span class="hljs-keyword">fun</span> state cmd <span class="hljs-symbol">-&gt;</span>
+<a id="L345"></a><span class="ln"> 345</span>              <span class="hljs-keyword">match</span> decide epoch [<span class="hljs-symbol">|</span> byte <span class="hljs-number">0</span> <span class="hljs-symbol">|</span>] state cmd <span class="hljs-keyword">with</span>
+<a id="L346"></a><span class="ln"> 346</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(newState, _, _) <span class="hljs-symbol">-&gt;</span> newState
+<a id="L347"></a><span class="ln"> 347</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> failwithf <span class="hljs-string">&quot;unexpected refusal building the machine cohort: %A&quot;</span> err)
+<a id="L348"></a><span class="ln"> 348</span>            (<span class="hljs-title">CohortState</span>.forScope machine)
+<a id="L349"></a><span class="ln"> 349</span>        <span class="hljs-comment">// bob claims the file alice already holds. He is refused, and the refusal</span>
+<a id="L350"></a><span class="ln"> 350</span>        <span class="hljs-comment">// names HER — one shared table, whichever directory either of them says</span>
+<a id="L351"></a><span class="ln"> 351</span>        <span class="hljs-comment">// they are working in.</span>
+<a id="L352"></a><span class="ln"> 352</span>        <span class="hljs-keyword">match</span> decide epoch [<span class="hljs-symbol">|</span> byte <span class="hljs-number">1</span> <span class="hljs-symbol">|</span>] state (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AcquireClaim</span>(bob, <span class="hljs-title">ClaimScope</span>.<span class="hljs-title">File</span> <span class="hljs-string">&quot;src/Foo.fs&quot;</span>, <span class="hljs-string">&quot;editing&quot;</span>, machine)) <span class="hljs-keyword">with</span>
+<a id="L353"></a><span class="ln"> 353</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span>(<span class="hljs-title">CohortError</span>.<span class="hljs-title">ClaimConflict</span>(claimed, holder)) <span class="hljs-symbol">-&gt;</span>
+<a id="L354"></a><span class="ln"> 354</span>          claimed <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the conflict names the path both members claimed&quot;</span> (<span class="hljs-title">ClaimScope</span>.<span class="hljs-title">File</span> <span class="hljs-string">&quot;src/Foo.fs&quot;</span>)
+<a id="L355"></a><span class="ln"> 355</span>          holder <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;and the member already holding it&quot;</span> alice
+<a id="L356"></a><span class="ln"> 356</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected ClaimConflict on the machine cohort, got %A&quot;</span> other
+<a id="L357"></a><span class="ln"> 357</span>    ]
+<a id="L358"></a><span class="ln"> 358</span>  
+</pre></body></html>

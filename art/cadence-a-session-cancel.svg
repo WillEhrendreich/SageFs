@@ -12,7 +12,7 @@
   <path d="M0 0 H1600 V88 L1420 104 L1210 84 L1000 106 L790 86 L580 108 L370 88 L160 106 L0 90 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
   <path d="M0 900 V824 L190 840 L380 814 L570 836 L760 810 L950 838 L1140 814 L1330 836 L1520 812 L1600 828 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
 
-  <text x="800" y="152" fill="#f2a33a" font-family="sans-serif" font-size="38" font-weight="700" text-anchor="middle">one seam, two answers to a cancel</text>
+  <text x="800" y="152" fill="#f2a33a" font-family="sans-serif" font-size="53.65" font-weight="700" text-anchor="middle">one seam, two answers to a cancel</text>
 
   <!-- worker on the left -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
@@ -43,8 +43,8 @@
     <circle cx="150" cy="146" r="46" fill="#1a120c" stroke="none" transform="translate(9 11)"/>
     <circle cx="150" cy="146" r="46" fill="#3d2c1e"/>
   </g>
-  <text x="150" y="386" fill="#f0e6d2" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">worker</text>
-  <text x="150" y="420" fill="#9cc27f" font-family="sans-serif" font-size="21" text-anchor="middle">IFsiSession port</text>
+  <text x="150" y="386" fill="#f0e6d2" font-family="sans-serif" font-size="36.71" font-weight="700" text-anchor="middle">worker</text>
+  <text x="150" y="420" fill="#9cc27f" font-family="sans-serif" font-size="29.65" text-anchor="middle">IFsiSession port</text>
   <path d="M280 290 L400 290" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
   <path d="M400 290 L368 268 L368 312 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="5"/>
 
@@ -53,16 +53,16 @@
     <path d="M412 200 L466 200 L450 680 L396 680 Z" fill="#1a120c" transform="translate(8 10)"/>
     <path d="M412 200 L466 200 L450 680 L396 680 Z" fill="#8d7f68"/>
   </g>
-  <text x="430" y="184" fill="#f0e6d2" font-family="sans-serif" font-size="20" font-weight="700" text-anchor="middle">seam</text>
+  <text x="430" y="184" fill="#f0e6d2" font-family="sans-serif" font-size="28.24" font-weight="700" text-anchor="middle">seam</text>
 
   <!-- in-process lane -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
     <path d="M480 226 L900 216 L912 386 L492 396 Z" fill="#1a120c" transform="translate(10 11)"/>
     <path d="M480 226 L900 216 L912 386 L492 396 Z" fill="#f0e6d2"/>
   </g>
-  <text x="696" y="278" fill="#1a120c" font-family="sans-serif" font-size="27" font-weight="700" text-anchor="middle">shares the worker process</text>
-  <text x="696" y="322" fill="#1a120c" font-family="sans-serif" font-size="22" text-anchor="middle">the thread IS the eval</text>
-  <text x="696" y="362" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">thread.Interrupt frees it</text>
+  <text x="696" y="278" fill="#1a120c" font-family="sans-serif" font-size="38.12" font-weight="700" text-anchor="middle">shares the worker process</text>
+  <text x="696" y="322" fill="#1a120c" font-family="sans-serif" font-size="31.06" text-anchor="middle">the thread IS the eval</text>
+  <text x="696" y="362" fill="#1a120c" font-family="sans-serif" font-size="31.06" font-weight="700" text-anchor="middle">thread.Interrupt frees it</text>
   <path d="M520 420 L860 412" stroke="#9cc27f" stroke-width="10" stroke-linecap="round"/>
 
   <!-- remote lane -->
@@ -70,20 +70,20 @@
     <path d="M480 430 L900 420 L912 590 L492 600 Z" fill="#1a120c" transform="translate(10 11)"/>
     <path d="M480 430 L900 420 L912 590 L492 600 Z" fill="#3d2c1e"/>
   </g>
-  <text x="696" y="482" fill="#f0e6d2" font-family="sans-serif" font-size="27" font-weight="700" text-anchor="middle">separate host</text>
-  <text x="696" y="526" fill="#f0e6d2" font-family="sans-serif" font-size="22" text-anchor="middle">the thread waits for an answer</text>
-  <text x="696" y="566" fill="#ee7048" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">a worker interrupt abandons the eval</text>
+  <text x="696" y="482" fill="#f0e6d2" font-family="sans-serif" font-size="38.12" font-weight="700" text-anchor="middle">separate host</text>
+  <text x="696" y="526" fill="#f0e6d2" font-family="sans-serif" font-size="31.06" text-anchor="middle">the thread waits for an answer</text>
+  <text x="696" y="566" fill="#ee7048" font-family="sans-serif" font-size="31.06" font-weight="700" text-anchor="middle">a worker interrupt abandons the eval</text>
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
     <path d="M940 430 L1120 422 L1130 520 L950 528 Z" fill="#ee7048"/>
   </g>
-  <text x="1035" y="472" fill="#1a120c" font-family="sans-serif" font-size="22" font-weight="700" text-anchor="middle">Interrupt stops</text>
-  <text x="1035" y="502" fill="#1a120c" font-family="sans-serif" font-size="20" text-anchor="middle">at the seam</text>
+  <text x="1035" y="472" fill="#1a120c" font-family="sans-serif" font-size="31.06" font-weight="700" text-anchor="middle">Interrupt stops</text>
+  <text x="1035" y="502" fill="#1a120c" font-family="sans-serif" font-size="28.24" text-anchor="middle">at the seam</text>
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
     <path d="M1150 430 L1544 420 L1556 590 L1162 600 Z" fill="#9cc27f"/>
   </g>
-  <text x="1353" y="480" fill="#1a120c" font-family="sans-serif" font-size="25" font-weight="700" text-anchor="middle">the eval's token</text>
-  <text x="1353" y="518" fill="#1a120c" font-family="sans-serif" font-size="23" font-weight="700" text-anchor="middle">reaches the host</text>
-  <text x="1353" y="558" fill="#1a120c" font-family="sans-serif" font-size="17" text-anchor="middle">the host says when its eval stopped</text>
+  <text x="1353" y="480" fill="#1a120c" font-family="sans-serif" font-size="35.29" font-weight="700" text-anchor="middle">the eval's token</text>
+  <text x="1353" y="518" fill="#1a120c" font-family="sans-serif" font-size="32.47" font-weight="700" text-anchor="middle">reaches the host</text>
+  <text x="1353" y="558" fill="#1a120c" font-family="sans-serif" font-size="24.00" text-anchor="middle">the host says when its eval stopped</text>
 
   <!-- reply then snapshot -->
   <path d="M912 684 L1010 684" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
@@ -92,9 +92,9 @@
     <path d="M1022 638 L1540 628 L1552 746 L1034 756 Z" fill="#1a120c" transform="translate(9 11)"/>
     <path d="M1022 638 L1540 628 L1552 746 L1034 756 Z" fill="#f0e6d2"/>
   </g>
-  <text x="1286" y="684" fill="#1a120c" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">reply first, then LiveValuesJson</text>
-  <text x="1286" y="722" fill="#1a120c" font-family="sans-serif" font-size="21" text-anchor="middle">own generation; bound values on demand</text>
-  <text x="700" y="714" fill="#f0e6d2" font-family="sans-serif" font-size="22" text-anchor="middle">a getter click needs containment</text>
-  <text x="700" y="750" fill="#ee7048" font-family="sans-serif" font-size="21" font-weight="700" text-anchor="middle">in-process answer: NoIsolatedHost</text>
-  <text x="800" y="794" fill="#9cc27f" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">the port names the boundary; the implementation answers it</text>
+  <text x="1286" y="684" fill="#1a120c" font-family="sans-serif" font-size="33.88" font-weight="700" text-anchor="middle">reply first, then LiveValuesJson</text>
+  <text x="1286" y="722" fill="#1a120c" font-family="sans-serif" font-size="29.65" text-anchor="middle">own generation; bound values on demand</text>
+  <text x="700" y="714" fill="#f0e6d2" font-family="sans-serif" font-size="31.06" text-anchor="middle">a getter click needs containment</text>
+  <text x="700" y="750" fill="#ee7048" font-family="sans-serif" font-size="29.65" font-weight="700" text-anchor="middle">in-process answer: NoIsolatedHost</text>
+  <text x="800" y="794" fill="#9cc27f" font-family="sans-serif" font-size="33.88" font-weight="700" text-anchor="middle">the port names the boundary; the implementation answers it</text>
 </svg>

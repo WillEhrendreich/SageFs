@@ -7,53 +7,53 @@
 <rect width="1600" height="900" fill="#1a120c"/>
 
 <!-- ============ title ============ -->
-<text x="800" y="62" font-family="Georgia, serif" font-size="34" fill="#f0e6d2" text-anchor="middle">one verdict, read from evidence</text>
-<text x="800" y="98" font-family="Georgia, serif" font-size="20" fill="#cdbfa6" text-anchor="middle">the report stops at the wall; the oracle reads three kinds of evidence and sends one verdict back</text>
+<text x="800" y="62" font-family="Georgia, serif" font-size="68.00" fill="#f0e6d2" text-anchor="middle">one verdict, read from evidence</text>
+<text x="800" y="98" font-family="Georgia, serif" font-size="40.00" fill="#cdbfa6" text-anchor="middle">the report stops at the wall; the oracle reads three kinds of evidence and sends one verdict back</text>
 
 <!-- ============ left: the report, outside the boundary ============ -->
 <g transform="rotate(-4 196 312)">
   <path d="M48 188 L348 180 L356 440 L56 452 Z" fill="#1a120c"/>
   <path d="M40 180 L340 172 L348 432 L48 444 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
-  <text x="196" y="212" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="22" fill="#1a120c" text-anchor="middle">model's report</text>
+  <text x="196" y="212" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="44.00" fill="#1a120c" text-anchor="middle">model's report</text>
   <path d="M72 228 L318 222" stroke="#4a3122" stroke-width="3"/>
   <path d="M72 262 L312 256 M72 292 L326 286 M72 322 L296 316" stroke="#9a7048" stroke-width="4" stroke-linecap="round"/>
   <g transform="rotate(9 196 372)">
     <rect x="112" y="340" width="168" height="62" fill="none" stroke="#ee7048" stroke-width="8"/>
-    <text x="196" y="382" font-family="Georgia, serif" font-size="29" fill="#ee7048" text-anchor="middle">SUCCESS!</text>
+    <text x="196" y="382" font-family="Georgia, serif" font-size="58.00" fill="#ee7048" text-anchor="middle">SUCCESS!</text>
   </g>
 </g>
-<text x="196" y="486" font-family="Georgia, serif" font-size="19" fill="#f0e6d2" text-anchor="middle">polished words stop at the wall</text>
-<text x="196" y="512" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">Oracles.fs:33#option</text>
+<text x="196" y="486" font-family="Georgia, serif" font-size="38.00" fill="#f0e6d2" text-anchor="middle">polished words stop at the wall</text>
+<text x="196" y="512" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="28.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">Oracles.fs:33#option</text>
 <!-- dashed reach of the report, refused at the wall -->
 <path d="M360 316 Q402 312 432 300" fill="none" stroke="#cdbfa6" stroke-width="6" stroke-dasharray="12 9" stroke-linecap="round"/>
 <path d="M420 288 L444 312 M444 288 L420 312" stroke="#ee7048" stroke-width="7" stroke-linecap="round"/>
-<text x="404" y="264" font-family="Georgia, serif" font-size="16" fill="#ee7048" text-anchor="middle">no branch</text>
+<text x="404" y="264" font-family="Georgia, serif" font-size="32.00" fill="#ee7048" text-anchor="middle">no branch</text>
 
 <!-- ============ centre: the oracle chamber ============ -->
 <ellipse cx="790" cy="360" rx="360" ry="180" fill="url(#torch)"/>
 <path d="M448 560 L448 222 Q456 146 790 138 Q1124 146 1132 222 L1132 560 Z" fill="#332317" stroke="#1a120c" stroke-width="12" stroke-linejoin="round"/>
 <path d="M474 552 L474 240 Q482 174 790 166 Q1098 174 1106 240 L1106 552 Z" fill="#20160f" stroke="#9a7048" stroke-width="6" stroke-linejoin="round"/>
-<text x="790" y="204" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="22" fill="#f0e6d2" text-anchor="middle">the oracle</text>
+<text x="790" y="204" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="44.00" fill="#f0e6d2" text-anchor="middle">the oracle</text>
 
 <!-- three evidence slips -->
 <g transform="rotate(-3 580 284)">
   <path d="M506 256 L654 250 L660 330 L512 336 Z" fill="#1a120c"/>
   <path d="M500 250 L648 244 L654 324 L506 330 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="7" stroke-linejoin="round"/>
-  <text x="578" y="274" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="18" fill="#1a120c" text-anchor="middle">stream</text>
-  <text x="578" y="302" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#4a3122" text-anchor="middle">tool_completed</text>
+  <text x="578" y="274" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="36.00" fill="#1a120c" text-anchor="middle">stream</text>
+  <text x="578" y="302" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="26.00" fill="#4a3122" text-anchor="middle">tool_completed</text>
 </g>
 <g transform="rotate(2 782 280)">
   <path d="M708 250 L856 244 L862 324 L714 330 Z" fill="#1a120c"/>
   <path d="M702 244 L850 238 L856 318 L708 324 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="7" stroke-linejoin="round"/>
-  <text x="780" y="268" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="18" fill="#1a120c" text-anchor="middle">diff</text>
-  <text x="780" y="294" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#4a3122" text-anchor="middle">one changed file</text>
-  <text x="780" y="314" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12" fill="#4a3122" text-anchor="middle">tests protected</text>
+  <text x="780" y="268" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="36.00" fill="#1a120c" text-anchor="middle">diff</text>
+  <text x="780" y="294" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="26.00" fill="#4a3122" text-anchor="middle">one changed file</text>
+  <text x="780" y="314" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#4a3122" text-anchor="middle">tests protected</text>
 </g>
 <g transform="rotate(-2 990 284)">
   <path d="M916 256 L1064 250 L1070 330 L922 336 Z" fill="#1a120c"/>
   <path d="M910 250 L1058 244 L1064 324 L916 330 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="7" stroke-linejoin="round"/>
-  <text x="988" y="274" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="18" fill="#1a120c" text-anchor="middle">filesystem</text>
-  <text x="988" y="302" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12" fill="#4a3122" text-anchor="middle">already-read text</text>
+  <text x="988" y="274" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="36.00" fill="#1a120c" text-anchor="middle">filesystem</text>
+  <text x="988" y="302" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#4a3122" text-anchor="middle">already-read text</text>
 </g>
 <!-- the oracle reads all three -->
 <g stroke="#f2a33a" stroke-width="5" fill="none" stroke-linecap="round">
@@ -92,7 +92,7 @@
   <path d="M506 458 Q790 450 1074 456 L1076 482 Q790 474 504 482 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
 </g>
 <!-- citations for each slip, under the bench -->
-<g font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="12" fill="#cdbfa6" text-anchor="middle" opacity=".9">
+<g font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#cdbfa6" text-anchor="middle" opacity=".9">
   <text x="580" y="504">Oracles.fs:184#tool_completed</text>
   <text x="782" y="522">Oracles.fs:116#CopyRoot</text>
   <text x="782" y="540">Oracles.fs:87#StartsWith</text>
@@ -105,29 +105,29 @@
 <g transform="rotate(3 1316 330)">
   <path d="M1188 258 L1452 250 L1460 410 L1196 418 Z" fill="#1a120c"/>
   <path d="M1180 250 L1444 242 L1452 402 L1188 410 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
-  <text x="1316" y="292" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24" fill="#1a120c" text-anchor="middle">verdict</text>
+  <text x="1316" y="292" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="48.00" fill="#1a120c" text-anchor="middle">verdict</text>
   <path d="M1210 306 L1420 300" stroke="#4a3122" stroke-width="3"/>
   <circle cx="1316" cy="356" r="42" fill="#ee7048" stroke="#1a120c" stroke-width="8"/>
-  <text x="1316" y="364" font-family="Georgia, serif" font-size="20" fill="#1a120c" text-anchor="middle">oracle</text>
+  <text x="1316" y="364" font-family="Georgia, serif" font-size="40.00" fill="#1a120c" text-anchor="middle">oracle</text>
 </g>
-<text x="1316" y="452" font-family="Georgia, serif" font-size="19" fill="#f0e6d2" text-anchor="middle">one verdict leaves the wall</text>
-<text x="1316" y="478" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">Oracles.fs:2#verdict</text>
+<text x="1316" y="452" font-family="Georgia, serif" font-size="38.00" fill="#f0e6d2" text-anchor="middle">one verdict leaves the wall</text>
+<text x="1316" y="478" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="28.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">Oracles.fs:2#verdict</text>
 <!-- the empty slot: no oracle means no verdict -->
 <g>
   <path d="M1196 522 L1440 516 L1446 604 L1202 610 Z" fill="none" stroke="#4a3122" stroke-width="6" stroke-dasharray="12 9" stroke-linejoin="round"/>
-  <text x="1320" y="554" font-family="Georgia, serif" font-size="17" fill="#cdbfa6" text-anchor="middle">no oracle named</text>
-  <text x="1320" y="580" font-family="Georgia, serif" font-size="17" fill="#ee7048" text-anchor="middle">harness error</text>
-  <text x="1320" y="632" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="13" fill="#cdbfa6" text-anchor="middle" opacity=".85">Oracles.fs:12#HarnessError</text>
+  <text x="1320" y="554" font-family="Georgia, serif" font-size="34.00" fill="#cdbfa6" text-anchor="middle">no oracle named</text>
+  <text x="1320" y="580" font-family="Georgia, serif" font-size="34.00" fill="#ee7048" text-anchor="middle">harness error</text>
+  <text x="1320" y="632" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="26.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">Oracles.fs:12#HarnessError</text>
 </g>
 
 <!-- ============ grounding strip ============ -->
 <path d="M72 646 L1528 646" stroke="#4a3122" stroke-width="3"/>
-<text x="800" y="690" font-family="Georgia, serif" font-size="22" fill="#f0e6d2" text-anchor="middle">the task names its oracle; the dispatch reads that, then the evidence</text>
-<text x="800" y="722" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">Oracles.fs:33#option · the model's final text has no branch here</text>
-<g font-family="Georgia, serif" font-size="17" fill="#cdbfa6" text-anchor="middle">
+<text x="800" y="690" font-family="Georgia, serif" font-size="44.00" fill="#f0e6d2" text-anchor="middle">the task names its oracle; the dispatch reads that, then the evidence</text>
+<text x="800" y="722" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="28.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">Oracles.fs:33#option · the model's final text has no branch here</text>
+<g font-family="Georgia, serif" font-size="34.00" fill="#cdbfa6" text-anchor="middle">
   <text x="280" y="784">the stream must show a completed call</text>
   <text x="800" y="784">the diff must change one file and spare the tests</text>
   <text x="1320" y="784">the parser takes an already-read string</text>
 </g>
-<text x="800" y="854" font-family="Georgia, serif" font-size="20" fill="#f0e6d2" text-anchor="middle">a report stays a report until the oracle reads the run</text>
+<text x="800" y="854" font-family="Georgia, serif" font-size="40.00" fill="#f0e6d2" text-anchor="middle">a report stays a report until the oracle reads the run</text>
 </svg>

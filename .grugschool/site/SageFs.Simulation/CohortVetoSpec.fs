@@ -1,599 +1,612 @@
-namespace SageFs.Simulation
-
-open System.Collections.Generic
-open SageFs
-open SageFs.Cohort
-
-/// The exhaustive proof for the four cohort commands that no tool used to issue and that now have tools:
-/// `DelegateConductor`, `WithdrawLanding`, `VetoLanding`, `ResolveVeto`.
-///
-/// `CohortSpec.fs` proves the landing pipeline over two Implementers; it models `ResolveVeto` and a veto by one
-/// fixed member, and it says in its own coverage note that it does not model `WithdrawLanding` or
-/// `DelegateConductor` at all. Adding five actors and every target to its alphabet would multiply its 350k-node
-/// exploration out of reach, so these four commands get their own bounded space, sized to close in seconds:
-///
-///   * FIVE actors: `a` (the first joiner, so the conductor), `b` (an implementer), `v` (a verifier), `o` (an
-///     observer) and `z`, who never joins. Every one of them is offered every one of the four commands against
-///     every landing and every target, so "who may" is explored as well as "what happens".
-///   * Two landings at most (one per requester, ids minted from the requester's entropy), driven through the
-///     pipeline by the completions of the single pending effect, so a landing can be live, vetoed, withdrawn or
-///     landed when a command meets it.
-///   * `Depart` and `Join` for the four seated members, so the conductor seat can empty and a delegate's target
-///     can have left.
-///
-/// A rule here is of two kinds. A STATE rule holds at every reachable state. A STEP rule holds of every
-/// (state, command, result) the explorer takes, including the REFUSED ones, because "a veto after the landing
-/// landed is a refusal and not a silent no-op" is a statement about the result of a step and cannot be read off
-/// any state. The explorer therefore keeps refused steps for the step rules, and only the accepted ones expand
-/// the frontier.
-///
-/// Every rule has a TWIN: the real `decide` with that one rule removed. A rule no broken world can violate proves
-/// nothing, so each twin is explored through the same space and must be caught by the rule it was built for.
-/// `at-most-one-conductor` is the one rule without a twin of its own, for a reason worth stating: the seat is ONE
-/// `ConductorBinding` value, so a state with two conductors cannot be written. The rule that gives it teeth is
-/// `HANDOFF-LEAVES-ONE-CONDUCTOR`, which reads the `ConductorDelegated` event against the state after it and is
-/// violated by the twin that announces a handoff and leaves the old holder seated.
-module CohortVetoSpec =
-
-  type Member = string
-
-  type Decide = CohortSpec.Decide
-
-  type Result' = Result<CohortState<Member> * CohortEvent<Member> list * CohortEffect<Member> list, CohortError<Member>>
-
-  /// One step the explorer took: where it started, what it issued, and what the reducer said.
-  type Step =
-    { Before: CohortState<Member>
-      Command: CohortCommand<Member>
-      Outcome: Result' }
-
-  // ── The alphabet ──────────────────────────────────────────────────────────
-
-  let cohortScope = CohortScope.Machine
-  let clock : Clock = System.DateTime(2020, 1, 1)
-
-  let conductorSeat : Member = "a"
-  let implementer : Member = "b"
-  let verifier : Member = "v"
-  let observer : Member = "o"
-  /// Never joins: the member the cohort has never heard of.
-  let stranger : Member = "z"
-
-  let seated : Member list = [ conductorSeat; implementer; verifier; observer ]
-  let actors : Member list = seated @ [ stranger ]
-
-  let roleOf (m: Member) : JoinableRole =
-    if m = verifier then JoinableRole.Verifier
-    elif m = observer then JoinableRole.Observer
-    else JoinableRole.Implementer
-
-  let requesters : Member list = [ conductorSeat; implementer ]
-
-  let requestEntropy (m: Member) : Entropy = if m = conductorSeat then [| 1uy |] else [| 2uy |]
-
-  let ghost = LandingId "l-ghost"
-
-  let isPresent (s: CohortState<Member>) (m: Member) =
-    match Map.tryFind m s.Members with
-    | Some { Presence = MemberPresence.Present } -> true
-    | _ -> false
-
-  let presentRoster (s: CohortState<Member>) : Member list =
-    s.Members
-    |> Map.toList
-    |> List.choose (fun (m, r) -> match r.Presence with MemberPresence.Present -> Some m | MemberPresence.Departed _ -> None)
-    |> List.sort
-
-  /// The cohort every exploration starts from: all four seated, `a` conductor by being first.
-  let startState () : CohortState<Member> =
-    seated
-    |> List.fold
-      (fun s m ->
-        match Cohort.decide clock [||] s (CohortCommand.Join(m, roleOf m, None, cohortScope)) with
-        | Ok(s', _, _) -> s'
-        | Error e -> failwithf "the start scene could not seat %s: %A" m e)
-      (CohortState.empty ())
-
-  let landingEffectOf =
-    function
-    | CohortEffect.Rebase _
-    | CohortEffect.ComputeAffected _
-    | CohortEffect.RunTests _
-    | CohortEffect.FastForward _ as e -> Some e
-    | CohortEffect.Notify _ -> None
-
-  let isCompletionCmd =
-    function
-    | CohortCommand.RebaseCompleted _
-    | CohortCommand.AffectedComputed _
-    | CohortCommand.TestsCompleted _
-    | CohortCommand.VerificationInconclusive _
-    | CohortCommand.FastForwardCompleted _
-    | CohortCommand.FastForwardFailed _ -> true
-    | _ -> false
-
-  let enabled (s: CohortState<Member>, pend: CohortEffect<Member> option) : (CohortCommand<Member> * Entropy) list =
-    let landingIds = ghost :: (s.Landings |> Map.toList |> List.map fst)
-    [ for m in seated do
-        if isPresent s m then yield CohortCommand.Depart(m, cohortScope), [||]
-        else yield CohortCommand.Join(m, roleOf m, None, cohortScope), [||]
-      for m in requesters do
-        if isPresent s m && not (s.Landings |> Map.exists (fun _ l -> l.Requester = m)) then
-          yield CohortCommand.RequestLanding(m, [], [ "commit-" + m ], "land", cohortScope), requestEntropy m
-      for who in actors do
-        for lid in landingIds do
-          yield CohortCommand.VetoLanding(who, lid, "reason", cohortScope), [||]
-          yield CohortCommand.ResolveVeto(who, lid, cohortScope), [||]
-          yield CohortCommand.WithdrawLanding(who, lid, cohortScope), [||]
-        for target in actors do
-          yield CohortCommand.DelegateConductor(who, target, cohortScope), [||]
-      // A blank reason, once per landing, from a member who would otherwise be allowed to veto.
-      for lid in landingIds do
-        yield CohortCommand.VetoLanding(implementer, lid, "   ", cohortScope), [||]
-      match pend with
-      | Some(CohortEffect.Rebase(id, _, _)) ->
-        yield CohortCommand.RebaseCompleted(id, Result.Ok("R-" + (let (LandingId x) = id in x)), cohortScope), [||]
-        yield CohortCommand.RebaseCompleted(id, Result.Error [ "cf" ], cohortScope), [||]
-      | Some(CohortEffect.ComputeAffected(id, _, _)) -> yield CohortCommand.AffectedComputed(id, [ TestId "t" ], cohortScope), [||]
-      | Some(CohortEffect.RunTests(id, _)) -> yield CohortCommand.TestsCompleted(id, [], cohortScope), [||]
-      | Some(CohortEffect.FastForward(id, sha)) -> yield CohortCommand.FastForwardCompleted(id, sha, cohortScope), [||]
-      | _ -> () ]
-
-  // ── State rules ───────────────────────────────────────────────────────────
-
-  /// At most one member answers `Conductor` at any state. The seat is one binding, so this is structural; it is
-  /// here so a future second field for the seat cannot make two writable without this going red.
-  let atMostOneConductor (s: CohortState<Member>) : bool =
-    let holders = s.Members |> Map.toList |> List.filter (fun (m, _) -> Authority.present m s = Authority.Conductor m)
-    List.length holders <= 1
-
-  /// A vetoed landing is waiting for the conductor, and is out of the queue so it jams nobody.
-  let vetoedAwaitsConductor (s: CohortState<Member>) : bool =
-    s.Landings
-    |> Map.forall (fun id l ->
-      match l.State with
-      | LandingState.Blocked(LandingBlocker.VetoedBy _, next) -> next = NextAction.AwaitConductor && not (List.contains id s.Queue)
-      | _ -> true)
-
-  let stateRules : (string * (CohortState<Member> -> bool)) list =
-    [ "AT-MOST-ONE-CONDUCTOR", atMostOneConductor
-      "CONDUCTOR-BOUND", CohortSpec.conductorBound
-      "NO-TERMINAL-IN-QUEUE", CohortSpec.noTerminalInQueue
-      "QUEUE-SERIAL", CohortSpec.queueSerial
-      "VETOED-AWAITS-CONDUCTOR", vetoedAwaitsConductor ]
-
-  // ── Step rules ────────────────────────────────────────────────────────────
-
-  let accepted (step: Step) : CohortState<Member> option =
-    match step.Outcome with
-    | Ok(s', _, _) -> Some s'
-    | Error _ -> None
-
-  let eventsOf (step: Step) : CohortEvent<Member> list =
-    match step.Outcome with
-    | Ok(_, events, _) -> events
-    | Error _ -> []
-
-  let landingBefore (step: Step) (id: LandingId) : LandingRequest<Member> option = Map.tryFind id step.Before.Landings
-
-  let isLive (state: LandingState<Member>) : bool =
-    match state with
-    | LandingState.Queued
-    | LandingState.Rebasing _
-    | LandingState.Verifying _ -> true
-    | LandingState.Blocked _
-    | LandingState.Landed _
-    | LandingState.Withdrawn -> false
-
-  let isSettled (state: LandingState<Member>) : bool =
-    match state with
-    | LandingState.Landed _
-    | LandingState.Withdrawn -> true
-    | LandingState.Queued
-    | LandingState.Rebasing _
-    | LandingState.Verifying _
-    | LandingState.Blocked _ -> false
-
-  /// Whether `by` may object to a landing at all: a seated member who is not an observer.
-  let hasStanding (state: CohortState<Member>) (by: Member) : bool =
-    match Authority.present by state with
-    | Authority.Conductor _ -> true
-    | Authority.Member(_, JoinableRole.Implementer)
-    | Authority.Member(_, JoinableRole.Verifier) -> true
-    | Authority.Member(_, JoinableRole.Observer)
-    | Authority.Anonymous -> false
-
-  /// A veto is accepted only from a seated member who is not an observer.
-  let vetoNeedsStanding (step: Step) : bool =
-    match step.Command, accepted step with
-    | CohortCommand.VetoLanding(by, _, _, _), Some _ -> hasStanding step.Before by
-    | _ -> true
-
-  /// A veto lands on a landing that is still live and nothing else: after the landing is over, or when it is
-  /// already blocked, it is REFUSED. It is not accepted as a no-op and it does not relabel another blocker.
-  let vetoOnlyOnLiveLanding (step: Step) : bool =
-    match step.Command, accepted step with
-    | CohortCommand.VetoLanding(_, id, _, _), Some _ ->
-      match landingBefore step id with
-      | Some l -> isLive l.State
-      | None -> false
-    | _ -> true
-
-  /// The refusal is the right one: a veto of a settled landing says the landing is not in the expected state.
-  let vetoOfSettledIsRefused (step: Step) : bool =
-    match step.Command with
-    | CohortCommand.VetoLanding(by, id, reason, _) when reason.Trim() <> "" && hasStanding step.Before by ->
-      match landingBefore step id, step.Outcome with
-      | Some l, Ok _ when isSettled l.State -> false
-      | Some l, Error(CohortError.LandingNotInExpectedState(refused, _)) when isSettled l.State -> refused = id
-      | _ -> true
-    | _ -> true
-
-  /// A veto names a reason.
-  let vetoNeedsReason (step: Step) : bool =
-    match step.Command, accepted step with
-    | CohortCommand.VetoLanding(_, _, reason, _), Some _ -> reason.Trim() <> ""
-    | _ -> true
-
-  /// A withdrawal is by the landing's own requester.
-  let withdrawOnlyByRequester (step: Step) : bool =
-    match step.Command, accepted step with
-    | CohortCommand.WithdrawLanding(who, id, _), Some _ ->
-      match landingBefore step id with
-      | Some l -> l.Requester = who
-      | None -> false
-    | _ -> true
-
-  /// A settled landing is not withdrawn again.
-  let withdrawNeverOnSettled (step: Step) : bool =
-    match step.Command, accepted step with
-    | CohortCommand.WithdrawLanding(_, id, _), Some _ ->
-      match landingBefore step id with
-      | Some l -> not (isSettled l.State)
-      | None -> false
-    | _ -> true
-
-  /// Only the conductor clears a veto, and only one that is there.
-  let resolveOnlyByConductorOnVetoed (step: Step) : bool =
-    match step.Command, accepted step with
-    | CohortCommand.ResolveVeto(by, id, _), Some _ ->
-      let byConductor = Authority.present by step.Before = Authority.Conductor by
-      let onVetoed =
-        match landingBefore step id with
-        | Some { State = LandingState.Blocked(LandingBlocker.VetoedBy _, _) } -> true
-        | _ -> false
-      byConductor && onVetoed
-    | _ -> true
-
-  /// Only the sitting conductor delegates.
-  let delegateOnlyByConductor (step: Step) : bool =
-    match step.Command, accepted step with
-    | CohortCommand.DelegateConductor(by, _, _), Some _ -> Authority.present by step.Before = Authority.Conductor by
-    | _ -> true
-
-  /// The seat only ever goes to a member who is present.
-  let delegateTargetPresent (step: Step) : bool =
-    match step.Command, accepted step with
-    | CohortCommand.DelegateConductor(_, target, _), Some after -> isPresent after target
-    | _ -> true
-
-  /// A handoff to oneself is refused: it would record a handoff that handed nothing.
-  let delegateNeverToSelf (step: Step) : bool =
-    match step.Command, accepted step with
-    | CohortCommand.DelegateConductor(by, target, _), Some _ -> by <> target
-    | _ -> true
-
-  /// The seat moves from one holder to another by a delegation and by nothing else.
-  let seatMovesOnlyByDelegation (step: Step) : bool =
-    match accepted step with
-    | Some after ->
-      match step.Before.Conductor, after.Conductor with
-      | ConductorBinding.Bound before, ConductorBinding.Bound now when before <> now ->
-        match step.Command with
-        | CohortCommand.DelegateConductor(by, target, _) -> by = before && target = now
-        | _ -> false
-      | _ -> true
-    | None -> true
-
-  /// A recorded handoff leaves exactly one conductor, and it is the member the event names. The old holder is an
-  /// ordinary member afterwards. This is the rule that gives "never two conductors" its teeth.
-  let handoffLeavesOneConductor (step: Step) : bool =
-    match accepted step with
-    | Some after ->
-      eventsOf step
-      |> List.forall (fun e ->
-        match e with
-        | CohortEvent.ConductorDelegated(from, target) ->
-          let holders = after.Members |> Map.toList |> List.filter (fun (m, _) -> Authority.present m after = Authority.Conductor m)
-          Authority.present from after <> Authority.Conductor from
-          && Authority.present target after = Authority.Conductor target
-          && List.length holders = 1
-        | _ -> true)
-    | None -> true
-
-  /// A refused delegation to someone who is not here carries the roster, so the caller can pick a member who is.
-  let delegateRefusalNamesRoster (step: Step) : bool =
-    match step.Command with
-    | CohortCommand.DelegateConductor(by, target, _)
-      when Authority.present by step.Before = Authority.Conductor by && by <> target && not (isPresent step.Before target) ->
-      match step.Outcome with
-      | Error(CohortError.DelegateTargetAbsent(refused, roster)) -> refused = target && List.sort roster = presentRoster step.Before
-      | _ -> false
-    | _ -> true
-
-  let stepRules : (string * (Step -> bool)) list =
-    [ "VETO-NEEDS-STANDING", vetoNeedsStanding
-      "VETO-ONLY-ON-LIVE-LANDING", vetoOnlyOnLiveLanding
-      "VETO-OF-SETTLED-IS-REFUSED", vetoOfSettledIsRefused
-      "VETO-NEEDS-REASON", vetoNeedsReason
-      "WITHDRAW-ONLY-BY-REQUESTER", withdrawOnlyByRequester
-      "WITHDRAW-NEVER-ON-SETTLED", withdrawNeverOnSettled
-      "RESOLVE-ONLY-BY-CONDUCTOR-ON-VETOED", resolveOnlyByConductorOnVetoed
-      "DELEGATE-ONLY-BY-CONDUCTOR", delegateOnlyByConductor
-      "DELEGATE-TARGET-PRESENT", delegateTargetPresent
-      "DELEGATE-NEVER-TO-SELF", delegateNeverToSelf
-      "SEAT-MOVES-ONLY-BY-DELEGATION", seatMovesOnlyByDelegation
-      "HANDOFF-LEAVES-ONE-CONDUCTOR", handoffLeavesOneConductor
-      "DELEGATE-REFUSAL-NAMES-ROSTER", delegateRefusalNamesRoster ]
-
-  // ── Coverage: facts the exploration must actually reach ───────────────────
-  //
-  // An empty violation list over a space that never reached the interesting steps is a vacuous proof. These are
-  // the steps the rules above are about; the test asserts every one was taken at least once.
-
-  let refusedWith (step: Step) (matches: CohortError<Member> -> bool) =
-    match step.Outcome with
-    | Error e -> matches e
-    | Ok _ -> false
-
-  let facts : (string * (Step -> bool)) list =
-    [ "veto accepted from the conductor",
-      (fun s -> accepted s |> Option.isSome && (match s.Command with CohortCommand.VetoLanding(by, _, r, _) -> by = conductorSeat && r.Trim() <> "" | _ -> false))
-      "veto accepted from an implementer",
-      (fun s -> accepted s |> Option.isSome && (match s.Command with CohortCommand.VetoLanding(by, _, _, _) -> by = implementer | _ -> false))
-      "veto accepted from a verifier",
-      (fun s -> accepted s |> Option.isSome && (match s.Command with CohortCommand.VetoLanding(by, _, _, _) -> by = verifier | _ -> false))
-      "veto refused for an observer", (fun s -> refusedWith s (function CohortError.VetoRefused(_, VetoRefusal.ReadOnlyRole) -> true | _ -> false))
-      "veto refused for a stranger", (fun s -> refusedWith s (function CohortError.VetoRefused(_, VetoRefusal.NotAMember) -> true | _ -> false))
-      "veto refused for a blank reason", (fun s -> refusedWith s (function CohortError.InvalidVetoReason _ -> true | _ -> false))
-      "veto refused after the landing landed",
-      (fun s ->
-        match s.Command with
-        | CohortCommand.VetoLanding(_, id, _, _) ->
-          (match landingBefore s id with Some { State = LandingState.Landed _ } -> true | _ -> false)
-          && refusedWith s (function CohortError.LandingNotInExpectedState _ -> true | _ -> false)
-        | _ -> false)
-      "veto refused after the landing was withdrawn",
-      (fun s ->
-        match s.Command with
-        | CohortCommand.VetoLanding(_, id, _, _) ->
-          (match landingBefore s id with Some { State = LandingState.Withdrawn } -> true | _ -> false)
-          && refusedWith s (function CohortError.LandingNotInExpectedState _ -> true | _ -> false)
-        | _ -> false)
-      "second veto refused", (fun s -> refusedWith s (function CohortError.LandingAlreadyVetoed _ -> true | _ -> false))
-      "veto resolved by the conductor", (fun s -> eventsOf s |> List.exists (function CohortEvent.LandingVetoResolved _ -> true | _ -> false))
-      "resolve refused for a member", (fun s -> refusedWith s (function CohortError.NotConductor _ -> true | _ -> false) && (match s.Command with CohortCommand.ResolveVeto _ -> true | _ -> false))
-      "withdrawn by the requester", (fun s -> eventsOf s |> List.exists (function CohortEvent.LandingWithdrawn _ -> true | _ -> false))
-      "withdraw refused for a non-requester", (fun s -> refusedWith s (function CohortError.NotLandingRequester _ -> true | _ -> false))
-      "delegated", (fun s -> eventsOf s |> List.exists (function CohortEvent.ConductorDelegated _ -> true | _ -> false))
-      "delegate refused for a member", (fun s -> refusedWith s (function CohortError.NotConductor _ -> true | _ -> false) && (match s.Command with CohortCommand.DelegateConductor _ -> true | _ -> false))
-      "delegate refused to someone absent, with the roster", (fun s -> refusedWith s (function CohortError.DelegateTargetAbsent _ -> true | _ -> false))
-      "delegate refused to oneself", (fun s -> refusedWith s (function CohortError.DelegateToSelf _ -> true | _ -> false))
-      "delegate refused on a vacant seat",
-      (fun s -> refusedWith s (function CohortError.ConductorVacant _ -> true | _ -> false) && (match s.Command with CohortCommand.DelegateConductor _ -> true | _ -> false)) ]
-
-  // ── The exploration ───────────────────────────────────────────────────────
-
-  type ExploreResult =
-    { Nodes: int
-      /// True iff the frontier emptied within the cap, so an empty `Violations` is a proof of the bound and not a sample.
-      Complete: bool
-      Capped: bool
-      /// The rules violated at some state or step.
-      Violations: string list
-      /// The facts that were reached at some step.
-      Reached: string list }
-
-  let pendAfter (cmd: CohortCommand<Member>) (pend: CohortEffect<Member> option) (effects: CohortEffect<Member> list) =
-    match effects |> List.tryPick landingEffectOf with
-    | Some e -> Some e
-    | None -> if isCompletionCmd cmd then None else pend
-
-  /// Explore `decide`'s whole bounded space, or stop at the first state or step that violates `stopOn`. A twin only has to
-  /// show that ONE rule is violated, and the violation is usually a few steps from the start, so a twin run stops there
-  /// instead of paying for the full space. `Complete` is false for a run that stopped early: it proves nothing about the
-  /// rest of the space, and nothing reads it.
-  let exploreUntil (decide: Decide) (cap: int) (stopOn: string option) : ExploreResult =
-    let visited = HashSet<CohortState<Member> * CohortEffect<Member> option>(HashIdentity.Structural)
-    let frontier = Queue<CohortState<Member> * CohortEffect<Member> option>()
-    let start = (startState (), None)
-    visited.Add start |> ignore
-    frontier.Enqueue start
-    let violations = HashSet<string>()
-    let reached = HashSet<string>()
-    let mutable capped = false
-    let stopped () = match stopOn with Some rule -> violations.Contains rule | None -> false
-    while frontier.Count > 0 && not capped && not (stopped ()) do
-      let (s, pend) = frontier.Dequeue()
-      for (name, rule) in stateRules do
-        if not (rule s) then violations.Add name |> ignore
-      for (cmd, ent) in enabled (s, pend) do
-        let outcome = decide clock ent s cmd
-        let step = { Before = s; Command = cmd; Outcome = outcome }
-        for (name, rule) in stepRules do
-          if not (rule step) then violations.Add name |> ignore
-        for (name, fact) in facts do
-          if fact step then reached.Add name |> ignore
-        match outcome with
-        | Ok(s', _, effs) ->
-          let node = (s', pendAfter cmd pend effs)
-          if visited.Add node then
-            if visited.Count > cap then capped <- true else frontier.Enqueue node
-        | Error _ -> ()
-    { Nodes = visited.Count
-      Complete = (frontier.Count = 0 && not capped && not (stopped ()))
-      Capped = capped
-      Violations = violations |> Seq.sort |> List.ofSeq
-      Reached = reached |> Seq.sort |> List.ofSeq }
-
-  let explore (decide: Decide) (cap: int) : ExploreResult = exploreUntil decide cap None
-
-  let defaultCap = 500_000
-
-  /// PROVE the rules over the real `Cohort.decide`.
-  let proof () : ExploreResult = explore (fun c e s cmd -> Cohort.decide c e s cmd) defaultCap
-
-  // ── Twins: the real reducer with ONE rule removed ─────────────────────────
-
-  let conductorOf (state: CohortState<Member>) : Member option =
-    match state.Conductor with
-    | ConductorBinding.Bound c -> Some c
-    | ConductorBinding.NeverBound
-    | ConductorBinding.Vacant _ -> None
-
-  /// Run the real reducer, but as `actor`.
-  let asActor (clk: Clock) (ent: Entropy) (state: CohortState<Member>) (command: CohortCommand<Member>) (actor: Member) : Result' =
-    match command with
-    | CohortCommand.VetoLanding(_, id, reason, scope) -> Cohort.decide clk ent state (CohortCommand.VetoLanding(actor, id, reason, scope))
-    | CohortCommand.ResolveVeto(_, id, scope) -> Cohort.decide clk ent state (CohortCommand.ResolveVeto(actor, id, scope))
-    | CohortCommand.WithdrawLanding(_, id, scope) -> Cohort.decide clk ent state (CohortCommand.WithdrawLanding(actor, id, scope))
-    | CohortCommand.DelegateConductor(_, target, scope) -> Cohort.decide clk ent state (CohortCommand.DelegateConductor(actor, target, scope))
-    | other -> Cohort.decide clk ent state other
-
-  /// No standing check on a veto: anyone, seated or not, observer or not, vetoes. The pre-change core.
-  let faultVetoWithoutStanding : Decide =
-    fun clk ent state command ->
-      match command with
-      | CohortCommand.VetoLanding(by, _, _, _) when (match Authority.present by state with Authority.Anonymous | Authority.Member(_, JoinableRole.Observer) -> true | _ -> false) ->
-        match conductorOf state with
-        | Some c -> asActor clk ent state command c
-        | None -> Cohort.decide clk ent state command
-      | _ -> Cohort.decide clk ent state command
-
-  /// A veto of a settled landing is accepted and does nothing: the silent no-op.
-  let faultVetoSilentNoOp : Decide =
-    fun clk ent state command ->
-      match command with
-      | CohortCommand.VetoLanding(_, id, _, _) when (match Map.tryFind id state.Landings with Some l -> isSettled l.State | None -> false) -> Ok(state, [], [])
-      | _ -> Cohort.decide clk ent state command
-
-  /// A veto of a landing already blocked for another reason relabels it as a veto.
-  let faultVetoRelabelsBlocked : Decide =
-    fun clk ent state command ->
-      match command with
-      | CohortCommand.VetoLanding(by, id, reason, _) when (match Map.tryFind id state.Landings with Some { State = LandingState.Blocked _ } -> true | _ -> false) ->
-        let l = state.Landings.[id]
-        let blocked = { l with State = LandingState.Blocked(LandingBlocker.VetoedBy(by, reason), NextAction.AwaitConductor) }
-        Ok({ state with Landings = Map.add id blocked state.Landings }, [ CohortEvent.LandingStateChanged(id, blocked.State) ], [])
-      | _ -> Cohort.decide clk ent state command
-
-  /// A veto blocks the landing and leaves it in the queue, jamming everyone behind it.
-  let faultVetoDoesNotPop : Decide =
-    fun clk ent state command ->
-      match Cohort.decide clk ent state command, command with
-      | Ok(after, events, effects), CohortCommand.VetoLanding(_, id, _, _) when List.contains id state.Queue ->
-        Ok({ after with Queue = id :: List.filter (fun x -> x <> id) after.Queue }, events, effects)
-      | outcome, _ -> outcome
-
-  /// A blank reason is accepted.
-  let faultVetoWithoutReason : Decide =
-    fun clk ent state command ->
-      match command with
-      | CohortCommand.VetoLanding(by, id, reason, scope) when reason.Trim() = "" -> Cohort.decide clk ent state (CohortCommand.VetoLanding(by, id, "(no reason given)", scope))
-      | _ -> Cohort.decide clk ent state command
-
-  /// Anyone withdraws anyone's landing: the command is run as the landing's requester.
-  let faultWithdrawByAnyone : Decide =
-    fun clk ent state command ->
-      match command with
-      | CohortCommand.WithdrawLanding(_, id, _) ->
-        match Map.tryFind id state.Landings with
-        | Some l -> asActor clk ent state command l.Requester
-        | None -> Cohort.decide clk ent state command
-      | _ -> Cohort.decide clk ent state command
-
-  /// A settled landing is withdrawn again.
-  let faultWithdrawSettled : Decide =
-    fun clk ent state command ->
-      match command with
-      | CohortCommand.WithdrawLanding(who, id, _) ->
-        match Map.tryFind id state.Landings with
-        | Some l when l.Requester = who && isSettled l.State ->
-          let withdrawn = { l with State = LandingState.Withdrawn }
-          Ok({ state with Landings = Map.add id withdrawn state.Landings }, [ CohortEvent.LandingWithdrawn id ], [])
-        | _ -> Cohort.decide clk ent state command
-      | _ -> Cohort.decide clk ent state command
-
-  /// Anyone clears a veto: the command is run as the conductor.
-  let faultResolveByAnyone : Decide =
-    fun clk ent state command ->
-      match command, conductorOf state with
-      | CohortCommand.ResolveVeto _, Some c -> asActor clk ent state command c
-      | _ -> Cohort.decide clk ent state command
-
-  /// Anyone delegates the seat: the command is run as the conductor.
-  let faultDelegateByAnyone : Decide =
-    fun clk ent state command ->
-      match command, conductorOf state with
-      | CohortCommand.DelegateConductor _, Some c -> asActor clk ent state command c
-      | _ -> Cohort.decide clk ent state command
-
-  /// The seat goes to a member who is not present.
-  let faultDelegateToAbsent : Decide =
-    fun clk ent state command ->
-      match command with
-      | CohortCommand.DelegateConductor(by, target, _) when Authority.present by state = Authority.Conductor by && not (isPresent state target) && by <> target ->
-        Ok({ state with Conductor = ConductorBinding.Bound target }, [ CohortEvent.ConductorDelegated(by, target) ], [])
-      | _ -> Cohort.decide clk ent state command
-
-  /// A handoff is announced and the old holder keeps the seat.
-  let faultDelegateKeepsOldSeat : Decide =
-    fun clk ent state command ->
-      match Cohort.decide clk ent state command, command with
-      | Ok(_, events, effects), CohortCommand.DelegateConductor _ -> Ok(state, events, effects)
-      | outcome, _ -> outcome
-
-  /// A handoff to oneself is recorded.
-  let faultDelegateToSelf : Decide =
-    fun clk ent state command ->
-      match command with
-      | CohortCommand.DelegateConductor(by, target, _) when by = target && Authority.present by state = Authority.Conductor by ->
-        Ok(state, [ CohortEvent.ConductorDelegated(by, target) ], [])
-      | _ -> Cohort.decide clk ent state command
-
-  /// The next member in line is promoted when the conductor leaves: the auto-promotion the seat was built to forbid.
-  let faultDepartAutoPromotes : Decide =
-    fun clk ent state command ->
-      match Cohort.decide clk ent state command, command with
-      | Ok(after, events, effects), CohortCommand.Depart(who, _) when conductorOf state = Some who ->
-        match presentRoster after with
-        | next :: _ -> Ok({ after with Conductor = ConductorBinding.Bound next }, events, effects)
-        | [] -> Ok(after, events, effects)
-      | outcome, _ -> outcome
-
-  /// The refusal forgets the roster and says only that the member is not present.
-  let faultRosterOmitted : Decide =
-    fun clk ent state command ->
-      match Cohort.decide clk ent state command with
-      | Error(CohortError.DelegateTargetAbsent(target, _)) -> Error(CohortError.MemberNotPresent(target, MemberAbsence.NeverJoined))
-      | outcome -> outcome
-
-  /// Each twin with the rule it exists to be caught by.
-  let twins : (string * Decide * string) list =
-    [ "veto without standing", faultVetoWithoutStanding, "VETO-NEEDS-STANDING"
-      "veto of a settled landing as a silent no-op", faultVetoSilentNoOp, "VETO-OF-SETTLED-IS-REFUSED"
-      "veto of a settled landing as a silent no-op", faultVetoSilentNoOp, "VETO-ONLY-ON-LIVE-LANDING"
-      "veto relabelling a blocked landing", faultVetoRelabelsBlocked, "VETO-ONLY-ON-LIVE-LANDING"
-      "veto without a reason", faultVetoWithoutReason, "VETO-NEEDS-REASON"
-      "a veto that leaves the landing in the queue", faultVetoDoesNotPop, "NO-TERMINAL-IN-QUEUE"
-      "a veto that leaves the landing in the queue", faultVetoDoesNotPop, "VETOED-AWAITS-CONDUCTOR"
-      "withdrawal by anyone", faultWithdrawByAnyone, "WITHDRAW-ONLY-BY-REQUESTER"
-      "withdrawal of a settled landing", faultWithdrawSettled, "WITHDRAW-NEVER-ON-SETTLED"
-      "veto cleared by anyone", faultResolveByAnyone, "RESOLVE-ONLY-BY-CONDUCTOR-ON-VETOED"
-      "delegation by anyone", faultDelegateByAnyone, "DELEGATE-ONLY-BY-CONDUCTOR"
-      "delegation to an absent member", faultDelegateToAbsent, "DELEGATE-TARGET-PRESENT"
-      "delegation to an absent member", faultDelegateToAbsent, "CONDUCTOR-BOUND"
-      "a handoff to oneself", faultDelegateToSelf, "DELEGATE-NEVER-TO-SELF"
-      "the next member promoted when the conductor leaves", faultDepartAutoPromotes, "SEAT-MOVES-ONLY-BY-DELEGATION"
-      "a handoff that keeps the old seat", faultDelegateKeepsOldSeat, "HANDOFF-LEAVES-ONE-CONDUCTOR"
-      "a delegation refusal with no roster", faultRosterOmitted, "DELEGATE-REFUSAL-NAMES-ROSTER" ]
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Simulation/CohortVetoSpec.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Simulation/CohortVetoSpec.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Simulation</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Cohort</span>
+<a id="L6"></a><span class="ln">   6</span>  
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">/// The exhaustive proof for the four cohort commands that no tool used to issue and that now have tools:</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">/// `DelegateConductor`, `WithdrawLanding`, `VetoLanding`, `ResolveVeto`.</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">///</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">/// `CohortSpec.fs` proves the landing pipeline over two Implementers; it models `ResolveVeto` and a veto by one</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">/// fixed member, and it says in its own coverage note that it does not model `WithdrawLanding` or</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">/// `DelegateConductor` at all. Adding five actors and every target to its alphabet would multiply its 350k-node</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">/// exploration out of reach, so these four commands get their own bounded space, sized to close in seconds:</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">///</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">///   * FIVE actors: `a` (the first joiner, so the conductor), `b` (an implementer), `v` (a verifier), `o` (an</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-comment">///     observer) and `z`, who never joins. Every one of them is offered every one of the four commands against</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-comment">///     every landing and every target, so &quot;who may&quot; is explored as well as &quot;what happens&quot;.</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-comment">///   * Two landings at most (one per requester, ids minted from the requester&#39;s entropy), driven through the</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-comment">///     pipeline by the completions of the single pending effect, so a landing can be live, vetoed, withdrawn or</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-comment">///     landed when a command meets it.</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">///   * `Depart` and `Join` for the four seated members, so the conductor seat can empty and a delegate&#39;s target</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">///     can have left.</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-comment">///</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-comment">/// A rule here is of two kinds. A STATE rule holds at every reachable state. A STEP rule holds of every</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-comment">/// (state, command, result) the explorer takes, including the REFUSED ones, because &quot;a veto after the landing</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-comment">/// landed is a refusal and not a silent no-op&quot; is a statement about the result of a step and cannot be read off</span>
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">/// any state. The explorer therefore keeps refused steps for the step rules, and only the accepted ones expand</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-comment">/// the frontier.</span>
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-comment">///</span>
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-comment">/// Every rule has a TWIN: the real `decide` with that one rule removed. A rule no broken world can violate proves</span>
+<a id="L31"></a><span class="ln">  31</span>  <span class="hljs-comment">/// nothing, so each twin is explored through the same space and must be caught by the rule it was built for.</span>
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-comment">/// `at-most-one-conductor` is the one rule without a twin of its own, for a reason worth stating: the seat is ONE</span>
+<a id="L33"></a><span class="ln">  33</span>  <span class="hljs-comment">/// `ConductorBinding` value, so a state with two conductors cannot be written. The rule that gives it teeth is</span>
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-comment">/// `HANDOFF-LEAVES-ONE-CONDUCTOR`, which reads the `ConductorDelegated` event against the state after it and is</span>
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-comment">/// violated by the twin that announces a handoff and leaves the old holder seated.</span>
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">CohortVetoSpec</span> <span class="hljs-symbol">=</span>
+<a id="L37"></a><span class="ln">  37</span>  
+<a id="L38"></a><span class="ln">  38</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Member</span> <span class="hljs-symbol">=</span> string
+<a id="L39"></a><span class="ln">  39</span>  
+<a id="L40"></a><span class="ln">  40</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span> <span class="hljs-title">CohortSpec</span>.<span class="hljs-title">Decide</span>
+<a id="L41"></a><span class="ln">  41</span>  
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Result&#39;</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">*</span> <span class="hljs-title">CohortEvent</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> list <span class="hljs-symbol">*</span> <span class="hljs-title">CohortEffect</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> list, <span class="hljs-title">CohortError</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;&gt;</span>
+<a id="L43"></a><span class="ln">  43</span>  
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-comment">/// One step the explorer took: where it started, what it issued, and what the reducer said.</span>
+<a id="L45"></a><span class="ln">  45</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">Step</span> <span class="hljs-symbol">=</span>
+<a id="L46"></a><span class="ln">  46</span>      { <span class="hljs-title">Before</span><span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>
+<a id="L47"></a><span class="ln">  47</span>        <span class="hljs-title">Command</span><span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>
+<a id="L48"></a><span class="ln">  48</span>        <span class="hljs-title">Outcome</span><span class="hljs-symbol">:</span> <span class="hljs-title">Result&#39;</span> }
+<a id="L49"></a><span class="ln">  49</span>  
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-comment">// ── The alphabet ──────────────────────────────────────────────────────────</span>
+<a id="L51"></a><span class="ln">  51</span>  
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-keyword">let</span> cohortScope <span class="hljs-symbol">=</span> <span class="hljs-title">CohortScope</span>.<span class="hljs-title">Machine</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-keyword">let</span> clock <span class="hljs-symbol">:</span> <span class="hljs-title">Clock</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">DateTime</span>(<span class="hljs-number">2020</span>, <span class="hljs-number">1</span>, <span class="hljs-number">1</span>)
+<a id="L54"></a><span class="ln">  54</span>  
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-keyword">let</span> conductorSeat <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;a&quot;</span>
+<a id="L56"></a><span class="ln">  56</span>    <span class="hljs-keyword">let</span> implementer <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;b&quot;</span>
+<a id="L57"></a><span class="ln">  57</span>    <span class="hljs-keyword">let</span> verifier <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;v&quot;</span>
+<a id="L58"></a><span class="ln">  58</span>    <span class="hljs-keyword">let</span> observer <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;o&quot;</span>
+<a id="L59"></a><span class="ln">  59</span>    <span class="hljs-comment">/// Never joins: the member the cohort has never heard of.</span>
+<a id="L60"></a><span class="ln">  60</span>    <span class="hljs-keyword">let</span> stranger <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;z&quot;</span>
+<a id="L61"></a><span class="ln">  61</span>  
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-keyword">let</span> seated <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> list <span class="hljs-symbol">=</span> [ conductorSeat; implementer; verifier; observer ]
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-keyword">let</span> actors <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> list <span class="hljs-symbol">=</span> seated <span class="hljs-symbol">@</span> [ stranger ]
+<a id="L64"></a><span class="ln">  64</span>  
+<a id="L65"></a><span class="ln">  65</span>    <span class="hljs-keyword">let</span> roleOf (m<span class="hljs-symbol">:</span> <span class="hljs-title">Member</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">JoinableRole</span> <span class="hljs-symbol">=</span>
+<a id="L66"></a><span class="ln">  66</span>      <span class="hljs-keyword">if</span> m <span class="hljs-symbol">=</span> verifier <span class="hljs-keyword">then</span> <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Verifier</span>
+<a id="L67"></a><span class="ln">  67</span>      <span class="hljs-keyword">elif</span> m <span class="hljs-symbol">=</span> observer <span class="hljs-keyword">then</span> <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Observer</span>
+<a id="L68"></a><span class="ln">  68</span>      <span class="hljs-keyword">else</span> <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>
+<a id="L69"></a><span class="ln">  69</span>  
+<a id="L70"></a><span class="ln">  70</span>    <span class="hljs-keyword">let</span> requesters <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> list <span class="hljs-symbol">=</span> [ conductorSeat; implementer ]
+<a id="L71"></a><span class="ln">  71</span>  
+<a id="L72"></a><span class="ln">  72</span>    <span class="hljs-keyword">let</span> requestEntropy (m<span class="hljs-symbol">:</span> <span class="hljs-title">Member</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Entropy</span> <span class="hljs-symbol">=</span> <span class="hljs-keyword">if</span> m <span class="hljs-symbol">=</span> conductorSeat <span class="hljs-keyword">then</span> [<span class="hljs-symbol">|</span> <span class="hljs-number">1uy</span> <span class="hljs-symbol">|</span>] <span class="hljs-keyword">else</span> [<span class="hljs-symbol">|</span> <span class="hljs-number">2uy</span> <span class="hljs-symbol">|</span>]
+<a id="L73"></a><span class="ln">  73</span>  
+<a id="L74"></a><span class="ln">  74</span>    <span class="hljs-keyword">let</span> ghost <span class="hljs-symbol">=</span> <span class="hljs-title">LandingId</span> <span class="hljs-string">&quot;l-ghost&quot;</span>
+<a id="L75"></a><span class="ln">  75</span>  
+<a id="L76"></a><span class="ln">  76</span>    <span class="hljs-keyword">let</span> isPresent (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (m<span class="hljs-symbol">:</span> <span class="hljs-title">Member</span>) <span class="hljs-symbol">=</span>
+<a id="L77"></a><span class="ln">  77</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind m s.<span class="hljs-title">Members</span> <span class="hljs-keyword">with</span>
+<a id="L78"></a><span class="ln">  78</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">Presence</span> <span class="hljs-symbol">=</span> <span class="hljs-title">MemberPresence</span>.<span class="hljs-title">Present</span> } <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L79"></a><span class="ln">  79</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L80"></a><span class="ln">  80</span>  
+<a id="L81"></a><span class="ln">  81</span>    <span class="hljs-keyword">let</span> presentRoster (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> list <span class="hljs-symbol">=</span>
+<a id="L82"></a><span class="ln">  82</span>      s.<span class="hljs-title">Members</span>
+<a id="L83"></a><span class="ln">  83</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList
+<a id="L84"></a><span class="ln">  84</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose (<span class="hljs-keyword">fun</span> (m, r) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> r.<span class="hljs-title">Presence</span> <span class="hljs-keyword">with</span> <span class="hljs-title">MemberPresence</span>.<span class="hljs-title">Present</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> m <span class="hljs-symbol">|</span> <span class="hljs-title">MemberPresence</span>.<span class="hljs-title">Departed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L85"></a><span class="ln">  85</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sort
+<a id="L86"></a><span class="ln">  86</span>  
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-comment">/// The cohort every exploration starts from: all four seated, `a` conductor by being first.</span>
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-keyword">let</span> startState () <span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L89"></a><span class="ln">  89</span>      seated
+<a id="L90"></a><span class="ln">  90</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
+<a id="L91"></a><span class="ln">  91</span>        (<span class="hljs-keyword">fun</span> s m <span class="hljs-symbol">-&gt;</span>
+<a id="L92"></a><span class="ln">  92</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Cohort</span>.decide clock [<span class="hljs-symbol">||</span>] s (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(m, roleOf m, <span class="hljs-title">None</span>, cohortScope)) <span class="hljs-keyword">with</span>
+<a id="L93"></a><span class="ln">  93</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(s&#39;, _, _) <span class="hljs-symbol">-&gt;</span> s&#39;
+<a id="L94"></a><span class="ln">  94</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> failwithf <span class="hljs-string">&quot;the start scene could not seat %s: %A&quot;</span> m e)
+<a id="L95"></a><span class="ln">  95</span>        (<span class="hljs-title">CohortState</span>.empty ())
+<a id="L96"></a><span class="ln">  96</span>  
+<a id="L97"></a><span class="ln">  97</span>    <span class="hljs-keyword">let</span> landingEffectOf <span class="hljs-symbol">=</span>
+<a id="L98"></a><span class="ln">  98</span>      <span class="hljs-keyword">function</span>
+<a id="L99"></a><span class="ln">  99</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortEffect</span>.<span class="hljs-title">Rebase</span> _
+<a id="L100"></a><span class="ln"> 100</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortEffect</span>.<span class="hljs-title">ComputeAffected</span> _
+<a id="L101"></a><span class="ln"> 101</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortEffect</span>.<span class="hljs-title">RunTests</span> _
+<a id="L102"></a><span class="ln"> 102</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortEffect</span>.<span class="hljs-title">FastForward</span> _ <span class="hljs-keyword">as</span> e <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> e
+<a id="L103"></a><span class="ln"> 103</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortEffect</span>.<span class="hljs-title">Notify</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L104"></a><span class="ln"> 104</span>  
+<a id="L105"></a><span class="ln"> 105</span>    <span class="hljs-keyword">let</span> isCompletionCmd <span class="hljs-symbol">=</span>
+<a id="L106"></a><span class="ln"> 106</span>      <span class="hljs-keyword">function</span>
+<a id="L107"></a><span class="ln"> 107</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">RebaseCompleted</span> _
+<a id="L108"></a><span class="ln"> 108</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AffectedComputed</span> _
+<a id="L109"></a><span class="ln"> 109</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">TestsCompleted</span> _
+<a id="L110"></a><span class="ln"> 110</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VerificationInconclusive</span> _
+<a id="L111"></a><span class="ln"> 111</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">FastForwardCompleted</span> _
+<a id="L112"></a><span class="ln"> 112</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">FastForwardFailed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L113"></a><span class="ln"> 113</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L114"></a><span class="ln"> 114</span>  
+<a id="L115"></a><span class="ln"> 115</span>    <span class="hljs-keyword">let</span> enabled (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>, pend<span class="hljs-symbol">:</span> <span class="hljs-title">CohortEffect</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> option) <span class="hljs-symbol">:</span> (<span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">*</span> <span class="hljs-title">Entropy</span>) list <span class="hljs-symbol">=</span>
+<a id="L116"></a><span class="ln"> 116</span>      <span class="hljs-keyword">let</span> landingIds <span class="hljs-symbol">=</span> ghost <span class="hljs-symbol">::</span> (s.<span class="hljs-title">Landings</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map fst)
+<a id="L117"></a><span class="ln"> 117</span>      [ <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> seated <span class="hljs-keyword">do</span>
+<a id="L118"></a><span class="ln"> 118</span>          <span class="hljs-keyword">if</span> isPresent s m <span class="hljs-keyword">then</span> <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(m, cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L119"></a><span class="ln"> 119</span>          <span class="hljs-keyword">else</span> <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Join</span>(m, roleOf m, <span class="hljs-title">None</span>, cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L120"></a><span class="ln"> 120</span>        <span class="hljs-keyword">for</span> m <span class="hljs-keyword">in</span> requesters <span class="hljs-keyword">do</span>
+<a id="L121"></a><span class="ln"> 121</span>          <span class="hljs-keyword">if</span> isPresent s m <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (s.<span class="hljs-title">Landings</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.exists (<span class="hljs-keyword">fun</span> _ l <span class="hljs-symbol">-&gt;</span> l.<span class="hljs-title">Requester</span> <span class="hljs-symbol">=</span> m)) <span class="hljs-keyword">then</span>
+<a id="L122"></a><span class="ln"> 122</span>            <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">RequestLanding</span>(m, [], [ <span class="hljs-string">&quot;commit-&quot;</span> <span class="hljs-symbol">+</span> m ], <span class="hljs-string">&quot;land&quot;</span>, cohortScope), requestEntropy m
+<a id="L123"></a><span class="ln"> 123</span>        <span class="hljs-keyword">for</span> who <span class="hljs-keyword">in</span> actors <span class="hljs-keyword">do</span>
+<a id="L124"></a><span class="ln"> 124</span>          <span class="hljs-keyword">for</span> lid <span class="hljs-keyword">in</span> landingIds <span class="hljs-keyword">do</span>
+<a id="L125"></a><span class="ln"> 125</span>            <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(who, lid, <span class="hljs-string">&quot;reason&quot;</span>, cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L126"></a><span class="ln"> 126</span>            <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ResolveVeto</span>(who, lid, cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L127"></a><span class="ln"> 127</span>            <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">WithdrawLanding</span>(who, lid, cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L128"></a><span class="ln"> 128</span>          <span class="hljs-keyword">for</span> target <span class="hljs-keyword">in</span> actors <span class="hljs-keyword">do</span>
+<a id="L129"></a><span class="ln"> 129</span>            <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span>(who, target, cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L130"></a><span class="ln"> 130</span>        <span class="hljs-comment">// A blank reason, once per landing, from a member who would otherwise be allowed to veto.</span>
+<a id="L131"></a><span class="ln"> 131</span>        <span class="hljs-keyword">for</span> lid <span class="hljs-keyword">in</span> landingIds <span class="hljs-keyword">do</span>
+<a id="L132"></a><span class="ln"> 132</span>          <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(implementer, lid, <span class="hljs-string">&quot;   &quot;</span>, cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L133"></a><span class="ln"> 133</span>        <span class="hljs-keyword">match</span> pend <span class="hljs-keyword">with</span>
+<a id="L134"></a><span class="ln"> 134</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span>(<span class="hljs-title">CohortEffect</span>.<span class="hljs-title">Rebase</span>(id, _, _)) <span class="hljs-symbol">-&gt;</span>
+<a id="L135"></a><span class="ln"> 135</span>          <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">RebaseCompleted</span>(id, <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-string">&quot;R-&quot;</span> <span class="hljs-symbol">+</span> (<span class="hljs-keyword">let</span> (<span class="hljs-title">LandingId</span> x) <span class="hljs-symbol">=</span> id <span class="hljs-keyword">in</span> x)), cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L136"></a><span class="ln"> 136</span>          <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">RebaseCompleted</span>(id, <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> [ <span class="hljs-string">&quot;cf&quot;</span> ], cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L137"></a><span class="ln"> 137</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span>(<span class="hljs-title">CohortEffect</span>.<span class="hljs-title">ComputeAffected</span>(id, _, _)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">AffectedComputed</span>(id, [ <span class="hljs-title">TestId</span> <span class="hljs-string">&quot;t&quot;</span> ], cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L138"></a><span class="ln"> 138</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span>(<span class="hljs-title">CohortEffect</span>.<span class="hljs-title">RunTests</span>(id, _)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">TestsCompleted</span>(id, [], cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L139"></a><span class="ln"> 139</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span>(<span class="hljs-title">CohortEffect</span>.<span class="hljs-title">FastForward</span>(id, sha)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">yield</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">FastForwardCompleted</span>(id, sha, cohortScope), [<span class="hljs-symbol">||</span>]
+<a id="L140"></a><span class="ln"> 140</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> () ]
+<a id="L141"></a><span class="ln"> 141</span>  
+<a id="L142"></a><span class="ln"> 142</span>    <span class="hljs-comment">// ── State rules ───────────────────────────────────────────────────────────</span>
+<a id="L143"></a><span class="ln"> 143</span>  
+<a id="L144"></a><span class="ln"> 144</span>    <span class="hljs-comment">/// At most one member answers `Conductor` at any state. The seat is one binding, so this is structural; it is</span>
+<a id="L145"></a><span class="ln"> 145</span>    <span class="hljs-comment">/// here so a future second field for the seat cannot make two writable without this going red.</span>
+<a id="L146"></a><span class="ln"> 146</span>    <span class="hljs-keyword">let</span> atMostOneConductor (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L147"></a><span class="ln"> 147</span>      <span class="hljs-keyword">let</span> holders <span class="hljs-symbol">=</span> s.<span class="hljs-title">Members</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> (m, _) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Authority</span>.present m s <span class="hljs-symbol">=</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> m)
+<a id="L148"></a><span class="ln"> 148</span>      <span class="hljs-title">List</span>.length holders <span class="hljs-symbol">&lt;=</span> <span class="hljs-number">1</span>
+<a id="L149"></a><span class="ln"> 149</span>  
+<a id="L150"></a><span class="ln"> 150</span>    <span class="hljs-comment">/// A vetoed landing is waiting for the conductor, and is out of the queue so it jams nobody.</span>
+<a id="L151"></a><span class="ln"> 151</span>    <span class="hljs-keyword">let</span> vetoedAwaitsConductor (s<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L152"></a><span class="ln"> 152</span>      s.<span class="hljs-title">Landings</span>
+<a id="L153"></a><span class="ln"> 153</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.forall (<span class="hljs-keyword">fun</span> id l <span class="hljs-symbol">-&gt;</span>
+<a id="L154"></a><span class="ln"> 154</span>        <span class="hljs-keyword">match</span> l.<span class="hljs-title">State</span> <span class="hljs-keyword">with</span>
+<a id="L155"></a><span class="ln"> 155</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Blocked</span>(<span class="hljs-title">LandingBlocker</span>.<span class="hljs-title">VetoedBy</span> _, next) <span class="hljs-symbol">-&gt;</span> next <span class="hljs-symbol">=</span> <span class="hljs-title">NextAction</span>.<span class="hljs-title">AwaitConductor</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (<span class="hljs-title">List</span>.contains id s.<span class="hljs-title">Queue</span>)
+<a id="L156"></a><span class="ln"> 156</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>)
+<a id="L157"></a><span class="ln"> 157</span>  
+<a id="L158"></a><span class="ln"> 158</span>    <span class="hljs-keyword">let</span> stateRules <span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> (<span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">-&gt;</span> bool)) list <span class="hljs-symbol">=</span>
+<a id="L159"></a><span class="ln"> 159</span>      [ <span class="hljs-string">&quot;AT-MOST-ONE-CONDUCTOR&quot;</span>, atMostOneConductor
+<a id="L160"></a><span class="ln"> 160</span>        <span class="hljs-string">&quot;CONDUCTOR-BOUND&quot;</span>, <span class="hljs-title">CohortSpec</span>.conductorBound
+<a id="L161"></a><span class="ln"> 161</span>        <span class="hljs-string">&quot;NO-TERMINAL-IN-QUEUE&quot;</span>, <span class="hljs-title">CohortSpec</span>.noTerminalInQueue
+<a id="L162"></a><span class="ln"> 162</span>        <span class="hljs-string">&quot;QUEUE-SERIAL&quot;</span>, <span class="hljs-title">CohortSpec</span>.queueSerial
+<a id="L163"></a><span class="ln"> 163</span>        <span class="hljs-string">&quot;VETOED-AWAITS-CONDUCTOR&quot;</span>, vetoedAwaitsConductor ]
+<a id="L164"></a><span class="ln"> 164</span>  
+<a id="L165"></a><span class="ln"> 165</span>    <span class="hljs-comment">// ── Step rules ────────────────────────────────────────────────────────────</span>
+<a id="L166"></a><span class="ln"> 166</span>  
+<a id="L167"></a><span class="ln"> 167</span>    <span class="hljs-keyword">let</span> accepted (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> option <span class="hljs-symbol">=</span>
+<a id="L168"></a><span class="ln"> 168</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Outcome</span> <span class="hljs-keyword">with</span>
+<a id="L169"></a><span class="ln"> 169</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(s&#39;, _, _) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> s&#39;
+<a id="L170"></a><span class="ln"> 170</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L171"></a><span class="ln"> 171</span>  
+<a id="L172"></a><span class="ln"> 172</span>    <span class="hljs-keyword">let</span> eventsOf (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">CohortEvent</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> list <span class="hljs-symbol">=</span>
+<a id="L173"></a><span class="ln"> 173</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Outcome</span> <span class="hljs-keyword">with</span>
+<a id="L174"></a><span class="ln"> 174</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(_, events, _) <span class="hljs-symbol">-&gt;</span> events
+<a id="L175"></a><span class="ln"> 175</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L176"></a><span class="ln"> 176</span>  
+<a id="L177"></a><span class="ln"> 177</span>    <span class="hljs-keyword">let</span> landingBefore (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) (id<span class="hljs-symbol">:</span> <span class="hljs-title">LandingId</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">LandingRequest</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> option <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.tryFind id step.<span class="hljs-title">Before</span>.<span class="hljs-title">Landings</span>
+<a id="L178"></a><span class="ln"> 178</span>  
+<a id="L179"></a><span class="ln"> 179</span>    <span class="hljs-keyword">let</span> isLive (state<span class="hljs-symbol">:</span> <span class="hljs-title">LandingState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L180"></a><span class="ln"> 180</span>      <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L181"></a><span class="ln"> 181</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Queued</span>
+<a id="L182"></a><span class="ln"> 182</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Rebasing</span> _
+<a id="L183"></a><span class="ln"> 183</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Verifying</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L184"></a><span class="ln"> 184</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Blocked</span> _
+<a id="L185"></a><span class="ln"> 185</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Landed</span> _
+<a id="L186"></a><span class="ln"> 186</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Withdrawn</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L187"></a><span class="ln"> 187</span>  
+<a id="L188"></a><span class="ln"> 188</span>    <span class="hljs-keyword">let</span> isSettled (state<span class="hljs-symbol">:</span> <span class="hljs-title">LandingState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L189"></a><span class="ln"> 189</span>      <span class="hljs-keyword">match</span> state <span class="hljs-keyword">with</span>
+<a id="L190"></a><span class="ln"> 190</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Landed</span> _
+<a id="L191"></a><span class="ln"> 191</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Withdrawn</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L192"></a><span class="ln"> 192</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Queued</span>
+<a id="L193"></a><span class="ln"> 193</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Rebasing</span> _
+<a id="L194"></a><span class="ln"> 194</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Verifying</span> _
+<a id="L195"></a><span class="ln"> 195</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Blocked</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L196"></a><span class="ln"> 196</span>  
+<a id="L197"></a><span class="ln"> 197</span>    <span class="hljs-comment">/// Whether `by` may object to a landing at all: a seated member who is not an observer.</span>
+<a id="L198"></a><span class="ln"> 198</span>    <span class="hljs-keyword">let</span> hasStanding (state<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (by<span class="hljs-symbol">:</span> <span class="hljs-title">Member</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L199"></a><span class="ln"> 199</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Authority</span>.present by state <span class="hljs-keyword">with</span>
+<a id="L200"></a><span class="ln"> 200</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L201"></a><span class="ln"> 201</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Member</span>(_, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Implementer</span>)
+<a id="L202"></a><span class="ln"> 202</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Member</span>(_, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Verifier</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L203"></a><span class="ln"> 203</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Member</span>(_, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Observer</span>)
+<a id="L204"></a><span class="ln"> 204</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Anonymous</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L205"></a><span class="ln"> 205</span>  
+<a id="L206"></a><span class="ln"> 206</span>    <span class="hljs-comment">/// A veto is accepted only from a seated member who is not an observer.</span>
+<a id="L207"></a><span class="ln"> 207</span>    <span class="hljs-keyword">let</span> vetoNeedsStanding (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L208"></a><span class="ln"> 208</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span>, accepted step <span class="hljs-keyword">with</span>
+<a id="L209"></a><span class="ln"> 209</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(by, _, _, _), <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> hasStanding step.<span class="hljs-title">Before</span> by
+<a id="L210"></a><span class="ln"> 210</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L211"></a><span class="ln"> 211</span>  
+<a id="L212"></a><span class="ln"> 212</span>    <span class="hljs-comment">/// A veto lands on a landing that is still live and nothing else: after the landing is over, or when it is</span>
+<a id="L213"></a><span class="ln"> 213</span>    <span class="hljs-comment">/// already blocked, it is REFUSED. It is not accepted as a no-op and it does not relabel another blocker.</span>
+<a id="L214"></a><span class="ln"> 214</span>    <span class="hljs-keyword">let</span> vetoOnlyOnLiveLanding (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L215"></a><span class="ln"> 215</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span>, accepted step <span class="hljs-keyword">with</span>
+<a id="L216"></a><span class="ln"> 216</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(_, id, _, _), <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L217"></a><span class="ln"> 217</span>        <span class="hljs-keyword">match</span> landingBefore step id <span class="hljs-keyword">with</span>
+<a id="L218"></a><span class="ln"> 218</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> l <span class="hljs-symbol">-&gt;</span> isLive l.<span class="hljs-title">State</span>
+<a id="L219"></a><span class="ln"> 219</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L220"></a><span class="ln"> 220</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L221"></a><span class="ln"> 221</span>  
+<a id="L222"></a><span class="ln"> 222</span>    <span class="hljs-comment">/// The refusal is the right one: a veto of a settled landing says the landing is not in the expected state.</span>
+<a id="L223"></a><span class="ln"> 223</span>    <span class="hljs-keyword">let</span> vetoOfSettledIsRefused (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L224"></a><span class="ln"> 224</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span> <span class="hljs-keyword">with</span>
+<a id="L225"></a><span class="ln"> 225</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(by, id, reason, _) <span class="hljs-keyword">when</span> reason.<span class="hljs-title">Trim</span>() <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">&amp;&amp;</span> hasStanding step.<span class="hljs-title">Before</span> by <span class="hljs-symbol">-&gt;</span>
+<a id="L226"></a><span class="ln"> 226</span>        <span class="hljs-keyword">match</span> landingBefore step id, step.<span class="hljs-title">Outcome</span> <span class="hljs-keyword">with</span>
+<a id="L227"></a><span class="ln"> 227</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> l, <span class="hljs-title">Ok</span> _ <span class="hljs-keyword">when</span> isSettled l.<span class="hljs-title">State</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L228"></a><span class="ln"> 228</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> l, <span class="hljs-title">Error</span>(<span class="hljs-title">CohortError</span>.<span class="hljs-title">LandingNotInExpectedState</span>(refused, _)) <span class="hljs-keyword">when</span> isSettled l.<span class="hljs-title">State</span> <span class="hljs-symbol">-&gt;</span> refused <span class="hljs-symbol">=</span> id
+<a id="L229"></a><span class="ln"> 229</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L230"></a><span class="ln"> 230</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L231"></a><span class="ln"> 231</span>  
+<a id="L232"></a><span class="ln"> 232</span>    <span class="hljs-comment">/// A veto names a reason.</span>
+<a id="L233"></a><span class="ln"> 233</span>    <span class="hljs-keyword">let</span> vetoNeedsReason (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L234"></a><span class="ln"> 234</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span>, accepted step <span class="hljs-keyword">with</span>
+<a id="L235"></a><span class="ln"> 235</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(_, _, reason, _), <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> reason.<span class="hljs-title">Trim</span>() <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L236"></a><span class="ln"> 236</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L237"></a><span class="ln"> 237</span>  
+<a id="L238"></a><span class="ln"> 238</span>    <span class="hljs-comment">/// A withdrawal is by the landing&#39;s own requester.</span>
+<a id="L239"></a><span class="ln"> 239</span>    <span class="hljs-keyword">let</span> withdrawOnlyByRequester (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L240"></a><span class="ln"> 240</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span>, accepted step <span class="hljs-keyword">with</span>
+<a id="L241"></a><span class="ln"> 241</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">WithdrawLanding</span>(who, id, _), <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L242"></a><span class="ln"> 242</span>        <span class="hljs-keyword">match</span> landingBefore step id <span class="hljs-keyword">with</span>
+<a id="L243"></a><span class="ln"> 243</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> l <span class="hljs-symbol">-&gt;</span> l.<span class="hljs-title">Requester</span> <span class="hljs-symbol">=</span> who
+<a id="L244"></a><span class="ln"> 244</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L245"></a><span class="ln"> 245</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L246"></a><span class="ln"> 246</span>  
+<a id="L247"></a><span class="ln"> 247</span>    <span class="hljs-comment">/// A settled landing is not withdrawn again.</span>
+<a id="L248"></a><span class="ln"> 248</span>    <span class="hljs-keyword">let</span> withdrawNeverOnSettled (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L249"></a><span class="ln"> 249</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span>, accepted step <span class="hljs-keyword">with</span>
+<a id="L250"></a><span class="ln"> 250</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">WithdrawLanding</span>(_, id, _), <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L251"></a><span class="ln"> 251</span>        <span class="hljs-keyword">match</span> landingBefore step id <span class="hljs-keyword">with</span>
+<a id="L252"></a><span class="ln"> 252</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> l <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">not</span> (isSettled l.<span class="hljs-title">State</span>)
+<a id="L253"></a><span class="ln"> 253</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L254"></a><span class="ln"> 254</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L255"></a><span class="ln"> 255</span>  
+<a id="L256"></a><span class="ln"> 256</span>    <span class="hljs-comment">/// Only the conductor clears a veto, and only one that is there.</span>
+<a id="L257"></a><span class="ln"> 257</span>    <span class="hljs-keyword">let</span> resolveOnlyByConductorOnVetoed (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L258"></a><span class="ln"> 258</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span>, accepted step <span class="hljs-keyword">with</span>
+<a id="L259"></a><span class="ln"> 259</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ResolveVeto</span>(by, id, _), <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L260"></a><span class="ln"> 260</span>        <span class="hljs-keyword">let</span> byConductor <span class="hljs-symbol">=</span> <span class="hljs-title">Authority</span>.present by step.<span class="hljs-title">Before</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> by
+<a id="L261"></a><span class="ln"> 261</span>        <span class="hljs-keyword">let</span> onVetoed <span class="hljs-symbol">=</span>
+<a id="L262"></a><span class="ln"> 262</span>          <span class="hljs-keyword">match</span> landingBefore step id <span class="hljs-keyword">with</span>
+<a id="L263"></a><span class="ln"> 263</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Blocked</span>(<span class="hljs-title">LandingBlocker</span>.<span class="hljs-title">VetoedBy</span> _, _) } <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L264"></a><span class="ln"> 264</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L265"></a><span class="ln"> 265</span>        byConductor <span class="hljs-symbol">&amp;&amp;</span> onVetoed
+<a id="L266"></a><span class="ln"> 266</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L267"></a><span class="ln"> 267</span>  
+<a id="L268"></a><span class="ln"> 268</span>    <span class="hljs-comment">/// Only the sitting conductor delegates.</span>
+<a id="L269"></a><span class="ln"> 269</span>    <span class="hljs-keyword">let</span> delegateOnlyByConductor (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L270"></a><span class="ln"> 270</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span>, accepted step <span class="hljs-keyword">with</span>
+<a id="L271"></a><span class="ln"> 271</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span>(by, _, _), <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Authority</span>.present by step.<span class="hljs-title">Before</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> by
+<a id="L272"></a><span class="ln"> 272</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L273"></a><span class="ln"> 273</span>  
+<a id="L274"></a><span class="ln"> 274</span>    <span class="hljs-comment">/// The seat only ever goes to a member who is present.</span>
+<a id="L275"></a><span class="ln"> 275</span>    <span class="hljs-keyword">let</span> delegateTargetPresent (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L276"></a><span class="ln"> 276</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span>, accepted step <span class="hljs-keyword">with</span>
+<a id="L277"></a><span class="ln"> 277</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span>(_, target, _), <span class="hljs-title">Some</span> after <span class="hljs-symbol">-&gt;</span> isPresent after target
+<a id="L278"></a><span class="ln"> 278</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L279"></a><span class="ln"> 279</span>  
+<a id="L280"></a><span class="ln"> 280</span>    <span class="hljs-comment">/// A handoff to oneself is refused: it would record a handoff that handed nothing.</span>
+<a id="L281"></a><span class="ln"> 281</span>    <span class="hljs-keyword">let</span> delegateNeverToSelf (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L282"></a><span class="ln"> 282</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span>, accepted step <span class="hljs-keyword">with</span>
+<a id="L283"></a><span class="ln"> 283</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span>(by, target, _), <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span> by <span class="hljs-symbol">&lt;&gt;</span> target
+<a id="L284"></a><span class="ln"> 284</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L285"></a><span class="ln"> 285</span>  
+<a id="L286"></a><span class="ln"> 286</span>    <span class="hljs-comment">/// The seat moves from one holder to another by a delegation and by nothing else.</span>
+<a id="L287"></a><span class="ln"> 287</span>    <span class="hljs-keyword">let</span> seatMovesOnlyByDelegation (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L288"></a><span class="ln"> 288</span>      <span class="hljs-keyword">match</span> accepted step <span class="hljs-keyword">with</span>
+<a id="L289"></a><span class="ln"> 289</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> after <span class="hljs-symbol">-&gt;</span>
+<a id="L290"></a><span class="ln"> 290</span>        <span class="hljs-keyword">match</span> step.<span class="hljs-title">Before</span>.<span class="hljs-title">Conductor</span>, after.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L291"></a><span class="ln"> 291</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> before, <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> now <span class="hljs-keyword">when</span> before <span class="hljs-symbol">&lt;&gt;</span> now <span class="hljs-symbol">-&gt;</span>
+<a id="L292"></a><span class="ln"> 292</span>          <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span> <span class="hljs-keyword">with</span>
+<a id="L293"></a><span class="ln"> 293</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span>(by, target, _) <span class="hljs-symbol">-&gt;</span> by <span class="hljs-symbol">=</span> before <span class="hljs-symbol">&amp;&amp;</span> target <span class="hljs-symbol">=</span> now
+<a id="L294"></a><span class="ln"> 294</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L295"></a><span class="ln"> 295</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L296"></a><span class="ln"> 296</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L297"></a><span class="ln"> 297</span>  
+<a id="L298"></a><span class="ln"> 298</span>    <span class="hljs-comment">/// A recorded handoff leaves exactly one conductor, and it is the member the event names. The old holder is an</span>
+<a id="L299"></a><span class="ln"> 299</span>    <span class="hljs-comment">/// ordinary member afterwards. This is the rule that gives &quot;never two conductors&quot; its teeth.</span>
+<a id="L300"></a><span class="ln"> 300</span>    <span class="hljs-keyword">let</span> handoffLeavesOneConductor (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L301"></a><span class="ln"> 301</span>      <span class="hljs-keyword">match</span> accepted step <span class="hljs-keyword">with</span>
+<a id="L302"></a><span class="ln"> 302</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> after <span class="hljs-symbol">-&gt;</span>
+<a id="L303"></a><span class="ln"> 303</span>        eventsOf step
+<a id="L304"></a><span class="ln"> 304</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> e <span class="hljs-symbol">-&gt;</span>
+<a id="L305"></a><span class="ln"> 305</span>          <span class="hljs-keyword">match</span> e <span class="hljs-keyword">with</span>
+<a id="L306"></a><span class="ln"> 306</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">ConductorDelegated</span>(from, target) <span class="hljs-symbol">-&gt;</span>
+<a id="L307"></a><span class="ln"> 307</span>            <span class="hljs-keyword">let</span> holders <span class="hljs-symbol">=</span> after.<span class="hljs-title">Members</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.toList <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> (m, _) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Authority</span>.present m after <span class="hljs-symbol">=</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> m)
+<a id="L308"></a><span class="ln"> 308</span>            <span class="hljs-title">Authority</span>.present from after <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> from
+<a id="L309"></a><span class="ln"> 309</span>            <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">Authority</span>.present target after <span class="hljs-symbol">=</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> target
+<a id="L310"></a><span class="ln"> 310</span>            <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">List</span>.length holders <span class="hljs-symbol">=</span> <span class="hljs-number">1</span>
+<a id="L311"></a><span class="ln"> 311</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>)
+<a id="L312"></a><span class="ln"> 312</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L313"></a><span class="ln"> 313</span>  
+<a id="L314"></a><span class="ln"> 314</span>    <span class="hljs-comment">/// A refused delegation to someone who is not here carries the roster, so the caller can pick a member who is.</span>
+<a id="L315"></a><span class="ln"> 315</span>    <span class="hljs-keyword">let</span> delegateRefusalNamesRoster (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L316"></a><span class="ln"> 316</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Command</span> <span class="hljs-keyword">with</span>
+<a id="L317"></a><span class="ln"> 317</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span>(by, target, _)
+<a id="L318"></a><span class="ln"> 318</span>        <span class="hljs-keyword">when</span> <span class="hljs-title">Authority</span>.present by step.<span class="hljs-title">Before</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> by <span class="hljs-symbol">&amp;&amp;</span> by <span class="hljs-symbol">&lt;&gt;</span> target <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (isPresent step.<span class="hljs-title">Before</span> target) <span class="hljs-symbol">-&gt;</span>
+<a id="L319"></a><span class="ln"> 319</span>        <span class="hljs-keyword">match</span> step.<span class="hljs-title">Outcome</span> <span class="hljs-keyword">with</span>
+<a id="L320"></a><span class="ln"> 320</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span>(<span class="hljs-title">CohortError</span>.<span class="hljs-title">DelegateTargetAbsent</span>(refused, roster)) <span class="hljs-symbol">-&gt;</span> refused <span class="hljs-symbol">=</span> target <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">List</span>.sort roster <span class="hljs-symbol">=</span> presentRoster step.<span class="hljs-title">Before</span>
+<a id="L321"></a><span class="ln"> 321</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L322"></a><span class="ln"> 322</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L323"></a><span class="ln"> 323</span>  
+<a id="L324"></a><span class="ln"> 324</span>    <span class="hljs-keyword">let</span> stepRules <span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> (<span class="hljs-title">Step</span> <span class="hljs-symbol">-&gt;</span> bool)) list <span class="hljs-symbol">=</span>
+<a id="L325"></a><span class="ln"> 325</span>      [ <span class="hljs-string">&quot;VETO-NEEDS-STANDING&quot;</span>, vetoNeedsStanding
+<a id="L326"></a><span class="ln"> 326</span>        <span class="hljs-string">&quot;VETO-ONLY-ON-LIVE-LANDING&quot;</span>, vetoOnlyOnLiveLanding
+<a id="L327"></a><span class="ln"> 327</span>        <span class="hljs-string">&quot;VETO-OF-SETTLED-IS-REFUSED&quot;</span>, vetoOfSettledIsRefused
+<a id="L328"></a><span class="ln"> 328</span>        <span class="hljs-string">&quot;VETO-NEEDS-REASON&quot;</span>, vetoNeedsReason
+<a id="L329"></a><span class="ln"> 329</span>        <span class="hljs-string">&quot;WITHDRAW-ONLY-BY-REQUESTER&quot;</span>, withdrawOnlyByRequester
+<a id="L330"></a><span class="ln"> 330</span>        <span class="hljs-string">&quot;WITHDRAW-NEVER-ON-SETTLED&quot;</span>, withdrawNeverOnSettled
+<a id="L331"></a><span class="ln"> 331</span>        <span class="hljs-string">&quot;RESOLVE-ONLY-BY-CONDUCTOR-ON-VETOED&quot;</span>, resolveOnlyByConductorOnVetoed
+<a id="L332"></a><span class="ln"> 332</span>        <span class="hljs-string">&quot;DELEGATE-ONLY-BY-CONDUCTOR&quot;</span>, delegateOnlyByConductor
+<a id="L333"></a><span class="ln"> 333</span>        <span class="hljs-string">&quot;DELEGATE-TARGET-PRESENT&quot;</span>, delegateTargetPresent
+<a id="L334"></a><span class="ln"> 334</span>        <span class="hljs-string">&quot;DELEGATE-NEVER-TO-SELF&quot;</span>, delegateNeverToSelf
+<a id="L335"></a><span class="ln"> 335</span>        <span class="hljs-string">&quot;SEAT-MOVES-ONLY-BY-DELEGATION&quot;</span>, seatMovesOnlyByDelegation
+<a id="L336"></a><span class="ln"> 336</span>        <span class="hljs-string">&quot;HANDOFF-LEAVES-ONE-CONDUCTOR&quot;</span>, handoffLeavesOneConductor
+<a id="L337"></a><span class="ln"> 337</span>        <span class="hljs-string">&quot;DELEGATE-REFUSAL-NAMES-ROSTER&quot;</span>, delegateRefusalNamesRoster ]
+<a id="L338"></a><span class="ln"> 338</span>  
+<a id="L339"></a><span class="ln"> 339</span>    <span class="hljs-comment">// ── Coverage: facts the exploration must actually reach ───────────────────</span>
+<a id="L340"></a><span class="ln"> 340</span>    <span class="hljs-comment">//</span>
+<a id="L341"></a><span class="ln"> 341</span>    <span class="hljs-comment">// An empty violation list over a space that never reached the interesting steps is a vacuous proof. These are</span>
+<a id="L342"></a><span class="ln"> 342</span>    <span class="hljs-comment">// the steps the rules above are about; the test asserts every one was taken at least once.</span>
+<a id="L343"></a><span class="ln"> 343</span>  
+<a id="L344"></a><span class="ln"> 344</span>    <span class="hljs-keyword">let</span> refusedWith (step<span class="hljs-symbol">:</span> <span class="hljs-title">Step</span>) (matches<span class="hljs-symbol">:</span> <span class="hljs-title">CohortError</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">-&gt;</span> bool) <span class="hljs-symbol">=</span>
+<a id="L345"></a><span class="ln"> 345</span>      <span class="hljs-keyword">match</span> step.<span class="hljs-title">Outcome</span> <span class="hljs-keyword">with</span>
+<a id="L346"></a><span class="ln"> 346</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> matches e
+<a id="L347"></a><span class="ln"> 347</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L348"></a><span class="ln"> 348</span>  
+<a id="L349"></a><span class="ln"> 349</span>    <span class="hljs-keyword">let</span> facts <span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> (<span class="hljs-title">Step</span> <span class="hljs-symbol">-&gt;</span> bool)) list <span class="hljs-symbol">=</span>
+<a id="L350"></a><span class="ln"> 350</span>      [ <span class="hljs-string">&quot;veto accepted from the conductor&quot;</span>,
+<a id="L351"></a><span class="ln"> 351</span>        (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> accepted s <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.isSome <span class="hljs-symbol">&amp;&amp;</span> (<span class="hljs-keyword">match</span> s.<span class="hljs-title">Command</span> <span class="hljs-keyword">with</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(by, _, r, _) <span class="hljs-symbol">-&gt;</span> by <span class="hljs-symbol">=</span> conductorSeat <span class="hljs-symbol">&amp;&amp;</span> r.<span class="hljs-title">Trim</span>() <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L352"></a><span class="ln"> 352</span>        <span class="hljs-string">&quot;veto accepted from an implementer&quot;</span>,
+<a id="L353"></a><span class="ln"> 353</span>        (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> accepted s <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.isSome <span class="hljs-symbol">&amp;&amp;</span> (<span class="hljs-keyword">match</span> s.<span class="hljs-title">Command</span> <span class="hljs-keyword">with</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(by, _, _, _) <span class="hljs-symbol">-&gt;</span> by <span class="hljs-symbol">=</span> implementer <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L354"></a><span class="ln"> 354</span>        <span class="hljs-string">&quot;veto accepted from a verifier&quot;</span>,
+<a id="L355"></a><span class="ln"> 355</span>        (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> accepted s <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.isSome <span class="hljs-symbol">&amp;&amp;</span> (<span class="hljs-keyword">match</span> s.<span class="hljs-title">Command</span> <span class="hljs-keyword">with</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(by, _, _, _) <span class="hljs-symbol">-&gt;</span> by <span class="hljs-symbol">=</span> verifier <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L356"></a><span class="ln"> 356</span>        <span class="hljs-string">&quot;veto refused for an observer&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">VetoRefused</span>(_, <span class="hljs-title">VetoRefusal</span>.<span class="hljs-title">ReadOnlyRole</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L357"></a><span class="ln"> 357</span>        <span class="hljs-string">&quot;veto refused for a stranger&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">VetoRefused</span>(_, <span class="hljs-title">VetoRefusal</span>.<span class="hljs-title">NotAMember</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L358"></a><span class="ln"> 358</span>        <span class="hljs-string">&quot;veto refused for a blank reason&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">InvalidVetoReason</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L359"></a><span class="ln"> 359</span>        <span class="hljs-string">&quot;veto refused after the landing landed&quot;</span>,
+<a id="L360"></a><span class="ln"> 360</span>        (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span>
+<a id="L361"></a><span class="ln"> 361</span>          <span class="hljs-keyword">match</span> s.<span class="hljs-title">Command</span> <span class="hljs-keyword">with</span>
+<a id="L362"></a><span class="ln"> 362</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(_, id, _, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L363"></a><span class="ln"> 363</span>            (<span class="hljs-keyword">match</span> landingBefore s id <span class="hljs-keyword">with</span> <span class="hljs-title">Some</span> { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Landed</span> _ } <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)
+<a id="L364"></a><span class="ln"> 364</span>            <span class="hljs-symbol">&amp;&amp;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">LandingNotInExpectedState</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)
+<a id="L365"></a><span class="ln"> 365</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)
+<a id="L366"></a><span class="ln"> 366</span>        <span class="hljs-string">&quot;veto refused after the landing was withdrawn&quot;</span>,
+<a id="L367"></a><span class="ln"> 367</span>        (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span>
+<a id="L368"></a><span class="ln"> 368</span>          <span class="hljs-keyword">match</span> s.<span class="hljs-title">Command</span> <span class="hljs-keyword">with</span>
+<a id="L369"></a><span class="ln"> 369</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(_, id, _, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L370"></a><span class="ln"> 370</span>            (<span class="hljs-keyword">match</span> landingBefore s id <span class="hljs-keyword">with</span> <span class="hljs-title">Some</span> { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Withdrawn</span> } <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)
+<a id="L371"></a><span class="ln"> 371</span>            <span class="hljs-symbol">&amp;&amp;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">LandingNotInExpectedState</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)
+<a id="L372"></a><span class="ln"> 372</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)
+<a id="L373"></a><span class="ln"> 373</span>        <span class="hljs-string">&quot;second veto refused&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">LandingAlreadyVetoed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L374"></a><span class="ln"> 374</span>        <span class="hljs-string">&quot;veto resolved by the conductor&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> eventsOf s <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">LandingVetoResolved</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L375"></a><span class="ln"> 375</span>        <span class="hljs-string">&quot;resolve refused for a member&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">NotConductor</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>) <span class="hljs-symbol">&amp;&amp;</span> (<span class="hljs-keyword">match</span> s.<span class="hljs-title">Command</span> <span class="hljs-keyword">with</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ResolveVeto</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L376"></a><span class="ln"> 376</span>        <span class="hljs-string">&quot;withdrawn by the requester&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> eventsOf s <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">LandingWithdrawn</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L377"></a><span class="ln"> 377</span>        <span class="hljs-string">&quot;withdraw refused for a non-requester&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">NotLandingRequester</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L378"></a><span class="ln"> 378</span>        <span class="hljs-string">&quot;delegated&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> eventsOf s <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">ConductorDelegated</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L379"></a><span class="ln"> 379</span>        <span class="hljs-string">&quot;delegate refused for a member&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">NotConductor</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>) <span class="hljs-symbol">&amp;&amp;</span> (<span class="hljs-keyword">match</span> s.<span class="hljs-title">Command</span> <span class="hljs-keyword">with</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L380"></a><span class="ln"> 380</span>        <span class="hljs-string">&quot;delegate refused to someone absent, with the roster&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">DelegateTargetAbsent</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L381"></a><span class="ln"> 381</span>        <span class="hljs-string">&quot;delegate refused to oneself&quot;</span>, (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">DelegateToSelf</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>))
+<a id="L382"></a><span class="ln"> 382</span>        <span class="hljs-string">&quot;delegate refused on a vacant seat&quot;</span>,
+<a id="L383"></a><span class="ln"> 383</span>        (<span class="hljs-keyword">fun</span> s <span class="hljs-symbol">-&gt;</span> refusedWith s (<span class="hljs-keyword">function</span> <span class="hljs-title">CohortError</span>.<span class="hljs-title">ConductorVacant</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>) <span class="hljs-symbol">&amp;&amp;</span> (<span class="hljs-keyword">match</span> s.<span class="hljs-title">Command</span> <span class="hljs-keyword">with</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>)) ]
+<a id="L384"></a><span class="ln"> 384</span>  
+<a id="L385"></a><span class="ln"> 385</span>    <span class="hljs-comment">// ── The exploration ───────────────────────────────────────────────────────</span>
+<a id="L386"></a><span class="ln"> 386</span>  
+<a id="L387"></a><span class="ln"> 387</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span>
+<a id="L388"></a><span class="ln"> 388</span>      { <span class="hljs-title">Nodes</span><span class="hljs-symbol">:</span> int
+<a id="L389"></a><span class="ln"> 389</span>        <span class="hljs-comment">/// True iff the frontier emptied within the cap, so an empty `Violations` is a proof of the bound and not a sample.</span>
+<a id="L390"></a><span class="ln"> 390</span>        <span class="hljs-title">Complete</span><span class="hljs-symbol">:</span> bool
+<a id="L391"></a><span class="ln"> 391</span>        <span class="hljs-title">Capped</span><span class="hljs-symbol">:</span> bool
+<a id="L392"></a><span class="ln"> 392</span>        <span class="hljs-comment">/// The rules violated at some state or step.</span>
+<a id="L393"></a><span class="ln"> 393</span>        <span class="hljs-title">Violations</span><span class="hljs-symbol">:</span> string list
+<a id="L394"></a><span class="ln"> 394</span>        <span class="hljs-comment">/// The facts that were reached at some step.</span>
+<a id="L395"></a><span class="ln"> 395</span>        <span class="hljs-title">Reached</span><span class="hljs-symbol">:</span> string list }
+<a id="L396"></a><span class="ln"> 396</span>  
+<a id="L397"></a><span class="ln"> 397</span>    <span class="hljs-keyword">let</span> pendAfter (cmd<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (pend<span class="hljs-symbol">:</span> <span class="hljs-title">CohortEffect</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> option) (effects<span class="hljs-symbol">:</span> <span class="hljs-title">CohortEffect</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> list) <span class="hljs-symbol">=</span>
+<a id="L398"></a><span class="ln"> 398</span>      <span class="hljs-keyword">match</span> effects <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryPick landingEffectOf <span class="hljs-keyword">with</span>
+<a id="L399"></a><span class="ln"> 399</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> e <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> e
+<a id="L400"></a><span class="ln"> 400</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">if</span> isCompletionCmd cmd <span class="hljs-keyword">then</span> <span class="hljs-title">None</span> <span class="hljs-keyword">else</span> pend
+<a id="L401"></a><span class="ln"> 401</span>  
+<a id="L402"></a><span class="ln"> 402</span>    <span class="hljs-comment">/// Explore `decide`&#39;s whole bounded space, or stop at the first state or step that violates `stopOn`. A twin only has to</span>
+<a id="L403"></a><span class="ln"> 403</span>    <span class="hljs-comment">/// show that ONE rule is violated, and the violation is usually a few steps from the start, so a twin run stops there</span>
+<a id="L404"></a><span class="ln"> 404</span>    <span class="hljs-comment">/// instead of paying for the full space. `Complete` is false for a run that stopped early: it proves nothing about the</span>
+<a id="L405"></a><span class="ln"> 405</span>    <span class="hljs-comment">/// rest of the space, and nothing reads it.</span>
+<a id="L406"></a><span class="ln"> 406</span>    <span class="hljs-keyword">let</span> exploreUntil (decide<span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span>) (cap<span class="hljs-symbol">:</span> int) (stopOn<span class="hljs-symbol">:</span> string option) <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span>
+<a id="L407"></a><span class="ln"> 407</span>      <span class="hljs-keyword">let</span> visited <span class="hljs-symbol">=</span> <span class="hljs-title">HashSet</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">*</span> <span class="hljs-title">CohortEffect</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> option<span class="hljs-symbol">&gt;</span>(<span class="hljs-title">HashIdentity</span>.<span class="hljs-title">Structural</span>)
+<a id="L408"></a><span class="ln"> 408</span>      <span class="hljs-keyword">let</span> frontier <span class="hljs-symbol">=</span> <span class="hljs-title">Queue</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">*</span> <span class="hljs-title">CohortEffect</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span> option<span class="hljs-symbol">&gt;</span>()
+<a id="L409"></a><span class="ln"> 409</span>      <span class="hljs-keyword">let</span> start <span class="hljs-symbol">=</span> (startState (), <span class="hljs-title">None</span>)
+<a id="L410"></a><span class="ln"> 410</span>      visited.<span class="hljs-title">Add</span> start <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L411"></a><span class="ln"> 411</span>      frontier.<span class="hljs-title">Enqueue</span> start
+<a id="L412"></a><span class="ln"> 412</span>      <span class="hljs-keyword">let</span> violations <span class="hljs-symbol">=</span> <span class="hljs-title">HashSet</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span>()
+<a id="L413"></a><span class="ln"> 413</span>      <span class="hljs-keyword">let</span> reached <span class="hljs-symbol">=</span> <span class="hljs-title">HashSet</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span>()
+<a id="L414"></a><span class="ln"> 414</span>      <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> capped <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L415"></a><span class="ln"> 415</span>      <span class="hljs-keyword">let</span> stopped () <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> stopOn <span class="hljs-keyword">with</span> <span class="hljs-title">Some</span> rule <span class="hljs-symbol">-&gt;</span> violations.<span class="hljs-title">Contains</span> rule <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L416"></a><span class="ln"> 416</span>      <span class="hljs-keyword">while</span> frontier.<span class="hljs-title">Count</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> capped <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (stopped ()) <span class="hljs-keyword">do</span>
+<a id="L417"></a><span class="ln"> 417</span>        <span class="hljs-keyword">let</span> (s, pend) <span class="hljs-symbol">=</span> frontier.<span class="hljs-title">Dequeue</span>()
+<a id="L418"></a><span class="ln"> 418</span>        <span class="hljs-keyword">for</span> (name, rule) <span class="hljs-keyword">in</span> stateRules <span class="hljs-keyword">do</span>
+<a id="L419"></a><span class="ln"> 419</span>          <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (rule s) <span class="hljs-keyword">then</span> violations.<span class="hljs-title">Add</span> name <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L420"></a><span class="ln"> 420</span>        <span class="hljs-keyword">for</span> (cmd, ent) <span class="hljs-keyword">in</span> enabled (s, pend) <span class="hljs-keyword">do</span>
+<a id="L421"></a><span class="ln"> 421</span>          <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span> decide clock ent s cmd
+<a id="L422"></a><span class="ln"> 422</span>          <span class="hljs-keyword">let</span> step <span class="hljs-symbol">=</span> { <span class="hljs-title">Before</span> <span class="hljs-symbol">=</span> s; <span class="hljs-title">Command</span> <span class="hljs-symbol">=</span> cmd; <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> outcome }
+<a id="L423"></a><span class="ln"> 423</span>          <span class="hljs-keyword">for</span> (name, rule) <span class="hljs-keyword">in</span> stepRules <span class="hljs-keyword">do</span>
+<a id="L424"></a><span class="ln"> 424</span>            <span class="hljs-keyword">if</span> <span class="hljs-keyword">not</span> (rule step) <span class="hljs-keyword">then</span> violations.<span class="hljs-title">Add</span> name <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L425"></a><span class="ln"> 425</span>          <span class="hljs-keyword">for</span> (name, fact) <span class="hljs-keyword">in</span> facts <span class="hljs-keyword">do</span>
+<a id="L426"></a><span class="ln"> 426</span>            <span class="hljs-keyword">if</span> fact step <span class="hljs-keyword">then</span> reached.<span class="hljs-title">Add</span> name <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L427"></a><span class="ln"> 427</span>          <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L428"></a><span class="ln"> 428</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(s&#39;, _, effs) <span class="hljs-symbol">-&gt;</span>
+<a id="L429"></a><span class="ln"> 429</span>            <span class="hljs-keyword">let</span> node <span class="hljs-symbol">=</span> (s&#39;, pendAfter cmd pend effs)
+<a id="L430"></a><span class="ln"> 430</span>            <span class="hljs-keyword">if</span> visited.<span class="hljs-title">Add</span> node <span class="hljs-keyword">then</span>
+<a id="L431"></a><span class="ln"> 431</span>              <span class="hljs-keyword">if</span> visited.<span class="hljs-title">Count</span> <span class="hljs-symbol">&gt;</span> cap <span class="hljs-keyword">then</span> capped <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span> <span class="hljs-keyword">else</span> frontier.<span class="hljs-title">Enqueue</span> node
+<a id="L432"></a><span class="ln"> 432</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L433"></a><span class="ln"> 433</span>      { <span class="hljs-title">Nodes</span> <span class="hljs-symbol">=</span> visited.<span class="hljs-title">Count</span>
+<a id="L434"></a><span class="ln"> 434</span>        <span class="hljs-title">Complete</span> <span class="hljs-symbol">=</span> (frontier.<span class="hljs-title">Count</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> capped <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (stopped ()))
+<a id="L435"></a><span class="ln"> 435</span>        <span class="hljs-title">Capped</span> <span class="hljs-symbol">=</span> capped
+<a id="L436"></a><span class="ln"> 436</span>        <span class="hljs-title">Violations</span> <span class="hljs-symbol">=</span> violations <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.sort <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq
+<a id="L437"></a><span class="ln"> 437</span>        <span class="hljs-title">Reached</span> <span class="hljs-symbol">=</span> reached <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.sort <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq }
+<a id="L438"></a><span class="ln"> 438</span>  
+<a id="L439"></a><span class="ln"> 439</span>    <span class="hljs-keyword">let</span> explore (decide<span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span>) (cap<span class="hljs-symbol">:</span> int) <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> exploreUntil decide cap <span class="hljs-title">None</span>
+<a id="L440"></a><span class="ln"> 440</span>  
+<a id="L441"></a><span class="ln"> 441</span>    <span class="hljs-keyword">let</span> defaultCap <span class="hljs-symbol">=</span> <span class="hljs-number">500_000</span>
+<a id="L442"></a><span class="ln"> 442</span>  
+<a id="L443"></a><span class="ln"> 443</span>    <span class="hljs-comment">/// PROVE the rules over the real `Cohort.decide`.</span>
+<a id="L444"></a><span class="ln"> 444</span>    <span class="hljs-keyword">let</span> proof () <span class="hljs-symbol">:</span> <span class="hljs-title">ExploreResult</span> <span class="hljs-symbol">=</span> explore (<span class="hljs-keyword">fun</span> c e s cmd <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide c e s cmd) defaultCap
+<a id="L445"></a><span class="ln"> 445</span>  
+<a id="L446"></a><span class="ln"> 446</span>    <span class="hljs-comment">// ── Twins: the real reducer with ONE rule removed ─────────────────────────</span>
+<a id="L447"></a><span class="ln"> 447</span>  
+<a id="L448"></a><span class="ln"> 448</span>    <span class="hljs-keyword">let</span> conductorOf (state<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Member</span> option <span class="hljs-symbol">=</span>
+<a id="L449"></a><span class="ln"> 449</span>      <span class="hljs-keyword">match</span> state.<span class="hljs-title">Conductor</span> <span class="hljs-keyword">with</span>
+<a id="L450"></a><span class="ln"> 450</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> c <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> c
+<a id="L451"></a><span class="ln"> 451</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">NeverBound</span>
+<a id="L452"></a><span class="ln"> 452</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Vacant</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L453"></a><span class="ln"> 453</span>  
+<a id="L454"></a><span class="ln"> 454</span>    <span class="hljs-comment">/// Run the real reducer, but as `actor`.</span>
+<a id="L455"></a><span class="ln"> 455</span>    <span class="hljs-keyword">let</span> asActor (clk<span class="hljs-symbol">:</span> <span class="hljs-title">Clock</span>) (ent<span class="hljs-symbol">:</span> <span class="hljs-title">Entropy</span>) (state<span class="hljs-symbol">:</span> <span class="hljs-title">CohortState</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (command<span class="hljs-symbol">:</span> <span class="hljs-title">CohortCommand</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">Member</span><span class="hljs-symbol">&gt;</span>) (actor<span class="hljs-symbol">:</span> <span class="hljs-title">Member</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Result&#39;</span> <span class="hljs-symbol">=</span>
+<a id="L456"></a><span class="ln"> 456</span>      <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L457"></a><span class="ln"> 457</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(_, id, reason, scope) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(actor, id, reason, scope))
+<a id="L458"></a><span class="ln"> 458</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ResolveVeto</span>(_, id, scope) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ResolveVeto</span>(actor, id, scope))
+<a id="L459"></a><span class="ln"> 459</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">WithdrawLanding</span>(_, id, scope) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">WithdrawLanding</span>(actor, id, scope))
+<a id="L460"></a><span class="ln"> 460</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span>(_, target, scope) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span>(actor, target, scope))
+<a id="L461"></a><span class="ln"> 461</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state other
+<a id="L462"></a><span class="ln"> 462</span>  
+<a id="L463"></a><span class="ln"> 463</span>    <span class="hljs-comment">/// No standing check on a veto: anyone, seated or not, observer or not, vetoes. The pre-change core.</span>
+<a id="L464"></a><span class="ln"> 464</span>    <span class="hljs-keyword">let</span> faultVetoWithoutStanding <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L465"></a><span class="ln"> 465</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L466"></a><span class="ln"> 466</span>        <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L467"></a><span class="ln"> 467</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(by, _, _, _) <span class="hljs-keyword">when</span> (<span class="hljs-keyword">match</span> <span class="hljs-title">Authority</span>.present by state <span class="hljs-keyword">with</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Anonymous</span> <span class="hljs-symbol">|</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Member</span>(_, <span class="hljs-title">JoinableRole</span>.<span class="hljs-title">Observer</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L468"></a><span class="ln"> 468</span>          <span class="hljs-keyword">match</span> conductorOf state <span class="hljs-keyword">with</span>
+<a id="L469"></a><span class="ln"> 469</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> c <span class="hljs-symbol">-&gt;</span> asActor clk ent state command c
+<a id="L470"></a><span class="ln"> 470</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L471"></a><span class="ln"> 471</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L472"></a><span class="ln"> 472</span>  
+<a id="L473"></a><span class="ln"> 473</span>    <span class="hljs-comment">/// A veto of a settled landing is accepted and does nothing: the silent no-op.</span>
+<a id="L474"></a><span class="ln"> 474</span>    <span class="hljs-keyword">let</span> faultVetoSilentNoOp <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L475"></a><span class="ln"> 475</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L476"></a><span class="ln"> 476</span>        <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L477"></a><span class="ln"> 477</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(_, id, _, _) <span class="hljs-keyword">when</span> (<span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind id state.<span class="hljs-title">Landings</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Some</span> l <span class="hljs-symbol">-&gt;</span> isSettled l.<span class="hljs-title">State</span> <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span>(state, [], [])
+<a id="L478"></a><span class="ln"> 478</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L479"></a><span class="ln"> 479</span>  
+<a id="L480"></a><span class="ln"> 480</span>    <span class="hljs-comment">/// A veto of a landing already blocked for another reason relabels it as a veto.</span>
+<a id="L481"></a><span class="ln"> 481</span>    <span class="hljs-keyword">let</span> faultVetoRelabelsBlocked <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L482"></a><span class="ln"> 482</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L483"></a><span class="ln"> 483</span>        <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L484"></a><span class="ln"> 484</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(by, id, reason, _) <span class="hljs-keyword">when</span> (<span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind id state.<span class="hljs-title">Landings</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Some</span> { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Blocked</span> _ } <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>) <span class="hljs-symbol">-&gt;</span>
+<a id="L485"></a><span class="ln"> 485</span>          <span class="hljs-keyword">let</span> l <span class="hljs-symbol">=</span> state.<span class="hljs-title">Landings</span>.[id]
+<a id="L486"></a><span class="ln"> 486</span>          <span class="hljs-keyword">let</span> blocked <span class="hljs-symbol">=</span> { l <span class="hljs-keyword">with</span> <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Blocked</span>(<span class="hljs-title">LandingBlocker</span>.<span class="hljs-title">VetoedBy</span>(by, reason), <span class="hljs-title">NextAction</span>.<span class="hljs-title">AwaitConductor</span>) }
+<a id="L487"></a><span class="ln"> 487</span>          <span class="hljs-title">Ok</span>({ state <span class="hljs-keyword">with</span> <span class="hljs-title">Landings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add id blocked state.<span class="hljs-title">Landings</span> }, [ <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">LandingStateChanged</span>(id, blocked.<span class="hljs-title">State</span>) ], [])
+<a id="L488"></a><span class="ln"> 488</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L489"></a><span class="ln"> 489</span>  
+<a id="L490"></a><span class="ln"> 490</span>    <span class="hljs-comment">/// A veto blocks the landing and leaves it in the queue, jamming everyone behind it.</span>
+<a id="L491"></a><span class="ln"> 491</span>    <span class="hljs-keyword">let</span> faultVetoDoesNotPop <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L492"></a><span class="ln"> 492</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L493"></a><span class="ln"> 493</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Cohort</span>.decide clk ent state command, command <span class="hljs-keyword">with</span>
+<a id="L494"></a><span class="ln"> 494</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(after, events, effects), <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(_, id, _, _) <span class="hljs-keyword">when</span> <span class="hljs-title">List</span>.contains id state.<span class="hljs-title">Queue</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L495"></a><span class="ln"> 495</span>          <span class="hljs-title">Ok</span>({ after <span class="hljs-keyword">with</span> <span class="hljs-title">Queue</span> <span class="hljs-symbol">=</span> id <span class="hljs-symbol">::</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> x <span class="hljs-symbol">-&gt;</span> x <span class="hljs-symbol">&lt;&gt;</span> id) after.<span class="hljs-title">Queue</span> }, events, effects)
+<a id="L496"></a><span class="ln"> 496</span>        <span class="hljs-symbol">|</span> outcome, _ <span class="hljs-symbol">-&gt;</span> outcome
+<a id="L497"></a><span class="ln"> 497</span>  
+<a id="L498"></a><span class="ln"> 498</span>    <span class="hljs-comment">/// A blank reason is accepted.</span>
+<a id="L499"></a><span class="ln"> 499</span>    <span class="hljs-keyword">let</span> faultVetoWithoutReason <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L500"></a><span class="ln"> 500</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L501"></a><span class="ln"> 501</span>        <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L502"></a><span class="ln"> 502</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(by, id, reason, scope) <span class="hljs-keyword">when</span> reason.<span class="hljs-title">Trim</span>() <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state (<span class="hljs-title">CohortCommand</span>.<span class="hljs-title">VetoLanding</span>(by, id, <span class="hljs-string">&quot;(no reason given)&quot;</span>, scope))
+<a id="L503"></a><span class="ln"> 503</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L504"></a><span class="ln"> 504</span>  
+<a id="L505"></a><span class="ln"> 505</span>    <span class="hljs-comment">/// Anyone withdraws anyone&#39;s landing: the command is run as the landing&#39;s requester.</span>
+<a id="L506"></a><span class="ln"> 506</span>    <span class="hljs-keyword">let</span> faultWithdrawByAnyone <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L507"></a><span class="ln"> 507</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L508"></a><span class="ln"> 508</span>        <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L509"></a><span class="ln"> 509</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">WithdrawLanding</span>(_, id, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L510"></a><span class="ln"> 510</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind id state.<span class="hljs-title">Landings</span> <span class="hljs-keyword">with</span>
+<a id="L511"></a><span class="ln"> 511</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> l <span class="hljs-symbol">-&gt;</span> asActor clk ent state command l.<span class="hljs-title">Requester</span>
+<a id="L512"></a><span class="ln"> 512</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L513"></a><span class="ln"> 513</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L514"></a><span class="ln"> 514</span>  
+<a id="L515"></a><span class="ln"> 515</span>    <span class="hljs-comment">/// A settled landing is withdrawn again.</span>
+<a id="L516"></a><span class="ln"> 516</span>    <span class="hljs-keyword">let</span> faultWithdrawSettled <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L517"></a><span class="ln"> 517</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L518"></a><span class="ln"> 518</span>        <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L519"></a><span class="ln"> 519</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">WithdrawLanding</span>(who, id, _) <span class="hljs-symbol">-&gt;</span>
+<a id="L520"></a><span class="ln"> 520</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind id state.<span class="hljs-title">Landings</span> <span class="hljs-keyword">with</span>
+<a id="L521"></a><span class="ln"> 521</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> l <span class="hljs-keyword">when</span> l.<span class="hljs-title">Requester</span> <span class="hljs-symbol">=</span> who <span class="hljs-symbol">&amp;&amp;</span> isSettled l.<span class="hljs-title">State</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L522"></a><span class="ln"> 522</span>            <span class="hljs-keyword">let</span> withdrawn <span class="hljs-symbol">=</span> { l <span class="hljs-keyword">with</span> <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LandingState</span>.<span class="hljs-title">Withdrawn</span> }
+<a id="L523"></a><span class="ln"> 523</span>            <span class="hljs-title">Ok</span>({ state <span class="hljs-keyword">with</span> <span class="hljs-title">Landings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.add id withdrawn state.<span class="hljs-title">Landings</span> }, [ <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">LandingWithdrawn</span> id ], [])
+<a id="L524"></a><span class="ln"> 524</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L525"></a><span class="ln"> 525</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L526"></a><span class="ln"> 526</span>  
+<a id="L527"></a><span class="ln"> 527</span>    <span class="hljs-comment">/// Anyone clears a veto: the command is run as the conductor.</span>
+<a id="L528"></a><span class="ln"> 528</span>    <span class="hljs-keyword">let</span> faultResolveByAnyone <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L529"></a><span class="ln"> 529</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L530"></a><span class="ln"> 530</span>        <span class="hljs-keyword">match</span> command, conductorOf state <span class="hljs-keyword">with</span>
+<a id="L531"></a><span class="ln"> 531</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">ResolveVeto</span> _, <span class="hljs-title">Some</span> c <span class="hljs-symbol">-&gt;</span> asActor clk ent state command c
+<a id="L532"></a><span class="ln"> 532</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L533"></a><span class="ln"> 533</span>  
+<a id="L534"></a><span class="ln"> 534</span>    <span class="hljs-comment">/// Anyone delegates the seat: the command is run as the conductor.</span>
+<a id="L535"></a><span class="ln"> 535</span>    <span class="hljs-keyword">let</span> faultDelegateByAnyone <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L536"></a><span class="ln"> 536</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L537"></a><span class="ln"> 537</span>        <span class="hljs-keyword">match</span> command, conductorOf state <span class="hljs-keyword">with</span>
+<a id="L538"></a><span class="ln"> 538</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span> _, <span class="hljs-title">Some</span> c <span class="hljs-symbol">-&gt;</span> asActor clk ent state command c
+<a id="L539"></a><span class="ln"> 539</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L540"></a><span class="ln"> 540</span>  
+<a id="L541"></a><span class="ln"> 541</span>    <span class="hljs-comment">/// The seat goes to a member who is not present.</span>
+<a id="L542"></a><span class="ln"> 542</span>    <span class="hljs-keyword">let</span> faultDelegateToAbsent <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L543"></a><span class="ln"> 543</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L544"></a><span class="ln"> 544</span>        <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L545"></a><span class="ln"> 545</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span>(by, target, _) <span class="hljs-keyword">when</span> <span class="hljs-title">Authority</span>.present by state <span class="hljs-symbol">=</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> by <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (isPresent state target) <span class="hljs-symbol">&amp;&amp;</span> by <span class="hljs-symbol">&lt;&gt;</span> target <span class="hljs-symbol">-&gt;</span>
+<a id="L546"></a><span class="ln"> 546</span>          <span class="hljs-title">Ok</span>({ state <span class="hljs-keyword">with</span> <span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> target }, [ <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">ConductorDelegated</span>(by, target) ], [])
+<a id="L547"></a><span class="ln"> 547</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L548"></a><span class="ln"> 548</span>  
+<a id="L549"></a><span class="ln"> 549</span>    <span class="hljs-comment">/// A handoff is announced and the old holder keeps the seat.</span>
+<a id="L550"></a><span class="ln"> 550</span>    <span class="hljs-keyword">let</span> faultDelegateKeepsOldSeat <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L551"></a><span class="ln"> 551</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L552"></a><span class="ln"> 552</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Cohort</span>.decide clk ent state command, command <span class="hljs-keyword">with</span>
+<a id="L553"></a><span class="ln"> 553</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(_, events, effects), <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span>(state, events, effects)
+<a id="L554"></a><span class="ln"> 554</span>        <span class="hljs-symbol">|</span> outcome, _ <span class="hljs-symbol">-&gt;</span> outcome
+<a id="L555"></a><span class="ln"> 555</span>  
+<a id="L556"></a><span class="ln"> 556</span>    <span class="hljs-comment">/// A handoff to oneself is recorded.</span>
+<a id="L557"></a><span class="ln"> 557</span>    <span class="hljs-keyword">let</span> faultDelegateToSelf <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L558"></a><span class="ln"> 558</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L559"></a><span class="ln"> 559</span>        <span class="hljs-keyword">match</span> command <span class="hljs-keyword">with</span>
+<a id="L560"></a><span class="ln"> 560</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">DelegateConductor</span>(by, target, _) <span class="hljs-keyword">when</span> by <span class="hljs-symbol">=</span> target <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-title">Authority</span>.present by state <span class="hljs-symbol">=</span> <span class="hljs-title">Authority</span>.<span class="hljs-title">Conductor</span> by <span class="hljs-symbol">-&gt;</span>
+<a id="L561"></a><span class="ln"> 561</span>          <span class="hljs-title">Ok</span>(state, [ <span class="hljs-title">CohortEvent</span>.<span class="hljs-title">ConductorDelegated</span>(by, target) ], [])
+<a id="L562"></a><span class="ln"> 562</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Cohort</span>.decide clk ent state command
+<a id="L563"></a><span class="ln"> 563</span>  
+<a id="L564"></a><span class="ln"> 564</span>    <span class="hljs-comment">/// The next member in line is promoted when the conductor leaves: the auto-promotion the seat was built to forbid.</span>
+<a id="L565"></a><span class="ln"> 565</span>    <span class="hljs-keyword">let</span> faultDepartAutoPromotes <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L566"></a><span class="ln"> 566</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L567"></a><span class="ln"> 567</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Cohort</span>.decide clk ent state command, command <span class="hljs-keyword">with</span>
+<a id="L568"></a><span class="ln"> 568</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span>(after, events, effects), <span class="hljs-title">CohortCommand</span>.<span class="hljs-title">Depart</span>(who, _) <span class="hljs-keyword">when</span> conductorOf state <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> who <span class="hljs-symbol">-&gt;</span>
+<a id="L569"></a><span class="ln"> 569</span>          <span class="hljs-keyword">match</span> presentRoster after <span class="hljs-keyword">with</span>
+<a id="L570"></a><span class="ln"> 570</span>          <span class="hljs-symbol">|</span> next <span class="hljs-symbol">::</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span>({ after <span class="hljs-keyword">with</span> <span class="hljs-title">Conductor</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ConductorBinding</span>.<span class="hljs-title">Bound</span> next }, events, effects)
+<a id="L571"></a><span class="ln"> 571</span>          <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Ok</span>(after, events, effects)
+<a id="L572"></a><span class="ln"> 572</span>        <span class="hljs-symbol">|</span> outcome, _ <span class="hljs-symbol">-&gt;</span> outcome
+<a id="L573"></a><span class="ln"> 573</span>  
+<a id="L574"></a><span class="ln"> 574</span>    <span class="hljs-comment">/// The refusal forgets the roster and says only that the member is not present.</span>
+<a id="L575"></a><span class="ln"> 575</span>    <span class="hljs-keyword">let</span> faultRosterOmitted <span class="hljs-symbol">:</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">=</span>
+<a id="L576"></a><span class="ln"> 576</span>      <span class="hljs-keyword">fun</span> clk ent state command <span class="hljs-symbol">-&gt;</span>
+<a id="L577"></a><span class="ln"> 577</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Cohort</span>.decide clk ent state command <span class="hljs-keyword">with</span>
+<a id="L578"></a><span class="ln"> 578</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span>(<span class="hljs-title">CohortError</span>.<span class="hljs-title">DelegateTargetAbsent</span>(target, _)) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Error</span>(<span class="hljs-title">CohortError</span>.<span class="hljs-title">MemberNotPresent</span>(target, <span class="hljs-title">MemberAbsence</span>.<span class="hljs-title">NeverJoined</span>))
+<a id="L579"></a><span class="ln"> 579</span>        <span class="hljs-symbol">|</span> outcome <span class="hljs-symbol">-&gt;</span> outcome
+<a id="L580"></a><span class="ln"> 580</span>  
+<a id="L581"></a><span class="ln"> 581</span>    <span class="hljs-comment">/// Each twin with the rule it exists to be caught by.</span>
+<a id="L582"></a><span class="ln"> 582</span>    <span class="hljs-keyword">let</span> twins <span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> <span class="hljs-title">Decide</span> <span class="hljs-symbol">*</span> string) list <span class="hljs-symbol">=</span>
+<a id="L583"></a><span class="ln"> 583</span>      [ <span class="hljs-string">&quot;veto without standing&quot;</span>, faultVetoWithoutStanding, <span class="hljs-string">&quot;VETO-NEEDS-STANDING&quot;</span>
+<a id="L584"></a><span class="ln"> 584</span>        <span class="hljs-string">&quot;veto of a settled landing as a silent no-op&quot;</span>, faultVetoSilentNoOp, <span class="hljs-string">&quot;VETO-OF-SETTLED-IS-REFUSED&quot;</span>
+<a id="L585"></a><span class="ln"> 585</span>        <span class="hljs-string">&quot;veto of a settled landing as a silent no-op&quot;</span>, faultVetoSilentNoOp, <span class="hljs-string">&quot;VETO-ONLY-ON-LIVE-LANDING&quot;</span>
+<a id="L586"></a><span class="ln"> 586</span>        <span class="hljs-string">&quot;veto relabelling a blocked landing&quot;</span>, faultVetoRelabelsBlocked, <span class="hljs-string">&quot;VETO-ONLY-ON-LIVE-LANDING&quot;</span>
+<a id="L587"></a><span class="ln"> 587</span>        <span class="hljs-string">&quot;veto without a reason&quot;</span>, faultVetoWithoutReason, <span class="hljs-string">&quot;VETO-NEEDS-REASON&quot;</span>
+<a id="L588"></a><span class="ln"> 588</span>        <span class="hljs-string">&quot;a veto that leaves the landing in the queue&quot;</span>, faultVetoDoesNotPop, <span class="hljs-string">&quot;NO-TERMINAL-IN-QUEUE&quot;</span>
+<a id="L589"></a><span class="ln"> 589</span>        <span class="hljs-string">&quot;a veto that leaves the landing in the queue&quot;</span>, faultVetoDoesNotPop, <span class="hljs-string">&quot;VETOED-AWAITS-CONDUCTOR&quot;</span>
+<a id="L590"></a><span class="ln"> 590</span>        <span class="hljs-string">&quot;withdrawal by anyone&quot;</span>, faultWithdrawByAnyone, <span class="hljs-string">&quot;WITHDRAW-ONLY-BY-REQUESTER&quot;</span>
+<a id="L591"></a><span class="ln"> 591</span>        <span class="hljs-string">&quot;withdrawal of a settled landing&quot;</span>, faultWithdrawSettled, <span class="hljs-string">&quot;WITHDRAW-NEVER-ON-SETTLED&quot;</span>
+<a id="L592"></a><span class="ln"> 592</span>        <span class="hljs-string">&quot;veto cleared by anyone&quot;</span>, faultResolveByAnyone, <span class="hljs-string">&quot;RESOLVE-ONLY-BY-CONDUCTOR-ON-VETOED&quot;</span>
+<a id="L593"></a><span class="ln"> 593</span>        <span class="hljs-string">&quot;delegation by anyone&quot;</span>, faultDelegateByAnyone, <span class="hljs-string">&quot;DELEGATE-ONLY-BY-CONDUCTOR&quot;</span>
+<a id="L594"></a><span class="ln"> 594</span>        <span class="hljs-string">&quot;delegation to an absent member&quot;</span>, faultDelegateToAbsent, <span class="hljs-string">&quot;DELEGATE-TARGET-PRESENT&quot;</span>
+<a id="L595"></a><span class="ln"> 595</span>        <span class="hljs-string">&quot;delegation to an absent member&quot;</span>, faultDelegateToAbsent, <span class="hljs-string">&quot;CONDUCTOR-BOUND&quot;</span>
+<a id="L596"></a><span class="ln"> 596</span>        <span class="hljs-string">&quot;a handoff to oneself&quot;</span>, faultDelegateToSelf, <span class="hljs-string">&quot;DELEGATE-NEVER-TO-SELF&quot;</span>
+<a id="L597"></a><span class="ln"> 597</span>        <span class="hljs-string">&quot;the next member promoted when the conductor leaves&quot;</span>, faultDepartAutoPromotes, <span class="hljs-string">&quot;SEAT-MOVES-ONLY-BY-DELEGATION&quot;</span>
+<a id="L598"></a><span class="ln"> 598</span>        <span class="hljs-string">&quot;a handoff that keeps the old seat&quot;</span>, faultDelegateKeepsOldSeat, <span class="hljs-string">&quot;HANDOFF-LEAVES-ONE-CONDUCTOR&quot;</span>
+<a id="L599"></a><span class="ln"> 599</span>        <span class="hljs-string">&quot;a delegation refusal with no roster&quot;</span>, faultRosterOmitted, <span class="hljs-string">&quot;DELEGATE-REFUSAL-NAMES-ROSTER&quot;</span> ]
+<a id="L600"></a><span class="ln"> 600</span>  
+</pre></body></html>

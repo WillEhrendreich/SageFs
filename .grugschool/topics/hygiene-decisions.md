@@ -17,7 +17,7 @@ tools: proof, grill, quiz-why
 ## why
 
 deleting a leftover needs evidence. workspace hygiene gathers git state, process facts, sizes and ownership at the edge, then decides from those facts (SageFs.Core/WorkspaceHygiene.fs:4#pure, SageFs.Core/WorkspaceHygiene.fs:5#WorkspaceHygieneGather.fs). Standing says why a thing is in use, merged, dirty, orphaned, retained or unknown (SageFs.Core/WorkspaceHygiene.fs:8#WHY). Risk turns that standing into an execution rule (SageFs.Core/WorkspaceHygiene.fs:262#tell).
-
+---
 the decisive line is SageFs.Core/WorkspaceHygiene.fs:674#subject.Uses.
 
 ```proof

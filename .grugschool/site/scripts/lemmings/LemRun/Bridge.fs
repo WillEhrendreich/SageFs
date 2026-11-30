@@ -1,99 +1,112 @@
-/// The SageFs the lemming gets: the `sagefs mcp` stdio bridge in its MCP registration, which attaches
-/// to the shared daemon (the person running the harness owns that daemon, and the harness never
-/// starts or stops it).
-///
-///   SAGEFS_LEMMING_BIN unset      <main checkout>/SageFs/bin/Release/net11.0/SageFs.dll
-///   SAGEFS_LEMMING_BIN=published  the global tool `sagefs`, a baseline
-///   SAGEFS_LEMMING_BIN=<path>     a SageFs.dll, or a directory holding one
-///
-/// A dev build is copied ONCE into the store, keyed by its version (which names the commit) and
-/// the hash of its dll, and mounted read-only into every sandbox that uses it. Not into each run:
-/// that was hundreds of MB of tmpfs per run, never removed. A rebuild is a new key, so a trial in
-/// progress still cannot change.
-module LemRun.Bridge
-
-open System
-open System.Diagnostics
-open System.IO
-open LemRun.Failure
-open LemScore.Provenance
-
-/// Which SageFs the bridge is.
-type Source =
-  | Published
-  | DevBuild of dll: string
-
-let private defaultDll () = Path.Combine(Env.mainCheckout (), "SageFs", "bin", "Release", "net11.0", "SageFs.dll")
-
-let sourceFromEnv () : Source =
-  match Env.var "SAGEFS_LEMMING_BIN" with
-  | Some "published" -> Published
-  | None -> DevBuild (defaultDll ())
-  | Some p when Directory.Exists p -> DevBuild (Path.Combine(p, "SageFs.dll"))
-  | Some p -> DevBuild p
-
-/// How a run uses SageFs.
-type Bridge =
-  { /// The command and arguments the MCP registration runs: `dotnet <stored dll> mcp`, or `sagefs mcp`.
-    Command: string list
-    Description: string
-    /// The bridge's own version, which may name a commit.
-    Version: string
-    /// The stored build the sandbox mounts read-only, when there is one.
-    Mount: string option
-    /// `daemon X; bridge <description>`, the line summary.json carries.
-    SagefsVersion: string }
-
-/// No bridge at all (an editor lemming has no MCP server): nothing to copy, nothing to compare.
-let none (daemonVersion: string) : Bridge =
-  { Command = []; Description = ""; Version = "unknown"; Mount = None; SagefsVersion = sprintf "daemon %s" daemonVersion }
-
-/// The product version of a built dll, or "unknown".
-let dllVersion (dll: string) : string =
-  match FileVersionInfo.GetVersionInfo(dll).ProductVersion with
-  | null | "" -> "unknown"
-  | v -> v
-
-/// Says it out loud when the bridge and the daemon are different commits: a protocol or tool-surface
-/// difference would otherwise be blamed on the model or on SageFs. Refused when
-/// LEM_REQUIRE_SAME_VERSION is set, a finding in summary.json otherwise.
-let private checkSkew (daemonVersion: string) (bridgeVersion: string) : unit =
-  match compareBuilds daemonVersion bridgeVersion with
-  | SkewedBuild ->
-    let bridge = versionOf bridgeVersion |> Option.defaultValue "unknown"
-    say (sprintf "VERSION SKEW: the lemming's bridge is %s but the shared daemon is %s." bridge daemonVersion)
-    say "a difference in protocol or tools may be the skew, not the model. Rebuild master and restart the daemon, or point SAGEFS_LEMMING_BIN at the build the daemon runs."
-    match Env.isSet "LEM_REQUIRE_SAME_VERSION" with
-    | true -> fail (ToolchainMissing "refusing (LEM_REQUIRE_SAME_VERSION is set)")
-    | false -> ()
-  | SameBuild | UnknownBuild -> ()
-
-/// Resolves the bridge, judges the skew BEFORE anything is copied (so a refusal leaves nothing
-/// behind), then makes sure the build is in the store.
-let prepare (source: Source) (daemonVersion: string) : Bridge =
-  match source with
-  | Published ->
-    let first = (Proc.run (Proc.spec "sagefs" [ "--version" ]) None).Stdout.Split('\n') |> Array.tryHead |> Option.defaultValue "" |> _.Trim()
-    let version = if first = "" then "unknown" else first
-    let description = sprintf "published tool: %s" version
-    checkSkew daemonVersion version
-    { Command = [ "sagefs"; "mcp" ]; Description = description; Version = (versionOf version |> Option.defaultValue "unknown")
-      Mount = None; SagefsVersion = sprintf "daemon %s; bridge %s" daemonVersion description }
-  | DevBuild dll ->
-    match File.Exists dll with
-    | false -> fail (ToolchainMissing (sprintf "no SageFs.dll at %s (build master, or set SAGEFS_LEMMING_BIN)" dll))
-    | true ->
-      let version = dllVersion dll
-      checkSkew daemonVersion version
-      let key = Store.sanitize version + "-" + Store.hashFile dll 8
-      let sourceDir = Path.GetDirectoryName dll |> Option.ofObj |> Option.defaultValue "."
-      match Store.ensure Env.storeRoot Store.Bridge key (fun dir -> Store.copyTree sourceDir dir) with
-      | Error e -> fail (ToolchainMissing e)
-      | Ok stored ->
-        Store.collect Env.storeRoot Store.Bridge |> List.iter (fun gone -> say (sprintf "removed an unused stored bridge: %s" gone))
-        let description = sprintf "dev build: %s" version
-        { Command = [ "dotnet"; Path.Combine(stored, Path.GetFileName dll); "mcp" ]
-          Description = description
-          Version = (versionOf version |> Option.defaultValue "unknown")
-          Mount = Some stored
-          SagefsVersion = sprintf "daemon %s; bridge %s" daemonVersion description }
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>scripts/lemmings/LemRun/Bridge.fs</title>
+<link rel="stylesheet" href="../../../grug.css">
+<link rel="stylesheet" href="../../../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemRun/Bridge.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// The SageFs the lemming gets: the `sagefs mcp` stdio bridge in its MCP registration, which attaches</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">/// to the shared daemon (the person running the harness owns that daemon, and the harness never</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// starts or stops it).</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-comment">///</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">///   SAGEFS_LEMMING_BIN unset      &lt;main checkout&gt;/SageFs/bin/Release/net11.0/SageFs.dll</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">///   SAGEFS_LEMMING_BIN=published  the global tool `sagefs`, a baseline</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">///   SAGEFS_LEMMING_BIN=&lt;path&gt;     a SageFs.dll, or a directory holding one</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">///</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">/// A dev build is copied ONCE into the store, keyed by its version (which names the commit) and</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-comment">/// the hash of its dll, and mounted read-only into every sandbox that uses it. Not into each run:</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">/// that was hundreds of MB of tmpfs per run, never removed. A rebuild is a new key, so a trial in</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">/// progress still cannot change.</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">LemRun</span>.<span class="hljs-title">Bridge</span>
+<a id="L14"></a><span class="ln">  14</span>  
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemRun</span>.<span class="hljs-title">Failure</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Provenance</span>
+<a id="L20"></a><span class="ln">  20</span>  
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-comment">/// Which SageFs the bridge is.</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span>
+<a id="L23"></a><span class="ln">  23</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Published</span>
+<a id="L24"></a><span class="ln">  24</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DevBuild</span> <span class="hljs-keyword">of</span> dll<span class="hljs-symbol">:</span> string
+<a id="L25"></a><span class="ln">  25</span>  
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> defaultDll () <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Env</span>.mainCheckout (), <span class="hljs-string">&quot;SageFs&quot;</span>, <span class="hljs-string">&quot;bin&quot;</span>, <span class="hljs-string">&quot;Release&quot;</span>, <span class="hljs-string">&quot;net11.0&quot;</span>, <span class="hljs-string">&quot;SageFs.dll&quot;</span>)
+<a id="L27"></a><span class="ln">  27</span>  
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-keyword">let</span> sourceFromEnv () <span class="hljs-symbol">:</span> <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span>
+<a id="L29"></a><span class="ln">  29</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">Env</span>.var <span class="hljs-string">&quot;SAGEFS_LEMMING_BIN&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L30"></a><span class="ln">  30</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;published&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Published</span>
+<a id="L31"></a><span class="ln">  31</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DevBuild</span> (defaultDll ())
+<a id="L32"></a><span class="ln">  32</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> p <span class="hljs-keyword">when</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Exists</span> p <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DevBuild</span> (<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(p, <span class="hljs-string">&quot;SageFs.dll&quot;</span>))
+<a id="L33"></a><span class="ln">  33</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> p <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DevBuild</span> p
+<a id="L34"></a><span class="ln">  34</span>  
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-comment">/// How a run uses SageFs.</span>
+<a id="L36"></a><span class="ln">  36</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Bridge</span> <span class="hljs-symbol">=</span>
+<a id="L37"></a><span class="ln">  37</span>    { <span class="hljs-comment">/// The command and arguments the MCP registration runs: `dotnet &lt;stored dll&gt; mcp`, or `sagefs mcp`.</span>
+<a id="L38"></a><span class="ln">  38</span>      <span class="hljs-title">Command</span><span class="hljs-symbol">:</span> string list
+<a id="L39"></a><span class="ln">  39</span>      <span class="hljs-title">Description</span><span class="hljs-symbol">:</span> string
+<a id="L40"></a><span class="ln">  40</span>      <span class="hljs-comment">/// The bridge&#39;s own version, which may name a commit.</span>
+<a id="L41"></a><span class="ln">  41</span>      <span class="hljs-title">Version</span><span class="hljs-symbol">:</span> string
+<a id="L42"></a><span class="ln">  42</span>      <span class="hljs-comment">/// The stored build the sandbox mounts read-only, when there is one.</span>
+<a id="L43"></a><span class="ln">  43</span>      <span class="hljs-title">Mount</span><span class="hljs-symbol">:</span> string option
+<a id="L44"></a><span class="ln">  44</span>      <span class="hljs-comment">/// `daemon X; bridge &lt;description&gt;`, the line summary.json carries.</span>
+<a id="L45"></a><span class="ln">  45</span>      <span class="hljs-title">SagefsVersion</span><span class="hljs-symbol">:</span> string }
+<a id="L46"></a><span class="ln">  46</span>  
+<a id="L47"></a><span class="ln">  47</span>  <span class="hljs-comment">/// No bridge at all (an editor lemming has no MCP server): nothing to copy, nothing to compare.</span>
+<a id="L48"></a><span class="ln">  48</span>  <span class="hljs-keyword">let</span> none (daemonVersion<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Bridge</span> <span class="hljs-symbol">=</span>
+<a id="L49"></a><span class="ln">  49</span>    { <span class="hljs-title">Command</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">Description</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>; <span class="hljs-title">Version</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;unknown&quot;</span>; <span class="hljs-title">Mount</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">SagefsVersion</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;daemon %s&quot;</span> daemonVersion }
+<a id="L50"></a><span class="ln">  50</span>  
+<a id="L51"></a><span class="ln">  51</span>  <span class="hljs-comment">/// The product version of a built dll, or &quot;unknown&quot;.</span>
+<a id="L52"></a><span class="ln">  52</span>  <span class="hljs-keyword">let</span> dllVersion (dll<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">FileVersionInfo</span>.<span class="hljs-title">GetVersionInfo</span>(dll).<span class="hljs-title">ProductVersion</span> <span class="hljs-keyword">with</span>
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;unknown&quot;</span>
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-symbol">|</span> v <span class="hljs-symbol">-&gt;</span> v
+<a id="L56"></a><span class="ln">  56</span>  
+<a id="L57"></a><span class="ln">  57</span>  <span class="hljs-comment">/// Says it out loud when the bridge and the daemon are different commits: a protocol or tool-surface</span>
+<a id="L58"></a><span class="ln">  58</span>  <span class="hljs-comment">/// difference would otherwise be blamed on the model or on SageFs. Refused when</span>
+<a id="L59"></a><span class="ln">  59</span>  <span class="hljs-comment">/// LEM_REQUIRE_SAME_VERSION is set, a finding in summary.json otherwise.</span>
+<a id="L60"></a><span class="ln">  60</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> checkSkew (daemonVersion<span class="hljs-symbol">:</span> string) (bridgeVersion<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> unit <span class="hljs-symbol">=</span>
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-keyword">match</span> compareBuilds daemonVersion bridgeVersion <span class="hljs-keyword">with</span>
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SkewedBuild</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L63"></a><span class="ln">  63</span>      <span class="hljs-keyword">let</span> bridge <span class="hljs-symbol">=</span> versionOf bridgeVersion <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;unknown&quot;</span>
+<a id="L64"></a><span class="ln">  64</span>      say (sprintf <span class="hljs-string">&quot;VERSION SKEW: the lemming&#39;s bridge is %s but the shared daemon is %s.&quot;</span> bridge daemonVersion)
+<a id="L65"></a><span class="ln">  65</span>      say <span class="hljs-string">&quot;a difference in protocol or tools may be the skew, not the model. Rebuild master and restart the daemon, or point SAGEFS_LEMMING_BIN at the build the daemon runs.&quot;</span>
+<a id="L66"></a><span class="ln">  66</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Env</span>.isSet <span class="hljs-string">&quot;LEM_REQUIRE_SAME_VERSION&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L67"></a><span class="ln">  67</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> fail (<span class="hljs-title">ToolchainMissing</span> <span class="hljs-string">&quot;refusing (LEM_REQUIRE_SAME_VERSION is set)&quot;</span>)
+<a id="L68"></a><span class="ln">  68</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L69"></a><span class="ln">  69</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SameBuild</span> <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownBuild</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L70"></a><span class="ln">  70</span>  
+<a id="L71"></a><span class="ln">  71</span>  <span class="hljs-comment">/// Resolves the bridge, judges the skew BEFORE anything is copied (so a refusal leaves nothing</span>
+<a id="L72"></a><span class="ln">  72</span>  <span class="hljs-comment">/// behind), then makes sure the build is in the store.</span>
+<a id="L73"></a><span class="ln">  73</span>  <span class="hljs-keyword">let</span> prepare (source<span class="hljs-symbol">:</span> <span class="hljs-title">Source</span>) (daemonVersion<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Bridge</span> <span class="hljs-symbol">=</span>
+<a id="L74"></a><span class="ln">  74</span>    <span class="hljs-keyword">match</span> source <span class="hljs-keyword">with</span>
+<a id="L75"></a><span class="ln">  75</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Published</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L76"></a><span class="ln">  76</span>      <span class="hljs-keyword">let</span> first <span class="hljs-symbol">=</span> (<span class="hljs-title">Proc</span>.run (<span class="hljs-title">Proc</span>.spec <span class="hljs-string">&quot;sagefs&quot;</span> [ <span class="hljs-string">&quot;--version&quot;</span> ]) <span class="hljs-title">None</span>).<span class="hljs-title">Stdout</span>.<span class="hljs-title">Split</span>(&#39;\n&#39;) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.tryHead <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">|&gt;</span> _.<span class="hljs-title">Trim</span>()
+<a id="L77"></a><span class="ln">  77</span>      <span class="hljs-keyword">let</span> version <span class="hljs-symbol">=</span> <span class="hljs-keyword">if</span> first <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-keyword">then</span> <span class="hljs-string">&quot;unknown&quot;</span> <span class="hljs-keyword">else</span> first
+<a id="L78"></a><span class="ln">  78</span>      <span class="hljs-keyword">let</span> description <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;published tool: %s&quot;</span> version
+<a id="L79"></a><span class="ln">  79</span>      checkSkew daemonVersion version
+<a id="L80"></a><span class="ln">  80</span>      { <span class="hljs-title">Command</span> <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;sagefs&quot;</span>; <span class="hljs-string">&quot;mcp&quot;</span> ]; <span class="hljs-title">Description</span> <span class="hljs-symbol">=</span> description; <span class="hljs-title">Version</span> <span class="hljs-symbol">=</span> (versionOf version <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;unknown&quot;</span>)
+<a id="L81"></a><span class="ln">  81</span>        <span class="hljs-title">Mount</span> <span class="hljs-symbol">=</span> <span class="hljs-title">None</span>; <span class="hljs-title">SagefsVersion</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;daemon %s; bridge %s&quot;</span> daemonVersion description }
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DevBuild</span> dll <span class="hljs-symbol">-&gt;</span>
+<a id="L83"></a><span class="ln">  83</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> dll <span class="hljs-keyword">with</span>
+<a id="L84"></a><span class="ln">  84</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> fail (<span class="hljs-title">ToolchainMissing</span> (sprintf <span class="hljs-string">&quot;no SageFs.dll at %s (build master, or set SAGEFS_LEMMING_BIN)&quot;</span> dll))
+<a id="L85"></a><span class="ln">  85</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L86"></a><span class="ln">  86</span>        <span class="hljs-keyword">let</span> version <span class="hljs-symbol">=</span> dllVersion dll
+<a id="L87"></a><span class="ln">  87</span>        checkSkew daemonVersion version
+<a id="L88"></a><span class="ln">  88</span>        <span class="hljs-keyword">let</span> key <span class="hljs-symbol">=</span> <span class="hljs-title">Store</span>.sanitize version <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;-&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">Store</span>.hashFile dll <span class="hljs-number">8</span>
+<a id="L89"></a><span class="ln">  89</span>        <span class="hljs-keyword">let</span> sourceDir <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> dll <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;.&quot;</span>
+<a id="L90"></a><span class="ln">  90</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">Store</span>.ensure <span class="hljs-title">Env</span>.storeRoot <span class="hljs-title">Store</span>.<span class="hljs-title">Bridge</span> key (<span class="hljs-keyword">fun</span> dir <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Store</span>.copyTree sourceDir dir) <span class="hljs-keyword">with</span>
+<a id="L91"></a><span class="ln">  91</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> e <span class="hljs-symbol">-&gt;</span> fail (<span class="hljs-title">ToolchainMissing</span> e)
+<a id="L92"></a><span class="ln">  92</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> stored <span class="hljs-symbol">-&gt;</span>
+<a id="L93"></a><span class="ln">  93</span>          <span class="hljs-title">Store</span>.collect <span class="hljs-title">Env</span>.storeRoot <span class="hljs-title">Store</span>.<span class="hljs-title">Bridge</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.iter (<span class="hljs-keyword">fun</span> gone <span class="hljs-symbol">-&gt;</span> say (sprintf <span class="hljs-string">&quot;removed an unused stored bridge: %s&quot;</span> gone))
+<a id="L94"></a><span class="ln">  94</span>          <span class="hljs-keyword">let</span> description <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;dev build: %s&quot;</span> version
+<a id="L95"></a><span class="ln">  95</span>          { <span class="hljs-title">Command</span> <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;dotnet&quot;</span>; <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(stored, <span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> dll); <span class="hljs-string">&quot;mcp&quot;</span> ]
+<a id="L96"></a><span class="ln">  96</span>            <span class="hljs-title">Description</span> <span class="hljs-symbol">=</span> description
+<a id="L97"></a><span class="ln">  97</span>            <span class="hljs-title">Version</span> <span class="hljs-symbol">=</span> (versionOf version <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;unknown&quot;</span>)
+<a id="L98"></a><span class="ln">  98</span>            <span class="hljs-title">Mount</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> stored
+<a id="L99"></a><span class="ln">  99</span>            <span class="hljs-title">SagefsVersion</span> <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;daemon %s; bridge %s&quot;</span> daemonVersion description }
+<a id="L100"></a><span class="ln"> 100</span>  
+</pre></body></html>

@@ -24,7 +24,7 @@ claims: session-port-fcs-free
 ## why
 
 the worker needs eval, diagnostics, completions, values and agent calls. it does not need to know which process owns FSI. IFsiSession names that worker-facing contract in FCS-free terms, so InProcessFsiSession and RemoteFsiSession can both answer it (SageFs.Core/FsiSession.fs:51#inherit). nothing above the seam touches a compiler-service type (SageFs.Core/FsiSession.fs:5#Nothing).
-
+---
 the decisive line is SageFs.Core/FsiSession.fs:51#inherit.
 
 ```proof

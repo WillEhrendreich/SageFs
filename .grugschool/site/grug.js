@@ -16,6 +16,22 @@
     $$('.qa-prompt', host).forEach(h => { h.hidden = true; });
     const one = $('.qa-prompt', host); if (one) one.hidden = true;
   };
+  // The visible feedback starts hidden, so it cannot be relied on to announce: a live region that appears with its
+  // text is not consistently read out. Every question also ships one visually hidden status region that is present
+  // from first paint. The same sentence goes into it, and that region is the one that speaks.
+  const sayInto = (q, text) => {
+    const live = $('.sr-only', q);
+    if (live && live.getAttribute('role') === 'status') live.textContent = text;
+  };
+  // A button that reaches the page with no text and no label is nameless for a screen reader. The map's icon-only
+  // close button carries the word its own panel script will print into it; copy that word into an aria-label now so
+  // the control is named from first paint and stays named without that script. A button already named is left alone.
+  $$('button').forEach(b => {
+    if (b.textContent && b.textContent.trim()) return;
+    if (b.getAttribute('aria-label') || b.getAttribute('aria-labelledby') || b.getAttribute('title')) return;
+    const word = b.getAttribute('data-detail-word');
+    if (word) b.setAttribute('aria-label', word);
+  });
   const store = {
     get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
     set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window: it just will not remember */ } },
@@ -50,10 +66,11 @@
   });
   const sideMount = document.getElementById('side-mount');
   if (sideMount && window.GRUG_NAV) {
-    const savedScroll = sideScroll.read();
     // The mount is a placeholder with no offset. Only an actual scrolled mount carries one worth keeping; writing
-    // its default zero here would erase the offset the reader left on the previous page.
+    // its default zero here would erase the offset the reader left on the previous page. Read the saved offset after
+    // that write, so a scrolled mount wins over the older value the tab was holding.
     if (sideMount.scrollTop > 0) sideScroll.write(sideMount.scrollTop);
+    const savedScroll = sideScroll.read();
     sideMount.outerHTML = window.GRUG_NAV;
     const side = document.querySelector('aside.side');
     if (side) {
@@ -330,6 +347,19 @@
       .replace(/[ \t\r\n\f\v]*([:.,;!?])[ \t\r\n\f\v]*/g, '$1')
       .replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, '');
   const same = (a, b) => normalized(a) === normalized(b);
+  // Grading without a key. The renderer ships the FNV-1a digest of the folded UTF-8 bytes; the page recomputes it
+  // from a tap or a typed answer. FNV-1a's multiply must stay in 32 bits, so imul carries the wrap on every browser.
+  // TextEncoder replaces an unpaired surrogate the same way .NET's UTF8 encoder does, so the two ends agree there too.
+  const utf8 = new TextEncoder();
+  const digest = s => {
+    let hash = 0x811c9dc5;
+    for (const byte of utf8.encode(normalized(s))) {
+      hash ^= byte;
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(16).padStart(8, '0');
+  };
+  const keyed = (candidate, hash) => !!hash && digest(candidate) === hash;
 
   // Where the learner stands. One right answer at a high difficulty is only a hint. Two distinct questions right
   // at a rung and every rung below it prove the rung, and the top rung needs one transfer answer among the two.
@@ -505,25 +535,28 @@
     if (el) el.textContent = got === qs.length ? `grug proud. junior know all ${qs.length}.` : `grug know ${got} of ${qs.length} so far.`;
   });
 
+  // A miss names why the keyed answer is right in the feedback the reader is looking at. The reason travels on the
+  // question, from the explanation its study reveal already holds. One plain sentence needs no markup to be read.
+  const reasonOf = q => ((q && q.dataset && q.dataset.why) || '').trim();
+  const wrongSay = (shown, why) => {
+    const reason = (why || '').trim();
+    return 'wrong. the answer is ' + shown + '.'
+      + (reason ? ' ' + reason + (/[.!?]$/.test(reason) ? '' : '.') : '')
+      + ' grug ask again later.';
+  };
+  const rightSay = 'right. grug nod.';
+
   const settle = (q, ok, shown) => {
     q.classList.toggle('right', ok); q.classList.toggle('wrong', !ok); q.classList.add('answered');
     // The answer is committed here. Clear the try hint now, on the pop quiz and the grill alike; the feedback
     // below already answered the question.
     clearHints(q);
     const fb = $('.fb', q); fb.hidden = false;
-    // A miss earns another try before the answer: naming it on the first click turns recall into copying. The
-    // second miss shows the answer, so the reader is never stuck.
+    // A miss says the reason now. The reader can still open the study reveal to work through it before trying again.
+    const say = ok ? rightSay : wrongSay(shown, reasonOf(q));
+    fb.textContent = say;
+    sayInto(q, say);
     const det = $('details.qa', q);
-    fb.innerHTML =
-      ok ? '<b>right.</b> grug nod.'
-      : (() => {
-          const misses = Number(q.dataset.misses || '0') + 1;
-          q.dataset.misses = String(misses);
-          return misses >= 2
-            ? `<b>wrong.</b> answer is <b>${esc(shown)}</b>. grug ask again later.`
-            : '<b>wrong.</b> think again. grug ask again later.';
-        })();
-    const live = $('.sr-only', q); if (live) live.textContent = fb.textContent;
     $$('.opt', q).forEach(b => { b.disabled = true; });
     const input = $('.exact input', q); if (input) input.disabled = true;
     const btn = $('.exact button', q); if (btn) btn.disabled = true;
@@ -550,13 +583,21 @@
     paintScore(); window.dispatchEvent(new Event('grug-answered'));
   };
 
-  const shownFor = q => q.dataset.kind === 'choice'
-    ? `${q.dataset.answer}. ${$$('.opt', q)[+q.dataset.answer - 1]?.textContent ?? ''}`
-    : q.dataset.answer;
+  // A wrong try still names the answer, from the study reveal or from the option whose index matches the digest.
+  // Neither source is a grading key a reader can read before trying: the reveal is a deliberate after-try aid, and
+  // the option's words are the question the reader already sees.
+  const shownFor = q => {
+    if (q.dataset.kind === 'choice') {
+      const right = $$('.opt', q).find(b => keyed(b.dataset.i, q.dataset.answerHash));
+      if (right) return `${right.dataset.i}. ${right.textContent}`;
+    }
+    const reveal = $('details.qa', q), rec = reveal && $('.rec p', reveal);
+    return rec ? rec.textContent.trim() : '';
+  };
 
   document.addEventListener('click', e => {
     const b = e.target.closest('.q .opt'); if (!b || b.disabled) return;
-    const q = b.closest('.q'), ok = b.dataset.i === q.dataset.answer;
+    const q = b.closest('.q'), ok = keyed(b.dataset.i, q.dataset.answerHash);
     b.classList.add(ok ? 'is-right' : 'is-wrong');
     settle(q, ok, shownFor(q));
   });
@@ -569,12 +610,12 @@
       // feedback the answered question uses, and leave the caret where the answer must be typed.
       const message = 'type an answer first';
       const fb = $('.fb', q);
-      if (fb) { fb.hidden = false; fb.textContent = message; fb.setAttribute('aria-live', 'polite'); }
-      const live = $('.sr-only', q); if (live) live.textContent = message;
+      if (fb) { fb.hidden = false; fb.textContent = message; }
+      sayInto(q, message);
       input.focus();
       return;
     }
-    settle(q, same(given, q.dataset.answer), shownFor(q));
+    settle(q, keyed(given, q.dataset.answerHash), shownFor(q));
   });
   paintScore();
   // The same reload also wipes per-question feedback. The outcome already sits in the shared store, so paint it
@@ -586,7 +627,9 @@
     q.classList.add('answered');
     q.classList.toggle('right', ok); q.classList.toggle('wrong', !ok);
     const fb = $('.fb', q);
-    if (fb) { fb.hidden = false; fb.innerHTML = ok ? '<b>right.</b> grug nod.' : `<b>wrong.</b> answer is <b>${esc(shownFor(q))}</b>. grug ask again later.`; }
+    const say = ok ? rightSay : wrongSay(shownFor(q), reasonOf(q));
+    if (fb) { fb.hidden = false; fb.textContent = say; }
+    sayInto(q, say);
     $$('.opt', q).forEach(b => { b.disabled = true; });
     const input = $('.exact input', q); if (input) input.disabled = true;
     const btn = $('.exact button', q); if (btn) btn.disabled = true;
@@ -684,8 +727,8 @@
     const show = () => {
       stats(); const b = pick();
       if (!b) { card.innerHTML = '<p><b>nothing is due.</b> grug is proud. change "show" to "anything at all" to keep going, or come back tomorrow.</p>'; return; }
-      card.innerHTML = `<div class="q" data-q="${esc(b.id)}" data-level="${b.level}" data-kind="${b.kind}" data-answer="${esc(b.answer)}" data-transfer="${b.transfer ? 'true' : 'false'}">
-        <div class="qt"><span class="tag lv ${b.colour}">level ${b.level} of 6</span> ${esc(b.prompt)}</div>${input(b)}<div class="fb" hidden></div>
+      card.innerHTML = `<div class="q" data-q="${esc(b.id)}" data-level="${b.level}" data-kind="${b.kind}" data-answer-hash="${esc(b.answerHash)}" data-why="${esc(b.whyText || '')}" data-transfer="${b.transfer ? 'true' : 'false'}">
+        <div class="qt"><span class="tag lv ${b.colour}">level ${b.level} of 6</span> ${esc(b.prompt)}</div>${input(b)}<div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
         <p class="qa-prompt" hidden>pick an option or type an answer first. grug wants to see a try.</p>
         <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>${esc(b.shown)}</p>${b.why || ''}</div></details></div>
         <p class="meta">from <a href="${esc(b.topic)}.html#grill">${esc(b.title)}</a></p>`;
@@ -862,7 +905,8 @@
   // a test can read what they compute; a page never sets it, so the browser gets no extra global.
   if (window.GRUG_TEST_HOOK) {
     window.GRUG_ENGINE = {
-      same, normalized, evidence, rungLabel, remember, recordRetry, transferOf, cueWideDiagrams, boxDays,
+      same, normalized, digest, keyed, evidence, rungLabel, remember, recordRetry, transferOf, cueWideDiagrams, boxDays,
+      wrongSay, reasonOf,
       transferQuestionAt, quizTitleOf, keyOfHref, rungHintLink, paintRung, walkStateKey, savedWalkOf,
       themeOf: () => root.dataset.theme, markCurrentNav, tocLabelOf, quizFns,
       searchNorm, searchTerms, searchTierOf, searchTierName, filterResources,

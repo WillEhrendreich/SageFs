@@ -12,7 +12,7 @@
   </head>
   <body data-page="sagefs-live-tweaks">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="sagefs-live-tweaks.html" data-page="sagefs-live-tweaks" aria-current="page">panels say what they know, and live controls keep their state</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
@@ -60,11 +60,11 @@
 <p>A drag value kept only on the server is overwritten by the next morph. The knob jumps back while the pointer is still down. Keep the in-flight count in the row's signal.</p>
 <p>A remembered line number can point at different text after an edit. Writing there changes a line the person never saw. Compare the saved text first and refuse the stale address.</p>
 <p>An omitted panel leaves the reader guessing whether the feature is absent, broken or irrelevant. A hidden panel keeps its name, reason and next step. A quiet panel keeps the id that a later morph may need.</p>
-<p>Area-scaled cells shrink as the test count grows. Thousands of tiny specks encode duration and hide status. Uniform cells, size floors and scrolling keep each test visible and the failure ordered first.</p>
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row keeps its drag value in a client signal and refuses a stale address; three panel cutouts show a drawn panel, a reason or a quiet node, beside a uniform test grid.">
-  <figcaption>A hidden panel keeps its reason, a quiet panel keeps its id, and the grid keeps its cells readable.</figcaption>
+  <img src="art/cadence-b-shell-morph.svg" alt="A native details element inside the dashed main window keeps its open attribute through the morph while a reactive bind slip sits crossed out.">
+  <figcaption>The native element keeps its open attribute while the main window morphs. A hidden panel keeps its reason and a quiet panel keeps its id.</figcaption>
 </figure>
+<p>Area-scaled cells shrink as the test count grows. Thousands of tiny specks encode duration and hide status. Uniform cells, size floors and scrolling keep each test visible and the failure ordered first.</p>
 <h2 id="where-it-fits">where it fits</h2>
 <p>Read <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> first for the shell, <code>#main</code> morph and per-tab signals. This page covers the controls and panels inside that shell. Read <code>SageFs/LiveBindingsTweakView.fs</code> for row state and stale writes, then <code>SageFs/DashboardPanelContext.fs</code> for presence and <code>SageFs/DashboardFragments.fs</code> for the rectangle renderers. <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> applies the same presence rules to cohort history, and <a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a> contrasts the packed coverage renderer with the uniform test grid.</p>
 <h2 id="try-it">try it</h2>
@@ -104,8 +104,8 @@
 <p>The cited file <code>SageFs/DashboardTypes.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs/DashboardTypes.fs">open SageFs/DashboardTypes.fs</a>.</p>
 </div>
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row shows a stale-address refusal, and a uniform test grid uses label thresholds where an area-scaled treemap once collapsed cells to specks.">
-  <figcaption>Uniform cells with label thresholds keep each test readable and the failure first.</figcaption>
+  <img src="art/suite-proof-needs-a-summary.svg" alt="Three slips carry an exit code, a passing summary with zero failed and errored tests, and an untouched DemoEnv.Tests directory into one bench that stamps a SuitePassed seal.">
+  <figcaption>The suite slip carries a passing summary with readable counts. The uniform grid keeps counts and reasons readable instead of shrinking cells.</figcaption>
 </figure>
 <p>The test grid calls the uniform layout and then applies label, duration and height limits. The old area collapse is recorded beside the replacement.</p>
 <p>the decisive line is <a href="SageFs/DashboardFragments.fs.html#L1566"><code>SageFs/DashboardFragments.fs:1566#TestStatusGrid.layout.</code></a></p>
@@ -146,43 +146,38 @@ flowchart LR
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="sagefs-live-tweaks" data-total="5"><p class="grill-score"></p>
-          <div class="q" id="q-state-said-once" data-q="sagefs-live-tweaks/q-state-said-once" data-level="5" data-kind="choice" data-answer="1" data-transfer="false">
+          <div class="q" id="q-state-said-once" data-q="sagefs-live-tweaks/q-state-said-once" data-level="5" data-kind="choice" data-answer-hash="340ca71c" data-why="Every case must produce a label, a tone and a sentence, so a new state cannot ship without words." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q1 · </b>grug adds a new PersistenceState case. what forces a decision about its wording?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the exhaustive match in describe, which the compiler checks</button></li><li><button type="button" class="opt" data-i="2">a test that reads the case names from the union by reflection</button></li><li><button type="button" class="opt" data-i="3">the page falls back to the case name when no text exists</button></li><li><button type="button" class="opt" data-i="4">a runtime table that maps each case to a string</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. the exhaustive match in describe, which the compiler checks</p><div class="why-answer"><b>why</b><p>Every case must produce a label, a tone and a sentence, so a new state cannot ship without words.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-signal-not-morph" data-q="sagefs-live-tweaks/q-signal-not-morph" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
+          <div class="q" id="q-signal-not-morph" data-q="sagefs-live-tweaks/q-signal-not-morph" data-level="5" data-kind="choice" data-answer-hash="310ca263" data-why="The server owns the file and the browser owns the pointer, so each side keeps its own value." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q2 · </b>a person drags a number knob while the page morphs. why does the drag survive?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the server stops sending morphs while a pointer is down</button></li><li><button type="button" class="opt" data-i="2">the knob is redrawn from the file after every pointer move</button></li><li><button type="button" class="opt" data-i="3">the browser blocks the morph until the pointer is released</button></li><li><button type="button" class="opt" data-i="4">the drag value lives in a client signal that the morph leaves alone</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. the drag value lives in a client signal that the morph leaves alone</p><div class="why-answer"><b>why</b><p>The server owns the file and the browser owns the pointer, so each side keeps its own value.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-stale-refusal" data-q="sagefs-live-tweaks/q-stale-refusal" data-level="5" data-kind="choice" data-answer="3" data-transfer="false">
+          <div class="q" id="q-stale-refusal" data-q="sagefs-live-tweaks/q-stale-refusal" data-level="5" data-kind="choice" data-answer-hash="360caa42" data-why="A line number from an old render can point at different text, so the write checks the address first." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q3 · </b>a row was drawn, then the file changed underneath it. what does a save do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">it writes the value at the remembered line anyway</button></li><li><button type="button" class="opt" data-i="2">it searches the file for the old text and writes at the new place</button></li><li><button type="button" class="opt" data-i="3">it refuses and says the file changed after the row was drawn</button></li><li><button type="button" class="opt" data-i="4">it reloads the file into the session and writes the value</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. it refuses and says the file changed after the row was drawn</p><div class="why-answer"><b>why</b><p>A line number from an old render can point at different text, so the write checks the address first.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-panel-presence" data-q="sagefs-live-tweaks/q-panel-presence" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
+          <div class="q" id="q-panel-presence" data-q="sagefs-live-tweaks/q-panel-presence" data-level="5" data-kind="choice" data-answer-hash="310ca263" data-why="MemberIds preserves departed holders for claim resolution. Presence controls the heading, while claims and landings control whether detail still has something to say." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q4 · </b>a cohort has no present members but one orphaned claim. what should the panel do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">hide the whole panel, because no present member means there is no current work</button></li><li><button type="button" class="opt" data-i="2">show the member list with a zero count and omit every claim row</button></li><li><button type="button" class="opt" data-i="3">move the orphaned claim to the daemon log until a member returns</button></li><li><button type="button" class="opt" data-i="4">keep the detail visible, because the orphaned claim is still real history</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. keep the detail visible, because the orphaned claim is still real history</p><div class="why-answer"><b>why</b><p>MemberIds preserves departed holders for claim resolution. Presence controls the heading, while claims and landings control whether detail still has something to say.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-readable-rectangles" data-q="sagefs-live-tweaks/q-readable-rectangles" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
+          <div class="q" id="q-readable-rectangles" data-q="sagefs-live-tweaks/q-readable-rectangles" data-level="5" data-kind="choice" data-answer-hash="310ca263" data-why="Area falls with the square root of cell count, so packed rectangles collapse. Fixed cell floors and scrolling preserve one visible slot per test." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q5 · </b>14,360 tests reach the status panel. what keeps the display useful?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">duration-scaled rectangles that fill the available area and show labels only on the largest cells</button></li><li><button type="button" class="opt" data-i="2">one aggregate row per status with a hover tooltip that lists every hidden test name</button></li><li><button type="button" class="opt" data-i="3">a canvas that drops zero-duration tests and draws only the timed minority</button></li><li><button type="button" class="opt" data-i="4">uniform cells with size floors, scroll bounds and words for status</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. uniform cells with size floors, scroll bounds and words for status</p><div class="why-answer"><b>why</b><p>Area falls with the square root of cell count, so packed rectangles collapse. Fixed cell floors and scrolling preserve one visible slot per test.</p>
 </div></div></details>
           </div>

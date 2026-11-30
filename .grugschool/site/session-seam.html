@@ -12,7 +12,7 @@
   </head>
   <body data-page="session-seam">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="session-seam.html" data-page="session-seam" aria-current="page">the worker asks a session port, not a compiler service</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
@@ -53,7 +53,7 @@
   <figcaption>One seam carries the eval; the token reaches the host.</figcaption>
 </figure>
 <h2 id="why">why</h2>
-<p>the worker needs eval, diagnostics, completions, values and agent calls. it does not need to know which process owns FSI. IFsiSession names that worker-facing contract in FCS-free terms, so InProcessFsiSession and RemoteFsiSession can both answer it (<a href="SageFs.Core/FsiSession.fs.html#L51"><code>SageFs.Core/FsiSession.fs:51#inherit</code></a>). nothing above the seam touches a compiler-service type (<a href="SageFs.Core/FsiSession.fs.html#L5"><code>SageFs.Core/FsiSession.fs:5#Nothing</code></a>).</p>
+<h2 id="the-worker-needs-eval-diagnostics-completions-values-and-agent-calls.it-does-not-need-to-know-which-process-owns-fsi.ifsisession-names-that-worker-facing-contract-in-fcs-free-terms-so-inprocessfsisession-and-remotefsisession-can-both-answer-it-sagefs.corefsisession.fs51inherit.nothing-above-the-seam-touches-a-compiler-service-type-sagefs.corefsisession.fs5nothing">the worker needs eval, diagnostics, completions, values and agent calls. it does not need to know which process owns FSI. IFsiSession names that worker-facing contract in FCS-free terms, so InProcessFsiSession and RemoteFsiSession can both answer it (<a href="SageFs.Core/FsiSession.fs.html#L51"><code>SageFs.Core/FsiSession.fs:51#inherit</code></a>). nothing above the seam touches a compiler-service type (<a href="SageFs.Core/FsiSession.fs.html#L5"><code>SageFs.Core/FsiSession.fs:5#Nothing</code></a>).</h2>
 <p>the decisive line is <a href="SageFs.Core/FsiSession.fs.html#L51"><code>SageFs.Core/FsiSession.fs:51#inherit.</code></a></p>
 <div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;51,62p&#39; SageFs.Core/FsiSession.fs</code></p>
 <p>It prints:</p><pre><code>  inherit IDisposable
@@ -72,8 +72,8 @@
 </div>
 <p>ADR-7 prefers function signatures and module composition. its current exception list names ILogger and IFsiSession because they sit on process or SDK boundaries (<a href="docs/architecture-decisions.md.html#L11"><code>docs/architecture-decisions.md:11#IFsiSession</code></a>, <a href="docs/architecture-decisions.md.html#L126"><code>docs/architecture-decisions.md:126#boundaries</code></a>). IFsiSession therefore stays narrow: worker-facing eval, reads and agent calls, with no compiler-service type and no host implementation detail. widening the port would pull that boundary into every caller.</p>
 <figure class="thesis-diagram">
-  <img src="art/session-seam.svg" alt="A worker bolts an FCS-free IFsiSession port to a rock seam, and one rope carries an eval and its cancel token to an isolated host while a thread interrupt stops at the seam.">
-  <figcaption>The worker's port stays narrow at the process boundary.</figcaption>
+  <img src="art/wire-contract.svg" alt="One protocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
+  <figcaption>The protocol sheet crosses into both processes with one gate at the host door. The worker-facing session port stays narrow across that same boundary.</figcaption>
 </figure>
 <p>HostLifetime says whether FSI shares the worker or lives in a separate process (<a href="SageFs.Core/FsiSession.fs.html#L37"><code>SageFs.Core/FsiSession.fs:37#dies</code></a>). that answer controls cancellation. an in-process eval runs on the worker thread, so an interrupt can free it. a remote eval runs in the host, so interrupting the waiting thread abandons the work (<a href="SageFs.Core/FsiSession.fs.html#L143"><code>SageFs.Core/FsiSession.fs:143#interruptWorkerThread</code></a>). RemoteFsiSession exposes the host's Ended task through SeparateHost (<a href="SageFs.Core/RemoteFsiSession.fs.html#L92"><code>SageFs.Core/RemoteFsiSession.fs:92#host.Ended</code></a>).</p>
 <p>the decisive line is <a href="SageFs.Core/FsiSession.fs.html#L143"><code>SageFs.Core/FsiSession.fs:143#interruptWorkerThread.</code></a></p>
@@ -105,8 +105,8 @@ let private captureLiveValueSnapshotJson (session: FsiEvaluationSession) (mode: 
 <p>leaking FsiEvaluationSession through the worker contract ties every caller to one SDK's compiler service. the remote host cannot satisfy that type, and a compiler upgrade becomes a worker-wide change. IFsiSession keeps the compiler type behind the implementation (<a href="SageFs.Core/FsiSession.fs.html#L5"><code>SageFs.Core/FsiSession.fs:5#Nothing</code></a>).</p>
 <p>attaching the value walk to EvalResult makes every eval pay for reflection over bindings. a slow getter or a large object graph then delays the eval reply. the snapshot call has its own generation and its own time (<a href="SageFs.Core/FsiSession.fs.html#L175"><code>SageFs.Core/FsiSession.fs:175#LiveValueTree.buildSnapshotWith</code></a>).</p>
 <figure class="thesis-diagram">
-  <img src="art/cadence-a-session-cancel.svg" alt="On the remote lane a thread interrupt stops at the seam while the eval token reaches the host, and a separate snapshot call walks bound values after the reply.">
-  <figcaption>A remote interrupt stops at the seam and the token reaches the host.</figcaption>
+  <img src="art/cadence-a-host-id.svg" alt="A cancel travels with the request's id through a grace check while the pending board still holds that id for its waiter.">
+  <figcaption>The cancel travels with the id through the grace check. The host owns the remote eval and sends the answer back through that id.</figcaption>
 </figure>
 <p>cancelling a remote wait with thread.Interrupt leaves the eval running in the host. the session can read Ready and accept another eval that queues behind the orphan. HostLifetime sends that cancel through the eval token instead (<a href="SageFs.Core/FsiSession.fs.html#L144"><code>SageFs.Core/FsiSession.fs:144#session.HostLifetime</code></a>).</p>
 <p>returning an empty agent report when the host is gone says nothing was found. RemoteFsiSession returns AgentUnavailable with the host reason so a lost process cannot look like a clean test run (<a href="SageFs.Core/RemoteFsiSession.fs.html#L177"><code>SageFs.Core/RemoteFsiSession.fs:177#standing</code></a>).</p>
@@ -169,35 +169,31 @@ flowchart LR
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="session-seam" data-total="4"><p class="grill-score"></p>
-          <div class="q" id="q-session-port-boundary" data-q="session-seam/q-session-port-boundary" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+          <div class="q" id="q-session-port-boundary" data-q="session-seam/q-session-port-boundary" data-level="4" data-kind="choice" data-answer-hash="340ca71c" data-why="compiler types belong to the SDK that runs FSI. keeping them behind the port lets the worker keep one contract when that work moves across a process boundary." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>why does the worker depend on IFsiSession instead of FsiEvaluationSession?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the interface gives in-process and isolated sessions one worker-facing contract without exposing compiler types</button></li><li><button type="button" class="opt" data-i="2">the interface removes the need to map diagnostics at the remote boundary and keeps every compiler object identical</button></li><li><button type="button" class="opt" data-i="3">the interface lets the worker load the SDK compiler service into its own process for every session</button></li><li><button type="button" class="opt" data-i="4">the interface turns every remote call into a synchronous in-process method with no transport failure</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. the interface gives in-process and isolated sessions one worker-facing contract without exposing compiler types</p><div class="why-answer"><b>why</b><p>compiler types belong to the SDK that runs FSI. keeping them behind the port lets the worker keep one contract when that work moves across a process boundary.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-host-lifetime-cancel" data-q="session-seam/q-host-lifetime-cancel" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+          <div class="q" id="q-host-lifetime-cancel" data-q="session-seam/q-host-lifetime-cancel" data-level="4" data-kind="choice" data-answer-hash="370cabd5" data-why="the blocked worker thread only owns the wait. the host owns the running eval, so cancellation must travel as a message that names the request." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>a remote eval blocks a worker thread. what should cancellation do?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">interrupt that worker thread because it owns the eval and can stop the host directly</button></li><li><button type="button" class="opt" data-i="2">send an Interrupt for the eval id and wait for the host answer or grace</button></li><li><button type="button" class="opt" data-i="3">close the host socket and abandon the pending request while the eval keeps running</button></li><li><button type="button" class="opt" data-i="4">mark the eval complete while the host keeps running it and queues later work behind it</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. send an Interrupt for the eval id and wait for the host answer or grace</p><div class="why-answer"><b>why</b><p>the blocked worker thread only owns the wait. the host owns the running eval, so cancellation must travel as a message that names the request.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-snapshot-after-eval" data-q="session-seam/q-snapshot-after-eval" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+          <div class="q" id="q-snapshot-after-eval" data-q="session-seam/q-snapshot-after-eval" data-level="4" data-kind="choice" data-answer-hash="310ca263" data-why="reflection can invoke expensive user members. a separate pull keeps that cost outside the interval between eval completion and the caller receiving its result." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q3 · </b>why is the live-value snapshot pulled after the eval reply?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">so every eval pays for a full value walk before the session reads Ready</button></li><li><button type="button" class="opt" data-i="2">so the snapshot can share the eval request id and its cancellation token</button></li><li><button type="button" class="opt" data-i="3">so the host can attach bound values to EvalResult without another message</button></li><li><button type="button" class="opt" data-i="4">so reflection over bindings does not delay the caller's eval result</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. so reflection over bindings does not delay the caller's eval result</p><div class="why-answer"><b>why</b><p>reflection can invoke expensive user members. a separate pull keeps that cost outside the interval between eval completion and the caller receiving its result.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-member-containment" data-q="session-seam/q-member-containment" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+          <div class="q" id="q-member-containment" data-q="session-seam/q-member-containment" data-level="4" data-kind="choice" data-answer-hash="370cabd5" data-why="the in-process worker has no separate syscall-filtered host for the getter. a typed unavailable reason says that limit without inventing a containment guarantee." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q4 · </b>a person clicks a getter in an in-process session. what should EvaluateMember return?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">EveryGetterAlreadyRan because Safe mode always evaluates every member</button></li><li><button type="button" class="opt" data-i="2">NoIsolatedHost because only a separate host can contain the getter</button></li><li><button type="button" class="opt" data-i="3">the getter result because the worker process already contains user code</button></li><li><button type="button" class="opt" data-i="4">HostNotRunning because the in-process FSI has no socket</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. NoIsolatedHost because only a separate host can contain the getter</p><div class="why-answer"><b>why</b><p>the in-process worker has no separate syscall-filtered host for the getter. a typed unavailable reason says that limit without inventing a containment guarantee.</p>
 </div></div></details>
           </div>

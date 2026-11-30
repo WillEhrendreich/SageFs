@@ -1,332 +1,345 @@
-/// The receipt `run_tests` returns. Its types live in this module, not at namespace level,
-/// because `Pending`, `Failed` and `Skipped` are also cases of other unions in SageFs.Features
-/// and a namespace-level `RunReceipt.Pending` makes every unqualified use of those ambiguous.
-module SageFs.Features.RunReceipts
-
-open System
-open SageFs
-open SageFs.Features.LiveTesting
-open SageFs.Features.Verification
-
-/// Why `run_tests` did not start a run. Every case says why and what to do, so
-/// an agent never has to guess what a refusal means.
-[<RequireQualifiedAccess>]
-type RunRefusal =
-  /// The session cannot be believed right now (warming up, stale, ambiguous...).
-  | SessionNotTrusted of SessionTrust
-  /// The session has no discovered tests yet.
-  | NothingDiscovered
-  /// Tests exist, but none matched the filters the caller gave.
-  | NoTestMatched of filters: string
-  /// Named tests that were not discovered into this session's own cycle.
-  | NotAttributed of TestId list
-  /// Named tests that are not among the session's discovered tests.
-  | NotDiscovered
-
-/// What `run_tests` decided before dispatching anything.
-[<RequireQualifiedAccess>]
-type RunPlan =
-  | Refuse of RunRefusal
-  | Run of TestCase array
-
-/// What one requested test did in THIS run, and only this run.
-[<RequireQualifiedAccess>]
-type LineOutcome =
-  | Passed of duration: TimeSpan
-  | Failed of reason: string
-  | Skipped of reason: string
-  /// No result from this run: never reported, cut off, or only an earlier run's
-  /// result exists. Not a failure (nothing is known about the code) and never a pass.
-  | DidNotReport of reason: string
-
-type ReceiptLine =
-  { Id: TestId
-    Name: string
-    Outcome: LineOutcome }
-
-[<RequireQualifiedAccess>]
-type RunVerdict =
-  /// Tests were named and every one passed in this run.
-  | AllPassed
-  | SomeFailed
-  /// Nothing failed, but not every test passed here (skipped, cut off, never reported,
-  /// or no tests named). Never to be read as green.
-  | Incomplete
-  /// Every requested test passed, but files the build was made from changed on disk after the build the tests ran
-  /// against. What passed is not what the files say. Never to be read as green.
-  | PassedOnStaleSource
-  /// Every requested test passed while a rebuild was in progress, so the run says nothing about the edits the rebuild
-  /// is picking up. Never to be read as green.
-  | PassedWhileRebuilding
-  /// Every requested test passed, but nothing could say whether the build is current (see `source` for why).
-  /// Never to be read as green.
-  | PassedOnUnknownSource
-
-type RunCounts =
-  { Passing: int
-    Failing: int
-    Skipping: int
-    Unreported: int }
-
-type RanReceipt =
-  { RequestId: RunRequestId
-    Session: string
-    Generation: RunGeneration
-    Verdict: RunVerdict
-    Counts: RunCounts
-    Lines: ReceiptLine list
-    /// Whether the build these tests ran against is behind the files on disk, as of this run. `observe` starts it at
-    /// `Unknown NotAssessed`; `withSource` puts the real reading in and the verdict follows it.
-    Source: SourceState }
-
-/// What the engine can say about a `run_tests` request right now.
-[<RequireQualifiedAccess>]
-type RunReceipt =
-  | Refused of RunRefusal
-  /// Generation allocated; the worker has not started the run.
-  | Pending of RunRequestId * requested: int
-  /// The worker is running it.
-  | Started of RunRequestId * requested: int
-  | Ran of RanReceipt
-  /// No record of this request (never made, or evicted from the bounded map), so
-  /// nothing can be claimed about it.
-  | Unattributable of RunRequestId
-
-module RunVerdict =
-  /// Stable wire token, one per case.
-  let token = function
-    | RunVerdict.AllPassed -> "AllPassed"
-    | RunVerdict.SomeFailed -> "SomeFailed"
-    | RunVerdict.Incomplete -> "Incomplete"
-    | RunVerdict.PassedOnStaleSource -> "PassedOnStaleSource"
-    | RunVerdict.PassedWhileRebuilding -> "PassedWhileRebuilding"
-    | RunVerdict.PassedOnUnknownSource -> "PassedOnUnknownSource"
-
-module LineOutcome =
-  let token = function
-    | LineOutcome.Passed _ -> "Passed"
-    | LineOutcome.Failed _ -> "Failed"
-    | LineOutcome.Skipped _ -> "Skipped"
-    | LineOutcome.DidNotReport _ -> "DidNotReport"
-
-module RunRefusal =
-  /// What went wrong and what to do about it.
-  let describe (refusal: RunRefusal) : string =
-    match refusal with
-    | RunRefusal.SessionNotTrusted trust ->
-      sprintf "Not running: %s. Wait for the session to be Ready (get_session_status with wait_seconds), or fix what it names." (SessionTrust.describe trust)
-    | RunRefusal.NothingDiscovered ->
-      "Not running: this session has no discovered tests yet. Enable live testing and wait for discovery (list_tests shows them when it is done)."
-    | RunRefusal.NoTestMatched filters ->
-      sprintf "Not running: no discovered test matched (%s). list_tests shows what exists." filters
-    | RunRefusal.NotAttributed ids ->
-      sprintf "Not running: %d named test(s) were not discovered into this session's own test list, so running them would verify some other session's code." ids.Length
-    | RunRefusal.NotDiscovered ->
-      "Not running: some named test ids are not among this session's discovered tests."
-
-module TestRunReceipt =
-  let private describeFailure (failure: TestFailure) : string =
-    match failure with
-    | TestFailure.AssertionFailed message -> message
-    | TestFailure.ExceptionThrown (message, _) -> message
-    | TestFailure.TimedOut after -> sprintf "timed out after %.0fs" after.TotalSeconds
-
-  /// One test's outcome in the run that had `generation`. A result only counts if
-  /// this very run stamped it: a pass from an earlier run is not this run's pass.
-  let private lineOutcome (generation: RunGeneration) (state: LiveTestState) (id: TestId) : LineOutcome =
-    match Map.tryFind id state.LastResults, Map.tryFind id state.ResultGenerations with
-    | Some result, Some stamped when stamped = generation ->
-      match result.Result with
-      | TestResult.Passed duration -> LineOutcome.Passed duration
-      | TestResult.Failed (failure, _) -> LineOutcome.Failed (describeFailure failure)
-      | TestResult.Skipped reason -> LineOutcome.Skipped reason
-      | TestResult.NotRun -> LineOutcome.DidNotReport "the engine marked it not run"
-      | TestResult.NoResult reason -> LineOutcome.DidNotReport (NoResultReason.describe reason)
-    | Some _, _ -> LineOutcome.DidNotReport "the only result is from an earlier run, not this one"
-    | None, _ -> LineOutcome.DidNotReport "no result was reported for it"
-
-  let private countsOf (lines: ReceiptLine list) : RunCounts =
-    lines
-    |> List.fold (fun counts line ->
-      match line.Outcome with
-      | LineOutcome.Passed _ -> { counts with Passing = counts.Passing + 1 }
-      | LineOutcome.Failed _ -> { counts with Failing = counts.Failing + 1 }
-      | LineOutcome.Skipped _ -> { counts with Skipping = counts.Skipping + 1 }
-      | LineOutcome.DidNotReport _ -> { counts with Unreported = counts.Unreported + 1 }) { Passing = 0; Failing = 0; Skipping = 0; Unreported = 0 }
-
-  /// AllPassed needs tests to have been named, every one to have passed here, and the source the build was made from to be in
-  /// sync with the files. Every other all-passed run says what the source was instead, so a pass over a build that is behind
-  /// the files, mid-rebuild, or of unknown currency is never spelled AllPassed.
-  let verdictOf (source: SourceState) (counts: RunCounts) : RunVerdict =
-    let total = counts.Passing + counts.Failing + counts.Skipping + counts.Unreported
-    match counts.Failing, counts.Passing = total && total > 0 with
-    | 0, true ->
-      match source with
-      | SourceState.InSync _ -> RunVerdict.AllPassed
-      | SourceState.Stale _ -> RunVerdict.PassedOnStaleSource
-      | SourceState.Rebuilding _ -> RunVerdict.PassedWhileRebuilding
-      | SourceState.Unknown _ -> RunVerdict.PassedOnUnknownSource
-    | 0, false -> RunVerdict.Incomplete
-    | _ -> RunVerdict.SomeFailed
-
-  /// What the engine can say about `requestId`, read from its own durable record.
-  let observe (requestId: RunRequestId) (state: LiveTestState) : RunReceipt =
-    match Map.tryFind requestId state.RunRequests with
-    | None -> RunReceipt.Unattributable requestId
-    | Some request ->
-      match request.RequestedStatus with
-      | RequestedRunStatus.Pending -> RunReceipt.Pending (requestId, request.RequestedTests.Length)
-      | RequestedRunStatus.Running -> RunReceipt.Started (requestId, request.RequestedTests.Length)
-      | RequestedRunStatus.Completed ->
-        let nameOf (id: TestId) =
-          state.DiscoveredTests
-          |> Array.tryFind (fun tc -> tc.Id = id)
-          |> Option.map (fun tc -> tc.FullName)
-          |> Option.defaultValue (TestId.value id)
-        let lines =
-          request.RequestedTests
-          |> List.map (fun id ->
-            { Id = id
-              Name = nameOf id
-              Outcome = lineOutcome request.RequestedGeneration state id })
-        let counts = countsOf lines
-        // Nothing has looked at the disk yet, so the source is not assessed and the verdict says so: `withSource` is what
-        // puts the real reading in.
-        let notAssessed = SourceState.Unknown UnknownReason.NotAssessed
-        RunReceipt.Ran
-          { RequestId = requestId
-            Session = request.RequestedSession
-            Generation = request.RequestedGeneration
-            Verdict = verdictOf notAssessed counts
-            Counts = counts
-            Lines = lines
-            Source = notAssessed }
-
-  /// The receipt with the source reading a run was made against, and the verdict that follows from it. Only a run that
-  /// finished has a verdict, so every other receipt is returned as it is.
-  let withSource (source: SourceState) (receipt: RunReceipt) : RunReceipt =
-    match receipt with
-    | RunReceipt.Ran ran -> RunReceipt.Ran { ran with Source = source; Verdict = verdictOf source ran.Counts }
-    | RunReceipt.Refused _
-    | RunReceipt.Pending _
-    | RunReceipt.Started _
-    | RunReceipt.Unattributable _ -> receipt
-
-  /// Every requested test that did not pass in this run. Fail-closed, and the
-  /// same set `RequestedRuns.failingIn` reports for the cohort landing gate.
-  let notPassed (receipt: RanReceipt) : TestId list =
-    receipt.Lines
-    |> List.filter (fun line ->
-      match line.Outcome with
-      | LineOutcome.Passed _ -> false
-      | _ -> true)
-    |> List.map (fun line -> line.Id)
-
-  /// The decision made before anything is dispatched. Trust first (a session that
-  /// cannot be believed never runs anything), then whether there is anything to run.
-  /// `discovered` is the session's own test list, `matched` what the caller's filters
-  /// left of it, `filters` how to name those filters in a refusal.
-  let plan (trust: SessionTrust) (discovered: TestCase array) (matched: TestCase array) (filters: string) : RunPlan =
-    match SessionTrust.isTrusted trust, discovered.Length, matched.Length with
-    | false, _, _ -> RunPlan.Refuse (RunRefusal.SessionNotTrusted trust)
-    | true, 0, _ -> RunPlan.Refuse RunRefusal.NothingDiscovered
-    | true, _, 0 -> RunPlan.Refuse (RunRefusal.NoTestMatched filters)
-    | true, _, _ -> RunPlan.Run matched
-
-  let private statusToken (receipt: RunReceipt) : string =
-    match receipt with
-    | RunReceipt.Refused _ -> "Refused"
-    | RunReceipt.Pending _ -> "Pending"
-    | RunReceipt.Started _ -> "Started"
-    | RunReceipt.Ran _ -> "Ran"
-    | RunReceipt.Unattributable _ -> "Unattributable"
-
-  let private refusalToken (refusal: RunRefusal) : string =
-    match refusal with
-    | RunRefusal.SessionNotTrusted _ -> "SessionNotTrusted"
-    | RunRefusal.NothingDiscovered -> "NothingDiscovered"
-    | RunRefusal.NoTestMatched _ -> "NoTestMatched"
-    | RunRefusal.NotAttributed _ -> "NotAttributed"
-    | RunRefusal.NotDiscovered -> "NotDiscovered"
-
-  let private lineDetail (outcome: LineOutcome) : string =
-    match outcome with
-    | LineOutcome.Passed duration -> sprintf "passed in %.0fms" duration.TotalMilliseconds
-    | LineOutcome.Failed reason -> sprintf "failed: %s" reason
-    | LineOutcome.Skipped reason -> sprintf "skipped: %s" reason
-    | LineOutcome.DidNotReport reason -> sprintf "did not report: %s" reason
-
-  let private waitAdvice (requestId: RunRequestId) : string =
-    sprintf "Ask again with run_tests receipt_id=%s (and wait_seconds) to see the result." ((RunRequestId.value requestId).ToString())
-
-  /// Plain-language receipt for the text block of the tool result.
-  let summarize (receipt: RunReceipt) : string =
-    match receipt with
-    | RunReceipt.Refused refusal -> RunRefusal.describe refusal
-    | RunReceipt.Pending (requestId, requested) ->
-      sprintf "Queued %d test(s); the worker has not started them. %s" requested (waitAdvice requestId)
-    | RunReceipt.Started (requestId, requested) ->
-      sprintf "Running %d test(s). %s" requested (waitAdvice requestId)
-    | RunReceipt.Unattributable requestId ->
-      sprintf "Request %s cannot be attributed: it was never made, or it aged out of the engine's bounded record. Run run_tests again." ((RunRequestId.value requestId).ToString())
-    | RunReceipt.Ran ran ->
-      let c = ran.Counts
-      let head =
-        sprintf "%d passed, %d failed, %d skipped, %d did not report (session %s, run %d)."
-          c.Passing c.Failing c.Skipping c.Unreported ran.Session (RunGeneration.value ran.Generation)
-      let verdict =
-        match ran.Verdict with
-        | RunVerdict.AllPassed -> "Every requested test passed in this run."
-        | RunVerdict.SomeFailed -> "Some tests failed:"
-        | RunVerdict.Incomplete -> "This is not green: not every test passed in this run."
-        | RunVerdict.PassedOnStaleSource ->
-          "Every requested test passed, but on STALE source: they ran the build, not the files. This is not green."
-        | RunVerdict.PassedWhileRebuilding ->
-          "Every requested test passed, but a rebuild was in progress, so this says nothing about the edits it is picking up. This is not green."
-        | RunVerdict.PassedOnUnknownSource ->
-          "Every requested test passed, but whether the build is current could not be told. This is not green."
-      let problems =
-        ran.Lines
-        |> List.filter (fun line -> match line.Outcome with LineOutcome.Passed _ -> false | _ -> true)
-        |> List.map (fun line -> sprintf "  %s: %s" line.Name (lineDetail line.Outcome))
-      let source = sprintf "Source: %s" (SourceState.describe ran.Source)
-      String.concat "\n" (head :: verdict :: problems @ [ source ])
-
-  /// The receipt as data, with a stable token for every case so an agent branches on
-  /// the token and never parses the text.
-  let toJson (receipt: RunReceipt) : System.Text.Json.Nodes.JsonObject =
-    let node = System.Text.Json.Nodes.JsonObject()
-    node["status"] <- System.Text.Json.Nodes.JsonValue.Create(statusToken receipt)
-    node["message"] <- System.Text.Json.Nodes.JsonValue.Create(summarize receipt)
-    match receipt with
-    | RunReceipt.Refused refusal ->
-      node["reason"] <- System.Text.Json.Nodes.JsonValue.Create(refusalToken refusal)
-    | RunReceipt.Pending (requestId, requested)
-    | RunReceipt.Started (requestId, requested) ->
-      node["receiptId"] <- System.Text.Json.Nodes.JsonValue.Create((RunRequestId.value requestId).ToString())
-      node["requested"] <- System.Text.Json.Nodes.JsonValue.Create(requested)
-    | RunReceipt.Unattributable requestId ->
-      node["receiptId"] <- System.Text.Json.Nodes.JsonValue.Create((RunRequestId.value requestId).ToString())
-    | RunReceipt.Ran ran ->
-      node["receiptId"] <- System.Text.Json.Nodes.JsonValue.Create((RunRequestId.value ran.RequestId).ToString())
-      node["session"] <- System.Text.Json.Nodes.JsonValue.Create(ran.Session)
-      node["generation"] <- System.Text.Json.Nodes.JsonValue.Create(RunGeneration.value ran.Generation)
-      node["verdict"] <- System.Text.Json.Nodes.JsonValue.Create(RunVerdict.token ran.Verdict)
-      // The disk against the build the tests ran against: its own field, and not the REPL's `replFreshness`.
-      node["source"] <- System.Text.Json.Nodes.JsonNode.Parse(Json.serialize Json.standard (SourceState.toWire ran.Source))
-      let counts = System.Text.Json.Nodes.JsonObject()
-      counts["passing"] <- System.Text.Json.Nodes.JsonValue.Create(ran.Counts.Passing)
-      counts["failing"] <- System.Text.Json.Nodes.JsonValue.Create(ran.Counts.Failing)
-      counts["skipping"] <- System.Text.Json.Nodes.JsonValue.Create(ran.Counts.Skipping)
-      counts["unreported"] <- System.Text.Json.Nodes.JsonValue.Create(ran.Counts.Unreported)
-      node["counts"] <- counts
-      let lines = System.Text.Json.Nodes.JsonArray()
-      for line in ran.Lines do
-        let item = System.Text.Json.Nodes.JsonObject()
-        item["id"] <- System.Text.Json.Nodes.JsonValue.Create(TestId.value line.Id)
-        item["name"] <- System.Text.Json.Nodes.JsonValue.Create(line.Name)
-        item["outcome"] <- System.Text.Json.Nodes.JsonValue.Create(LineOutcome.token line.Outcome)
-        item["detail"] <- System.Text.Json.Nodes.JsonValue.Create(lineDetail line.Outcome)
-        lines.Add item
-      node["lines"] <- lines
-    node
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Core/Features/TestRunReceipt.fs</title>
+<link rel="stylesheet" href="../../grug.css">
+<link rel="stylesheet" href="../../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../../index.html">back to the school</a></p>
+<h1>SageFs.Core/Features/TestRunReceipt.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// The receipt `run_tests` returns. Its types live in this module, not at namespace level,</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">/// because `Pending`, `Failed` and `Skipped` are also cases of other unions in SageFs.Features</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// and a namespace-level `RunReceipt.Pending` makes every unqualified use of those ambiguous.</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">RunReceipts</span>
+<a id="L5"></a><span class="ln">   5</span>  
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Verification</span>
+<a id="L10"></a><span class="ln">  10</span>  
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">/// Why `run_tests` did not start a run. Every case says why and what to do, so</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">/// an agent never has to guess what a refusal means.</span>
+<a id="L13"></a><span class="ln">  13</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">RunRefusal</span> <span class="hljs-symbol">=</span>
+<a id="L15"></a><span class="ln">  15</span>    <span class="hljs-comment">/// The session cannot be believed right now (warming up, stale, ambiguous...).</span>
+<a id="L16"></a><span class="ln">  16</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SessionNotTrusted</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SessionTrust</span>
+<a id="L17"></a><span class="ln">  17</span>    <span class="hljs-comment">/// The session has no discovered tests yet.</span>
+<a id="L18"></a><span class="ln">  18</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NothingDiscovered</span>
+<a id="L19"></a><span class="ln">  19</span>    <span class="hljs-comment">/// Tests exist, but none matched the filters the caller gave.</span>
+<a id="L20"></a><span class="ln">  20</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NoTestMatched</span> <span class="hljs-keyword">of</span> filters<span class="hljs-symbol">:</span> string
+<a id="L21"></a><span class="ln">  21</span>    <span class="hljs-comment">/// Named tests that were not discovered into this session&#39;s own cycle.</span>
+<a id="L22"></a><span class="ln">  22</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotAttributed</span> <span class="hljs-keyword">of</span> <span class="hljs-title">TestId</span> list
+<a id="L23"></a><span class="ln">  23</span>    <span class="hljs-comment">/// Named tests that are not among the session&#39;s discovered tests.</span>
+<a id="L24"></a><span class="ln">  24</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">NotDiscovered</span>
+<a id="L25"></a><span class="ln">  25</span>  
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-comment">/// What `run_tests` decided before dispatching anything.</span>
+<a id="L27"></a><span class="ln">  27</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">RunPlan</span> <span class="hljs-symbol">=</span>
+<a id="L29"></a><span class="ln">  29</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Refuse</span> <span class="hljs-keyword">of</span> <span class="hljs-title">RunRefusal</span>
+<a id="L30"></a><span class="ln">  30</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Run</span> <span class="hljs-keyword">of</span> <span class="hljs-title">TestCase</span> array
+<a id="L31"></a><span class="ln">  31</span>  
+<a id="L32"></a><span class="ln">  32</span>  <span class="hljs-comment">/// What one requested test did in THIS run, and only this run.</span>
+<a id="L33"></a><span class="ln">  33</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L34"></a><span class="ln">  34</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">LineOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Passed</span> <span class="hljs-keyword">of</span> duration<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Failed</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> string
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Skipped</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> string
+<a id="L38"></a><span class="ln">  38</span>    <span class="hljs-comment">/// No result from this run: never reported, cut off, or only an earlier run&#39;s</span>
+<a id="L39"></a><span class="ln">  39</span>    <span class="hljs-comment">/// result exists. Not a failure (nothing is known about the code) and never a pass.</span>
+<a id="L40"></a><span class="ln">  40</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DidNotReport</span> <span class="hljs-keyword">of</span> reason<span class="hljs-symbol">:</span> string
+<a id="L41"></a><span class="ln">  41</span>  
+<a id="L42"></a><span class="ln">  42</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">ReceiptLine</span> <span class="hljs-symbol">=</span>
+<a id="L43"></a><span class="ln">  43</span>    { <span class="hljs-title">Id</span><span class="hljs-symbol">:</span> <span class="hljs-title">TestId</span>
+<a id="L44"></a><span class="ln">  44</span>      <span class="hljs-title">Name</span><span class="hljs-symbol">:</span> string
+<a id="L45"></a><span class="ln">  45</span>      <span class="hljs-title">Outcome</span><span class="hljs-symbol">:</span> <span class="hljs-title">LineOutcome</span> }
+<a id="L46"></a><span class="ln">  46</span>  
+<a id="L47"></a><span class="ln">  47</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L48"></a><span class="ln">  48</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">RunVerdict</span> <span class="hljs-symbol">=</span>
+<a id="L49"></a><span class="ln">  49</span>    <span class="hljs-comment">/// Tests were named and every one passed in this run.</span>
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">AllPassed</span>
+<a id="L51"></a><span class="ln">  51</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">SomeFailed</span>
+<a id="L52"></a><span class="ln">  52</span>    <span class="hljs-comment">/// Nothing failed, but not every test passed here (skipped, cut off, never reported,</span>
+<a id="L53"></a><span class="ln">  53</span>    <span class="hljs-comment">/// or no tests named). Never to be read as green.</span>
+<a id="L54"></a><span class="ln">  54</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Incomplete</span>
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-comment">/// Every requested test passed, but files the build was made from changed on disk after the build the tests ran</span>
+<a id="L56"></a><span class="ln">  56</span>    <span class="hljs-comment">/// against. What passed is not what the files say. Never to be read as green.</span>
+<a id="L57"></a><span class="ln">  57</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PassedOnStaleSource</span>
+<a id="L58"></a><span class="ln">  58</span>    <span class="hljs-comment">/// Every requested test passed while a rebuild was in progress, so the run says nothing about the edits the rebuild</span>
+<a id="L59"></a><span class="ln">  59</span>    <span class="hljs-comment">/// is picking up. Never to be read as green.</span>
+<a id="L60"></a><span class="ln">  60</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PassedWhileRebuilding</span>
+<a id="L61"></a><span class="ln">  61</span>    <span class="hljs-comment">/// Every requested test passed, but nothing could say whether the build is current (see `source` for why).</span>
+<a id="L62"></a><span class="ln">  62</span>    <span class="hljs-comment">/// Never to be read as green.</span>
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">PassedOnUnknownSource</span>
+<a id="L64"></a><span class="ln">  64</span>  
+<a id="L65"></a><span class="ln">  65</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">RunCounts</span> <span class="hljs-symbol">=</span>
+<a id="L66"></a><span class="ln">  66</span>    { <span class="hljs-title">Passing</span><span class="hljs-symbol">:</span> int
+<a id="L67"></a><span class="ln">  67</span>      <span class="hljs-title">Failing</span><span class="hljs-symbol">:</span> int
+<a id="L68"></a><span class="ln">  68</span>      <span class="hljs-title">Skipping</span><span class="hljs-symbol">:</span> int
+<a id="L69"></a><span class="ln">  69</span>      <span class="hljs-title">Unreported</span><span class="hljs-symbol">:</span> int }
+<a id="L70"></a><span class="ln">  70</span>  
+<a id="L71"></a><span class="ln">  71</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">RanReceipt</span> <span class="hljs-symbol">=</span>
+<a id="L72"></a><span class="ln">  72</span>    { <span class="hljs-title">RequestId</span><span class="hljs-symbol">:</span> <span class="hljs-title">RunRequestId</span>
+<a id="L73"></a><span class="ln">  73</span>      <span class="hljs-title">Session</span><span class="hljs-symbol">:</span> string
+<a id="L74"></a><span class="ln">  74</span>      <span class="hljs-title">Generation</span><span class="hljs-symbol">:</span> <span class="hljs-title">RunGeneration</span>
+<a id="L75"></a><span class="ln">  75</span>      <span class="hljs-title">Verdict</span><span class="hljs-symbol">:</span> <span class="hljs-title">RunVerdict</span>
+<a id="L76"></a><span class="ln">  76</span>      <span class="hljs-title">Counts</span><span class="hljs-symbol">:</span> <span class="hljs-title">RunCounts</span>
+<a id="L77"></a><span class="ln">  77</span>      <span class="hljs-title">Lines</span><span class="hljs-symbol">:</span> <span class="hljs-title">ReceiptLine</span> list
+<a id="L78"></a><span class="ln">  78</span>      <span class="hljs-comment">/// Whether the build these tests ran against is behind the files on disk, as of this run. `observe` starts it at</span>
+<a id="L79"></a><span class="ln">  79</span>      <span class="hljs-comment">/// `Unknown NotAssessed`; `withSource` puts the real reading in and the verdict follows it.</span>
+<a id="L80"></a><span class="ln">  80</span>      <span class="hljs-title">Source</span><span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span> }
+<a id="L81"></a><span class="ln">  81</span>  
+<a id="L82"></a><span class="ln">  82</span>  <span class="hljs-comment">/// What the engine can say about a `run_tests` request right now.</span>
+<a id="L83"></a><span class="ln">  83</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L84"></a><span class="ln">  84</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">RunReceipt</span> <span class="hljs-symbol">=</span>
+<a id="L85"></a><span class="ln">  85</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Refused</span> <span class="hljs-keyword">of</span> <span class="hljs-title">RunRefusal</span>
+<a id="L86"></a><span class="ln">  86</span>    <span class="hljs-comment">/// Generation allocated; the worker has not started the run.</span>
+<a id="L87"></a><span class="ln">  87</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Pending</span> <span class="hljs-keyword">of</span> <span class="hljs-title">RunRequestId</span> <span class="hljs-symbol">*</span> requested<span class="hljs-symbol">:</span> int
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-comment">/// The worker is running it.</span>
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Started</span> <span class="hljs-keyword">of</span> <span class="hljs-title">RunRequestId</span> <span class="hljs-symbol">*</span> requested<span class="hljs-symbol">:</span> int
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Ran</span> <span class="hljs-keyword">of</span> <span class="hljs-title">RanReceipt</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-comment">/// No record of this request (never made, or evicted from the bounded map), so</span>
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-comment">/// nothing can be claimed about it.</span>
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unattributable</span> <span class="hljs-keyword">of</span> <span class="hljs-title">RunRequestId</span>
+<a id="L94"></a><span class="ln">  94</span>  
+<a id="L95"></a><span class="ln">  95</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">RunVerdict</span> <span class="hljs-symbol">=</span>
+<a id="L96"></a><span class="ln">  96</span>    <span class="hljs-comment">/// Stable wire token, one per case.</span>
+<a id="L97"></a><span class="ln">  97</span>    <span class="hljs-keyword">let</span> token <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L98"></a><span class="ln">  98</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">AllPassed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;AllPassed&quot;</span>
+<a id="L99"></a><span class="ln">  99</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">SomeFailed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;SomeFailed&quot;</span>
+<a id="L100"></a><span class="ln"> 100</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">Incomplete</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Incomplete&quot;</span>
+<a id="L101"></a><span class="ln"> 101</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">PassedOnStaleSource</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;PassedOnStaleSource&quot;</span>
+<a id="L102"></a><span class="ln"> 102</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">PassedWhileRebuilding</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;PassedWhileRebuilding&quot;</span>
+<a id="L103"></a><span class="ln"> 103</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">PassedOnUnknownSource</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;PassedOnUnknownSource&quot;</span>
+<a id="L104"></a><span class="ln"> 104</span>  
+<a id="L105"></a><span class="ln"> 105</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">LineOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L106"></a><span class="ln"> 106</span>    <span class="hljs-keyword">let</span> token <span class="hljs-symbol">=</span> <span class="hljs-keyword">function</span>
+<a id="L107"></a><span class="ln"> 107</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Passed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Passed&quot;</span>
+<a id="L108"></a><span class="ln"> 108</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Failed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Failed&quot;</span>
+<a id="L109"></a><span class="ln"> 109</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Skipped</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Skipped&quot;</span>
+<a id="L110"></a><span class="ln"> 110</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">DidNotReport</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;DidNotReport&quot;</span>
+<a id="L111"></a><span class="ln"> 111</span>  
+<a id="L112"></a><span class="ln"> 112</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">RunRefusal</span> <span class="hljs-symbol">=</span>
+<a id="L113"></a><span class="ln"> 113</span>    <span class="hljs-comment">/// What went wrong and what to do about it.</span>
+<a id="L114"></a><span class="ln"> 114</span>    <span class="hljs-keyword">let</span> describe (refusal<span class="hljs-symbol">:</span> <span class="hljs-title">RunRefusal</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L115"></a><span class="ln"> 115</span>      <span class="hljs-keyword">match</span> refusal <span class="hljs-keyword">with</span>
+<a id="L116"></a><span class="ln"> 116</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">SessionNotTrusted</span> trust <span class="hljs-symbol">-&gt;</span>
+<a id="L117"></a><span class="ln"> 117</span>        sprintf <span class="hljs-string">&quot;Not running: %s. Wait for the session to be Ready (get_session_status with wait_seconds), or fix what it names.&quot;</span> (<span class="hljs-title">SessionTrust</span>.describe trust)
+<a id="L118"></a><span class="ln"> 118</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NothingDiscovered</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L119"></a><span class="ln"> 119</span>        <span class="hljs-string">&quot;Not running: this session has no discovered tests yet. Enable live testing and wait for discovery (list_tests shows them when it is done).&quot;</span>
+<a id="L120"></a><span class="ln"> 120</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NoTestMatched</span> filters <span class="hljs-symbol">-&gt;</span>
+<a id="L121"></a><span class="ln"> 121</span>        sprintf <span class="hljs-string">&quot;Not running: no discovered test matched (%s). list_tests shows what exists.&quot;</span> filters
+<a id="L122"></a><span class="ln"> 122</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NotAttributed</span> ids <span class="hljs-symbol">-&gt;</span>
+<a id="L123"></a><span class="ln"> 123</span>        sprintf <span class="hljs-string">&quot;Not running: %d named test(s) were not discovered into this session&#39;s own test list, so running them would verify some other session&#39;s code.&quot;</span> ids.<span class="hljs-title">Length</span>
+<a id="L124"></a><span class="ln"> 124</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NotDiscovered</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L125"></a><span class="ln"> 125</span>        <span class="hljs-string">&quot;Not running: some named test ids are not among this session&#39;s discovered tests.&quot;</span>
+<a id="L126"></a><span class="ln"> 126</span>  
+<a id="L127"></a><span class="ln"> 127</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">TestRunReceipt</span> <span class="hljs-symbol">=</span>
+<a id="L128"></a><span class="ln"> 128</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> describeFailure (failure<span class="hljs-symbol">:</span> <span class="hljs-title">TestFailure</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L129"></a><span class="ln"> 129</span>      <span class="hljs-keyword">match</span> failure <span class="hljs-keyword">with</span>
+<a id="L130"></a><span class="ln"> 130</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">TestFailure</span>.<span class="hljs-title">AssertionFailed</span> message <span class="hljs-symbol">-&gt;</span> message
+<a id="L131"></a><span class="ln"> 131</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">TestFailure</span>.<span class="hljs-title">ExceptionThrown</span> (message, _) <span class="hljs-symbol">-&gt;</span> message
+<a id="L132"></a><span class="ln"> 132</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">TestFailure</span>.<span class="hljs-title">TimedOut</span> after <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;timed out after %.0fs&quot;</span> after.<span class="hljs-title">TotalSeconds</span>
+<a id="L133"></a><span class="ln"> 133</span>  
+<a id="L134"></a><span class="ln"> 134</span>    <span class="hljs-comment">/// One test&#39;s outcome in the run that had `generation`. A result only counts if</span>
+<a id="L135"></a><span class="ln"> 135</span>    <span class="hljs-comment">/// this very run stamped it: a pass from an earlier run is not this run&#39;s pass.</span>
+<a id="L136"></a><span class="ln"> 136</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> lineOutcome (generation<span class="hljs-symbol">:</span> <span class="hljs-title">RunGeneration</span>) (state<span class="hljs-symbol">:</span> <span class="hljs-title">LiveTestState</span>) (id<span class="hljs-symbol">:</span> <span class="hljs-title">TestId</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">LineOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L137"></a><span class="ln"> 137</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind id state.<span class="hljs-title">LastResults</span>, <span class="hljs-title">Map</span>.tryFind id state.<span class="hljs-title">ResultGenerations</span> <span class="hljs-keyword">with</span>
+<a id="L138"></a><span class="ln"> 138</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> result, <span class="hljs-title">Some</span> stamped <span class="hljs-keyword">when</span> stamped <span class="hljs-symbol">=</span> generation <span class="hljs-symbol">-&gt;</span>
+<a id="L139"></a><span class="ln"> 139</span>        <span class="hljs-keyword">match</span> result.<span class="hljs-title">Result</span> <span class="hljs-keyword">with</span>
+<a id="L140"></a><span class="ln"> 140</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">Passed</span> duration <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Passed</span> duration
+<a id="L141"></a><span class="ln"> 141</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">Failed</span> (failure, _) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Failed</span> (describeFailure failure)
+<a id="L142"></a><span class="ln"> 142</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">Skipped</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Skipped</span> reason
+<a id="L143"></a><span class="ln"> 143</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">NotRun</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">DidNotReport</span> <span class="hljs-string">&quot;the engine marked it not run&quot;</span>
+<a id="L144"></a><span class="ln"> 144</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">TestResult</span>.<span class="hljs-title">NoResult</span> reason <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">DidNotReport</span> (<span class="hljs-title">NoResultReason</span>.describe reason)
+<a id="L145"></a><span class="ln"> 145</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">DidNotReport</span> <span class="hljs-string">&quot;the only result is from an earlier run, not this one&quot;</span>
+<a id="L146"></a><span class="ln"> 146</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">DidNotReport</span> <span class="hljs-string">&quot;no result was reported for it&quot;</span>
+<a id="L147"></a><span class="ln"> 147</span>  
+<a id="L148"></a><span class="ln"> 148</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> countsOf (lines<span class="hljs-symbol">:</span> <span class="hljs-title">ReceiptLine</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">RunCounts</span> <span class="hljs-symbol">=</span>
+<a id="L149"></a><span class="ln"> 149</span>      lines
+<a id="L150"></a><span class="ln"> 150</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold (<span class="hljs-keyword">fun</span> counts line <span class="hljs-symbol">-&gt;</span>
+<a id="L151"></a><span class="ln"> 151</span>        <span class="hljs-keyword">match</span> line.<span class="hljs-title">Outcome</span> <span class="hljs-keyword">with</span>
+<a id="L152"></a><span class="ln"> 152</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Passed</span> _ <span class="hljs-symbol">-&gt;</span> { counts <span class="hljs-keyword">with</span> <span class="hljs-title">Passing</span> <span class="hljs-symbol">=</span> counts.<span class="hljs-title">Passing</span> <span class="hljs-symbol">+</span> <span class="hljs-number">1</span> }
+<a id="L153"></a><span class="ln"> 153</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Failed</span> _ <span class="hljs-symbol">-&gt;</span> { counts <span class="hljs-keyword">with</span> <span class="hljs-title">Failing</span> <span class="hljs-symbol">=</span> counts.<span class="hljs-title">Failing</span> <span class="hljs-symbol">+</span> <span class="hljs-number">1</span> }
+<a id="L154"></a><span class="ln"> 154</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Skipped</span> _ <span class="hljs-symbol">-&gt;</span> { counts <span class="hljs-keyword">with</span> <span class="hljs-title">Skipping</span> <span class="hljs-symbol">=</span> counts.<span class="hljs-title">Skipping</span> <span class="hljs-symbol">+</span> <span class="hljs-number">1</span> }
+<a id="L155"></a><span class="ln"> 155</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">DidNotReport</span> _ <span class="hljs-symbol">-&gt;</span> { counts <span class="hljs-keyword">with</span> <span class="hljs-title">Unreported</span> <span class="hljs-symbol">=</span> counts.<span class="hljs-title">Unreported</span> <span class="hljs-symbol">+</span> <span class="hljs-number">1</span> }) { <span class="hljs-title">Passing</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Failing</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Skipping</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span>; <span class="hljs-title">Unreported</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> }
+<a id="L156"></a><span class="ln"> 156</span>  
+<a id="L157"></a><span class="ln"> 157</span>    <span class="hljs-comment">/// AllPassed needs tests to have been named, every one to have passed here, and the source the build was made from to be in</span>
+<a id="L158"></a><span class="ln"> 158</span>    <span class="hljs-comment">/// sync with the files. Every other all-passed run says what the source was instead, so a pass over a build that is behind</span>
+<a id="L159"></a><span class="ln"> 159</span>    <span class="hljs-comment">/// the files, mid-rebuild, or of unknown currency is never spelled AllPassed.</span>
+<a id="L160"></a><span class="ln"> 160</span>    <span class="hljs-keyword">let</span> verdictOf (source<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) (counts<span class="hljs-symbol">:</span> <span class="hljs-title">RunCounts</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">RunVerdict</span> <span class="hljs-symbol">=</span>
+<a id="L161"></a><span class="ln"> 161</span>      <span class="hljs-keyword">let</span> total <span class="hljs-symbol">=</span> counts.<span class="hljs-title">Passing</span> <span class="hljs-symbol">+</span> counts.<span class="hljs-title">Failing</span> <span class="hljs-symbol">+</span> counts.<span class="hljs-title">Skipping</span> <span class="hljs-symbol">+</span> counts.<span class="hljs-title">Unreported</span>
+<a id="L162"></a><span class="ln"> 162</span>      <span class="hljs-keyword">match</span> counts.<span class="hljs-title">Failing</span>, counts.<span class="hljs-title">Passing</span> <span class="hljs-symbol">=</span> total <span class="hljs-symbol">&amp;&amp;</span> total <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span> <span class="hljs-keyword">with</span>
+<a id="L163"></a><span class="ln"> 163</span>      <span class="hljs-symbol">|</span> <span class="hljs-number">0</span>, <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L164"></a><span class="ln"> 164</span>        <span class="hljs-keyword">match</span> source <span class="hljs-keyword">with</span>
+<a id="L165"></a><span class="ln"> 165</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">InSync</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">AllPassed</span>
+<a id="L166"></a><span class="ln"> 166</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Stale</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">PassedOnStaleSource</span>
+<a id="L167"></a><span class="ln"> 167</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Rebuilding</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">PassedWhileRebuilding</span>
+<a id="L168"></a><span class="ln"> 168</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">PassedOnUnknownSource</span>
+<a id="L169"></a><span class="ln"> 169</span>      <span class="hljs-symbol">|</span> <span class="hljs-number">0</span>, <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">Incomplete</span>
+<a id="L170"></a><span class="ln"> 170</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">SomeFailed</span>
+<a id="L171"></a><span class="ln"> 171</span>  
+<a id="L172"></a><span class="ln"> 172</span>    <span class="hljs-comment">/// What the engine can say about `requestId`, read from its own durable record.</span>
+<a id="L173"></a><span class="ln"> 173</span>    <span class="hljs-keyword">let</span> observe (requestId<span class="hljs-symbol">:</span> <span class="hljs-title">RunRequestId</span>) (state<span class="hljs-symbol">:</span> <span class="hljs-title">LiveTestState</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">RunReceipt</span> <span class="hljs-symbol">=</span>
+<a id="L174"></a><span class="ln"> 174</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind requestId state.<span class="hljs-title">RunRequests</span> <span class="hljs-keyword">with</span>
+<a id="L175"></a><span class="ln"> 175</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Unattributable</span> requestId
+<a id="L176"></a><span class="ln"> 176</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> request <span class="hljs-symbol">-&gt;</span>
+<a id="L177"></a><span class="ln"> 177</span>        <span class="hljs-keyword">match</span> request.<span class="hljs-title">RequestedStatus</span> <span class="hljs-keyword">with</span>
+<a id="L178"></a><span class="ln"> 178</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RequestedRunStatus</span>.<span class="hljs-title">Pending</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Pending</span> (requestId, request.<span class="hljs-title">RequestedTests</span>.<span class="hljs-title">Length</span>)
+<a id="L179"></a><span class="ln"> 179</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RequestedRunStatus</span>.<span class="hljs-title">Running</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Started</span> (requestId, request.<span class="hljs-title">RequestedTests</span>.<span class="hljs-title">Length</span>)
+<a id="L180"></a><span class="ln"> 180</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RequestedRunStatus</span>.<span class="hljs-title">Completed</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L181"></a><span class="ln"> 181</span>          <span class="hljs-keyword">let</span> nameOf (id<span class="hljs-symbol">:</span> <span class="hljs-title">TestId</span>) <span class="hljs-symbol">=</span>
+<a id="L182"></a><span class="ln"> 182</span>            state.<span class="hljs-title">DiscoveredTests</span>
+<a id="L183"></a><span class="ln"> 183</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.tryFind (<span class="hljs-keyword">fun</span> tc <span class="hljs-symbol">-&gt;</span> tc.<span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id)
+<a id="L184"></a><span class="ln"> 184</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (<span class="hljs-keyword">fun</span> tc <span class="hljs-symbol">-&gt;</span> tc.<span class="hljs-title">FullName</span>)
+<a id="L185"></a><span class="ln"> 185</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue (<span class="hljs-title">TestId</span>.value id)
+<a id="L186"></a><span class="ln"> 186</span>          <span class="hljs-keyword">let</span> lines <span class="hljs-symbol">=</span>
+<a id="L187"></a><span class="ln"> 187</span>            request.<span class="hljs-title">RequestedTests</span>
+<a id="L188"></a><span class="ln"> 188</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> id <span class="hljs-symbol">-&gt;</span>
+<a id="L189"></a><span class="ln"> 189</span>              { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id
+<a id="L190"></a><span class="ln"> 190</span>                <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> nameOf id
+<a id="L191"></a><span class="ln"> 191</span>                <span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> lineOutcome request.<span class="hljs-title">RequestedGeneration</span> state id })
+<a id="L192"></a><span class="ln"> 192</span>          <span class="hljs-keyword">let</span> counts <span class="hljs-symbol">=</span> countsOf lines
+<a id="L193"></a><span class="ln"> 193</span>          <span class="hljs-comment">// Nothing has looked at the disk yet, so the source is not assessed and the verdict says so: `withSource` is what</span>
+<a id="L194"></a><span class="ln"> 194</span>          <span class="hljs-comment">// puts the real reading in.</span>
+<a id="L195"></a><span class="ln"> 195</span>          <span class="hljs-keyword">let</span> notAssessed <span class="hljs-symbol">=</span> <span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NotAssessed</span>
+<a id="L196"></a><span class="ln"> 196</span>          <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Ran</span>
+<a id="L197"></a><span class="ln"> 197</span>            { <span class="hljs-title">RequestId</span> <span class="hljs-symbol">=</span> requestId
+<a id="L198"></a><span class="ln"> 198</span>              <span class="hljs-title">Session</span> <span class="hljs-symbol">=</span> request.<span class="hljs-title">RequestedSession</span>
+<a id="L199"></a><span class="ln"> 199</span>              <span class="hljs-title">Generation</span> <span class="hljs-symbol">=</span> request.<span class="hljs-title">RequestedGeneration</span>
+<a id="L200"></a><span class="ln"> 200</span>              <span class="hljs-title">Verdict</span> <span class="hljs-symbol">=</span> verdictOf notAssessed counts
+<a id="L201"></a><span class="ln"> 201</span>              <span class="hljs-title">Counts</span> <span class="hljs-symbol">=</span> counts
+<a id="L202"></a><span class="ln"> 202</span>              <span class="hljs-title">Lines</span> <span class="hljs-symbol">=</span> lines
+<a id="L203"></a><span class="ln"> 203</span>              <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> notAssessed }
+<a id="L204"></a><span class="ln"> 204</span>  
+<a id="L205"></a><span class="ln"> 205</span>    <span class="hljs-comment">/// The receipt with the source reading a run was made against, and the verdict that follows from it. Only a run that</span>
+<a id="L206"></a><span class="ln"> 206</span>    <span class="hljs-comment">/// finished has a verdict, so every other receipt is returned as it is.</span>
+<a id="L207"></a><span class="ln"> 207</span>    <span class="hljs-keyword">let</span> withSource (source<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) (receipt<span class="hljs-symbol">:</span> <span class="hljs-title">RunReceipt</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">RunReceipt</span> <span class="hljs-symbol">=</span>
+<a id="L208"></a><span class="ln"> 208</span>      <span class="hljs-keyword">match</span> receipt <span class="hljs-keyword">with</span>
+<a id="L209"></a><span class="ln"> 209</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Ran</span> ran <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Ran</span> { ran <span class="hljs-keyword">with</span> <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> source; <span class="hljs-title">Verdict</span> <span class="hljs-symbol">=</span> verdictOf source ran.<span class="hljs-title">Counts</span> }
+<a id="L210"></a><span class="ln"> 210</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Refused</span> _
+<a id="L211"></a><span class="ln"> 211</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Pending</span> _
+<a id="L212"></a><span class="ln"> 212</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Started</span> _
+<a id="L213"></a><span class="ln"> 213</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Unattributable</span> _ <span class="hljs-symbol">-&gt;</span> receipt
+<a id="L214"></a><span class="ln"> 214</span>  
+<a id="L215"></a><span class="ln"> 215</span>    <span class="hljs-comment">/// Every requested test that did not pass in this run. Fail-closed, and the</span>
+<a id="L216"></a><span class="ln"> 216</span>    <span class="hljs-comment">/// same set `RequestedRuns.failingIn` reports for the cohort landing gate.</span>
+<a id="L217"></a><span class="ln"> 217</span>    <span class="hljs-keyword">let</span> notPassed (receipt<span class="hljs-symbol">:</span> <span class="hljs-title">RanReceipt</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">TestId</span> list <span class="hljs-symbol">=</span>
+<a id="L218"></a><span class="ln"> 218</span>      receipt.<span class="hljs-title">Lines</span>
+<a id="L219"></a><span class="ln"> 219</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> line <span class="hljs-symbol">-&gt;</span>
+<a id="L220"></a><span class="ln"> 220</span>        <span class="hljs-keyword">match</span> line.<span class="hljs-title">Outcome</span> <span class="hljs-keyword">with</span>
+<a id="L221"></a><span class="ln"> 221</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Passed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L222"></a><span class="ln"> 222</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>)
+<a id="L223"></a><span class="ln"> 223</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> line <span class="hljs-symbol">-&gt;</span> line.<span class="hljs-title">Id</span>)
+<a id="L224"></a><span class="ln"> 224</span>  
+<a id="L225"></a><span class="ln"> 225</span>    <span class="hljs-comment">/// The decision made before anything is dispatched. Trust first (a session that</span>
+<a id="L226"></a><span class="ln"> 226</span>    <span class="hljs-comment">/// cannot be believed never runs anything), then whether there is anything to run.</span>
+<a id="L227"></a><span class="ln"> 227</span>    <span class="hljs-comment">/// `discovered` is the session&#39;s own test list, `matched` what the caller&#39;s filters</span>
+<a id="L228"></a><span class="ln"> 228</span>    <span class="hljs-comment">/// left of it, `filters` how to name those filters in a refusal.</span>
+<a id="L229"></a><span class="ln"> 229</span>    <span class="hljs-keyword">let</span> plan (trust<span class="hljs-symbol">:</span> <span class="hljs-title">SessionTrust</span>) (discovered<span class="hljs-symbol">:</span> <span class="hljs-title">TestCase</span> array) (matched<span class="hljs-symbol">:</span> <span class="hljs-title">TestCase</span> array) (filters<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">RunPlan</span> <span class="hljs-symbol">=</span>
+<a id="L230"></a><span class="ln"> 230</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">SessionTrust</span>.isTrusted trust, discovered.<span class="hljs-title">Length</span>, matched.<span class="hljs-title">Length</span> <span class="hljs-keyword">with</span>
+<a id="L231"></a><span class="ln"> 231</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunPlan</span>.<span class="hljs-title">Refuse</span> (<span class="hljs-title">RunRefusal</span>.<span class="hljs-title">SessionNotTrusted</span> trust)
+<a id="L232"></a><span class="ln"> 232</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, <span class="hljs-number">0</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunPlan</span>.<span class="hljs-title">Refuse</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NothingDiscovered</span>
+<a id="L233"></a><span class="ln"> 233</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _, <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunPlan</span>.<span class="hljs-title">Refuse</span> (<span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NoTestMatched</span> filters)
+<a id="L234"></a><span class="ln"> 234</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunPlan</span>.<span class="hljs-title">Run</span> matched
+<a id="L235"></a><span class="ln"> 235</span>  
+<a id="L236"></a><span class="ln"> 236</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> statusToken (receipt<span class="hljs-symbol">:</span> <span class="hljs-title">RunReceipt</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L237"></a><span class="ln"> 237</span>      <span class="hljs-keyword">match</span> receipt <span class="hljs-keyword">with</span>
+<a id="L238"></a><span class="ln"> 238</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Refused</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Refused&quot;</span>
+<a id="L239"></a><span class="ln"> 239</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Pending</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Pending&quot;</span>
+<a id="L240"></a><span class="ln"> 240</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Started</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Started&quot;</span>
+<a id="L241"></a><span class="ln"> 241</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Ran</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Ran&quot;</span>
+<a id="L242"></a><span class="ln"> 242</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Unattributable</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Unattributable&quot;</span>
+<a id="L243"></a><span class="ln"> 243</span>  
+<a id="L244"></a><span class="ln"> 244</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> refusalToken (refusal<span class="hljs-symbol">:</span> <span class="hljs-title">RunRefusal</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L245"></a><span class="ln"> 245</span>      <span class="hljs-keyword">match</span> refusal <span class="hljs-keyword">with</span>
+<a id="L246"></a><span class="ln"> 246</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">SessionNotTrusted</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;SessionNotTrusted&quot;</span>
+<a id="L247"></a><span class="ln"> 247</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NothingDiscovered</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NothingDiscovered&quot;</span>
+<a id="L248"></a><span class="ln"> 248</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NoTestMatched</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NoTestMatched&quot;</span>
+<a id="L249"></a><span class="ln"> 249</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NotAttributed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NotAttributed&quot;</span>
+<a id="L250"></a><span class="ln"> 250</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NotDiscovered</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;NotDiscovered&quot;</span>
+<a id="L251"></a><span class="ln"> 251</span>  
+<a id="L252"></a><span class="ln"> 252</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> lineDetail (outcome<span class="hljs-symbol">:</span> <span class="hljs-title">LineOutcome</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L253"></a><span class="ln"> 253</span>      <span class="hljs-keyword">match</span> outcome <span class="hljs-keyword">with</span>
+<a id="L254"></a><span class="ln"> 254</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Passed</span> duration <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;passed in %.0fms&quot;</span> duration.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L255"></a><span class="ln"> 255</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Failed</span> reason <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;failed: %s&quot;</span> reason
+<a id="L256"></a><span class="ln"> 256</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Skipped</span> reason <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;skipped: %s&quot;</span> reason
+<a id="L257"></a><span class="ln"> 257</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">DidNotReport</span> reason <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;did not report: %s&quot;</span> reason
+<a id="L258"></a><span class="ln"> 258</span>  
+<a id="L259"></a><span class="ln"> 259</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> waitAdvice (requestId<span class="hljs-symbol">:</span> <span class="hljs-title">RunRequestId</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L260"></a><span class="ln"> 260</span>      sprintf <span class="hljs-string">&quot;Ask again with run_tests receipt_id=%s (and wait_seconds) to see the result.&quot;</span> ((<span class="hljs-title">RunRequestId</span>.value requestId).<span class="hljs-title">ToString</span>())
+<a id="L261"></a><span class="ln"> 261</span>  
+<a id="L262"></a><span class="ln"> 262</span>    <span class="hljs-comment">/// Plain-language receipt for the text block of the tool result.</span>
+<a id="L263"></a><span class="ln"> 263</span>    <span class="hljs-keyword">let</span> summarize (receipt<span class="hljs-symbol">:</span> <span class="hljs-title">RunReceipt</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L264"></a><span class="ln"> 264</span>      <span class="hljs-keyword">match</span> receipt <span class="hljs-keyword">with</span>
+<a id="L265"></a><span class="ln"> 265</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Refused</span> refusal <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunRefusal</span>.describe refusal
+<a id="L266"></a><span class="ln"> 266</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Pending</span> (requestId, requested) <span class="hljs-symbol">-&gt;</span>
+<a id="L267"></a><span class="ln"> 267</span>        sprintf <span class="hljs-string">&quot;Queued %d test(s); the worker has not started them. %s&quot;</span> requested (waitAdvice requestId)
+<a id="L268"></a><span class="ln"> 268</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Started</span> (requestId, requested) <span class="hljs-symbol">-&gt;</span>
+<a id="L269"></a><span class="ln"> 269</span>        sprintf <span class="hljs-string">&quot;Running %d test(s). %s&quot;</span> requested (waitAdvice requestId)
+<a id="L270"></a><span class="ln"> 270</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Unattributable</span> requestId <span class="hljs-symbol">-&gt;</span>
+<a id="L271"></a><span class="ln"> 271</span>        sprintf <span class="hljs-string">&quot;Request %s cannot be attributed: it was never made, or it aged out of the engine&#39;s bounded record. Run run_tests again.&quot;</span> ((<span class="hljs-title">RunRequestId</span>.value requestId).<span class="hljs-title">ToString</span>())
+<a id="L272"></a><span class="ln"> 272</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Ran</span> ran <span class="hljs-symbol">-&gt;</span>
+<a id="L273"></a><span class="ln"> 273</span>        <span class="hljs-keyword">let</span> c <span class="hljs-symbol">=</span> ran.<span class="hljs-title">Counts</span>
+<a id="L274"></a><span class="ln"> 274</span>        <span class="hljs-keyword">let</span> head <span class="hljs-symbol">=</span>
+<a id="L275"></a><span class="ln"> 275</span>          sprintf <span class="hljs-string">&quot;%d passed, %d failed, %d skipped, %d did not report (session %s, run %d).&quot;</span>
+<a id="L276"></a><span class="ln"> 276</span>            c.<span class="hljs-title">Passing</span> c.<span class="hljs-title">Failing</span> c.<span class="hljs-title">Skipping</span> c.<span class="hljs-title">Unreported</span> ran.<span class="hljs-title">Session</span> (<span class="hljs-title">RunGeneration</span>.value ran.<span class="hljs-title">Generation</span>)
+<a id="L277"></a><span class="ln"> 277</span>        <span class="hljs-keyword">let</span> verdict <span class="hljs-symbol">=</span>
+<a id="L278"></a><span class="ln"> 278</span>          <span class="hljs-keyword">match</span> ran.<span class="hljs-title">Verdict</span> <span class="hljs-keyword">with</span>
+<a id="L279"></a><span class="ln"> 279</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">AllPassed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Every requested test passed in this run.&quot;</span>
+<a id="L280"></a><span class="ln"> 280</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">SomeFailed</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Some tests failed:&quot;</span>
+<a id="L281"></a><span class="ln"> 281</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">Incomplete</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;This is not green: not every test passed in this run.&quot;</span>
+<a id="L282"></a><span class="ln"> 282</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">PassedOnStaleSource</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L283"></a><span class="ln"> 283</span>            <span class="hljs-string">&quot;Every requested test passed, but on STALE source: they ran the build, not the files. This is not green.&quot;</span>
+<a id="L284"></a><span class="ln"> 284</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">PassedWhileRebuilding</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L285"></a><span class="ln"> 285</span>            <span class="hljs-string">&quot;Every requested test passed, but a rebuild was in progress, so this says nothing about the edits it is picking up. This is not green.&quot;</span>
+<a id="L286"></a><span class="ln"> 286</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">RunVerdict</span>.<span class="hljs-title">PassedOnUnknownSource</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L287"></a><span class="ln"> 287</span>            <span class="hljs-string">&quot;Every requested test passed, but whether the build is current could not be told. This is not green.&quot;</span>
+<a id="L288"></a><span class="ln"> 288</span>        <span class="hljs-keyword">let</span> problems <span class="hljs-symbol">=</span>
+<a id="L289"></a><span class="ln"> 289</span>          ran.<span class="hljs-title">Lines</span>
+<a id="L290"></a><span class="ln"> 290</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> line <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> line.<span class="hljs-title">Outcome</span> <span class="hljs-keyword">with</span> <span class="hljs-title">LineOutcome</span>.<span class="hljs-title">Passed</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>)
+<a id="L291"></a><span class="ln"> 291</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> line <span class="hljs-symbol">-&gt;</span> sprintf <span class="hljs-string">&quot;  %s: %s&quot;</span> line.<span class="hljs-title">Name</span> (lineDetail line.<span class="hljs-title">Outcome</span>))
+<a id="L292"></a><span class="ln"> 292</span>        <span class="hljs-keyword">let</span> source <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;Source: %s&quot;</span> (<span class="hljs-title">SourceState</span>.describe ran.<span class="hljs-title">Source</span>)
+<a id="L293"></a><span class="ln"> 293</span>        <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;\n&quot;</span> (head <span class="hljs-symbol">::</span> verdict <span class="hljs-symbol">::</span> problems <span class="hljs-symbol">@</span> [ source ])
+<a id="L294"></a><span class="ln"> 294</span>  
+<a id="L295"></a><span class="ln"> 295</span>    <span class="hljs-comment">/// The receipt as data, with a stable token for every case so an agent branches on</span>
+<a id="L296"></a><span class="ln"> 296</span>    <span class="hljs-comment">/// the token and never parses the text.</span>
+<a id="L297"></a><span class="ln"> 297</span>    <span class="hljs-keyword">let</span> toJson (receipt<span class="hljs-symbol">:</span> <span class="hljs-title">RunReceipt</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonObject</span> <span class="hljs-symbol">=</span>
+<a id="L298"></a><span class="ln"> 298</span>      <span class="hljs-keyword">let</span> node <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonObject</span>()
+<a id="L299"></a><span class="ln"> 299</span>      node[<span class="hljs-string">&quot;status&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(statusToken receipt)
+<a id="L300"></a><span class="ln"> 300</span>      node[<span class="hljs-string">&quot;message&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(summarize receipt)
+<a id="L301"></a><span class="ln"> 301</span>      <span class="hljs-keyword">match</span> receipt <span class="hljs-keyword">with</span>
+<a id="L302"></a><span class="ln"> 302</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Refused</span> refusal <span class="hljs-symbol">-&gt;</span>
+<a id="L303"></a><span class="ln"> 303</span>        node[<span class="hljs-string">&quot;reason&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(refusalToken refusal)
+<a id="L304"></a><span class="ln"> 304</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Pending</span> (requestId, requested)
+<a id="L305"></a><span class="ln"> 305</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Started</span> (requestId, requested) <span class="hljs-symbol">-&gt;</span>
+<a id="L306"></a><span class="ln"> 306</span>        node[<span class="hljs-string">&quot;receiptId&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>((<span class="hljs-title">RunRequestId</span>.value requestId).<span class="hljs-title">ToString</span>())
+<a id="L307"></a><span class="ln"> 307</span>        node[<span class="hljs-string">&quot;requested&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(requested)
+<a id="L308"></a><span class="ln"> 308</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Unattributable</span> requestId <span class="hljs-symbol">-&gt;</span>
+<a id="L309"></a><span class="ln"> 309</span>        node[<span class="hljs-string">&quot;receiptId&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>((<span class="hljs-title">RunRequestId</span>.value requestId).<span class="hljs-title">ToString</span>())
+<a id="L310"></a><span class="ln"> 310</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Ran</span> ran <span class="hljs-symbol">-&gt;</span>
+<a id="L311"></a><span class="ln"> 311</span>        node[<span class="hljs-string">&quot;receiptId&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>((<span class="hljs-title">RunRequestId</span>.value ran.<span class="hljs-title">RequestId</span>).<span class="hljs-title">ToString</span>())
+<a id="L312"></a><span class="ln"> 312</span>        node[<span class="hljs-string">&quot;session&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(ran.<span class="hljs-title">Session</span>)
+<a id="L313"></a><span class="ln"> 313</span>        node[<span class="hljs-string">&quot;generation&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">RunGeneration</span>.value ran.<span class="hljs-title">Generation</span>)
+<a id="L314"></a><span class="ln"> 314</span>        node[<span class="hljs-string">&quot;verdict&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">RunVerdict</span>.token ran.<span class="hljs-title">Verdict</span>)
+<a id="L315"></a><span class="ln"> 315</span>        <span class="hljs-comment">// The disk against the build the tests ran against: its own field, and not the REPL&#39;s `replFreshness`.</span>
+<a id="L316"></a><span class="ln"> 316</span>        node[<span class="hljs-string">&quot;source&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonNode</span>.<span class="hljs-title">Parse</span>(<span class="hljs-title">Json</span>.serialize <span class="hljs-title">Json</span>.standard (<span class="hljs-title">SourceState</span>.toWire ran.<span class="hljs-title">Source</span>))
+<a id="L317"></a><span class="ln"> 317</span>        <span class="hljs-keyword">let</span> counts <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonObject</span>()
+<a id="L318"></a><span class="ln"> 318</span>        counts[<span class="hljs-string">&quot;passing&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(ran.<span class="hljs-title">Counts</span>.<span class="hljs-title">Passing</span>)
+<a id="L319"></a><span class="ln"> 319</span>        counts[<span class="hljs-string">&quot;failing&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(ran.<span class="hljs-title">Counts</span>.<span class="hljs-title">Failing</span>)
+<a id="L320"></a><span class="ln"> 320</span>        counts[<span class="hljs-string">&quot;skipping&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(ran.<span class="hljs-title">Counts</span>.<span class="hljs-title">Skipping</span>)
+<a id="L321"></a><span class="ln"> 321</span>        counts[<span class="hljs-string">&quot;unreported&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(ran.<span class="hljs-title">Counts</span>.<span class="hljs-title">Unreported</span>)
+<a id="L322"></a><span class="ln"> 322</span>        node[<span class="hljs-string">&quot;counts&quot;</span>] <span class="hljs-symbol">&lt;-</span> counts
+<a id="L323"></a><span class="ln"> 323</span>        <span class="hljs-keyword">let</span> lines <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonArray</span>()
+<a id="L324"></a><span class="ln"> 324</span>        <span class="hljs-keyword">for</span> line <span class="hljs-keyword">in</span> ran.<span class="hljs-title">Lines</span> <span class="hljs-keyword">do</span>
+<a id="L325"></a><span class="ln"> 325</span>          <span class="hljs-keyword">let</span> item <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonObject</span>()
+<a id="L326"></a><span class="ln"> 326</span>          item[<span class="hljs-string">&quot;id&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">TestId</span>.value line.<span class="hljs-title">Id</span>)
+<a id="L327"></a><span class="ln"> 327</span>          item[<span class="hljs-string">&quot;name&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(line.<span class="hljs-title">Name</span>)
+<a id="L328"></a><span class="ln"> 328</span>          item[<span class="hljs-string">&quot;outcome&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(<span class="hljs-title">LineOutcome</span>.token line.<span class="hljs-title">Outcome</span>)
+<a id="L329"></a><span class="ln"> 329</span>          item[<span class="hljs-string">&quot;detail&quot;</span>] <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>.<span class="hljs-title">Nodes</span>.<span class="hljs-title">JsonValue</span>.<span class="hljs-title">Create</span>(lineDetail line.<span class="hljs-title">Outcome</span>)
+<a id="L330"></a><span class="ln"> 330</span>          lines.<span class="hljs-title">Add</span> item
+<a id="L331"></a><span class="ln"> 331</span>        node[<span class="hljs-string">&quot;lines&quot;</span>] <span class="hljs-symbol">&lt;-</span> lines
+<a id="L332"></a><span class="ln"> 332</span>      node
+<a id="L333"></a><span class="ln"> 333</span>  
+</pre></body></html>

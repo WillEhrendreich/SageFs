@@ -31,7 +31,7 @@ The old result list grew without bound when completion never drained it (SageFs/
 
 ## where it fits
 
-This page is the door. The chapter list, the path through the cave and the risk list sit on [the index](index.html). grug goes there for the whole map. The seam itself is [the effect handler](SageFs/SageFsEffectHandler.fs).
+This page is the door. The chapter list, the path through the cave and the risk list sit on [the index](index.html). grug goes there for the whole map. The seam itself is [the effect handler](SageFs/SageFsEffectHandler.fs). The repository's own [documents](doc.md) sit beside the lessons.
 
 ## try it
 

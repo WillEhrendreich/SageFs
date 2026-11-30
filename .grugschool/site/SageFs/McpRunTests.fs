@@ -1,227 +1,240 @@
-namespace SageFs
-
-open System
-open System.Threading.Tasks
-open SageFs.McpTools
-open SageFs.McpSessionRouting
-open SageFs.Features
-open SageFs.Features.LiveTesting
-open SageFs.Features.RunReceipts
-
-/// `run_tests`: one more door into the live-testing engine, not a second runner.
-/// It dispatches the same `RunTestsRequested` the dashboard and the editors send,
-/// tagged with a request id, and reads the engine's own durable record of that
-/// request back as a receipt (`TestRunReceipt.observe`). Nothing here runs a test
-/// or keeps a result of its own.
-module McpRunTests =
-
-  /// What the caller asked for. `Continue` re-reads an earlier request instead of
-  /// starting a new run, so a long run never needs a second engine to be polled.
-  type RunTestsRequest =
-    { SessionId: string option
-      WorkingDirectory: string option
-      Pattern: string option
-      File: string option
-      Category: TestCategory option
-      Continue: RunRequestId option
-      Wait: TimeSpan }
-
-  [<RequireQualifiedAccess>]
-  type RunTestsOutcome =
-    | Receipt of RunReceipt
-    /// The session could not be resolved; `error` is the typed cause when there is one.
-    | NotRoutable of message: string * error: SageFsError option
-    /// No Elm loop (not a daemon): there is no engine to ask.
-    | NoEngine
-
-  /// Every live-testing state the engine keeps: the primary cycle and each session's own.
-  let private statesOf (model: SageFsModel) : LiveTestState list =
-    model.LiveTesting.TestState
-    :: (model.PerSessionLiveTesting |> Map.values |> Seq.map (fun cycle -> cycle.TestState) |> List.ofSeq)
-
-  let private observeAnywhere (requestId: RunRequestId) (model: SageFsModel) : RunReceipt =
-    match statesOf model |> List.tryFind (fun state -> Map.containsKey requestId state.RunRequests) with
-    | Some state -> TestRunReceipt.observe requestId state
-    | None -> RunReceipt.Unattributable requestId
-
-  let private isSettled (receipt: RunReceipt) : bool =
-    match receipt with
-    | RunReceipt.Ran _
-    | RunReceipt.Refused _
-    | RunReceipt.Unattributable _ -> true
-    | RunReceipt.Pending _
-    | RunReceipt.Started _ -> false
-
-  /// Wait, event-driven off the engine's model-changed notification, until the request
-  /// settles or `wait` runs out. `justDispatched` covers the gap between dispatching
-  /// and the engine recording the request: an unrecorded id is then "queued", not
-  /// "unknown". Returns the receipt as it stands when the wait ends.
-  let private awaitReceipt
-    (ctx: McpContext)
-    (getModel: unit -> SageFsModel)
-    (requestId: RunRequestId)
-    (justDispatched: int option)
-    (wait: TimeSpan)
-    : Task<RunReceipt> =
-    let recorded = ref false
-    let current () =
-      match observeAnywhere requestId (getModel ()), justDispatched with
-      | RunReceipt.Unattributable _, Some requested when not recorded.Value -> RunReceipt.Pending (requestId, requested)
-      | receipt, _ ->
-        recorded.Value <- true
-        receipt
-    task {
-      match isSettled (current ()) || wait <= TimeSpan.Zero, ctx.StateChanged with
-      | true, _
-      | _, None -> return current ()
-      | false, Some changed ->
-        let settled = TaskCompletionSource<unit>(TaskCreationOptions.RunContinuationsAsynchronously)
-        use _subscription = changed.Subscribe(fun _ -> match isSettled (current ()) with true -> settled.TrySetResult () |> ignore | false -> ())
-        // Look again after subscribing, so a change between the first look and the
-        // subscription is not lost.
-        match isSettled (current ()) with
-        | true -> return current ()
-        | false ->
-          let! _ = Task.WhenAny(settled.Task, Task.Delay wait)
-          return current ()
-    }
-
-  // ── what source a receipt reflects ───────────────────────────────────────────────────────
-  //
-  // The engine's record says what the tests did. It cannot say whether the build they ran against was behind the files on disk,
-  // because it never looks at the disk. The daemon does, at the edge: once when a run is dispatched, and once the first time
-  // the run is seen settled. The receipt carries the worse of the two (a file edited during the run counts), and that reading
-  // is frozen when the run settles, so the same receipt_id never reads differently because of an edit made after it finished.
-
-  [<RequireQualifiedAccess>]
-  type private SourceStamp =
-    /// Read when the run was dispatched; the run has not been seen settled.
-    | AtDispatch of SourceState
-    /// The worse of the dispatch reading and the one taken when the run was first seen settled. Final.
-    | Settled of SourceState
-
-  /// The stamps of recent runs, as many as the engine keeps requests for, twice over: a stamp for a request the engine has
-  /// forgotten is never read, and the bound keeps this from outliving the daemon's memory of the runs.
-  type private Stamps() =
-    let gate = obj ()
-    let stamps = System.Collections.Generic.Dictionary<RunRequestId, SourceStamp>()
-    let order = System.Collections.Generic.Queue<RunRequestId>()
-    let capacity = RequestedRuns.maxTracked * 2
-    member _.Find (requestId: RunRequestId) : SourceStamp voption =
-      lock gate (fun () -> match stamps.TryGetValue requestId with | true, stamp -> ValueSome stamp | false, _ -> ValueNone)
-    /// A new reading for the request. Once a request is `Settled` it keeps that reading.
-    member _.Put (requestId: RunRequestId) (stamp: SourceStamp) : SourceStamp =
-      lock gate (fun () ->
-        match stamps.TryGetValue requestId with
-        | true, (SourceStamp.Settled _ as final) -> final
-        | true, _ ->
-          stamps[requestId] <- stamp
-          stamp
-        | false, _ ->
-          stamps[requestId] <- stamp
-          order.Enqueue requestId
-          while order.Count > capacity do
-            stamps.Remove (order.Dequeue ()) |> ignore
-          stamp)
-
-  let private runStamps = Stamps()
-
-  /// The source state of a session as the daemon can read it now.
-  let private sourceOfSession (ctx: McpContext) (sid: string) : Task<SourceState> =
-    task {
-      let! info = ctx.SessionOps.GetSessionInfo (toSessionId sid)
-      let! warmup = warmupOf ctx sid
-      return SourceStateProbe.ofSessionRecord info warmup
-    }
-
-  /// A receipt with the source it reflects. A run that has not finished has no verdict to qualify, so only a settled run is
-  /// read against the disk, and only once.
-  let private withReflectedSource (ctx: McpContext) (receipt: RunReceipt) : Task<RunReceipt> =
-    task {
-      match receipt with
-      | RunReceipt.Ran ran ->
-        let settle (atDispatch: SourceState) =
-          task {
-            let! atCompletion = sourceOfSession ctx ran.Session
-            match runStamps.Put ran.RequestId (SourceStamp.Settled (SourceState.worse atDispatch atCompletion)) with
-            | SourceStamp.Settled source
-            | SourceStamp.AtDispatch source -> return TestRunReceipt.withSource source receipt
-          }
-        match runStamps.Find ran.RequestId with
-        | ValueSome (SourceStamp.Settled source) -> return TestRunReceipt.withSource source receipt
-        | ValueSome (SourceStamp.AtDispatch atDispatch) -> return! settle atDispatch
-        // No reading was taken when this run was dispatched (its stamp aged out), so the run cannot be called in sync.
-        | ValueNone -> return! settle (SourceState.Unknown UnknownReason.NotAssessed)
-      | RunReceipt.Refused _
-      | RunReceipt.Pending _
-      | RunReceipt.Started _
-      | RunReceipt.Unattributable _ -> return receipt
-    }
-
-  let private describeFilters (request: RunTestsRequest) : string =
-    [ request.Pattern |> Option.map (sprintf "pattern=%s")
-      request.File |> Option.map (sprintf "file=%s")
-      request.Category |> Option.map (sprintf "category=%A") ]
-    |> List.choose id
-    |> function
-      | [] -> "no filters"
-      | parts -> String.concat ", " parts
-
-  let runTests (ctx: McpContext) (agent: string) (request: RunTestsRequest) : Task<RunTestsOutcome> =
-    task {
-      match ctx.Dispatch, ctx.GetElmModel with
-      | Some dispatch, Some getModel ->
-        match request.Continue with
-        | Some requestId ->
-          let! observed = awaitReceipt ctx getModel requestId None request.Wait
-          let! receipt = withReflectedSource ctx observed
-          return RunTestsOutcome.Receipt receipt
-        | None ->
-          let! resolution = resolveSessionId ctx agent request.SessionId request.WorkingDirectory
-          match resolution with
-          | Routable sid ->
-            let cycleState () = (SageFsModel.cycleOwnedBySession sid (getModel ())).TestState
-            let discovered = (cycleState ()).DiscoveredTests
-            let matched =
-              LiveTestCycleState.filterTestsForExplicitRun discovered request.File request.Pattern request.Category
-            // Whether the build is behind the files is not a reason to refuse a run: the receipt says it (`source`).
-            let! observation = sessionStatusObservation ctx sid None
-            let trust = Verification.SessionTrust.classify observation
-            match TestRunReceipt.plan trust discovered matched (describeFilters request) with
-            | RunPlan.Refuse refusal -> return RunTestsOutcome.Receipt (RunReceipt.Refused refusal)
-            | RunPlan.Run cases ->
-              // The same attribution check the cohort landing gate makes: the tests must have been
-              // discovered into THIS session's own cycle, or the run would verify another session's code.
-              match CohortLandingVerify.preflight sid (cases |> Array.map (fun tc -> tc.Id) |> List.ofArray) (cycleState ()) with
-              | CohortLandingVerify.Preflight.NotAttributed ids ->
-                return RunTestsOutcome.Receipt (RunReceipt.Refused (RunRefusal.NotAttributed ids))
-              | CohortLandingVerify.Preflight.NotDiscovered
-              | CohortLandingVerify.Preflight.NothingToRun ->
-                return RunTestsOutcome.Receipt (RunReceipt.Refused RunRefusal.NotDiscovered)
-              | CohortLandingVerify.Preflight.Dispatch dispatchCases ->
-                let requestId = RunRequestId.fresh ()
-                // The disk, as it is at the moment the run is asked for.
-                let! atDispatch = sourceOfSession ctx sid
-                runStamps.Put requestId (SourceStamp.AtDispatch atDispatch) |> ignore
-                dispatch (SageFsMsg.Event (TuiEvent.RunTestsRequested (Some sid, dispatchCases, Some requestId)))
-                let! observed = awaitReceipt ctx getModel requestId (Some dispatchCases.Length) request.Wait
-                let! receipt = withReflectedSource ctx observed
-                return RunTestsOutcome.Receipt receipt
-          | other ->
-            let! blocker = sessionRoutingError ctx request.SessionId request.WorkingDirectory other
-            return RunTestsOutcome.NotRoutable (formatSessionResolution other, blocker)
-      | _ -> return RunTestsOutcome.NoEngine
-    }
-
-  /// The category names a caller may filter on, one spelling each. Anything else is a
-  /// custom category; blank means no filter.
-  let parseCategory (text: string) : TestCategory option =
-    match (match isNull text with true -> "" | false -> text).Trim().ToLowerInvariant() with
-    | "" -> None
-    | "unit" -> Some TestCategory.Unit
-    | "integration" -> Some TestCategory.Integration
-    | "browser" -> Some TestCategory.Browser
-    | "benchmark" -> Some TestCategory.Benchmark
-    | "architecture" -> Some TestCategory.Architecture
-    | "property" -> Some TestCategory.Property
-    | other -> Some (TestCategory.Custom other)
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs/McpRunTests.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs/McpRunTests.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpTools</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">McpSessionRouting</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">RunReceipts</span>
+<a id="L10"></a><span class="ln">  10</span>  
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-comment">/// `run_tests`: one more door into the live-testing engine, not a second runner.</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-comment">/// It dispatches the same `RunTestsRequested` the dashboard and the editors send,</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-comment">/// tagged with a request id, and reads the engine&#39;s own durable record of that</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-comment">/// request back as a receipt (`TestRunReceipt.observe`). Nothing here runs a test</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// or keeps a result of its own.</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">McpRunTests</span> <span class="hljs-symbol">=</span>
+<a id="L17"></a><span class="ln">  17</span>  
+<a id="L18"></a><span class="ln">  18</span>    <span class="hljs-comment">/// What the caller asked for. `Continue` re-reads an earlier request instead of</span>
+<a id="L19"></a><span class="ln">  19</span>    <span class="hljs-comment">/// starting a new run, so a long run never needs a second engine to be polled.</span>
+<a id="L20"></a><span class="ln">  20</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">RunTestsRequest</span> <span class="hljs-symbol">=</span>
+<a id="L21"></a><span class="ln">  21</span>      { <span class="hljs-title">SessionId</span><span class="hljs-symbol">:</span> string option
+<a id="L22"></a><span class="ln">  22</span>        <span class="hljs-title">WorkingDirectory</span><span class="hljs-symbol">:</span> string option
+<a id="L23"></a><span class="ln">  23</span>        <span class="hljs-title">Pattern</span><span class="hljs-symbol">:</span> string option
+<a id="L24"></a><span class="ln">  24</span>        <span class="hljs-title">File</span><span class="hljs-symbol">:</span> string option
+<a id="L25"></a><span class="ln">  25</span>        <span class="hljs-title">Category</span><span class="hljs-symbol">:</span> <span class="hljs-title">TestCategory</span> option
+<a id="L26"></a><span class="ln">  26</span>        <span class="hljs-title">Continue</span><span class="hljs-symbol">:</span> <span class="hljs-title">RunRequestId</span> option
+<a id="L27"></a><span class="ln">  27</span>        <span class="hljs-title">Wait</span><span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span> }
+<a id="L28"></a><span class="ln">  28</span>  
+<a id="L29"></a><span class="ln">  29</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L30"></a><span class="ln">  30</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">RunTestsOutcome</span> <span class="hljs-symbol">=</span>
+<a id="L31"></a><span class="ln">  31</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Receipt</span> <span class="hljs-keyword">of</span> <span class="hljs-title">RunReceipt</span>
+<a id="L32"></a><span class="ln">  32</span>      <span class="hljs-comment">/// The session could not be resolved; `error` is the typed cause when there is one.</span>
+<a id="L33"></a><span class="ln">  33</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NotRoutable</span> <span class="hljs-keyword">of</span> message<span class="hljs-symbol">:</span> string <span class="hljs-symbol">*</span> error<span class="hljs-symbol">:</span> <span class="hljs-title">SageFsError</span> option
+<a id="L34"></a><span class="ln">  34</span>      <span class="hljs-comment">/// No Elm loop (not a daemon): there is no engine to ask.</span>
+<a id="L35"></a><span class="ln">  35</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">NoEngine</span>
+<a id="L36"></a><span class="ln">  36</span>  
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-comment">/// Every live-testing state the engine keeps: the primary cycle and each session&#39;s own.</span>
+<a id="L38"></a><span class="ln">  38</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> statesOf (model<span class="hljs-symbol">:</span> <span class="hljs-title">SageFsModel</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">LiveTestState</span> list <span class="hljs-symbol">=</span>
+<a id="L39"></a><span class="ln">  39</span>      model.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">TestState</span>
+<a id="L40"></a><span class="ln">  40</span>      <span class="hljs-symbol">::</span> (model.<span class="hljs-title">PerSessionLiveTesting</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.values <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> cycle <span class="hljs-symbol">-&gt;</span> cycle.<span class="hljs-title">TestState</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq)
+<a id="L41"></a><span class="ln">  41</span>  
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> observeAnywhere (requestId<span class="hljs-symbol">:</span> <span class="hljs-title">RunRequestId</span>) (model<span class="hljs-symbol">:</span> <span class="hljs-title">SageFsModel</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">RunReceipt</span> <span class="hljs-symbol">=</span>
+<a id="L43"></a><span class="ln">  43</span>      <span class="hljs-keyword">match</span> statesOf model <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.tryFind (<span class="hljs-keyword">fun</span> state <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Map</span>.containsKey requestId state.<span class="hljs-title">RunRequests</span>) <span class="hljs-keyword">with</span>
+<a id="L44"></a><span class="ln">  44</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> state <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">TestRunReceipt</span>.observe requestId state
+<a id="L45"></a><span class="ln">  45</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Unattributable</span> requestId
+<a id="L46"></a><span class="ln">  46</span>  
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> isSettled (receipt<span class="hljs-symbol">:</span> <span class="hljs-title">RunReceipt</span>) <span class="hljs-symbol">:</span> bool <span class="hljs-symbol">=</span>
+<a id="L48"></a><span class="ln">  48</span>      <span class="hljs-keyword">match</span> receipt <span class="hljs-keyword">with</span>
+<a id="L49"></a><span class="ln">  49</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Ran</span> _
+<a id="L50"></a><span class="ln">  50</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Refused</span> _
+<a id="L51"></a><span class="ln">  51</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Unattributable</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">true</span>
+<a id="L52"></a><span class="ln">  52</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Pending</span> _
+<a id="L53"></a><span class="ln">  53</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Started</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L54"></a><span class="ln">  54</span>  
+<a id="L55"></a><span class="ln">  55</span>    <span class="hljs-comment">/// Wait, event-driven off the engine&#39;s model-changed notification, until the request</span>
+<a id="L56"></a><span class="ln">  56</span>    <span class="hljs-comment">/// settles or `wait` runs out. `justDispatched` covers the gap between dispatching</span>
+<a id="L57"></a><span class="ln">  57</span>    <span class="hljs-comment">/// and the engine recording the request: an unrecorded id is then &quot;queued&quot;, not</span>
+<a id="L58"></a><span class="ln">  58</span>    <span class="hljs-comment">/// &quot;unknown&quot;. Returns the receipt as it stands when the wait ends.</span>
+<a id="L59"></a><span class="ln">  59</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> awaitReceipt
+<a id="L60"></a><span class="ln">  60</span>      (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>)
+<a id="L61"></a><span class="ln">  61</span>      (getModel<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SageFsModel</span>)
+<a id="L62"></a><span class="ln">  62</span>      (requestId<span class="hljs-symbol">:</span> <span class="hljs-title">RunRequestId</span>)
+<a id="L63"></a><span class="ln">  63</span>      (justDispatched<span class="hljs-symbol">:</span> int option)
+<a id="L64"></a><span class="ln">  64</span>      (wait<span class="hljs-symbol">:</span> <span class="hljs-title">TimeSpan</span>)
+<a id="L65"></a><span class="ln">  65</span>      <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">RunReceipt</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L66"></a><span class="ln">  66</span>      <span class="hljs-keyword">let</span> recorded <span class="hljs-symbol">=</span> ref <span class="hljs-literal">false</span>
+<a id="L67"></a><span class="ln">  67</span>      <span class="hljs-keyword">let</span> current () <span class="hljs-symbol">=</span>
+<a id="L68"></a><span class="ln">  68</span>        <span class="hljs-keyword">match</span> observeAnywhere requestId (getModel ()), justDispatched <span class="hljs-keyword">with</span>
+<a id="L69"></a><span class="ln">  69</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Unattributable</span> _, <span class="hljs-title">Some</span> requested <span class="hljs-keyword">when</span> <span class="hljs-keyword">not</span> recorded.<span class="hljs-title">Value</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Pending</span> (requestId, requested)
+<a id="L70"></a><span class="ln">  70</span>        <span class="hljs-symbol">|</span> receipt, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L71"></a><span class="ln">  71</span>          recorded.<span class="hljs-title">Value</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L72"></a><span class="ln">  72</span>          receipt
+<a id="L73"></a><span class="ln">  73</span>      task {
+<a id="L74"></a><span class="ln">  74</span>        <span class="hljs-keyword">match</span> isSettled (current ()) <span class="hljs-symbol">||</span> wait <span class="hljs-symbol">&lt;=</span> <span class="hljs-title">TimeSpan</span>.<span class="hljs-title">Zero</span>, ctx.<span class="hljs-title">StateChanged</span> <span class="hljs-keyword">with</span>
+<a id="L75"></a><span class="ln">  75</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _
+<a id="L76"></a><span class="ln">  76</span>        <span class="hljs-symbol">|</span> _, <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> current ()
+<a id="L77"></a><span class="ln">  77</span>        <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-title">Some</span> changed <span class="hljs-symbol">-&gt;</span>
+<a id="L78"></a><span class="ln">  78</span>          <span class="hljs-keyword">let</span> settled <span class="hljs-symbol">=</span> <span class="hljs-title">TaskCompletionSource</span><span class="hljs-symbol">&lt;</span>unit<span class="hljs-symbol">&gt;</span>(<span class="hljs-title">TaskCreationOptions</span>.<span class="hljs-title">RunContinuationsAsynchronously</span>)
+<a id="L79"></a><span class="ln">  79</span>          <span class="hljs-keyword">use</span> _subscription <span class="hljs-symbol">=</span> changed.<span class="hljs-title">Subscribe</span>(<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> isSettled (current ()) <span class="hljs-keyword">with</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> settled.<span class="hljs-title">TrySetResult</span> () <span class="hljs-symbol">|&gt;</span> ignore <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ())
+<a id="L80"></a><span class="ln">  80</span>          <span class="hljs-comment">// Look again after subscribing, so a change between the first look and the</span>
+<a id="L81"></a><span class="ln">  81</span>          <span class="hljs-comment">// subscription is not lost.</span>
+<a id="L82"></a><span class="ln">  82</span>          <span class="hljs-keyword">match</span> isSettled (current ()) <span class="hljs-keyword">with</span>
+<a id="L83"></a><span class="ln">  83</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> current ()
+<a id="L84"></a><span class="ln">  84</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L85"></a><span class="ln">  85</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> _ <span class="hljs-symbol">=</span> <span class="hljs-title">Task</span>.<span class="hljs-title">WhenAny</span>(settled.<span class="hljs-title">Task</span>, <span class="hljs-title">Task</span>.<span class="hljs-title">Delay</span> wait)
+<a id="L86"></a><span class="ln">  86</span>            <span class="hljs-keyword">return</span> current ()
+<a id="L87"></a><span class="ln">  87</span>      }
+<a id="L88"></a><span class="ln">  88</span>  
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-comment">// ── what source a receipt reflects ───────────────────────────────────────────────────────</span>
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-comment">//</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-comment">// The engine&#39;s record says what the tests did. It cannot say whether the build they ran against was behind the files on disk,</span>
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-comment">// because it never looks at the disk. The daemon does, at the edge: once when a run is dispatched, and once the first time</span>
+<a id="L93"></a><span class="ln">  93</span>    <span class="hljs-comment">// the run is seen settled. The receipt carries the worse of the two (a file edited during the run counts), and that reading</span>
+<a id="L94"></a><span class="ln">  94</span>    <span class="hljs-comment">// is frozen when the run settles, so the same receipt_id never reads differently because of an edit made after it finished.</span>
+<a id="L95"></a><span class="ln">  95</span>  
+<a id="L96"></a><span class="ln">  96</span>    [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L97"></a><span class="ln">  97</span>    <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">SourceStamp</span> <span class="hljs-symbol">=</span>
+<a id="L98"></a><span class="ln">  98</span>      <span class="hljs-comment">/// Read when the run was dispatched; the run has not been seen settled.</span>
+<a id="L99"></a><span class="ln">  99</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">AtDispatch</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SourceState</span>
+<a id="L100"></a><span class="ln"> 100</span>      <span class="hljs-comment">/// The worse of the dispatch reading and the one taken when the run was first seen settled. Final.</span>
+<a id="L101"></a><span class="ln"> 101</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Settled</span> <span class="hljs-keyword">of</span> <span class="hljs-title">SourceState</span>
+<a id="L102"></a><span class="ln"> 102</span>  
+<a id="L103"></a><span class="ln"> 103</span>    <span class="hljs-comment">/// The stamps of recent runs, as many as the engine keeps requests for, twice over: a stamp for a request the engine has</span>
+<a id="L104"></a><span class="ln"> 104</span>    <span class="hljs-comment">/// forgotten is never read, and the bound keeps this from outliving the daemon&#39;s memory of the runs.</span>
+<a id="L105"></a><span class="ln"> 105</span>    <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Stamps</span>() <span class="hljs-symbol">=</span>
+<a id="L106"></a><span class="ln"> 106</span>      <span class="hljs-keyword">let</span> gate <span class="hljs-symbol">=</span> obj ()
+<a id="L107"></a><span class="ln"> 107</span>      <span class="hljs-keyword">let</span> stamps <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">Dictionary</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">RunRequestId</span>, <span class="hljs-title">SourceStamp</span><span class="hljs-symbol">&gt;</span>()
+<a id="L108"></a><span class="ln"> 108</span>      <span class="hljs-keyword">let</span> order <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>.<span class="hljs-title">Queue</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">RunRequestId</span><span class="hljs-symbol">&gt;</span>()
+<a id="L109"></a><span class="ln"> 109</span>      <span class="hljs-keyword">let</span> capacity <span class="hljs-symbol">=</span> <span class="hljs-title">RequestedRuns</span>.maxTracked <span class="hljs-symbol">*</span> <span class="hljs-number">2</span>
+<a id="L110"></a><span class="ln"> 110</span>      <span class="hljs-keyword">member</span> _.<span class="hljs-title">Find</span> (requestId<span class="hljs-symbol">:</span> <span class="hljs-title">RunRequestId</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">SourceStamp</span> voption <span class="hljs-symbol">=</span>
+<a id="L111"></a><span class="ln"> 111</span>        lock gate (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">match</span> stamps.<span class="hljs-title">TryGetValue</span> requestId <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, stamp <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ValueSome</span> stamp <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ValueNone</span>)
+<a id="L112"></a><span class="ln"> 112</span>      <span class="hljs-comment">/// A new reading for the request. Once a request is `Settled` it keeps that reading.</span>
+<a id="L113"></a><span class="ln"> 113</span>      <span class="hljs-keyword">member</span> _.<span class="hljs-title">Put</span> (requestId<span class="hljs-symbol">:</span> <span class="hljs-title">RunRequestId</span>) (stamp<span class="hljs-symbol">:</span> <span class="hljs-title">SourceStamp</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">SourceStamp</span> <span class="hljs-symbol">=</span>
+<a id="L114"></a><span class="ln"> 114</span>        lock gate (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span>
+<a id="L115"></a><span class="ln"> 115</span>          <span class="hljs-keyword">match</span> stamps.<span class="hljs-title">TryGetValue</span> requestId <span class="hljs-keyword">with</span>
+<a id="L116"></a><span class="ln"> 116</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, (<span class="hljs-title">SourceStamp</span>.<span class="hljs-title">Settled</span> _ <span class="hljs-keyword">as</span> final) <span class="hljs-symbol">-&gt;</span> final
+<a id="L117"></a><span class="ln"> 117</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L118"></a><span class="ln"> 118</span>            stamps[requestId] <span class="hljs-symbol">&lt;-</span> stamp
+<a id="L119"></a><span class="ln"> 119</span>            stamp
+<a id="L120"></a><span class="ln"> 120</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L121"></a><span class="ln"> 121</span>            stamps[requestId] <span class="hljs-symbol">&lt;-</span> stamp
+<a id="L122"></a><span class="ln"> 122</span>            order.<span class="hljs-title">Enqueue</span> requestId
+<a id="L123"></a><span class="ln"> 123</span>            <span class="hljs-keyword">while</span> order.<span class="hljs-title">Count</span> <span class="hljs-symbol">&gt;</span> capacity <span class="hljs-keyword">do</span>
+<a id="L124"></a><span class="ln"> 124</span>              stamps.<span class="hljs-title">Remove</span> (order.<span class="hljs-title">Dequeue</span> ()) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L125"></a><span class="ln"> 125</span>            stamp)
+<a id="L126"></a><span class="ln"> 126</span>  
+<a id="L127"></a><span class="ln"> 127</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> runStamps <span class="hljs-symbol">=</span> <span class="hljs-title">Stamps</span>()
+<a id="L128"></a><span class="ln"> 128</span>  
+<a id="L129"></a><span class="ln"> 129</span>    <span class="hljs-comment">/// The source state of a session as the daemon can read it now.</span>
+<a id="L130"></a><span class="ln"> 130</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> sourceOfSession (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (sid<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SourceState</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L131"></a><span class="ln"> 131</span>      task {
+<a id="L132"></a><span class="ln"> 132</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> info <span class="hljs-symbol">=</span> ctx.<span class="hljs-title">SessionOps</span>.<span class="hljs-title">GetSessionInfo</span> (toSessionId sid)
+<a id="L133"></a><span class="ln"> 133</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> warmup <span class="hljs-symbol">=</span> warmupOf ctx sid
+<a id="L134"></a><span class="ln"> 134</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">SourceStateProbe</span>.ofSessionRecord info warmup
+<a id="L135"></a><span class="ln"> 135</span>      }
+<a id="L136"></a><span class="ln"> 136</span>  
+<a id="L137"></a><span class="ln"> 137</span>    <span class="hljs-comment">/// A receipt with the source it reflects. A run that has not finished has no verdict to qualify, so only a settled run is</span>
+<a id="L138"></a><span class="ln"> 138</span>    <span class="hljs-comment">/// read against the disk, and only once.</span>
+<a id="L139"></a><span class="ln"> 139</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> withReflectedSource (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (receipt<span class="hljs-symbol">:</span> <span class="hljs-title">RunReceipt</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">RunReceipt</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L140"></a><span class="ln"> 140</span>      task {
+<a id="L141"></a><span class="ln"> 141</span>        <span class="hljs-keyword">match</span> receipt <span class="hljs-keyword">with</span>
+<a id="L142"></a><span class="ln"> 142</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Ran</span> ran <span class="hljs-symbol">-&gt;</span>
+<a id="L143"></a><span class="ln"> 143</span>          <span class="hljs-keyword">let</span> settle (atDispatch<span class="hljs-symbol">:</span> <span class="hljs-title">SourceState</span>) <span class="hljs-symbol">=</span>
+<a id="L144"></a><span class="ln"> 144</span>            task {
+<a id="L145"></a><span class="ln"> 145</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> atCompletion <span class="hljs-symbol">=</span> sourceOfSession ctx ran.<span class="hljs-title">Session</span>
+<a id="L146"></a><span class="ln"> 146</span>              <span class="hljs-keyword">match</span> runStamps.<span class="hljs-title">Put</span> ran.<span class="hljs-title">RequestId</span> (<span class="hljs-title">SourceStamp</span>.<span class="hljs-title">Settled</span> (<span class="hljs-title">SourceState</span>.worse atDispatch atCompletion)) <span class="hljs-keyword">with</span>
+<a id="L147"></a><span class="ln"> 147</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SourceStamp</span>.<span class="hljs-title">Settled</span> source
+<a id="L148"></a><span class="ln"> 148</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SourceStamp</span>.<span class="hljs-title">AtDispatch</span> source <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">TestRunReceipt</span>.withSource source receipt
+<a id="L149"></a><span class="ln"> 149</span>            }
+<a id="L150"></a><span class="ln"> 150</span>          <span class="hljs-keyword">match</span> runStamps.<span class="hljs-title">Find</span> ran.<span class="hljs-title">RequestId</span> <span class="hljs-keyword">with</span>
+<a id="L151"></a><span class="ln"> 151</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">ValueSome</span> (<span class="hljs-title">SourceStamp</span>.<span class="hljs-title">Settled</span> source) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">TestRunReceipt</span>.withSource source receipt
+<a id="L152"></a><span class="ln"> 152</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">ValueSome</span> (<span class="hljs-title">SourceStamp</span>.<span class="hljs-title">AtDispatch</span> atDispatch) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> settle atDispatch
+<a id="L153"></a><span class="ln"> 153</span>          <span class="hljs-comment">// No reading was taken when this run was dispatched (its stamp aged out), so the run cannot be called in sync.</span>
+<a id="L154"></a><span class="ln"> 154</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">ValueNone</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> settle (<span class="hljs-title">SourceState</span>.<span class="hljs-title">Unknown</span> <span class="hljs-title">UnknownReason</span>.<span class="hljs-title">NotAssessed</span>)
+<a id="L155"></a><span class="ln"> 155</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Refused</span> _
+<a id="L156"></a><span class="ln"> 156</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Pending</span> _
+<a id="L157"></a><span class="ln"> 157</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Started</span> _
+<a id="L158"></a><span class="ln"> 158</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Unattributable</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> receipt
+<a id="L159"></a><span class="ln"> 159</span>      }
+<a id="L160"></a><span class="ln"> 160</span>  
+<a id="L161"></a><span class="ln"> 161</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> describeFilters (request<span class="hljs-symbol">:</span> <span class="hljs-title">RunTestsRequest</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L162"></a><span class="ln"> 162</span>      [ request.<span class="hljs-title">Pattern</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (sprintf <span class="hljs-string">&quot;pattern=%s&quot;</span>)
+<a id="L163"></a><span class="ln"> 163</span>        request.<span class="hljs-title">File</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (sprintf <span class="hljs-string">&quot;file=%s&quot;</span>)
+<a id="L164"></a><span class="ln"> 164</span>        request.<span class="hljs-title">Category</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.map (sprintf <span class="hljs-string">&quot;category=%A&quot;</span>) ]
+<a id="L165"></a><span class="ln"> 165</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.choose id
+<a id="L166"></a><span class="ln"> 166</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-keyword">function</span>
+<a id="L167"></a><span class="ln"> 167</span>        <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;no filters&quot;</span>
+<a id="L168"></a><span class="ln"> 168</span>        <span class="hljs-symbol">|</span> parts <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;, &quot;</span> parts
+<a id="L169"></a><span class="ln"> 169</span>  
+<a id="L170"></a><span class="ln"> 170</span>    <span class="hljs-keyword">let</span> runTests (ctx<span class="hljs-symbol">:</span> <span class="hljs-title">McpContext</span>) (agent<span class="hljs-symbol">:</span> string) (request<span class="hljs-symbol">:</span> <span class="hljs-title">RunTestsRequest</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Task</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">RunTestsOutcome</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L171"></a><span class="ln"> 171</span>      task {
+<a id="L172"></a><span class="ln"> 172</span>        <span class="hljs-keyword">match</span> ctx.<span class="hljs-title">Dispatch</span>, ctx.<span class="hljs-title">GetElmModel</span> <span class="hljs-keyword">with</span>
+<a id="L173"></a><span class="ln"> 173</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> dispatch, <span class="hljs-title">Some</span> getModel <span class="hljs-symbol">-&gt;</span>
+<a id="L174"></a><span class="ln"> 174</span>          <span class="hljs-keyword">match</span> request.<span class="hljs-title">Continue</span> <span class="hljs-keyword">with</span>
+<a id="L175"></a><span class="ln"> 175</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> requestId <span class="hljs-symbol">-&gt;</span>
+<a id="L176"></a><span class="ln"> 176</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> observed <span class="hljs-symbol">=</span> awaitReceipt ctx getModel requestId <span class="hljs-title">None</span> request.<span class="hljs-title">Wait</span>
+<a id="L177"></a><span class="ln"> 177</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> receipt <span class="hljs-symbol">=</span> withReflectedSource ctx observed
+<a id="L178"></a><span class="ln"> 178</span>            <span class="hljs-keyword">return</span> <span class="hljs-title">RunTestsOutcome</span>.<span class="hljs-title">Receipt</span> receipt
+<a id="L179"></a><span class="ln"> 179</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L180"></a><span class="ln"> 180</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resolution <span class="hljs-symbol">=</span> resolveSessionId ctx agent request.<span class="hljs-title">SessionId</span> request.<span class="hljs-title">WorkingDirectory</span>
+<a id="L181"></a><span class="ln"> 181</span>            <span class="hljs-keyword">match</span> resolution <span class="hljs-keyword">with</span>
+<a id="L182"></a><span class="ln"> 182</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Routable</span> sid <span class="hljs-symbol">-&gt;</span>
+<a id="L183"></a><span class="ln"> 183</span>              <span class="hljs-keyword">let</span> cycleState () <span class="hljs-symbol">=</span> (<span class="hljs-title">SageFsModel</span>.cycleOwnedBySession sid (getModel ())).<span class="hljs-title">TestState</span>
+<a id="L184"></a><span class="ln"> 184</span>              <span class="hljs-keyword">let</span> discovered <span class="hljs-symbol">=</span> (cycleState ()).<span class="hljs-title">DiscoveredTests</span>
+<a id="L185"></a><span class="ln"> 185</span>              <span class="hljs-keyword">let</span> matched <span class="hljs-symbol">=</span>
+<a id="L186"></a><span class="ln"> 186</span>                <span class="hljs-title">LiveTestCycleState</span>.filterTestsForExplicitRun discovered request.<span class="hljs-title">File</span> request.<span class="hljs-title">Pattern</span> request.<span class="hljs-title">Category</span>
+<a id="L187"></a><span class="ln"> 187</span>              <span class="hljs-comment">// Whether the build is behind the files is not a reason to refuse a run: the receipt says it (`source`).</span>
+<a id="L188"></a><span class="ln"> 188</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> observation <span class="hljs-symbol">=</span> sessionStatusObservation ctx sid <span class="hljs-title">None</span>
+<a id="L189"></a><span class="ln"> 189</span>              <span class="hljs-keyword">let</span> trust <span class="hljs-symbol">=</span> <span class="hljs-title">Verification</span>.<span class="hljs-title">SessionTrust</span>.classify observation
+<a id="L190"></a><span class="ln"> 190</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">TestRunReceipt</span>.plan trust discovered matched (describeFilters request) <span class="hljs-keyword">with</span>
+<a id="L191"></a><span class="ln"> 191</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">RunPlan</span>.<span class="hljs-title">Refuse</span> refusal <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">RunTestsOutcome</span>.<span class="hljs-title">Receipt</span> (<span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Refused</span> refusal)
+<a id="L192"></a><span class="ln"> 192</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">RunPlan</span>.<span class="hljs-title">Run</span> cases <span class="hljs-symbol">-&gt;</span>
+<a id="L193"></a><span class="ln"> 193</span>                <span class="hljs-comment">// The same attribution check the cohort landing gate makes: the tests must have been</span>
+<a id="L194"></a><span class="ln"> 194</span>                <span class="hljs-comment">// discovered into THIS session&#39;s own cycle, or the run would verify another session&#39;s code.</span>
+<a id="L195"></a><span class="ln"> 195</span>                <span class="hljs-keyword">match</span> <span class="hljs-title">CohortLandingVerify</span>.preflight sid (cases <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> tc <span class="hljs-symbol">-&gt;</span> tc.<span class="hljs-title">Id</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofArray) (cycleState ()) <span class="hljs-keyword">with</span>
+<a id="L196"></a><span class="ln"> 196</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">CohortLandingVerify</span>.<span class="hljs-title">Preflight</span>.<span class="hljs-title">NotAttributed</span> ids <span class="hljs-symbol">-&gt;</span>
+<a id="L197"></a><span class="ln"> 197</span>                  <span class="hljs-keyword">return</span> <span class="hljs-title">RunTestsOutcome</span>.<span class="hljs-title">Receipt</span> (<span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Refused</span> (<span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NotAttributed</span> ids))
+<a id="L198"></a><span class="ln"> 198</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">CohortLandingVerify</span>.<span class="hljs-title">Preflight</span>.<span class="hljs-title">NotDiscovered</span>
+<a id="L199"></a><span class="ln"> 199</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">CohortLandingVerify</span>.<span class="hljs-title">Preflight</span>.<span class="hljs-title">NothingToRun</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L200"></a><span class="ln"> 200</span>                  <span class="hljs-keyword">return</span> <span class="hljs-title">RunTestsOutcome</span>.<span class="hljs-title">Receipt</span> (<span class="hljs-title">RunReceipt</span>.<span class="hljs-title">Refused</span> <span class="hljs-title">RunRefusal</span>.<span class="hljs-title">NotDiscovered</span>)
+<a id="L201"></a><span class="ln"> 201</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">CohortLandingVerify</span>.<span class="hljs-title">Preflight</span>.<span class="hljs-title">Dispatch</span> dispatchCases <span class="hljs-symbol">-&gt;</span>
+<a id="L202"></a><span class="ln"> 202</span>                  <span class="hljs-keyword">let</span> requestId <span class="hljs-symbol">=</span> <span class="hljs-title">RunRequestId</span>.fresh ()
+<a id="L203"></a><span class="ln"> 203</span>                  <span class="hljs-comment">// The disk, as it is at the moment the run is asked for.</span>
+<a id="L204"></a><span class="ln"> 204</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> atDispatch <span class="hljs-symbol">=</span> sourceOfSession ctx sid
+<a id="L205"></a><span class="ln"> 205</span>                  runStamps.<span class="hljs-title">Put</span> requestId (<span class="hljs-title">SourceStamp</span>.<span class="hljs-title">AtDispatch</span> atDispatch) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L206"></a><span class="ln"> 206</span>                  dispatch (<span class="hljs-title">SageFsMsg</span>.<span class="hljs-title">Event</span> (<span class="hljs-title">TuiEvent</span>.<span class="hljs-title">RunTestsRequested</span> (<span class="hljs-title">Some</span> sid, dispatchCases, <span class="hljs-title">Some</span> requestId)))
+<a id="L207"></a><span class="ln"> 207</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> observed <span class="hljs-symbol">=</span> awaitReceipt ctx getModel requestId (<span class="hljs-title">Some</span> dispatchCases.<span class="hljs-title">Length</span>) request.<span class="hljs-title">Wait</span>
+<a id="L208"></a><span class="ln"> 208</span>                  <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> receipt <span class="hljs-symbol">=</span> withReflectedSource ctx observed
+<a id="L209"></a><span class="ln"> 209</span>                  <span class="hljs-keyword">return</span> <span class="hljs-title">RunTestsOutcome</span>.<span class="hljs-title">Receipt</span> receipt
+<a id="L210"></a><span class="ln"> 210</span>            <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span>
+<a id="L211"></a><span class="ln"> 211</span>              <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> blocker <span class="hljs-symbol">=</span> sessionRoutingError ctx request.<span class="hljs-title">SessionId</span> request.<span class="hljs-title">WorkingDirectory</span> other
+<a id="L212"></a><span class="ln"> 212</span>              <span class="hljs-keyword">return</span> <span class="hljs-title">RunTestsOutcome</span>.<span class="hljs-title">NotRoutable</span> (formatSessionResolution other, blocker)
+<a id="L213"></a><span class="ln"> 213</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">RunTestsOutcome</span>.<span class="hljs-title">NoEngine</span>
+<a id="L214"></a><span class="ln"> 214</span>      }
+<a id="L215"></a><span class="ln"> 215</span>  
+<a id="L216"></a><span class="ln"> 216</span>    <span class="hljs-comment">/// The category names a caller may filter on, one spelling each. Anything else is a</span>
+<a id="L217"></a><span class="ln"> 217</span>    <span class="hljs-comment">/// custom category; blank means no filter.</span>
+<a id="L218"></a><span class="ln"> 218</span>    <span class="hljs-keyword">let</span> parseCategory (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">TestCategory</span> option <span class="hljs-symbol">=</span>
+<a id="L219"></a><span class="ln"> 219</span>      <span class="hljs-keyword">match</span> (<span class="hljs-keyword">match</span> isNull text <span class="hljs-keyword">with</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> text).<span class="hljs-title">Trim</span>().<span class="hljs-title">ToLowerInvariant</span>() <span class="hljs-keyword">with</span>
+<a id="L220"></a><span class="ln"> 220</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L221"></a><span class="ln"> 221</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;unit&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Unit</span>
+<a id="L222"></a><span class="ln"> 222</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;integration&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Integration</span>
+<a id="L223"></a><span class="ln"> 223</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;browser&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Browser</span>
+<a id="L224"></a><span class="ln"> 224</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;benchmark&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Benchmark</span>
+<a id="L225"></a><span class="ln"> 225</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;architecture&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Architecture</span>
+<a id="L226"></a><span class="ln"> 226</span>      <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;property&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> <span class="hljs-title">TestCategory</span>.<span class="hljs-title">Property</span>
+<a id="L227"></a><span class="ln"> 227</span>      <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-title">TestCategory</span>.<span class="hljs-title">Custom</span> other)
+<a id="L228"></a><span class="ln"> 228</span>  
+</pre></body></html>

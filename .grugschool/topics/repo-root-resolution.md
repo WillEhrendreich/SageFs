@@ -12,7 +12,7 @@ tools: proof, grill, quiz-why
 ## why
 
 compiled code remembers where the compiler saw it. a moved test assembly can then read a fixture from a tree that no longer exists. RepoPaths resolves the checkout during the run. an explicit SAGEFS_REPO_ROOT wins, then the executing assembly location leads, and the working directory is the last fallback (SageFs.Core/RepoPaths.fs:174#Environment.GetEnvironmentVariable, SageFs.Core/RepoPaths.fs:166#operator). the walk looks for SageFs.slnx and stops after 24 levels (SageFs.Core/RepoPaths.fs:51#SageFs.slnx, SageFs.Core/RepoPaths.fs:57#unbounded). it accepts .git as a file or a directory, so a worktree passes the same probe as a normal checkout (SageFs.Core/RepoPaths.fs:74#Directory.Exists).
-
+---
 the decisive line is SageFs.Core/RepoPaths.fs:139#Reflection.Assembly.GetExecutingAssembly.
 
 ```proof

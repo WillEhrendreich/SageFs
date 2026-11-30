@@ -12,7 +12,7 @@ tools: proof, grill, quiz-why, demon-watch
 ## why
 
 the isolated host needs the project's compiler, so its build carries the project's SDK identity and the exact embedded source bytes. one source list drives the resources, the cache copy and the host project (SageFs.Core/FsiHostBuild.fs:18#written). the cache key hashes the SDK version and those sources, and ensureBuiltWith adds the renamed Harmony bytes before it chooses the directory (SageFs.Core/FsiHostBuild.fs:118#either, SageFs.Core/FsiHostBuild.fs:331#selection.Version). the generated global.json disables roll-forward, so a nearby SDK cannot silently replace the selected one (SageFs.Core/FsiHostBuild.fs:128#previews).
-
+---
 the decisive line is SageFs.Core/FsiHostBuild.fs:130#rollForward.
 
 ```proof

@@ -12,7 +12,7 @@
   </head>
   <body data-page="sagefs-loop">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="sagefs-loop.html" data-page="sagefs-loop" aria-current="page">one message changes state, and effects cross one edge</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
@@ -53,11 +53,11 @@
 </figure>
 <p>Live-testing state belongs to a session. A write to a named background session creates its own cycle when the map has no entry yet. A read falls back to an empty cycle and never borrows Primary (<a href="SageFs/SageFsApp.fs.html#L345"><code>SageFs/SageFsApp.fs:345#WRITE-path</code></a>). The active pointer can move while Primary still carries another session's discovery, so ownership reads the discovery map itself (<a href="SageFs/SageFsApp.fs.html#L374"><code>SageFs/SageFsApp.fs:374#cycleOwnedBySession</code></a>). Primary also refuses a second owner while it still carries discovery, run phases or a rebuild (<a href="SageFs/SageFsApp.fs.html#L317"><code>SageFs/SageFsApp.fs:317#SessionDiscovery.IsEmpty</code></a>).</p>
 <p>Streamed results need two bounds. <code>PendingRunSummary</code> keeps counts and a capped reason list because its only consumer is the final summary line. The old retained result array grew without bound when completion never arrived (<a href="SageFs/SageFsApp.fs.html#L68"><code>SageFs/SageFsApp.fs:68#GB</code></a>, <a href="SageFs/SageFsApp.fs.html#L87"><code>SageFs/SageFsApp.fs:87#retained</code></a>). The queue holds at most 400 raw results before the drain, and it never merges batches across sessions or a run start (<a href="SageFs/SageFsApp.fs.html#L404"><code>SageFs/SageFsApp.fs:404#400</code></a>).</p>
-<p>A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (<a href="SageFs/SageFsEffectHandler.fs.html#L54"><code>SageFs/SageFsEffectHandler.fs:54#computed</code></a>, <a href="SageFs/SageFsEffectHandler.fs.html#L62"><code>SageFs/SageFsEffectHandler.fs:62#chars</code></a>). Every source-binding path announces that same fact through <code>SourceBound</code>.</p>
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-loop-seam.svg" alt="A message enters a pure update press that emits state and an effect parcel; below, a cycle rack is keyed to the session that owns discovery rather than the active pointer.">
-  <figcaption>Cycle ownership follows the session that carries discovery while the active pointer may move.</figcaption>
+  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses stamps for identity, route, authority and state on its way to one worker; typed refusals fall into bins below.">
+  <figcaption>The route leads through SessionManager to one worker per session. The cycle rack keys state to the session that owns discovery.</figcaption>
 </figure>
+<p>A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (<a href="SageFs/SageFsEffectHandler.fs.html#L54"><code>SageFs/SageFsEffectHandler.fs:54#computed</code></a>, <a href="SageFs/SageFsEffectHandler.fs.html#L62"><code>SageFs/SageFsEffectHandler.fs:62#chars</code></a>). Every source-binding path announces that same fact through <code>SourceBound</code>.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A view that writes model fields splits event ordering across two places. Two messages can land in a different order on another run, and replay stops producing the same state.</p>
 <p>A worker callback that mutates the model runs beside the update loop. Its write can interleave with a user action. Effects and reply messages keep that work outside the pure step.</p>
@@ -65,13 +65,13 @@
 <p>Retaining every result ties memory to run length. A missing completion event leaves no drain. Keep counts, cap distinct reasons and bound the raw queue.</p>
 <p>Hashing the file records text the session may never have evaluated. Hash the exact buffer text that crossed the worker boundary.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>Read <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a> first for the process and settings that exist before the first message. Then read <code>SageFs/SageFsApp.fs</code> from <code>SageFsMsg</code> through <code>SageFsUpdate</code>, followed by <code>SageFs/SageFsEffectHandler.fs</code> from <code>EffectDeps</code> through <code>execute</code>. <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> reads the resulting model through per-session queries, and the browser runs Datastar rather than this loop. <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> dispatches tool work into the same message path.</p>
 <figure class="thesis-diagram">
-  <img src="art/cadence-b-loop-seam.svg" alt="Below the update seam a bounded sack keeps counts and a capped reason list beside a 400-result queue, and a source-bound tag hashes the exact buffer bytes.">
-  <figcaption>Counts, capped reasons and a source tag keep a live run small and exact.</figcaption>
+  <img src="art/cadence-a-host-id.svg" alt="An admission gate caps waiting calls at 256; a silence ceiling reports HostSilent while its ticket stays on the pending board.">
+  <figcaption>The admission gate caps waiting calls and the ceiling leaves a ticket pending. The live sack caps counts and reasons so one run stays small.</figcaption>
 </figure>
+<p>Read <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a> first for the settings in place before the first message. Then read <code>SageFs/SageFsApp.fs</code> from <code>SageFsMsg</code> through <code>SageFsUpdate</code>, and <code>SageFs/SageFsEffectHandler.fs</code> from <code>EffectDeps</code> through <code>execute</code>. <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> reads the model through per-session queries. <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> joins the same message path.</p>
 <h2 id="try-it">try it</h2>
-<p>The first proof resolves a cycle by the session that owns discovery. It does not ask which session the pointer names.</p>
+<p>The first proof resolves a cycle by the session that owns discovery.</p>
 <p>the decisive line is <a href="SageFs/SageFsApp.fs.html#L374"><code>SageFs/SageFsApp.fs:374#cycleOwnedBySession.</code></a></p>
 <div class="callout proof"><strong class="callout-label">source anchor: this line is in the file</strong><p>run <code>sed -n &#39;374,385p&#39; SageFs/SageFsApp.fs</code></p>
 <p>It prints:</p><pre><code>  let cycleOwnedBySession (sessionId: string) (model: SageFsModel) : Features.LiveTesting.LiveTestCycleState =
@@ -131,51 +131,45 @@ flowchart LR
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
 <section class="round" data-topic="sagefs-loop" data-total="6"><p class="grill-score"></p>
-          <div class="q" id="q-one-message" data-q="sagefs-loop/q-one-message" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+          <div class="q" id="q-one-message" data-q="sagefs-loop/q-one-message" data-level="4" data-kind="choice" data-answer-hash="340ca71c" data-why="A single pure step makes the daemon's ordering replayable, and a test can feed one message without a worker or a socket." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q1 · </b>grug wants to trace how one keystroke changes the daemon. which path does every state change take?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">one SageFsMsg value enters a pure update that returns a new model and effects</button></li><li><button type="button" class="opt" data-i="2">each worker keeps its own model and the daemon merges the copies it receives</button></li><li><button type="button" class="opt" data-i="3">the view writes the model field it cares about and tells no other part of the daemon</button></li><li><button type="button" class="opt" data-i="4">the effect handler builds the next model after it finishes its input and output work</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. one SageFsMsg value enters a pure update that returns a new model and effects</p><div class="why-answer"><b>why</b><p>A single pure step makes the daemon's ordering replayable, and a test can feed one message without a worker or a socket.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-effect-edge" data-q="sagefs-loop/q-effect-edge" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+          <div class="q" id="q-effect-edge" data-q="sagefs-loop/q-effect-edge" data-level="4" data-kind="choice" data-answer-hash="370cabd5" data-why="Impure work lives behind an injected record, so tests replace workers and the compiler still checks the call shapes." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>grug needs a worker call from a key press. where does that call run?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">in a global singleton that every module reaches through a static field</button></li><li><button type="button" class="opt" data-i="2">in the handler, which runs an effect value against injected EffectDeps</button></li><li><button type="button" class="opt" data-i="3">inside update, so the model can wait for the worker answer before it continues</button></li><li><button type="button" class="opt" data-i="4">in a view, which calls the worker and patches the page when the answer lands</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. in the handler, which runs an effect value against injected EffectDeps</p><div class="why-answer"><b>why</b><p>Impure work lives behind an injected record, so tests replace workers and the compiler still checks the call shapes.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-bounded-summary" data-q="sagefs-loop/q-bounded-summary" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+          <div class="q" id="q-bounded-summary" data-q="sagefs-loop/q-bounded-summary" data-level="4" data-kind="choice" data-answer-hash="370cabd5" data-why="The completion event can go missing, so the aggregate counts as results arrive and never keeps the result bodies." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q3 · </b>a live run streams ten thousand results and never sends a completion event. what keeps the daemon's memory flat?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the array of every result is kept so the summary can be recomputed on demand</button></li><li><button type="button" class="opt" data-i="2">the aggregate keeps counts and caps the distinct never-reported reasons</button></li><li><button type="button" class="opt" data-i="3">the worker drops results after the first hundred and reports a total count</button></li><li><button type="button" class="opt" data-i="4">the summary is rebuilt from the test store each time the panel is drawn</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the aggregate keeps counts and caps the distinct never-reported reasons</p><div class="why-answer"><b>why</b><p>The completion event can go missing, so the aggregate counts as results arrive and never keeps the result bodies.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-source-bound" data-q="sagefs-loop/q-source-bound" data-level="4" data-kind="choice" data-answer="2" data-transfer="false">
+          <div class="q" id="q-source-bound" data-q="sagefs-loop/q-source-bound" data-level="4" data-kind="choice" data-answer-hash="370cabd5" data-why="An unsaved buffer differs from disk, so the record hashes the exact text the session received." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q4 · </b>the landing gate reuses a session and must know what text that session holds. which blob id is recorded?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the id of the session's warmup copy taken when the worker started</button></li><li><button type="button" class="opt" data-i="2">the id of the buffer text the session actually took, hashed as bytes</button></li><li><button type="button" class="opt" data-i="3">the id of the file on disk at the moment the save event fires</button></li><li><button type="button" class="opt" data-i="4">the id of the last git commit that touched the path being evaluated</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the id of the buffer text the session actually took, hashed as bytes</p><div class="why-answer"><b>why</b><p>An unsaved buffer differs from disk, so the record hashes the exact text the session received.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-cycle-by-session" data-q="sagefs-loop/q-cycle-by-session" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+          <div class="q" id="q-cycle-by-session" data-q="sagefs-loop/q-cycle-by-session" data-level="4" data-kind="choice" data-answer-hash="310ca263" data-why="Writes may create a missing background slot, while reads use an empty fallback. That keeps warmup discovery attached to its session without changing the active pointer." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q5 · </b>a background session reports warmup discovery while another session stays active. where should the tests land?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">in Primary, because the daemon has one live-testing state and the background session can borrow it</button></li><li><button type="button" class="opt" data-i="2">in the next session that becomes active, because discovery waits for a viewer to claim it</button></li><li><button type="button" class="opt" data-i="3">in a daemon-global test map, because every client reads the same discovered test list</button></li><li><button type="button" class="opt" data-i="4">in a background cycle created for that session, without moving the active pointer</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. in a background cycle created for that session, without moving the active pointer</p><div class="why-answer"><b>why</b><p>Writes may create a missing background slot, while reads use an empty fallback. That keeps warmup discovery attached to its session without changing the active pointer.</p>
 </div></div></details>
           </div>
-          <div class="q" id="q-primary-owner" data-q="sagefs-loop/q-primary-owner" data-level="4" data-kind="choice" data-answer="4" data-transfer="false">
+          <div class="q" id="q-primary-owner" data-q="sagefs-loop/q-primary-owner" data-level="4" data-kind="choice" data-answer-hash="310ca263" data-why="The active pointer and Primary's discovery owner can diverge after a stop. Reading the discovery map finds the cycle that actually carries the requested tests." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q6 · </b>Primary still carries session A's discovery after the active pointer moves to B. how should a verifier find B's tests?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">merge both cycles and pick the first test whose name matches the request</button></li><li><button type="button" class="opt" data-i="2">clear Primary and rerun discovery for B, because the old data has no owner</button></li><li><button type="button" class="opt" data-i="3">read Primary again, because the active pointer now proves that Primary belongs to B</button></li><li><button type="button" class="opt" data-i="4">look in B's own cycle, because discovery ownership decides the source</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. look in B's own cycle, because discovery ownership decides the source</p><div class="why-answer"><b>why</b><p>The active pointer and Primary's discovery owner can diverge after a stop. Reading the discovery map finds the cycle that actually carries the requested tests.</p>
 </div></div></details>
           </div>

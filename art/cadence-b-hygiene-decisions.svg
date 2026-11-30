@@ -12,25 +12,25 @@
   <path d="M0 0 H1600 V96 L1510 84 L1380 104 L1220 88 L1030 108 L840 86 L660 106 L470 88 L280 110 L90 90 L0 104 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
   <path d="M0 900 V812 L160 830 L330 808 L510 832 L700 810 L890 834 L1080 808 L1270 830 L1440 806 L1600 826 V900 Z" fill="#1a120c" stroke="#1a120c" stroke-width="8"/>
 
-  <text x="800" y="148" fill="#f2a33a" font-family="sans-serif" font-size="36" font-weight="700" text-anchor="middle">gather facts, name a standing, plan, recheck, then act</text>
+  <text x="800" y="148" fill="#f2a33a" font-family="sans-serif" font-size="57.60" font-weight="700" text-anchor="middle">gather facts, name a standing, plan, recheck, then act</text>
 
   <!-- facts slip -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
     <path d="M86 238 L392 230 L408 470 L102 478 Z" fill="#1a120c" transform="translate(10 12)"/>
     <path d="M86 238 L392 230 L408 470 L102 478 Z" fill="#f0e6d2"/>
   </g>
-  <text x="247" y="282" fill="#1a120c" font-family="sans-serif" font-size="26" font-weight="700" text-anchor="middle">facts at the edge</text>
-  <g fill="#cdbfa6" stroke="#1a120c" stroke-width="5" stroke-linejoin="round" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="17">
+  <text x="247" y="282" fill="#1a120c" font-family="sans-serif" font-size="41.60" font-weight="700" text-anchor="middle">facts at the edge</text>
+  <g fill="#cdbfa6" stroke="#1a120c" stroke-width="5" stroke-linejoin="round" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="27.20">
     <rect x="118" y="308" width="252" height="40" transform="rotate(-1 244 328)"/>
     <rect x="120" y="356" width="252" height="40" transform="rotate(1 246 376)"/>
     <rect x="122" y="404" width="252" height="40" transform="rotate(-1 248 424)"/>
   </g>
-  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="17" text-anchor="middle">
+  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="27.20" text-anchor="middle">
     <text x="244" y="334" transform="rotate(-1 244 328)">git status</text>
     <text x="246" y="382" transform="rotate(1 246 376)">process table</text>
     <text x="248" y="430" transform="rotate(-1 248 424)">size · owner liveness</text>
   </g>
-  <text x="247" y="462" fill="#ee7048" font-family="sans-serif" font-size="17" text-anchor="middle">the file decides nothing</text>
+  <text x="247" y="462" fill="#ee7048" font-family="sans-serif" font-size="27.20" text-anchor="middle">the file decides nothing</text>
   <path d="M408 352 L474 352" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
   <path d="M474 352 L446 326 L446 378 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
 
@@ -39,25 +39,25 @@
     <path d="M500 224 L846 224 L830 480 L516 480 Z" fill="#1a120c" transform="translate(10 12)"/>
     <path d="M500 224 L846 224 L830 480 L516 480 Z" fill="#6e4c30"/>
   </g>
-  <text x="673" y="278" fill="#f0e6d2" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="28" font-weight="700" text-anchor="middle">standingOf</text>
-  <text x="673" y="310" fill="#cdbfa6" font-family="sans-serif" font-size="18" text-anchor="middle">total · deterministic · no disk</text>
+  <text x="673" y="278" fill="#f0e6d2" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="44.80" font-weight="700" text-anchor="middle">standingOf</text>
+  <text x="673" y="310" fill="#cdbfa6" font-family="sans-serif" font-size="28.80" text-anchor="middle">total · deterministic · no disk</text>
   <g fill="none" stroke="#1a120c" stroke-width="8">
     <circle cx="673" cy="390" r="54" fill="#3d2c1e"/>
     <circle cx="673" cy="390" r="54" stroke="#f2a33a" stroke-width="5" stroke-dasharray="10 12"/>
   </g>
   <path d="M673 390 L673 352 M673 390 L704 406" stroke="#f0e6d2" stroke-width="8" stroke-linecap="round"/>
-  <text x="673" y="466" fill="#f0e6d2" font-family="sans-serif" font-size="18" text-anchor="middle">same facts and clock, same answer</text>
+  <text x="673" y="466" fill="#f0e6d2" font-family="sans-serif" font-size="28.80" text-anchor="middle">same facts and clock, same answer</text>
   <path d="M846 352 L936 352" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
   <path d="M936 352 L908 326 L908 378 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
 
   <!-- three doors -->
-  <text x="1230" y="242" fill="#f0e6d2" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">what a standing allows</text>
+  <text x="1230" y="242" fill="#f0e6d2" font-family="sans-serif" font-size="38.40" font-weight="700" text-anchor="middle">what a standing allows</text>
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
     <path d="M948 486 L948 306 Q1010 272 1072 306 L1072 486 Z" fill="#9cc27f"/>
     <path d="M1116 486 L1116 306 Q1178 272 1240 306 L1240 486 Z" fill="#f2a33a"/>
     <path d="M1284 486 L1284 306 Q1346 272 1408 306 L1408 486 Z" fill="#3d2c1e"/>
   </g>
-  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="15" font-weight="700" text-anchor="middle">
+  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" font-weight="700" text-anchor="middle">
     <text x="1010" y="372">Reclaimable</text>
     <text x="1010" y="396">one confirm</text>
     <text x="1178" y="372">NeedsReview</text>
@@ -66,22 +66,22 @@
     <text x="1346" y="396" fill="#f0e6d2">left alone</text>
   </g>
   <path d="M1428 306 L1536 306 L1536 486 L1428 486 Z" fill="#1a120c" stroke="#ee7048" stroke-width="7" stroke-dasharray="12 10"/>
-  <text x="1482" y="384" fill="#ee7048" font-family="sans-serif" font-size="17" text-anchor="middle">unknown</text>
-  <text x="1482" y="410" fill="#ee7048" font-family="sans-serif" font-size="17" text-anchor="middle">stays shut</text>
+  <text x="1482" y="384" fill="#ee7048" font-family="sans-serif" font-size="27.20" text-anchor="middle">unknown</text>
+  <text x="1482" y="410" fill="#ee7048" font-family="sans-serif" font-size="27.20" text-anchor="middle">stays shut</text>
 
   <!-- plan ticket -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
     <path d="M92 548 L520 542 L536 726 L108 732 Z" fill="#1a120c" transform="translate(9 11)"/>
     <path d="M92 548 L520 542 L536 726 L108 732 Z" fill="#f0e6d2"/>
   </g>
-  <text x="314" y="590" fill="#1a120c" font-family="sans-serif" font-size="24" font-weight="700" text-anchor="middle">plan: a description, no disk</text>
+  <text x="314" y="590" fill="#1a120c" font-family="sans-serif" font-size="38.40" font-weight="700" text-anchor="middle">plan: a description, no disk</text>
   <g stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
     <path d="M126 616 L504 612 L508 668 L130 672 Z" fill="#f2a33a"/>
   </g>
-  <text x="316" y="652" fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="20" font-weight="700" text-anchor="middle">plan id</text>
+  <text x="316" y="652" fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="32.00" font-weight="700" text-anchor="middle">plan id</text>
   <path d="M198 700 L278 700 M352 700 L432 700" stroke="#1a120c" stroke-width="5"/>
   <path d="M238 682 L238 718 M392 682 L392 718" stroke="#ee7048" stroke-width="8" stroke-linecap="round"/>
-  <text x="316" y="762" fill="#ee7048" font-family="sans-serif" font-size="16" text-anchor="middle">safeOnly: confirm shown id only</text>
+  <text x="316" y="762" fill="#ee7048" font-family="sans-serif" font-size="25.60" text-anchor="middle">safeOnly: confirm shown id only</text>
   <path d="M536 636 L596 636" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
   <path d="M596 636 L568 610 L568 662 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
 
@@ -90,34 +90,34 @@
     <path d="M620 540 L984 540 L984 730 L620 730 Z" fill="#1a120c" transform="translate(9 11)"/>
     <path d="M620 540 L984 540 L984 730 L620 730 Z" fill="#3d2c1e"/>
   </g>
-  <text x="802" y="580" fill="#f0e6d2" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24" font-weight="700" text-anchor="middle">afterLook</text>
+  <text x="802" y="580" fill="#f0e6d2" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="38.40" font-weight="700" text-anchor="middle">afterLook</text>
   <g fill="#f0e6d2" stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
     <rect x="650" y="606" width="300" height="44" transform="rotate(-1 800 628)"/>
     <rect x="650" y="660" width="300" height="44" transform="rotate(1 800 682)"/>
   </g>
-  <g fill="#1a120c" font-family="sans-serif" font-size="18" font-weight="700" text-anchor="middle">
+  <g fill="#1a120c" font-family="sans-serif" font-size="28.80" font-weight="700" text-anchor="middle">
     <text x="800" y="635" transform="rotate(-1 800 628)">identity still the same?</text>
     <text x="800" y="689" transform="rotate(1 800 682)">fresh standing reclaimable?</text>
   </g>
   <path d="M984 636 L1050 636" stroke="#9cc27f" stroke-width="10" stroke-linecap="round"/>
   <path d="M1050 636 L1022 610 L1022 662 Z" fill="#9cc27f" stroke="#1a120c" stroke-width="6"/>
   <path d="M802 730 L802 764" stroke="#ee7048" stroke-width="8" stroke-linecap="round"/>
-  <text x="802" y="790" fill="#ee7048" font-family="sans-serif" font-size="16" text-anchor="middle">changed: skip. Never operate.</text>
+  <text x="802" y="790" fill="#ee7048" font-family="sans-serif" font-size="25.60" text-anchor="middle">changed: skip. Never operate.</text>
 
   <!-- guard arch -->
   <g stroke="#1a120c" stroke-width="10" stroke-linejoin="round">
     <path d="M1070 720 L1070 596 Q1090 548 1164 548 Q1238 548 1258 596 L1258 720 Z" fill="#6e4c30"/>
     <path d="M1096 720 L1096 604 Q1114 570 1164 570 Q1214 570 1232 604 L1232 720 Z" fill="#2a1d14"/>
   </g>
-  <text x="1164" y="640" fill="#f0e6d2" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="19" font-weight="700" text-anchor="middle">Guard</text>
-  <text x="1164" y="666" fill="#cdbfa6" font-family="sans-serif" font-size="15" text-anchor="middle">inside root</text>
+  <text x="1164" y="640" fill="#f0e6d2" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="30.40" font-weight="700" text-anchor="middle">Guard</text>
+  <text x="1164" y="666" fill="#cdbfa6" font-family="sans-serif" font-size="24.00" text-anchor="middle">inside root</text>
   <path d="M1164 720 L1164 762" stroke="#9cc27f" stroke-width="9" stroke-linecap="round"/>
   <g transform="rotate(9 1372 660)">
     <path d="M1300 630 L1452 630 L1452 678 L1300 678 Z" fill="#ee7048" stroke="#1a120c" stroke-width="7"/>
     <path d="M1320 646 L1432 662 M1432 646 L1320 662" stroke="#1a120c" stroke-width="7" stroke-linecap="round"/>
   </g>
-  <text x="1376" y="724" fill="#ee7048" font-family="sans-serif" font-size="17" text-anchor="middle">symlink escapes refused</text>
-  <text x="1468" y="788" fill="#9cc27f" font-family="sans-serif" font-size="17" text-anchor="middle">operations run last</text>
+  <text x="1376" y="724" fill="#ee7048" font-family="sans-serif" font-size="27.20" text-anchor="middle">symlink escapes refused</text>
+  <text x="1468" y="788" fill="#9cc27f" font-family="sans-serif" font-size="27.20" text-anchor="middle">operations run last</text>
 
-  <text x="800" y="852" fill="#9cc27f" font-family="sans-serif" font-size="21" text-anchor="middle">a decision from facts, a confirmation for one plan, and a path that stays put</text>
+  <text x="800" y="852" fill="#9cc27f" font-family="sans-serif" font-size="33.60" text-anchor="middle">a decision from facts, a confirmation for one plan, and a path that stays put</text>
 </svg>

@@ -1,171 +1,184 @@
-module LemScore.Tests.ClassifyTests
-
-open Expecto
-open Expecto.Flip
-open LemScore.Types
-open LemScore.CmdcStream
-open LemScore.Classify
-open LemScore.Tests.Samples
-
-let private facts (s: RunStream) (exitCode: int) (oracle: OracleVerdict) : RunFacts =
-  { Stream = s; CmdcExit = exitCode; Oracle = oracle; OracleOutput = "oracle said no"; Cleanup = Clean; ResidueSessions = [] }
-
-let private okSession = "State Ready, loadedProjects [DemoEnv]"
-
-/// A clean run: status check, session, eval, reset, eval.
-let private cleanRun : RunStream =
-  stream
-    [ sagefsCall 1 "get_daemon_status" "{}" """{"state":"Ready"}"""
-      sagefsCall 2 "create_project_session" "{}" "session abc12345 created"
-      sagefsCall 3 "get_session_status" "{}" okSession
-      sagefsCall 4 "send_fsharp_code" "{}" "val it: int = 1" ]
-    finishedOk
-
-let private stageOf (a: Assessment) = a.FellOver |> List.map _.Stage
-
-[<Tests>]
-let outcomeTests =
-  testList "Classify outcome" [
-    testCase "oracle passed with nothing to recover from is Pass" <| fun _ ->
-      (assess (facts cleanRun 0 OraclePassed)).Outcome |> Expect.equal "outcome" Pass
-
-    testCase "oracle passed after a SageFs error is PassWithRecovery" <| fun _ ->
-      let s =
-        stream
-          [ sagefsCall 1 "create_project_session" "{}" "Failed to create session: bad path → Next: use an absolute path"
-            sagefsCall 2 "create_project_session" "{}" "session abc12345 created"
-            sagefsCall 3 "send_fsharp_code" "{}" "val it: int = 1" ]
-          finishedOk
-      let a = assess (facts s 0 OraclePassed)
-      a.Outcome |> Expect.equal "outcome" PassWithRecovery
-      stageOf a |> Expect.contains "the error is placed at its stage" SessionCreate
-
-    testCase "oracle passed but a session was left behind is PassWithRecovery with a Cleanup finding" <| fun _ ->
-      let f = { facts cleanRun 0 OraclePassed with ResidueSessions = [ "abc12345" ]; Cleanup = ResidueStopped }
-      let a = assess f
-      a.Outcome |> Expect.equal "outcome" PassWithRecovery
-      stageOf a |> Expect.contains "residue is reported" Cleanup
-
-    testCase "oracle passed at the turn cap is PassWithRecovery" <| fun _ ->
-      (assess (facts cleanRun 8 OraclePassed)).Outcome |> Expect.equal "outcome" PassWithRecovery
-
-    testCase "finished cleanly but the oracle failed is Fail, never the model's claim" <| fun _ ->
-      let a = assess (facts cleanRun 0 (OracleFailed 1))
-      a.Outcome |> Expect.equal "outcome" Fail
-      stageOf a |> Expect.contains "the oracle failure is a finding" Oracle
-      a.FellOver |> List.find (fun f -> f.Stage = Oracle) |> _.Evidence |> Expect.equal "evidence is the oracle output" "oracle said no"
-
-    testCase "session setup errors and no eval, oracle failed, is Blocked" <| fun _ ->
-      let s =
-        stream
-          [ sagefsCall 1 "create_project_session" "{}" "Failed to create session: Not all DLLs are found → Next: build"
-            sagefsCall 2 "get_session_status" "{}" """{"state":"Faulted"}""" ]
-          finishedOk
-      let a = assess (facts s 0 (OracleFailed 1))
-      a.Outcome |> Expect.equal "outcome" Blocked
-      stageOf a |> Expect.contains "faulted warmup is named" SessionWarmup
-
-    testCase "exit 8 with the oracle failing is MaxTurns and the budget finding says when SageFs was first used" <| fun _ ->
-      let s = stream [ sagefsCall 1 "get_daemon_status" "{}" "{}"; sagefsCall 2 "list_sessions" "{}" "[]" ] [ runEnd "max_turns" 2; resultLine "max_turns" None "" ]
-      let a = assess (facts s 8 (OracleFailed 1))
-      a.Outcome |> Expect.equal "outcome" MaxTurns
-      let budget = a.FellOver |> List.find (fun f -> f.Stage = Budget)
-      budget.Evidence |> Expect.stringContains "first eval never" "first successful eval at turn never"
-
-    testCase "the harness timeout killing the run, oracle failing, is Incomplete" <| fun _ ->
-      let s = stream [ sagefsCall 1 "get_daemon_status" "{}" "{}" ] []
-      (assess (facts s 124 (OracleFailed 1))).Outcome |> Expect.equal "outcome" Incomplete
-
-    testCase "an oracle that did not run is a HarnessError, because there is no verdict" <| fun _ ->
-      (assess (facts cleanRun 0 OracleNotRun)).Outcome |> Expect.equal "outcome" HarnessError
-
-    testCase "no events at all is a HarnessError" <| fun _ ->
-      (assess (facts emptyStream 1 (OracleFailed 1))).Outcome |> Expect.equal "outcome" HarnessError
-
-    testCase "an auth failure inside the sandbox is a HarnessError, not a provider problem" <| fun _ ->
-      (assess (facts emptyStream 3 (OracleFailed 1))).Outcome |> Expect.equal "outcome" HarnessError
-  ]
-
-[<Tests>]
-let providerTests =
-  testList "Classify provider errors" [
-    testCase "exit 5 is ProviderQuota, not a SageFs failure" <| fun _ ->
-      let s = stream [] [ resultLine "error" (Some "You've reached today's limit on Ling 3.0 Flash Sante.") "" ]
-      let a = assess (facts s 5 (OracleFailed 1))
-      a.Outcome |> Expect.equal "outcome" ProviderQuota
-      a.Provider |> Expect.equal "kind" (Some RateLimited)
-
-    testCase "a quota run records no SageFs fellOver beyond the oracle" <| fun _ ->
-      let s = stream [] [ resultLine "error" (Some "You've reached today's limit on X.") "" ]
-      let a = assess (facts s 5 (OracleFailed 1))
-      a.FellOver |> List.filter (fun f -> f.Stage <> Oracle && f.Stage <> Registration) |> Expect.isEmpty "nothing else"
-
-    testCase "exit 10 is ProviderQuota (insufficient credits)" <| fun _ ->
-      let a = assess (facts emptyStream 10 (OracleFailed 1))
-      a.Outcome |> Expect.equal "outcome" ProviderQuota
-      a.Provider |> Expect.equal "kind" (Some InsufficientCredits)
-
-    testCase "connection and server errors are provider outcomes too" <| fun _ ->
-      (assess (facts emptyStream 6 (OracleFailed 1))).Provider |> Expect.equal "connection" (Some ConnectionFailed)
-      (assess (facts emptyStream 7 (OracleFailed 1))).Provider |> Expect.equal "server" (Some ServerFailed)
-
-    testCase "quota wording in a generic exit-1 error is still a quota" <| fun _ ->
-      let s = stream [] [ resultLine "error" (Some "Rate limit exceeded. Please wait.") "" ]
-      (assess (facts s 1 (OracleFailed 1))).Outcome |> Expect.equal "outcome" ProviderQuota
-
-    testCase "a provider error after the oracle already passed does not erase the pass" <| fun _ ->
-      let a = assess (facts cleanRun 5 OraclePassed)
-      (a.Outcome = ProviderQuota) |> Expect.isFalse "the work was done"
-  ]
-
-[<Tests>]
-let fellOverTests =
-  testList "Classify fellOver" [
-    testCase "reaching for dotnet build before any eval is an Adoption finding with the command" <| fun _ ->
-      let s =
-        stream
-          [ sagefsCall 1 "get_daemon_status" "{}" "{}"
-            shellCall 2 "dotnet build" "Build succeeded" ]
-          finishedOk
-      let a = assess (facts s 0 (OracleFailed 1))
-      let f = a.FellOver |> List.find (fun f -> f.Stage = Adoption)
-      f.Evidence |> Expect.stringContains "the command" "dotnet build"
-
-    testCase "dotnet after a successful eval is the final gate, not a finding" <| fun _ ->
-      let s =
-        stream
-          [ sagefsCall 1 "send_fsharp_code" "{}" "val it: int = 1"
-            shellCall 2 "dotnet run --project Tests" "passed" ]
-          finishedOk
-      stageOf (assess (facts s 0 OraclePassed)) |> Expect.isEmpty "no findings"
-
-    testCase "a lemming that never called SageFs is a Registration finding" <| fun _ ->
-      let s = stream [ shellCall 1 "ls" "x" ] finishedOk
-      stageOf (assess (facts s 0 (OracleFailed 1))) |> Expect.contains "registration" Registration
-
-    testCase "the same call three times in a row is a loop" <| fun _ ->
-      let one n = sagefsCall n "get_session_status" """{"x":1}""" "State Starting"
-      let s = stream [ one 1 @ one 2 @ one 3 ] finishedOk
-      let a = assess (facts s 0 (OracleFailed 1))
-      a.FellOver |> List.exists (fun f -> f.Symptom.Contains "repeated") |> Expect.isTrue "loop reported"
-
-    testCase "identical errors collapse to one finding with a count" <| fun _ ->
-      let bad n = sagefsCall n "send_fsharp_code" "{}" "Error: session is busy → Next: wait"
-      let s = stream [ bad 1 @ bad 2 ] finishedOk
-      let findings = (assess (facts s 0 OraclePassed)).FellOver |> List.filter (fun f -> f.Stage = Eval)
-      findings |> List.length |> Expect.equal "one finding" 1
-      (List.head findings).Symptom |> Expect.stringContains "counted" "(x2)"
-
-    testCase "a tool Command Code refused as non-existent is a ToolSurface finding" <| fun _ ->
-      let s = stream [ [ toolQueued "c1" "sagefs_eval" "{}"; toolDenied "c1" "sagefs_eval" ] ] finishedOk
-      stageOf (assess (facts s 0 OraclePassed)) |> Expect.contains "tool surface" ToolSurface
-
-    testCase "a plain F# compile error inside an eval is the lemming's own, not a SageFs error" <| fun _ ->
-      let s = stream [ sagefsCall 1 "send_fsharp_code" "{}" "stdin(1,1): error FS0039: The value 'x' is not defined" ] finishedOk
-      (assess (facts s 0 OraclePassed)).Outcome |> Expect.equal "no recovery needed" Pass
-
-    testCase "stop_session refusing another connection's session is placed at Cleanup" <| fun _ ->
-      let s = sampleStream "sagefs-error-and-shell.ndjson"
-      let a = assess (facts s 0 (OracleFailed 1))
-      stageOf a |> Expect.contains "cleanup stage" Cleanup
-  ]
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>scripts/lemmings/LemScore.Tests/ClassifyTests.fs</title>
+<link rel="stylesheet" href="../../../grug.css">
+<link rel="stylesheet" href="../../../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../../../index.html">back to the school</a></p>
+<h1>scripts/lemmings/LemScore.Tests/ClassifyTests.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">ClassifyTests</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>.<span class="hljs-title">Flip</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Types</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">CmdcStream</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Classify</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">LemScore</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">Samples</span>
+<a id="L9"></a><span class="ln">   9</span>  
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> facts (s<span class="hljs-symbol">:</span> <span class="hljs-title">RunStream</span>) (exitCode<span class="hljs-symbol">:</span> int) (oracle<span class="hljs-symbol">:</span> <span class="hljs-title">OracleVerdict</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">RunFacts</span> <span class="hljs-symbol">=</span>
+<a id="L11"></a><span class="ln">  11</span>    { <span class="hljs-title">Stream</span> <span class="hljs-symbol">=</span> s; <span class="hljs-title">CmdcExit</span> <span class="hljs-symbol">=</span> exitCode; <span class="hljs-title">Oracle</span> <span class="hljs-symbol">=</span> oracle; <span class="hljs-title">OracleOutput</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;oracle said no&quot;</span>; <span class="hljs-title">Cleanup</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Clean</span>; <span class="hljs-title">ResidueSessions</span> <span class="hljs-symbol">=</span> [] }
+<a id="L12"></a><span class="ln">  12</span>  
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> okSession <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;State Ready, loadedProjects [DemoEnv]&quot;</span>
+<a id="L14"></a><span class="ln">  14</span>  
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// A clean run: status check, session, eval, reset, eval.</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> cleanRun <span class="hljs-symbol">:</span> <span class="hljs-title">RunStream</span> <span class="hljs-symbol">=</span>
+<a id="L17"></a><span class="ln">  17</span>    stream
+<a id="L18"></a><span class="ln">  18</span>      [ sagefsCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;get_daemon_status&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;&quot;&quot;{&quot;state&quot;:&quot;Ready&quot;}&quot;&quot;&quot;</span>
+<a id="L19"></a><span class="ln">  19</span>        sagefsCall <span class="hljs-number">2</span> <span class="hljs-string">&quot;create_project_session&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;session abc12345 created&quot;</span>
+<a id="L20"></a><span class="ln">  20</span>        sagefsCall <span class="hljs-number">3</span> <span class="hljs-string">&quot;get_session_status&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> okSession
+<a id="L21"></a><span class="ln">  21</span>        sagefsCall <span class="hljs-number">4</span> <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;val it: int = 1&quot;</span> ]
+<a id="L22"></a><span class="ln">  22</span>      finishedOk
+<a id="L23"></a><span class="ln">  23</span>  
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> stageOf (a<span class="hljs-symbol">:</span> <span class="hljs-title">Assessment</span>) <span class="hljs-symbol">=</span> a.<span class="hljs-title">FellOver</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map _.<span class="hljs-title">Stage</span>
+<a id="L25"></a><span class="ln">  25</span>  
+<a id="L26"></a><span class="ln">  26</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-keyword">let</span> outcomeTests <span class="hljs-symbol">=</span>
+<a id="L28"></a><span class="ln">  28</span>    testList <span class="hljs-string">&quot;Classify outcome&quot;</span> [
+<a id="L29"></a><span class="ln">  29</span>      testCase <span class="hljs-string">&quot;oracle passed with nothing to recover from is Pass&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L30"></a><span class="ln">  30</span>        (assess (facts cleanRun <span class="hljs-number">0</span> <span class="hljs-title">OraclePassed</span>)).<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">Pass</span>
+<a id="L31"></a><span class="ln">  31</span>  
+<a id="L32"></a><span class="ln">  32</span>      testCase <span class="hljs-string">&quot;oracle passed after a SageFs error is PassWithRecovery&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L33"></a><span class="ln">  33</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span>
+<a id="L34"></a><span class="ln">  34</span>          stream
+<a id="L35"></a><span class="ln">  35</span>            [ sagefsCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;create_project_session&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;Failed to create session: bad path → Next: use an absolute path&quot;</span>
+<a id="L36"></a><span class="ln">  36</span>              sagefsCall <span class="hljs-number">2</span> <span class="hljs-string">&quot;create_project_session&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;session abc12345 created&quot;</span>
+<a id="L37"></a><span class="ln">  37</span>              sagefsCall <span class="hljs-number">3</span> <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;val it: int = 1&quot;</span> ]
+<a id="L38"></a><span class="ln">  38</span>            finishedOk
+<a id="L39"></a><span class="ln">  39</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess (facts s <span class="hljs-number">0</span> <span class="hljs-title">OraclePassed</span>)
+<a id="L40"></a><span class="ln">  40</span>        a.<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">PassWithRecovery</span>
+<a id="L41"></a><span class="ln">  41</span>        stageOf a <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;the error is placed at its stage&quot;</span> <span class="hljs-title">SessionCreate</span>
+<a id="L42"></a><span class="ln">  42</span>  
+<a id="L43"></a><span class="ln">  43</span>      testCase <span class="hljs-string">&quot;oracle passed but a session was left behind is PassWithRecovery with a Cleanup finding&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L44"></a><span class="ln">  44</span>        <span class="hljs-keyword">let</span> f <span class="hljs-symbol">=</span> { facts cleanRun <span class="hljs-number">0</span> <span class="hljs-title">OraclePassed</span> <span class="hljs-keyword">with</span> <span class="hljs-title">ResidueSessions</span> <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;abc12345&quot;</span> ]; <span class="hljs-title">Cleanup</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ResidueStopped</span> }
+<a id="L45"></a><span class="ln">  45</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess f
+<a id="L46"></a><span class="ln">  46</span>        a.<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">PassWithRecovery</span>
+<a id="L47"></a><span class="ln">  47</span>        stageOf a <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;residue is reported&quot;</span> <span class="hljs-title">Cleanup</span>
+<a id="L48"></a><span class="ln">  48</span>  
+<a id="L49"></a><span class="ln">  49</span>      testCase <span class="hljs-string">&quot;oracle passed at the turn cap is PassWithRecovery&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L50"></a><span class="ln">  50</span>        (assess (facts cleanRun <span class="hljs-number">8</span> <span class="hljs-title">OraclePassed</span>)).<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">PassWithRecovery</span>
+<a id="L51"></a><span class="ln">  51</span>  
+<a id="L52"></a><span class="ln">  52</span>      testCase <span class="hljs-string">&quot;finished cleanly but the oracle failed is Fail, never the model&#39;s claim&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L53"></a><span class="ln">  53</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess (facts cleanRun <span class="hljs-number">0</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))
+<a id="L54"></a><span class="ln">  54</span>        a.<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">Fail</span>
+<a id="L55"></a><span class="ln">  55</span>        stageOf a <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;the oracle failure is a finding&quot;</span> <span class="hljs-title">Oracle</span>
+<a id="L56"></a><span class="ln">  56</span>        a.<span class="hljs-title">FellOver</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.find (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Oracle</span>) <span class="hljs-symbol">|&gt;</span> _.<span class="hljs-title">Evidence</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;evidence is the oracle output&quot;</span> <span class="hljs-string">&quot;oracle said no&quot;</span>
+<a id="L57"></a><span class="ln">  57</span>  
+<a id="L58"></a><span class="ln">  58</span>      testCase <span class="hljs-string">&quot;session setup errors and no eval, oracle failed, is Blocked&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L59"></a><span class="ln">  59</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span>
+<a id="L60"></a><span class="ln">  60</span>          stream
+<a id="L61"></a><span class="ln">  61</span>            [ sagefsCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;create_project_session&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;Failed to create session: Not all DLLs are found → Next: build&quot;</span>
+<a id="L62"></a><span class="ln">  62</span>              sagefsCall <span class="hljs-number">2</span> <span class="hljs-string">&quot;get_session_status&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;&quot;&quot;{&quot;state&quot;:&quot;Faulted&quot;}&quot;&quot;&quot;</span> ]
+<a id="L63"></a><span class="ln">  63</span>            finishedOk
+<a id="L64"></a><span class="ln">  64</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess (facts s <span class="hljs-number">0</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))
+<a id="L65"></a><span class="ln">  65</span>        a.<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">Blocked</span>
+<a id="L66"></a><span class="ln">  66</span>        stageOf a <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;faulted warmup is named&quot;</span> <span class="hljs-title">SessionWarmup</span>
+<a id="L67"></a><span class="ln">  67</span>  
+<a id="L68"></a><span class="ln">  68</span>      testCase <span class="hljs-string">&quot;exit 8 with the oracle failing is MaxTurns and the budget finding says when SageFs was first used&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L69"></a><span class="ln">  69</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> stream [ sagefsCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;get_daemon_status&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;{}&quot;</span>; sagefsCall <span class="hljs-number">2</span> <span class="hljs-string">&quot;list_sessions&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;[]&quot;</span> ] [ runEnd <span class="hljs-string">&quot;max_turns&quot;</span> <span class="hljs-number">2</span>; resultLine <span class="hljs-string">&quot;max_turns&quot;</span> <span class="hljs-title">None</span> <span class="hljs-string">&quot;&quot;</span> ]
+<a id="L70"></a><span class="ln">  70</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess (facts s <span class="hljs-number">8</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))
+<a id="L71"></a><span class="ln">  71</span>        a.<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">MaxTurns</span>
+<a id="L72"></a><span class="ln">  72</span>        <span class="hljs-keyword">let</span> budget <span class="hljs-symbol">=</span> a.<span class="hljs-title">FellOver</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.find (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Budget</span>)
+<a id="L73"></a><span class="ln">  73</span>        budget.<span class="hljs-title">Evidence</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;first eval never&quot;</span> <span class="hljs-string">&quot;first successful eval at turn never&quot;</span>
+<a id="L74"></a><span class="ln">  74</span>  
+<a id="L75"></a><span class="ln">  75</span>      testCase <span class="hljs-string">&quot;the harness timeout killing the run, oracle failing, is Incomplete&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L76"></a><span class="ln">  76</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> stream [ sagefsCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;get_daemon_status&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> ] []
+<a id="L77"></a><span class="ln">  77</span>        (assess (facts s <span class="hljs-number">124</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))).<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">Incomplete</span>
+<a id="L78"></a><span class="ln">  78</span>  
+<a id="L79"></a><span class="ln">  79</span>      testCase <span class="hljs-string">&quot;an oracle that did not run is a HarnessError, because there is no verdict&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L80"></a><span class="ln">  80</span>        (assess (facts cleanRun <span class="hljs-number">0</span> <span class="hljs-title">OracleNotRun</span>)).<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">HarnessError</span>
+<a id="L81"></a><span class="ln">  81</span>  
+<a id="L82"></a><span class="ln">  82</span>      testCase <span class="hljs-string">&quot;no events at all is a HarnessError&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L83"></a><span class="ln">  83</span>        (assess (facts emptyStream <span class="hljs-number">1</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))).<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">HarnessError</span>
+<a id="L84"></a><span class="ln">  84</span>  
+<a id="L85"></a><span class="ln">  85</span>      testCase <span class="hljs-string">&quot;an auth failure inside the sandbox is a HarnessError, not a provider problem&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L86"></a><span class="ln">  86</span>        (assess (facts emptyStream <span class="hljs-number">3</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))).<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">HarnessError</span>
+<a id="L87"></a><span class="ln">  87</span>    ]
+<a id="L88"></a><span class="ln">  88</span>  
+<a id="L89"></a><span class="ln">  89</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L90"></a><span class="ln">  90</span>  <span class="hljs-keyword">let</span> providerTests <span class="hljs-symbol">=</span>
+<a id="L91"></a><span class="ln">  91</span>    testList <span class="hljs-string">&quot;Classify provider errors&quot;</span> [
+<a id="L92"></a><span class="ln">  92</span>      testCase <span class="hljs-string">&quot;exit 5 is ProviderQuota, not a SageFs failure&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L93"></a><span class="ln">  93</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> stream [] [ resultLine <span class="hljs-string">&quot;error&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-string">&quot;You&#39;ve reached today&#39;s limit on Ling 3.0 Flash Sante.&quot;</span>) <span class="hljs-string">&quot;&quot;</span> ]
+<a id="L94"></a><span class="ln">  94</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess (facts s <span class="hljs-number">5</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))
+<a id="L95"></a><span class="ln">  95</span>        a.<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">ProviderQuota</span>
+<a id="L96"></a><span class="ln">  96</span>        a.<span class="hljs-title">Provider</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;kind&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">RateLimited</span>)
+<a id="L97"></a><span class="ln">  97</span>  
+<a id="L98"></a><span class="ln">  98</span>      testCase <span class="hljs-string">&quot;a quota run records no SageFs fellOver beyond the oracle&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L99"></a><span class="ln">  99</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> stream [] [ resultLine <span class="hljs-string">&quot;error&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-string">&quot;You&#39;ve reached today&#39;s limit on X.&quot;</span>) <span class="hljs-string">&quot;&quot;</span> ]
+<a id="L100"></a><span class="ln"> 100</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess (facts s <span class="hljs-number">5</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))
+<a id="L101"></a><span class="ln"> 101</span>        a.<span class="hljs-title">FellOver</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">Stage</span> <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">Oracle</span> <span class="hljs-symbol">&amp;&amp;</span> f.<span class="hljs-title">Stage</span> <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">Registration</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;nothing else&quot;</span>
+<a id="L102"></a><span class="ln"> 102</span>  
+<a id="L103"></a><span class="ln"> 103</span>      testCase <span class="hljs-string">&quot;exit 10 is ProviderQuota (insufficient credits)&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L104"></a><span class="ln"> 104</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess (facts emptyStream <span class="hljs-number">10</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))
+<a id="L105"></a><span class="ln"> 105</span>        a.<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">ProviderQuota</span>
+<a id="L106"></a><span class="ln"> 106</span>        a.<span class="hljs-title">Provider</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;kind&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">InsufficientCredits</span>)
+<a id="L107"></a><span class="ln"> 107</span>  
+<a id="L108"></a><span class="ln"> 108</span>      testCase <span class="hljs-string">&quot;connection and server errors are provider outcomes too&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L109"></a><span class="ln"> 109</span>        (assess (facts emptyStream <span class="hljs-number">6</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))).<span class="hljs-title">Provider</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;connection&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">ConnectionFailed</span>)
+<a id="L110"></a><span class="ln"> 110</span>        (assess (facts emptyStream <span class="hljs-number">7</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))).<span class="hljs-title">Provider</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;server&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-title">ServerFailed</span>)
+<a id="L111"></a><span class="ln"> 111</span>  
+<a id="L112"></a><span class="ln"> 112</span>      testCase <span class="hljs-string">&quot;quota wording in a generic exit-1 error is still a quota&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L113"></a><span class="ln"> 113</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> stream [] [ resultLine <span class="hljs-string">&quot;error&quot;</span> (<span class="hljs-title">Some</span> <span class="hljs-string">&quot;Rate limit exceeded. Please wait.&quot;</span>) <span class="hljs-string">&quot;&quot;</span> ]
+<a id="L114"></a><span class="ln"> 114</span>        (assess (facts s <span class="hljs-number">1</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))).<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;outcome&quot;</span> <span class="hljs-title">ProviderQuota</span>
+<a id="L115"></a><span class="ln"> 115</span>  
+<a id="L116"></a><span class="ln"> 116</span>      testCase <span class="hljs-string">&quot;a provider error after the oracle already passed does not erase the pass&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L117"></a><span class="ln"> 117</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess (facts cleanRun <span class="hljs-number">5</span> <span class="hljs-title">OraclePassed</span>)
+<a id="L118"></a><span class="ln"> 118</span>        (a.<span class="hljs-title">Outcome</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ProviderQuota</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the work was done&quot;</span>
+<a id="L119"></a><span class="ln"> 119</span>    ]
+<a id="L120"></a><span class="ln"> 120</span>  
+<a id="L121"></a><span class="ln"> 121</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L122"></a><span class="ln"> 122</span>  <span class="hljs-keyword">let</span> fellOverTests <span class="hljs-symbol">=</span>
+<a id="L123"></a><span class="ln"> 123</span>    testList <span class="hljs-string">&quot;Classify fellOver&quot;</span> [
+<a id="L124"></a><span class="ln"> 124</span>      testCase <span class="hljs-string">&quot;reaching for dotnet build before any eval is an Adoption finding with the command&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L125"></a><span class="ln"> 125</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span>
+<a id="L126"></a><span class="ln"> 126</span>          stream
+<a id="L127"></a><span class="ln"> 127</span>            [ sagefsCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;get_daemon_status&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;{}&quot;</span>
+<a id="L128"></a><span class="ln"> 128</span>              shellCall <span class="hljs-number">2</span> <span class="hljs-string">&quot;dotnet build&quot;</span> <span class="hljs-string">&quot;Build succeeded&quot;</span> ]
+<a id="L129"></a><span class="ln"> 129</span>            finishedOk
+<a id="L130"></a><span class="ln"> 130</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess (facts s <span class="hljs-number">0</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))
+<a id="L131"></a><span class="ln"> 131</span>        <span class="hljs-keyword">let</span> f <span class="hljs-symbol">=</span> a.<span class="hljs-title">FellOver</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.find (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Adoption</span>)
+<a id="L132"></a><span class="ln"> 132</span>        f.<span class="hljs-title">Evidence</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the command&quot;</span> <span class="hljs-string">&quot;dotnet build&quot;</span>
+<a id="L133"></a><span class="ln"> 133</span>  
+<a id="L134"></a><span class="ln"> 134</span>      testCase <span class="hljs-string">&quot;dotnet after a successful eval is the final gate, not a finding&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L135"></a><span class="ln"> 135</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span>
+<a id="L136"></a><span class="ln"> 136</span>          stream
+<a id="L137"></a><span class="ln"> 137</span>            [ sagefsCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;val it: int = 1&quot;</span>
+<a id="L138"></a><span class="ln"> 138</span>              shellCall <span class="hljs-number">2</span> <span class="hljs-string">&quot;dotnet run --project Tests&quot;</span> <span class="hljs-string">&quot;passed&quot;</span> ]
+<a id="L139"></a><span class="ln"> 139</span>            finishedOk
+<a id="L140"></a><span class="ln"> 140</span>        stageOf (assess (facts s <span class="hljs-number">0</span> <span class="hljs-title">OraclePassed</span>)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;no findings&quot;</span>
+<a id="L141"></a><span class="ln"> 141</span>  
+<a id="L142"></a><span class="ln"> 142</span>      testCase <span class="hljs-string">&quot;a lemming that never called SageFs is a Registration finding&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L143"></a><span class="ln"> 143</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> stream [ shellCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;ls&quot;</span> <span class="hljs-string">&quot;x&quot;</span> ] finishedOk
+<a id="L144"></a><span class="ln"> 144</span>        stageOf (assess (facts s <span class="hljs-number">0</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;registration&quot;</span> <span class="hljs-title">Registration</span>
+<a id="L145"></a><span class="ln"> 145</span>  
+<a id="L146"></a><span class="ln"> 146</span>      testCase <span class="hljs-string">&quot;the same call three times in a row is a loop&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L147"></a><span class="ln"> 147</span>        <span class="hljs-keyword">let</span> one n <span class="hljs-symbol">=</span> sagefsCall n <span class="hljs-string">&quot;get_session_status&quot;</span> <span class="hljs-string">&quot;&quot;&quot;{&quot;x&quot;:1}&quot;&quot;&quot;</span> <span class="hljs-string">&quot;State Starting&quot;</span>
+<a id="L148"></a><span class="ln"> 148</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> stream [ one <span class="hljs-number">1</span> <span class="hljs-symbol">@</span> one <span class="hljs-number">2</span> <span class="hljs-symbol">@</span> one <span class="hljs-number">3</span> ] finishedOk
+<a id="L149"></a><span class="ln"> 149</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess (facts s <span class="hljs-number">0</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))
+<a id="L150"></a><span class="ln"> 150</span>        a.<span class="hljs-title">FellOver</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">Symptom</span>.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;repeated&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;loop reported&quot;</span>
+<a id="L151"></a><span class="ln"> 151</span>  
+<a id="L152"></a><span class="ln"> 152</span>      testCase <span class="hljs-string">&quot;identical errors collapse to one finding with a count&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L153"></a><span class="ln"> 153</span>        <span class="hljs-keyword">let</span> bad n <span class="hljs-symbol">=</span> sagefsCall n <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;Error: session is busy → Next: wait&quot;</span>
+<a id="L154"></a><span class="ln"> 154</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> stream [ bad <span class="hljs-number">1</span> <span class="hljs-symbol">@</span> bad <span class="hljs-number">2</span> ] finishedOk
+<a id="L155"></a><span class="ln"> 155</span>        <span class="hljs-keyword">let</span> findings <span class="hljs-symbol">=</span> (assess (facts s <span class="hljs-number">0</span> <span class="hljs-title">OraclePassed</span>)).<span class="hljs-title">FellOver</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> f <span class="hljs-symbol">-&gt;</span> f.<span class="hljs-title">Stage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Eval</span>)
+<a id="L156"></a><span class="ln"> 156</span>        findings <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;one finding&quot;</span> <span class="hljs-number">1</span>
+<a id="L157"></a><span class="ln"> 157</span>        (<span class="hljs-title">List</span>.head findings).<span class="hljs-title">Symptom</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;counted&quot;</span> <span class="hljs-string">&quot;(x2)&quot;</span>
+<a id="L158"></a><span class="ln"> 158</span>  
+<a id="L159"></a><span class="ln"> 159</span>      testCase <span class="hljs-string">&quot;a tool Command Code refused as non-existent is a ToolSurface finding&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L160"></a><span class="ln"> 160</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> stream [ [ toolQueued <span class="hljs-string">&quot;c1&quot;</span> <span class="hljs-string">&quot;sagefs_eval&quot;</span> <span class="hljs-string">&quot;{}&quot;</span>; toolDenied <span class="hljs-string">&quot;c1&quot;</span> <span class="hljs-string">&quot;sagefs_eval&quot;</span> ] ] finishedOk
+<a id="L161"></a><span class="ln"> 161</span>        stageOf (assess (facts s <span class="hljs-number">0</span> <span class="hljs-title">OraclePassed</span>)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;tool surface&quot;</span> <span class="hljs-title">ToolSurface</span>
+<a id="L162"></a><span class="ln"> 162</span>  
+<a id="L163"></a><span class="ln"> 163</span>      testCase <span class="hljs-string">&quot;a plain F# compile error inside an eval is the lemming&#39;s own, not a SageFs error&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L164"></a><span class="ln"> 164</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> stream [ sagefsCall <span class="hljs-number">1</span> <span class="hljs-string">&quot;send_fsharp_code&quot;</span> <span class="hljs-string">&quot;{}&quot;</span> <span class="hljs-string">&quot;stdin(1,1): error FS0039: The value &#39;x&#39; is not defined&quot;</span> ] finishedOk
+<a id="L165"></a><span class="ln"> 165</span>        (assess (facts s <span class="hljs-number">0</span> <span class="hljs-title">OraclePassed</span>)).<span class="hljs-title">Outcome</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no recovery needed&quot;</span> <span class="hljs-title">Pass</span>
+<a id="L166"></a><span class="ln"> 166</span>  
+<a id="L167"></a><span class="ln"> 167</span>      testCase <span class="hljs-string">&quot;stop_session refusing another connection&#39;s session is placed at Cleanup&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L168"></a><span class="ln"> 168</span>        <span class="hljs-keyword">let</span> s <span class="hljs-symbol">=</span> sampleStream <span class="hljs-string">&quot;sagefs-error-and-shell.ndjson&quot;</span>
+<a id="L169"></a><span class="ln"> 169</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> assess (facts s <span class="hljs-number">0</span> (<span class="hljs-title">OracleFailed</span> <span class="hljs-number">1</span>))
+<a id="L170"></a><span class="ln"> 170</span>        stageOf a <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;cleanup stage&quot;</span> <span class="hljs-title">Cleanup</span>
+<a id="L171"></a><span class="ln"> 171</span>    ]
+<a id="L172"></a><span class="ln"> 172</span>  
+</pre></body></html>

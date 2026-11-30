@@ -12,7 +12,7 @@ tools: proof, grill, quiz-why
 ## why
 
 one host serves many calls at once. dispatch gives each call a fresh id, puts its waiter in pending, and sends a request built with that id (SageFs.Core/FsiHostClient.fs:150#ConcurrentDictionary, SageFs.Core/FsiHostClient.fs:262#Interlocked.Increment). the read loop removes the matching waiter. it lists every Response case with no wildcard, so a new case fails compilation until somebody routes it (SageFs.Core/FsiHostClient.fs:216#compile).
-
+---
 the decisive line is SageFs.Core/FsiHostClient.fs:262#Interlocked.Increment.
 
 ```proof

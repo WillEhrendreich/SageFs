@@ -50,10 +50,6 @@
   <path d="M620 700 L620 352 Q624 244 700 196 Q800 152 900 196 Q976 244 980 352 L980 700 Z" fill="#332317" stroke="#1a120c" stroke-width="14" stroke-linejoin="round"/>
   <path d="M648 700 L648 358 Q652 266 716 224 Q800 184 884 224 Q948 266 952 358 L952 700 Z" fill="#20160f" stroke="#9a7048" stroke-width="6" stroke-linejoin="round"/>
   <ellipse cx="800" cy="412" rx="250" ry="198" fill="url(#torch)"/>
-  <g fill="#6e4c30" opacity=".5">
-    <circle cx="684" cy="268" r="4"/><circle cx="706" cy="258" r="5"/><circle cx="728" cy="272" r="4"/>
-    <circle cx="694" cy="286" r="4"/><circle cx="716" cy="292" r="5"/>
-  </g>
 
   <!-- the session registry shelf -->
   <g transform="translate(848 262)">
@@ -97,9 +93,6 @@
   <path d="M40 664 L190 642 L440 646 L548 658 L544 730 L190 742 L44 732 Z" fill="#4a3122" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
   <path d="M84 650 L78 424 Q82 374 294 360 Q506 374 510 424 L504 650 Z" fill="#1a120c" transform="translate(8 10)"/>
   <path d="M80 646 L74 420 Q78 370 290 356 Q502 370 506 420 L500 646 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="12" stroke-linejoin="round"/>
-  <g fill="#4a3122" opacity=".5">
-    <circle cx="140" cy="452" r="4"/><circle cx="162" cy="442" r="5"/><circle cx="184" cy="456" r="4"/>
-  </g>
   <path d="M66 394 L520 388 L522 418 L68 424 Z" fill="#4a3122" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
 
   <!-- its own port door -->
@@ -135,9 +128,6 @@
   <path d="M1052 658 L1160 646 L1410 642 L1560 664 L1556 732 L1410 742 L1056 730 Z" fill="#4a3122" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
   <path d="M1090 650 L1094 424 Q1098 374 1310 360 Q1522 374 1526 424 L1520 650 Z" fill="#1a120c" transform="translate(8 10)"/>
   <path d="M1086 646 L1090 420 Q1094 370 1306 356 Q1518 370 1522 420 L1516 646 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="12" stroke-linejoin="round"/>
-  <g fill="#4a3122" opacity=".5">
-    <circle cx="1414" cy="452" r="4"/><circle cx="1436" cy="442" r="5"/><circle cx="1458" cy="456" r="4"/>
-  </g>
   <path d="M1080 394 L1534 388 L1536 418 L1082 424 Z" fill="#4a3122" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
 
   <!-- its own port door -->

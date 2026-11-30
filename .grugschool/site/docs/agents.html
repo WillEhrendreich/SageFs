@@ -12,7 +12,7 @@
   </head>
   <body data-page="doc" data-root="../">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="doc.html" data-page="doc" aria-current="page">Using SageFs with AI agents</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
 <div class="doc-page"><h1 id="using-sagefs-with-ai-agents">Using SageFs with AI agents</h1>
@@ -38,7 +38,7 @@ gate, run once when the work is done.</strong></p>
 <li>Run the full build and tests once, at the end.</li>
 </ol>
 <h2 id="install-the-skill">1. Install the skill</h2>
-<p>The skill is a folder, <a href="../skills/sagefs/"><code>skills/sagefs/</code></a>. The agent loads
+<p>The skill is a folder, <a href="../skills/sagefs/SKILL.html"><code>skills/sagefs/</code></a>. The agent loads
 <a href="../skills/sagefs/SKILL.md"><code>SKILL.md</code></a> on every F# task. It is short: the
 first-minute checklist, the loop, the rules that bite before a first edit, and
 a few lines for an agent that spawns other agents (see
@@ -235,7 +235,7 @@ what those mean: stop, say where it left the loop, and resume from the REPL.</li
 <li><strong>Use the prompt.</strong> SageFs ships an MCP prompt, <code>back_to_the_repl</code>. In Claude
 Code that's the slash command <code>/mcp__sagefs__back_to_the_repl</code>. It puts the
 loop back in front of the agent in one keystroke.</li>
-<li><strong>Make drift impossible to miss.</strong> <a href="../tools/agent-hooks/"><code>tools/agent-hooks/</code></a>
+<li><strong>Make drift impossible to miss.</strong> <a href="../tools/agent-hooks/README.html"><code>tools/agent-hooks/</code></a>
 has a Claude Code <code>PreToolUse</code> hook, <code>sagefs-repl-guard</code>. It stops <code>dotnet build</code>, <code>dotnet test</code>, <code>dotnet run</code> and <code>dotnet fsi</code> mid-task in an F# repo
 while SageFs is running, and tells the agent why. The final gate goes through
 with <code>SAGEFS_FINAL_GATE=1</code> in front of the command. Packaging and tool

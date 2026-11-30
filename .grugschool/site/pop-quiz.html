@@ -12,7 +12,7 @@
   </head>
   <body data-page="pop-quiz">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="pop-quiz.html" data-page="pop-quiz" aria-current="page">pop quiz</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <h1>pop quiz</h1>
@@ -20,88 +20,80 @@
         <p class="pop-preview-note">The cards below are a no-script preview. With the page script on, the whole question bank loads from <code>quiz-bank.js</code> and grug draws from it instead.</p>
         <div class="pop" id="pop">
 <div class="pop-static">
-          <div class="q" id="q-same-version-mismatch" data-q="fsharp-core-rewrite/q-same-version-mismatch" data-level="6" data-kind="choice" data-answer="2" data-transfer="true">
+          <div class="q" id="q-same-version-mismatch" data-q="fsharp-core-rewrite/q-same-version-mismatch" data-level="6" data-kind="choice" data-answer-hash="370cabd5" data-why="the cheap checks ended without a verdict, not with one. version strings agree and lengths agree, so every member question is still open: equal length is not compatibility evidence. the session may claim nothing, and the next step is a member-level or hash comparison, or a recorded unknown." data-transfer="true">
             <div class="qt"><strong class="tag lv must lv6">level 6 of 6</strong><b>Q1 · </b>two same-version FSharp.Core copies have equal lengths and no missing member is found. what may the session claim, and what happens if it runs on the project core anyway?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">the session must rewrite the whole host core to the project's copy before the first eval, because nothing else settles it</button></li><li><button type="button" class="opt" data-i="2">no mismatch was proved: equal length is not compatibility evidence, so the next step is a stronger member or hash comparison, or a recorded unknown</button></li><li><button type="button" class="opt" data-i="3">the session may claim compatibility: the same version means the same public surface, so it can run the project core as it stands</button></li><li><button type="button" class="opt" data-i="4">the session may claim compatibility: equal file lengths prove both copies carry the same members at the same addresses</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. no mismatch was proved: equal length is not compatibility evidence, so the next step is a stronger member or hash comparison, or a recorded unknown</p><div class="why-answer"><b>why</b><p>the cheap checks ended without a verdict, not with one. version strings agree and lengths agree, so every member question is still open: equal length is not compatibility evidence. the session may claim nothing, and the next step is a member-level or hash comparison, or a recorded unknown.</p>
 </div></div></details>
           </div>
           <p class="meta">from <a href="fsharp-core-rewrite.html#grill">issue 141 needs a narrow rewrite on the shadow copy</a></p>
         </div>
 <div class="pop-static">
-          <div class="q" id="q-checkout-marker" data-q="worktree-session-roots/q-checkout-marker" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+          <div class="q" id="q-checkout-marker" data-q="worktree-session-roots/q-checkout-marker" data-level="4" data-kind="choice" data-answer-hash="340ca71c" data-why="A worktree stores its admin pointer in a file, and its admin HEAD names the branch that belongs to that root." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q2 · </b>Why does checkout classification stop at a .git file as well as a directory?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">A worktree file marks its own root and branch.</button></li><li><button type="button" class="opt" data-i="2">A file marker makes the worktree read-only for routing.</button></li><li><button type="button" class="opt" data-i="3">It lets the main checkout adopt every nested branch.</button></li><li><button type="button" class="opt" data-i="4">It avoids reading HEAD from the worktree admin directory.</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. A worktree file marks its own root and branch.</p><div class="why-answer"><b>why</b><p>A worktree stores its admin pointer in a file, and its admin HEAD names the branch that belongs to that root.</p>
 </div></div></details>
           </div>
           <p class="meta">from <a href="worktree-session-roots.html#grill">a worktree is a session boundary</a></p>
         </div>
 <div class="pop-static">
-          <div class="q" id="q-presence-authority" data-q="cohort-state-and-veto-proofs/q-presence-authority" data-level="5" data-kind="choice" data-answer="4" data-transfer="false">
+          <div class="q" id="q-presence-authority" data-q="cohort-state-and-veto-proofs/q-presence-authority" data-level="5" data-kind="choice" data-answer-hash="310ca263" data-why="The old ordering let a live transport keep a departed member's authority, because the binding was consulted before membership." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q3 · </b>Why does Authority.present check membership presence before the conductor binding?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">A present member always outranks the seated conductor.</button></li><li><button type="button" class="opt" data-i="2">The conductor binding only applies to members with claims.</button></li><li><button type="button" class="opt" data-i="3">Membership presence decides which branch the cohort uses.</button></li><li><button type="button" class="opt" data-i="4">A departed conductor must lose authority even if a stale binding remains.</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>4. A departed conductor must lose authority even if a stale binding remains.</p><div class="why-answer"><b>why</b><p>The old ordering let a live transport keep a departed member's authority, because the binding was consulted before membership.</p>
 </div></div></details>
           </div>
           <p class="meta">from <a href="cohort-state-and-veto-proofs.html#grill">cohort authority lives in state that can tell the truth</a></p>
         </div>
 <div class="pop-static">
-          <div class="q" id="q-port-order" data-q="daemon-port-ownership-ttl/q-port-order" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+          <div class="q" id="q-port-order" data-q="daemon-port-ownership-ttl/q-port-order" data-level="4" data-kind="choice" data-answer-hash="360caa42" data-why="The watchdog and bridge must find the same process, so a copied order splits one connection across two daemons." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q4 · </b>What does the shared port resolver protect when the command line, environment and saved setting disagree?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">It gives the dashboard a separate port order from MCP.</button></li><li><button type="button" class="opt" data-i="2">It lets each client choose the source that loads fastest.</button></li><li><button type="button" class="opt" data-i="3">It gives every client the same precedence answer.</button></li><li><button type="button" class="opt" data-i="4">It makes the saved setting override every process flag.</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. It gives every client the same precedence answer.</p><div class="why-answer"><b>why</b><p>The watchdog and bridge must find the same process, so a copied order splits one connection across two daemons.</p>
 </div></div></details>
           </div>
           <p class="meta">from <a href="daemon-port-ownership-ttl.html#grill">a daemon needs one address and a bounded life</a></p>
         </div>
 <div class="pop-static">
-          <div class="q" id="q-debug-hold" data-q="debug-hold-lifetime/q-debug-hold" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+          <div class="q" id="q-debug-hold" data-q="debug-hold-lifetime/q-debug-hold" data-level="5" data-kind="choice" data-answer-hash="370cabd5" data-why="The debugger attaches to a concrete process, and replacing that process invalidates both the attachment and the release ticket." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q5 · </b>Why does a confirming build use a throwaway worker when a debug hold exists?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">The session worker cannot build while a ticket is open.</button></li><li><button type="button" class="opt" data-i="2">Swapping the session worker would destroy the host and ticket.</button></li><li><button type="button" class="opt" data-i="3">The held test needs a second host to finish its assertion.</button></li><li><button type="button" class="opt" data-i="4">The debugger attaches to every worker in the cohort.</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. Swapping the session worker would destroy the host and ticket.</p><div class="why-answer"><b>why</b><p>The debugger attaches to a concrete process, and replacing that process invalidates both the attachment and the release ticket.</p>
 </div></div></details>
           </div>
           <p class="meta">from <a href="debug-hold-lifetime.html#grill">a debug ticket belongs to one living host</a></p>
         </div>
 <div class="pop-static">
-          <div class="q" id="q-version-marker" data-q="http-api-version-gate/q-version-marker" data-level="4" data-kind="choice" data-answer="1" data-transfer="false">
+          <div class="q" id="q-version-marker" data-q="http-api-version-gate/q-version-marker" data-level="4" data-kind="choice" data-answer-hash="340ca71c" data-why="The package version moves with every release, including releases that change nothing on the wire. Compatibility is decided by the daemon's apiVersion inside the plugin's declared range, so matching package versions prove nothing and the plugin's range must be checked against the new number before the release." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q6 · </b>The NuGet package version of the daemon and the plugin match, but the daemon added a breaking route. May the plugin ship unchanged?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">No; the package version is only a marker. Update and test the plugin's `api_range` first, then ship SageFs.</button></li><li><button type="button" class="opt" data-i="2">Yes; matching package versions mean the wire matches too.</button></li><li><button type="button" class="opt" data-i="3">Yes; `apiVersion` only changes when endpoints are removed, so a newly added route stays compatible with an old plugin.</button></li><li><button type="button" class="opt" data-i="4">No; rewrite the whole plugin from the endpoint list in `SageFs.Core/EndpointContracts.fs` before anything ships at all.</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>1. No; the package version is only a marker. Update and test the plugin's `api_range` first, then ship SageFs.</p><div class="why-answer"><b>why</b><p>The package version moves with every release, including releases that change nothing on the wire. Compatibility is decided by the daemon's <code>apiVersion</code> inside the plugin's declared range, so matching package versions prove nothing and the plugin's range must be checked against the new number before the release.</p>
 </div></div></details>
           </div>
           <p class="meta">from <a href="http-api-version-gate.html#grill">a package version is not a wire contract</a></p>
         </div>
 <div class="pop-static">
-          <div class="q" id="q-bounded-rows" data-q="sagefs-cohort-rows/q-bounded-rows" data-level="5" data-kind="choice" data-answer="2" data-transfer="false">
+          <div class="q" id="q-bounded-rows" data-q="sagefs-cohort-rows/q-bounded-rows" data-level="5" data-kind="choice" data-answer-hash="370cabd5" data-why="A fixed row cap bounds render work without changing ledger totals. Overflow labels keep hidden counts visible and preserve actionability order." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv5">level 5 of 6</strong><b>Q7 · </b>43 orphaned claims reach the cohort panel. what should the reader see?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">all 43 rows, because a bounded view may hide work that needs attention</button></li><li><button type="button" class="opt" data-i="2">the true total, ten actionable rows and an overflow count by class</button></li><li><button type="button" class="opt" data-i="3">ten rows with no total, because the cap is the only number the panel can prove</button></li><li><button type="button" class="opt" data-i="4">the ten newest claims and a note that older claims may still exist</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>2. the true total, ten actionable rows and an overflow count by class</p><div class="why-answer"><b>why</b><p>A fixed row cap bounds render work without changing ledger totals. Overflow labels keep hidden counts visible and preserve actionability order.</p>
 </div></div></details>
           </div>
           <p class="meta">from <a href="sagefs-cohort-rows.html#grill">lists keep the true total and draw a bounded ten</a></p>
         </div>
 <div class="pop-static">
-          <div class="q" id="q-persistence-file-split" data-q="binary-persistence-contract/q-persistence-file-split" data-level="4" data-kind="choice" data-answer="3" data-transfer="false">
+          <div class="q" id="q-persistence-file-split" data-q="binary-persistence-contract/q-persistence-file-split" data-level="4" data-kind="choice" data-answer-hash="360caa42" data-why="the registry and test cache have different owners and write patterns. separate files let each reader validate and recover its own state." data-transfer="false">
             <div class="qt"><strong class="tag lv nice lv4">level 4 of 6</strong><b>Q8 · </b>where do daemon sessions and test cache state live now?</div>
             <ol class="opts"><li><button type="button" class="opt" data-i="1">each project writes its own JSON file beside the test assembly</button></li><li><button type="button" class="opt" data-i="2">both live in daemon.sagefm because ADR-3 originally named one file</button></li><li><button type="button" class="opt" data-i="3">daemon sessions live in .sagefm, while test state lives in .sagetc</button></li><li><button type="button" class="opt" data-i="4">daemon sessions live in .sagetc, while test state lives in .sagefm</button></li></ol>
-            <div class="fb" hidden></div>
-            <div class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="fb" hidden></div><p class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
             <details class="qa"><summary>try first, then show answer</summary><div class="rec"><p>3. daemon sessions live in .sagefm, while test state lives in .sagetc</p><div class="why-answer"><b>why</b><p>the registry and test cache have different owners and write patterns. separate files let each reader validate and recover its own state.</p>
 </div></div></details>
           </div>

@@ -1,331 +1,344 @@
-namespace SageFs
-
-open System
-open System.Net.Http
-open System.Text.Json
-open System.Threading
-
-/// State received from the daemon's /api/state SSE stream.
-type DaemonRegionData = {
-  Id: string
-  Content: string
-  Cursor: RegionCursor option
-  Completions: CompletionOverlay option
-  LineAnnotations: Features.LiveTesting.LineAnnotation array
-}
-
-module DaemonRegionData =
-  let toRenderRegion (d: DaemonRegionData) : RenderRegion =
-    { Id = d.Id
-      Flags = RegionFlags.None
-      Content = d.Content
-      Affordances = []
-      Cursor = d.Cursor
-      Completions = d.Completions
-      LineAnnotations = d.LineAnnotations }
-
-/// State event received from the daemon's /api/state SSE stream.
-type StateEvent = {
-  SessionId: string
-  SessionState: string
-  EvalCount: int
-  AvgMs: float
-  ActiveWorkingDir: string
-  LiveTestingStatus: string
-  WatchedCount: int
-  Regions: DaemonRegionData list
-  /// Test name → (filePath, startLine) for jump-to-source (F12).
-  TestSourceLocations: Map<string, string * int>
-  /// Current workflow label: "REPL" or "Live".
-  WorkflowLabel: string
-  /// Current REPL capability: "Full" or "ExpressionOnly".
-  ReplCapability: string
-  /// Whether browser hot reload is active in this session.
-  HotReloadActive: bool
-}
-
-/// Shared daemon client logic for both TUI and GUI.
-module DaemonClient =
-
-  /// Parse the JSON payload from the /api/state SSE stream.
-  let parseStateEvent (json: string) : StateEvent option =
-    try
-      use doc = JsonDocument.Parse(json)
-      let root = doc.RootElement
-      let sessionId =
-        match root.TryGetProperty("sessionId") with
-        | true, el -> el.GetString()
-        | _ -> ""
-      let sessionState = root.GetProperty("sessionState").GetString()
-      let evalCount = root.GetProperty("evalCount").GetInt32()
-      let regions =
-        root.GetProperty("regions").EnumerateArray()
-        |> Seq.map (fun el ->
-          let id = el.GetProperty("id").GetString()
-          let content = el.GetProperty("content").GetString()
-          let cursor =
-            match el.TryGetProperty("cursor") with
-            | true, cursorEl when cursorEl.ValueKind <> JsonValueKind.Null ->
-              Some { Line = cursorEl.GetProperty("line").GetInt32()
-                     Col = cursorEl.GetProperty("col").GetInt32() }
-            | _ -> None
-          let completions =
-            match el.TryGetProperty("completions") with
-            | true, compEl when compEl.ValueKind <> JsonValueKind.Null ->
-              let items =
-                compEl.GetProperty("items").EnumerateArray()
-                |> Seq.map (fun i -> i.GetString())
-                |> Seq.toList
-              let idx = compEl.GetProperty("selectedIndex").GetInt32()
-              Some { Items = items; SelectedIndex = idx }
-            | _ -> None
-          let lineAnnotations =
-            match el.TryGetProperty("lineAnnotations") with
-            | true, annEl when annEl.ValueKind = JsonValueKind.Array ->
-              annEl.EnumerateArray()
-              |> Seq.choose (fun a ->
-                try
-                  let line = a.GetProperty("line").GetInt32()
-                  let iconStr = a.GetProperty("icon").GetString()
-                  let tooltip =
-                    match a.TryGetProperty("tooltip") with
-                    | true, t -> t.GetString()
-                    | _ -> ""
-                  match Features.LiveTesting.GutterIcon.parseLabel iconStr with
-                  | Some icon ->
-                    Some { Features.LiveTesting.LineAnnotation.Line = line
-                           Features.LiveTesting.LineAnnotation.Icon = icon
-                           Features.LiveTesting.LineAnnotation.Tooltip = tooltip }
-                  | None -> None
-                with ex ->
-                  Utils.Log.warn "[DaemonClient] LineAnnotation parse failed: %s" ex.Message
-                  None)
-              |> Seq.toArray
-            | _ -> [||]
-          { Id = id; Content = content; Cursor = cursor; Completions = completions; LineAnnotations = lineAnnotations })
-        |> Seq.toList
-      let avgMs =
-        match root.TryGetProperty("avgMs") with
-        | true, el -> el.GetDouble()
-        | _ -> 0.0
-      let activeWorkingDir =
-        match root.TryGetProperty("activeWorkingDir") with
-        | true, el -> el.GetString()
-        | _ -> ""
-      let liveTestingStatus =
-        match root.TryGetProperty("liveTestingStatus") with
-        | true, el -> el.GetString()
-        | _ -> ""
-      let watchedCount =
-        match root.TryGetProperty("watchedCount") with
-        | true, el -> el.GetInt32()
-        | _ -> 0
-      let testSourceLocations =
-        match root.TryGetProperty("testSourceLocations") with
-        | true, el when el.ValueKind = JsonValueKind.Array ->
-          el.EnumerateArray()
-          |> Seq.choose (fun loc ->
-            try
-              let name = loc.GetProperty("testName").GetString()
-              let file = loc.GetProperty("filePath").GetString()
-              let line = loc.GetProperty("startLine").GetInt32()
-              Some (name, (file, line))
-            with _ -> None)
-          |> Map.ofSeq
-        | _ -> Map.empty
-      let workflowLabel =
-        match root.TryGetProperty("workflowLabel") with
-        | true, el -> el.GetString()
-        | _ -> "REPL"
-      let replCapability =
-        match root.TryGetProperty("replCapability") with
-        | true, el -> el.GetString()
-        | _ -> "Full"
-      let hotReloadActive =
-        match root.TryGetProperty("hotReloadActive") with
-        | true, el -> el.GetBoolean()
-        | _ -> false
-      Some {
-        SessionId = sessionId
-        SessionState = sessionState
-        EvalCount = evalCount
-        AvgMs = avgMs
-        ActiveWorkingDir = activeWorkingDir
-        LiveTestingStatus = liveTestingStatus
-        WatchedCount = watchedCount
-        Regions = regions
-        TestSourceLocations = testSourceLocations
-        WorkflowLabel = workflowLabel
-        ReplCapability = replCapability
-        HotReloadActive = hotReloadActive
-      }
-    with ex ->
-      Utils.Log.warn "[DaemonClient] parseStateEvent failed: %s\n%s" ex.Message (ex.StackTrace |> Option.ofObj |> Option.defaultValue "")
-      None
-
-  /// Map an EditorAction to a (name, value) pair, attaching the session the
-  /// CALLER believes it is talking to.
-  ///
-  /// This is what lets a client name its session for an action that mutates
-  /// one, instead of first moving the daemon's shared active-session pointer and
-  /// then hoping nothing else moves it before the action is handled — which is
-  /// exactly the race that let two clients act on each other's session.
-  /// Actions that are not session-scoped are mapped exactly as before.
-  let actionToApiWithSession (sessionId: string option) (action: EditorAction) : (string * string option) option =
-    let withSession (name: string) (value: string option) =
-      match sessionId with
-      | None -> Some (name, value)
-      // Session-scoped mutation: name the session so the daemon can target it
-      // explicitly rather than inferring it from ambient state.
-      | Some sid -> Some (name, Some sid)
-    match action with
-    | EditorAction.InsertChar c -> Some ("insertChar", Some (c.ToString()))
-    | EditorAction.NewLine -> Some ("newLine", None)
-    | EditorAction.Submit -> Some ("submit", None)
-    | EditorAction.Cancel -> Some ("cancel", None)
-    | EditorAction.DeleteBackward -> Some ("deleteBackward", None)
-    | EditorAction.DeleteForward -> Some ("deleteForward", None)
-    | EditorAction.DeleteWord -> Some ("deleteWord", None)
-    | EditorAction.MoveCursor Direction.Up -> Some ("moveUp", None)
-    | EditorAction.MoveCursor Direction.Down -> Some ("moveDown", None)
-    | EditorAction.MoveCursor Direction.Left -> Some ("moveLeft", None)
-    | EditorAction.MoveCursor Direction.Right -> Some ("moveRight", None)
-    | EditorAction.SetCursorPosition (line, col) -> Some ("setCursorPosition", Some (sprintf "%d,%d" line col))
-    | EditorAction.MoveWordForward -> Some ("moveWordForward", None)
-    | EditorAction.MoveWordBackward -> Some ("moveWordBackward", None)
-    | EditorAction.MoveToLineStart -> Some ("moveToLineStart", None)
-    | EditorAction.MoveToLineEnd -> Some ("moveToLineEnd", None)
-    | EditorAction.Undo -> Some ("undo", None)
-    | EditorAction.SelectAll -> Some ("selectAll", None)
-    | EditorAction.SelectWord -> Some ("selectWord", None)
-    | EditorAction.TriggerCompletion -> Some ("triggerCompletion", None)
-    | EditorAction.AcceptCompletion -> Some ("acceptCompletion", None)
-    | EditorAction.DismissCompletion -> Some ("dismissCompletion", None)
-    | EditorAction.NextCompletion -> Some ("nextCompletion", None)
-    | EditorAction.PreviousCompletion -> Some ("previousCompletion", None)
-    | EditorAction.HistoryPrevious -> Some ("historyPrevious", None)
-    | EditorAction.HistoryNext -> Some ("historyNext", None)
-    | EditorAction.DeleteToEndOfLine -> Some ("deleteToEndOfLine", None)
-    | EditorAction.Redo -> Some ("redo", None)
-    | EditorAction.ToggleSessionPanel -> Some ("toggleSessionPanel", None)
-    | EditorAction.ListSessions -> Some ("listSessions", None)
-    | EditorAction.SwitchSession id -> Some ("switchSession", Some id)
-    | EditorAction.CreateSession projects ->
-      Some ("createSession", Some (String.concat "," projects))
-    | EditorAction.ConfigureWarmupAutoOpen -> Some ("configureWarmupAutoOpen", None)
-    | EditorAction.StopSession id -> Some ("stopSession", Some id)
-    | EditorAction.HistorySearch s -> Some ("historySearch", Some s)
-    | EditorAction.ResetSession -> withSession "resetSession" None
-    | EditorAction.HardResetSession -> withSession "hardResetSession" None
-    | EditorAction.SmartReset -> withSession "smartReset" None
-    | EditorAction.SessionNavUp -> Some ("sessionNavUp", None)
-    | EditorAction.SessionNavDown -> Some ("sessionNavDown", None)
-    | EditorAction.SessionSelect -> Some ("sessionSelect", None)
-    | EditorAction.SessionDelete -> Some ("sessionDelete", None)
-    | EditorAction.SessionStopOthers -> Some ("sessionStopOthers", None)
-    | EditorAction.ClearOutput -> Some ("clearOutput", None)
-    | EditorAction.SessionSetIndex idx -> Some ("sessionSetIndex", Some (idx.ToString()))
-    | EditorAction.SessionCycleNext -> Some ("sessionCycleNext", None)
-    | EditorAction.SessionCyclePrev -> Some ("sessionCyclePrev", None)
-    | EditorAction.PromptChar c -> Some ("promptChar", Some (c.ToString()))
-    | EditorAction.PromptBackspace -> Some ("promptBackspace", None)
-    | EditorAction.PromptConfirm -> Some ("promptConfirm", None)
-    | EditorAction.PromptCancel -> Some ("promptCancel", None)
-    | EditorAction.SwitchMode _ -> None
-
-  /// Map an EditorAction to a (name, value) pair for the dispatch API.
-  /// The session-agnostic form: no session id is attached, which is what a
-  /// caller with no session context has. Session-scoped mutations over HTTP
-  /// should use `actionToApiWithSession` so the daemon never has to infer the
-  /// target from ambient state.
-  let actionToApi (action: EditorAction) : (string * string option) option =
-    actionToApiWithSession None action
-
-  /// Send an EditorAction to the daemon via POST /api/dispatch.
-  let dispatchAction (client: HttpClient) (baseUrl: string) (actionName: string) (value: string option) = task {
-    let payload =
-      match value with
-      | Some v ->
-        Json.serialize Json.standard {| action = actionName; value = v |}
-      | None ->
-        Json.serialize Json.standard {| action = actionName |}
-    let content = new StringContent(payload, Text.Encoding.UTF8, "application/json")
-    try
-      let! resp = client.PostAsync(sprintf "%s/api/dispatch" baseUrl, content)
-      resp.EnsureSuccessStatusCode() |> ignore
-    with ex ->
-      Utils.Log.warn "[DaemonClient] dispatchAction '%s' failed: %s" actionName ex.Message
-      ()
-  }
-
-  /// Dispatch an EditorAction to the daemon, naming the session it means.
-  /// Session-scoped mutations are then targeted explicitly instead of via the
-  /// daemon's shared active-session pointer.
-  let dispatchForSession (client: HttpClient) (baseUrl: string) (sessionId: string option) (action: EditorAction) = task {
-    match actionToApiWithSession sessionId action with
-    | Some (name, value) -> do! dispatchAction client baseUrl name value
-    | None -> ()
-  }
-
-  /// Dispatch an EditorAction to the daemon (convenience wrapper).
-  let dispatch (client: HttpClient) (baseUrl: string) (action: EditorAction) = task {
-    return! dispatchForSession client baseUrl None action
-  }
-
-  /// Verify daemon is reachable. Returns Ok baseUrl or Error message.
-  let verifyConnection (daemonInfo: DaemonInfo) = task {
-    let dashboardPort = daemonInfo.DashboardPort
-    let baseUrl = sprintf "http://localhost:%d" dashboardPort
-    use handler = new HttpClientHandler(AutomaticDecompression = System.Net.DecompressionMethods.All)
-    use client = new HttpClient(handler)
-    try
-      let! resp = client.GetAsync(sprintf "%s/dashboard" baseUrl)
-      resp.EnsureSuccessStatusCode() |> ignore
-      return Ok baseUrl
-    with ex ->
-      return Error (sprintf "Cannot connect to SageFs daemon at %s\n  %s" baseUrl ex.Message)
-  }
-
-  /// Callback invoked when new state arrives from the SSE stream.
-  type StateCallback = StateEvent -> RenderRegion list -> unit
-
-  /// Run SSE listener with auto-reconnect. Calls onState for each update.
-  /// Calls onReconnecting when connection drops. Blocks until cancelled.
-  let runSseListener
-    (baseUrl: string)
-    (onState: StateCallback)
-    (onReconnecting: string -> unit)
-    (ct: CancellationToken) = task {
-    let mutable retryDelay = 1000
-    let maxRetryDelay = 30000
-    while not ct.IsCancellationRequested do
-      try
-        use sseHandler = new HttpClientHandler(AutomaticDecompression = System.Net.DecompressionMethods.All)
-        use sseClient = new HttpClient(sseHandler)
-        sseClient.Timeout <- Timeouts.sseKeepAlive
-        let! stream = sseClient.GetStreamAsync(sprintf "%s/api/state" baseUrl, ct)
-        use reader = new IO.StreamReader(stream)
-        retryDelay <- 1000
-        while not ct.IsCancellationRequested do
-          let! line = reader.ReadLineAsync(ct)
-          match isNull line with
-          | true -> raise (IO.IOException("SSE stream ended"))
-          | false -> ()
-          match line.StartsWith("data: ", System.StringComparison.Ordinal) with
-          | true ->
-            let json = line.Substring(6)
-            match parseStateEvent json with
-            | Some event ->
-              let regions = event.Regions |> List.map DaemonRegionData.toRenderRegion
-              onState event regions
-            | None -> ()
-          | false -> ()
-      with
-      | :? OperationCanceledException -> ()
-      | _ when not ct.IsCancellationRequested ->
-        onReconnecting "reconnecting..."
-        try
-          do! Threading.Tasks.Task.Delay(retryDelay, ct)
-        with :? OperationCanceledException -> ()
-        retryDelay <- min (retryDelay * 2) maxRetryDelay
-  }
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs/DaemonClient.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs/DaemonClient.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">namespace</span> <span class="hljs-title">SageFs</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Net</span>.<span class="hljs-title">Http</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>
+<a id="L7"></a><span class="ln">   7</span>  
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">/// State received from the daemon&#39;s /api/state SSE stream.</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">DaemonRegionData</span> <span class="hljs-symbol">=</span> {
+<a id="L10"></a><span class="ln">  10</span>    <span class="hljs-title">Id</span><span class="hljs-symbol">:</span> string
+<a id="L11"></a><span class="ln">  11</span>    <span class="hljs-title">Content</span><span class="hljs-symbol">:</span> string
+<a id="L12"></a><span class="ln">  12</span>    <span class="hljs-title">Cursor</span><span class="hljs-symbol">:</span> <span class="hljs-title">RegionCursor</span> option
+<a id="L13"></a><span class="ln">  13</span>    <span class="hljs-title">Completions</span><span class="hljs-symbol">:</span> <span class="hljs-title">CompletionOverlay</span> option
+<a id="L14"></a><span class="ln">  14</span>    <span class="hljs-title">LineAnnotations</span><span class="hljs-symbol">:</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LineAnnotation</span> array
+<a id="L15"></a><span class="ln">  15</span>  }
+<a id="L16"></a><span class="ln">  16</span>  
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">DaemonRegionData</span> <span class="hljs-symbol">=</span>
+<a id="L18"></a><span class="ln">  18</span>    <span class="hljs-keyword">let</span> toRenderRegion (d<span class="hljs-symbol">:</span> <span class="hljs-title">DaemonRegionData</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">RenderRegion</span> <span class="hljs-symbol">=</span>
+<a id="L19"></a><span class="ln">  19</span>      { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Id</span>
+<a id="L20"></a><span class="ln">  20</span>        <span class="hljs-title">Flags</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RegionFlags</span>.<span class="hljs-title">None</span>
+<a id="L21"></a><span class="ln">  21</span>        <span class="hljs-title">Content</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Content</span>
+<a id="L22"></a><span class="ln">  22</span>        <span class="hljs-title">Affordances</span> <span class="hljs-symbol">=</span> []
+<a id="L23"></a><span class="ln">  23</span>        <span class="hljs-title">Cursor</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Cursor</span>
+<a id="L24"></a><span class="ln">  24</span>        <span class="hljs-title">Completions</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">Completions</span>
+<a id="L25"></a><span class="ln">  25</span>        <span class="hljs-title">LineAnnotations</span> <span class="hljs-symbol">=</span> d.<span class="hljs-title">LineAnnotations</span> }
+<a id="L26"></a><span class="ln">  26</span>  
+<a id="L27"></a><span class="ln">  27</span>  <span class="hljs-comment">/// State event received from the daemon&#39;s /api/state SSE stream.</span>
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">StateEvent</span> <span class="hljs-symbol">=</span> {
+<a id="L29"></a><span class="ln">  29</span>    <span class="hljs-title">SessionId</span><span class="hljs-symbol">:</span> string
+<a id="L30"></a><span class="ln">  30</span>    <span class="hljs-title">SessionState</span><span class="hljs-symbol">:</span> string
+<a id="L31"></a><span class="ln">  31</span>    <span class="hljs-title">EvalCount</span><span class="hljs-symbol">:</span> int
+<a id="L32"></a><span class="ln">  32</span>    <span class="hljs-title">AvgMs</span><span class="hljs-symbol">:</span> float
+<a id="L33"></a><span class="ln">  33</span>    <span class="hljs-title">ActiveWorkingDir</span><span class="hljs-symbol">:</span> string
+<a id="L34"></a><span class="ln">  34</span>    <span class="hljs-title">LiveTestingStatus</span><span class="hljs-symbol">:</span> string
+<a id="L35"></a><span class="ln">  35</span>    <span class="hljs-title">WatchedCount</span><span class="hljs-symbol">:</span> int
+<a id="L36"></a><span class="ln">  36</span>    <span class="hljs-title">Regions</span><span class="hljs-symbol">:</span> <span class="hljs-title">DaemonRegionData</span> list
+<a id="L37"></a><span class="ln">  37</span>    <span class="hljs-comment">/// Test name → (filePath, startLine) for jump-to-source (F12).</span>
+<a id="L38"></a><span class="ln">  38</span>    <span class="hljs-title">TestSourceLocations</span><span class="hljs-symbol">:</span> <span class="hljs-title">Map</span><span class="hljs-symbol">&lt;</span>string, string <span class="hljs-symbol">*</span> int<span class="hljs-symbol">&gt;</span>
+<a id="L39"></a><span class="ln">  39</span>    <span class="hljs-comment">/// Current workflow label: &quot;REPL&quot; or &quot;Live&quot;.</span>
+<a id="L40"></a><span class="ln">  40</span>    <span class="hljs-title">WorkflowLabel</span><span class="hljs-symbol">:</span> string
+<a id="L41"></a><span class="ln">  41</span>    <span class="hljs-comment">/// Current REPL capability: &quot;Full&quot; or &quot;ExpressionOnly&quot;.</span>
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-title">ReplCapability</span><span class="hljs-symbol">:</span> string
+<a id="L43"></a><span class="ln">  43</span>    <span class="hljs-comment">/// Whether browser hot reload is active in this session.</span>
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-title">HotReloadActive</span><span class="hljs-symbol">:</span> bool
+<a id="L45"></a><span class="ln">  45</span>  }
+<a id="L46"></a><span class="ln">  46</span>  
+<a id="L47"></a><span class="ln">  47</span>  <span class="hljs-comment">/// Shared daemon client logic for both TUI and GUI.</span>
+<a id="L48"></a><span class="ln">  48</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">DaemonClient</span> <span class="hljs-symbol">=</span>
+<a id="L49"></a><span class="ln">  49</span>  
+<a id="L50"></a><span class="ln">  50</span>    <span class="hljs-comment">/// Parse the JSON payload from the /api/state SSE stream.</span>
+<a id="L51"></a><span class="ln">  51</span>    <span class="hljs-keyword">let</span> parseStateEvent (json<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">StateEvent</span> option <span class="hljs-symbol">=</span>
+<a id="L52"></a><span class="ln">  52</span>      <span class="hljs-keyword">try</span>
+<a id="L53"></a><span class="ln">  53</span>        <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span>(json)
+<a id="L54"></a><span class="ln">  54</span>        <span class="hljs-keyword">let</span> root <span class="hljs-symbol">=</span> doc.<span class="hljs-title">RootElement</span>
+<a id="L55"></a><span class="ln">  55</span>        <span class="hljs-keyword">let</span> sessionId <span class="hljs-symbol">=</span>
+<a id="L56"></a><span class="ln">  56</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;sessionId&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L57"></a><span class="ln">  57</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, el <span class="hljs-symbol">-&gt;</span> el.<span class="hljs-title">GetString</span>()
+<a id="L58"></a><span class="ln">  58</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L59"></a><span class="ln">  59</span>        <span class="hljs-keyword">let</span> sessionState <span class="hljs-symbol">=</span> root.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;sessionState&quot;</span>).<span class="hljs-title">GetString</span>()
+<a id="L60"></a><span class="ln">  60</span>        <span class="hljs-keyword">let</span> evalCount <span class="hljs-symbol">=</span> root.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;evalCount&quot;</span>).<span class="hljs-title">GetInt32</span>()
+<a id="L61"></a><span class="ln">  61</span>        <span class="hljs-keyword">let</span> regions <span class="hljs-symbol">=</span>
+<a id="L62"></a><span class="ln">  62</span>          root.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;regions&quot;</span>).<span class="hljs-title">EnumerateArray</span>()
+<a id="L63"></a><span class="ln">  63</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> el <span class="hljs-symbol">-&gt;</span>
+<a id="L64"></a><span class="ln">  64</span>            <span class="hljs-keyword">let</span> id <span class="hljs-symbol">=</span> el.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;id&quot;</span>).<span class="hljs-title">GetString</span>()
+<a id="L65"></a><span class="ln">  65</span>            <span class="hljs-keyword">let</span> content <span class="hljs-symbol">=</span> el.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;content&quot;</span>).<span class="hljs-title">GetString</span>()
+<a id="L66"></a><span class="ln">  66</span>            <span class="hljs-keyword">let</span> cursor <span class="hljs-symbol">=</span>
+<a id="L67"></a><span class="ln">  67</span>              <span class="hljs-keyword">match</span> el.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;cursor&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L68"></a><span class="ln">  68</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, cursorEl <span class="hljs-keyword">when</span> cursorEl.<span class="hljs-title">ValueKind</span> <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Null</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L69"></a><span class="ln">  69</span>                <span class="hljs-title">Some</span> { <span class="hljs-title">Line</span> <span class="hljs-symbol">=</span> cursorEl.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;line&quot;</span>).<span class="hljs-title">GetInt32</span>()
+<a id="L70"></a><span class="ln">  70</span>                       <span class="hljs-title">Col</span> <span class="hljs-symbol">=</span> cursorEl.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;col&quot;</span>).<span class="hljs-title">GetInt32</span>() }
+<a id="L71"></a><span class="ln">  71</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L72"></a><span class="ln">  72</span>            <span class="hljs-keyword">let</span> completions <span class="hljs-symbol">=</span>
+<a id="L73"></a><span class="ln">  73</span>              <span class="hljs-keyword">match</span> el.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;completions&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L74"></a><span class="ln">  74</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, compEl <span class="hljs-keyword">when</span> compEl.<span class="hljs-title">ValueKind</span> <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Null</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L75"></a><span class="ln">  75</span>                <span class="hljs-keyword">let</span> items <span class="hljs-symbol">=</span>
+<a id="L76"></a><span class="ln">  76</span>                  compEl.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;items&quot;</span>).<span class="hljs-title">EnumerateArray</span>()
+<a id="L77"></a><span class="ln">  77</span>                  <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> i <span class="hljs-symbol">-&gt;</span> i.<span class="hljs-title">GetString</span>())
+<a id="L78"></a><span class="ln">  78</span>                  <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L79"></a><span class="ln">  79</span>                <span class="hljs-keyword">let</span> idx <span class="hljs-symbol">=</span> compEl.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;selectedIndex&quot;</span>).<span class="hljs-title">GetInt32</span>()
+<a id="L80"></a><span class="ln">  80</span>                <span class="hljs-title">Some</span> { <span class="hljs-title">Items</span> <span class="hljs-symbol">=</span> items; <span class="hljs-title">SelectedIndex</span> <span class="hljs-symbol">=</span> idx }
+<a id="L81"></a><span class="ln">  81</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L82"></a><span class="ln">  82</span>            <span class="hljs-keyword">let</span> lineAnnotations <span class="hljs-symbol">=</span>
+<a id="L83"></a><span class="ln">  83</span>              <span class="hljs-keyword">match</span> el.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;lineAnnotations&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L84"></a><span class="ln">  84</span>              <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, annEl <span class="hljs-keyword">when</span> annEl.<span class="hljs-title">ValueKind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Array</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L85"></a><span class="ln">  85</span>                annEl.<span class="hljs-title">EnumerateArray</span>()
+<a id="L86"></a><span class="ln">  86</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.choose (<span class="hljs-keyword">fun</span> a <span class="hljs-symbol">-&gt;</span>
+<a id="L87"></a><span class="ln">  87</span>                  <span class="hljs-keyword">try</span>
+<a id="L88"></a><span class="ln">  88</span>                    <span class="hljs-keyword">let</span> line <span class="hljs-symbol">=</span> a.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;line&quot;</span>).<span class="hljs-title">GetInt32</span>()
+<a id="L89"></a><span class="ln">  89</span>                    <span class="hljs-keyword">let</span> iconStr <span class="hljs-symbol">=</span> a.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;icon&quot;</span>).<span class="hljs-title">GetString</span>()
+<a id="L90"></a><span class="ln">  90</span>                    <span class="hljs-keyword">let</span> tooltip <span class="hljs-symbol">=</span>
+<a id="L91"></a><span class="ln">  91</span>                      <span class="hljs-keyword">match</span> a.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;tooltip&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L92"></a><span class="ln">  92</span>                      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, t <span class="hljs-symbol">-&gt;</span> t.<span class="hljs-title">GetString</span>()
+<a id="L93"></a><span class="ln">  93</span>                      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L94"></a><span class="ln">  94</span>                    <span class="hljs-keyword">match</span> <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">GutterIcon</span>.parseLabel iconStr <span class="hljs-keyword">with</span>
+<a id="L95"></a><span class="ln">  95</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> icon <span class="hljs-symbol">-&gt;</span>
+<a id="L96"></a><span class="ln">  96</span>                      <span class="hljs-title">Some</span> { <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LineAnnotation</span>.<span class="hljs-title">Line</span> <span class="hljs-symbol">=</span> line
+<a id="L97"></a><span class="ln">  97</span>                             <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LineAnnotation</span>.<span class="hljs-title">Icon</span> <span class="hljs-symbol">=</span> icon
+<a id="L98"></a><span class="ln">  98</span>                             <span class="hljs-title">Features</span>.<span class="hljs-title">LiveTesting</span>.<span class="hljs-title">LineAnnotation</span>.<span class="hljs-title">Tooltip</span> <span class="hljs-symbol">=</span> tooltip }
+<a id="L99"></a><span class="ln">  99</span>                    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L100"></a><span class="ln"> 100</span>                  <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L101"></a><span class="ln"> 101</span>                    <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[DaemonClient] LineAnnotation parse failed: %s&quot;</span> ex.<span class="hljs-title">Message</span>
+<a id="L102"></a><span class="ln"> 102</span>                    <span class="hljs-title">None</span>)
+<a id="L103"></a><span class="ln"> 103</span>                <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toArray
+<a id="L104"></a><span class="ln"> 104</span>              <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> [<span class="hljs-symbol">||</span>]
+<a id="L105"></a><span class="ln"> 105</span>            { <span class="hljs-title">Id</span> <span class="hljs-symbol">=</span> id; <span class="hljs-title">Content</span> <span class="hljs-symbol">=</span> content; <span class="hljs-title">Cursor</span> <span class="hljs-symbol">=</span> cursor; <span class="hljs-title">Completions</span> <span class="hljs-symbol">=</span> completions; <span class="hljs-title">LineAnnotations</span> <span class="hljs-symbol">=</span> lineAnnotations })
+<a id="L106"></a><span class="ln"> 106</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L107"></a><span class="ln"> 107</span>        <span class="hljs-keyword">let</span> avgMs <span class="hljs-symbol">=</span>
+<a id="L108"></a><span class="ln"> 108</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;avgMs&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L109"></a><span class="ln"> 109</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, el <span class="hljs-symbol">-&gt;</span> el.<span class="hljs-title">GetDouble</span>()
+<a id="L110"></a><span class="ln"> 110</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0.0</span>
+<a id="L111"></a><span class="ln"> 111</span>        <span class="hljs-keyword">let</span> activeWorkingDir <span class="hljs-symbol">=</span>
+<a id="L112"></a><span class="ln"> 112</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;activeWorkingDir&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L113"></a><span class="ln"> 113</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, el <span class="hljs-symbol">-&gt;</span> el.<span class="hljs-title">GetString</span>()
+<a id="L114"></a><span class="ln"> 114</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L115"></a><span class="ln"> 115</span>        <span class="hljs-keyword">let</span> liveTestingStatus <span class="hljs-symbol">=</span>
+<a id="L116"></a><span class="ln"> 116</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;liveTestingStatus&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L117"></a><span class="ln"> 117</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, el <span class="hljs-symbol">-&gt;</span> el.<span class="hljs-title">GetString</span>()
+<a id="L118"></a><span class="ln"> 118</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L119"></a><span class="ln"> 119</span>        <span class="hljs-keyword">let</span> watchedCount <span class="hljs-symbol">=</span>
+<a id="L120"></a><span class="ln"> 120</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;watchedCount&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L121"></a><span class="ln"> 121</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, el <span class="hljs-symbol">-&gt;</span> el.<span class="hljs-title">GetInt32</span>()
+<a id="L122"></a><span class="ln"> 122</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0</span>
+<a id="L123"></a><span class="ln"> 123</span>        <span class="hljs-keyword">let</span> testSourceLocations <span class="hljs-symbol">=</span>
+<a id="L124"></a><span class="ln"> 124</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;testSourceLocations&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L125"></a><span class="ln"> 125</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, el <span class="hljs-keyword">when</span> el.<span class="hljs-title">ValueKind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">Array</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L126"></a><span class="ln"> 126</span>            el.<span class="hljs-title">EnumerateArray</span>()
+<a id="L127"></a><span class="ln"> 127</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.choose (<span class="hljs-keyword">fun</span> loc <span class="hljs-symbol">-&gt;</span>
+<a id="L128"></a><span class="ln"> 128</span>              <span class="hljs-keyword">try</span>
+<a id="L129"></a><span class="ln"> 129</span>                <span class="hljs-keyword">let</span> name <span class="hljs-symbol">=</span> loc.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;testName&quot;</span>).<span class="hljs-title">GetString</span>()
+<a id="L130"></a><span class="ln"> 130</span>                <span class="hljs-keyword">let</span> file <span class="hljs-symbol">=</span> loc.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;filePath&quot;</span>).<span class="hljs-title">GetString</span>()
+<a id="L131"></a><span class="ln"> 131</span>                <span class="hljs-keyword">let</span> line <span class="hljs-symbol">=</span> loc.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;startLine&quot;</span>).<span class="hljs-title">GetInt32</span>()
+<a id="L132"></a><span class="ln"> 132</span>                <span class="hljs-title">Some</span> (name, (file, line))
+<a id="L133"></a><span class="ln"> 133</span>              <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>)
+<a id="L134"></a><span class="ln"> 134</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.ofSeq
+<a id="L135"></a><span class="ln"> 135</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Map</span>.empty
+<a id="L136"></a><span class="ln"> 136</span>        <span class="hljs-keyword">let</span> workflowLabel <span class="hljs-symbol">=</span>
+<a id="L137"></a><span class="ln"> 137</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;workflowLabel&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L138"></a><span class="ln"> 138</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, el <span class="hljs-symbol">-&gt;</span> el.<span class="hljs-title">GetString</span>()
+<a id="L139"></a><span class="ln"> 139</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;REPL&quot;</span>
+<a id="L140"></a><span class="ln"> 140</span>        <span class="hljs-keyword">let</span> replCapability <span class="hljs-symbol">=</span>
+<a id="L141"></a><span class="ln"> 141</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;replCapability&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L142"></a><span class="ln"> 142</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, el <span class="hljs-symbol">-&gt;</span> el.<span class="hljs-title">GetString</span>()
+<a id="L143"></a><span class="ln"> 143</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;Full&quot;</span>
+<a id="L144"></a><span class="ln"> 144</span>        <span class="hljs-keyword">let</span> hotReloadActive <span class="hljs-symbol">=</span>
+<a id="L145"></a><span class="ln"> 145</span>          <span class="hljs-keyword">match</span> root.<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;hotReloadActive&quot;</span>) <span class="hljs-keyword">with</span>
+<a id="L146"></a><span class="ln"> 146</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, el <span class="hljs-symbol">-&gt;</span> el.<span class="hljs-title">GetBoolean</span>()
+<a id="L147"></a><span class="ln"> 147</span>          <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-literal">false</span>
+<a id="L148"></a><span class="ln"> 148</span>        <span class="hljs-title">Some</span> {
+<a id="L149"></a><span class="ln"> 149</span>          <span class="hljs-title">SessionId</span> <span class="hljs-symbol">=</span> sessionId
+<a id="L150"></a><span class="ln"> 150</span>          <span class="hljs-title">SessionState</span> <span class="hljs-symbol">=</span> sessionState
+<a id="L151"></a><span class="ln"> 151</span>          <span class="hljs-title">EvalCount</span> <span class="hljs-symbol">=</span> evalCount
+<a id="L152"></a><span class="ln"> 152</span>          <span class="hljs-title">AvgMs</span> <span class="hljs-symbol">=</span> avgMs
+<a id="L153"></a><span class="ln"> 153</span>          <span class="hljs-title">ActiveWorkingDir</span> <span class="hljs-symbol">=</span> activeWorkingDir
+<a id="L154"></a><span class="ln"> 154</span>          <span class="hljs-title">LiveTestingStatus</span> <span class="hljs-symbol">=</span> liveTestingStatus
+<a id="L155"></a><span class="ln"> 155</span>          <span class="hljs-title">WatchedCount</span> <span class="hljs-symbol">=</span> watchedCount
+<a id="L156"></a><span class="ln"> 156</span>          <span class="hljs-title">Regions</span> <span class="hljs-symbol">=</span> regions
+<a id="L157"></a><span class="ln"> 157</span>          <span class="hljs-title">TestSourceLocations</span> <span class="hljs-symbol">=</span> testSourceLocations
+<a id="L158"></a><span class="ln"> 158</span>          <span class="hljs-title">WorkflowLabel</span> <span class="hljs-symbol">=</span> workflowLabel
+<a id="L159"></a><span class="ln"> 159</span>          <span class="hljs-title">ReplCapability</span> <span class="hljs-symbol">=</span> replCapability
+<a id="L160"></a><span class="ln"> 160</span>          <span class="hljs-title">HotReloadActive</span> <span class="hljs-symbol">=</span> hotReloadActive
+<a id="L161"></a><span class="ln"> 161</span>        }
+<a id="L162"></a><span class="ln"> 162</span>      <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L163"></a><span class="ln"> 163</span>        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[DaemonClient] parseStateEvent failed: %s\n%s&quot;</span> ex.<span class="hljs-title">Message</span> (ex.<span class="hljs-title">StackTrace</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.ofObj <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Option</span>.defaultValue <span class="hljs-string">&quot;&quot;</span>)
+<a id="L164"></a><span class="ln"> 164</span>        <span class="hljs-title">None</span>
+<a id="L165"></a><span class="ln"> 165</span>  
+<a id="L166"></a><span class="ln"> 166</span>    <span class="hljs-comment">/// Map an EditorAction to a (name, value) pair, attaching the session the</span>
+<a id="L167"></a><span class="ln"> 167</span>    <span class="hljs-comment">/// CALLER believes it is talking to.</span>
+<a id="L168"></a><span class="ln"> 168</span>    <span class="hljs-comment">///</span>
+<a id="L169"></a><span class="ln"> 169</span>    <span class="hljs-comment">/// This is what lets a client name its session for an action that mutates</span>
+<a id="L170"></a><span class="ln"> 170</span>    <span class="hljs-comment">/// one, instead of first moving the daemon&#39;s shared active-session pointer and</span>
+<a id="L171"></a><span class="ln"> 171</span>    <span class="hljs-comment">/// then hoping nothing else moves it before the action is handled — which is</span>
+<a id="L172"></a><span class="ln"> 172</span>    <span class="hljs-comment">/// exactly the race that let two clients act on each other&#39;s session.</span>
+<a id="L173"></a><span class="ln"> 173</span>    <span class="hljs-comment">/// Actions that are not session-scoped are mapped exactly as before.</span>
+<a id="L174"></a><span class="ln"> 174</span>    <span class="hljs-keyword">let</span> actionToApiWithSession (sessionId<span class="hljs-symbol">:</span> string option) (action<span class="hljs-symbol">:</span> <span class="hljs-title">EditorAction</span>) <span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> string option) option <span class="hljs-symbol">=</span>
+<a id="L175"></a><span class="ln"> 175</span>      <span class="hljs-keyword">let</span> withSession (name<span class="hljs-symbol">:</span> string) (value<span class="hljs-symbol">:</span> string option) <span class="hljs-symbol">=</span>
+<a id="L176"></a><span class="ln"> 176</span>        <span class="hljs-keyword">match</span> sessionId <span class="hljs-keyword">with</span>
+<a id="L177"></a><span class="ln"> 177</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (name, value)
+<a id="L178"></a><span class="ln"> 178</span>        <span class="hljs-comment">// Session-scoped mutation: name the session so the daemon can target it</span>
+<a id="L179"></a><span class="ln"> 179</span>        <span class="hljs-comment">// explicitly rather than inferring it from ambient state.</span>
+<a id="L180"></a><span class="ln"> 180</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> sid <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (name, <span class="hljs-title">Some</span> sid)
+<a id="L181"></a><span class="ln"> 181</span>      <span class="hljs-keyword">match</span> action <span class="hljs-keyword">with</span>
+<a id="L182"></a><span class="ln"> 182</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">InsertChar</span> c <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;insertChar&quot;</span>, <span class="hljs-title">Some</span> (c.<span class="hljs-title">ToString</span>()))
+<a id="L183"></a><span class="ln"> 183</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">NewLine</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;newLine&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L184"></a><span class="ln"> 184</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">Submit</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;submit&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L185"></a><span class="ln"> 185</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">Cancel</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;cancel&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L186"></a><span class="ln"> 186</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">DeleteBackward</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;deleteBackward&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L187"></a><span class="ln"> 187</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">DeleteForward</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;deleteForward&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L188"></a><span class="ln"> 188</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">DeleteWord</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;deleteWord&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L189"></a><span class="ln"> 189</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveCursor</span> <span class="hljs-title">Direction</span>.<span class="hljs-title">Up</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;moveUp&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L190"></a><span class="ln"> 190</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveCursor</span> <span class="hljs-title">Direction</span>.<span class="hljs-title">Down</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;moveDown&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L191"></a><span class="ln"> 191</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveCursor</span> <span class="hljs-title">Direction</span>.<span class="hljs-title">Left</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;moveLeft&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L192"></a><span class="ln"> 192</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveCursor</span> <span class="hljs-title">Direction</span>.<span class="hljs-title">Right</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;moveRight&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L193"></a><span class="ln"> 193</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SetCursorPosition</span> (line, col) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;setCursorPosition&quot;</span>, <span class="hljs-title">Some</span> (sprintf <span class="hljs-string">&quot;%d,%d&quot;</span> line col))
+<a id="L194"></a><span class="ln"> 194</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveWordForward</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;moveWordForward&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L195"></a><span class="ln"> 195</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveWordBackward</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;moveWordBackward&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L196"></a><span class="ln"> 196</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveToLineStart</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;moveToLineStart&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L197"></a><span class="ln"> 197</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">MoveToLineEnd</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;moveToLineEnd&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L198"></a><span class="ln"> 198</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">Undo</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;undo&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L199"></a><span class="ln"> 199</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SelectAll</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;selectAll&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L200"></a><span class="ln"> 200</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SelectWord</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;selectWord&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L201"></a><span class="ln"> 201</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">TriggerCompletion</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;triggerCompletion&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L202"></a><span class="ln"> 202</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">AcceptCompletion</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;acceptCompletion&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L203"></a><span class="ln"> 203</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">DismissCompletion</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;dismissCompletion&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L204"></a><span class="ln"> 204</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">NextCompletion</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;nextCompletion&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L205"></a><span class="ln"> 205</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">PreviousCompletion</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;previousCompletion&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L206"></a><span class="ln"> 206</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">HistoryPrevious</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;historyPrevious&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L207"></a><span class="ln"> 207</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">HistoryNext</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;historyNext&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L208"></a><span class="ln"> 208</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">DeleteToEndOfLine</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;deleteToEndOfLine&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L209"></a><span class="ln"> 209</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">Redo</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;redo&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L210"></a><span class="ln"> 210</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">ToggleSessionPanel</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;toggleSessionPanel&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L211"></a><span class="ln"> 211</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">ListSessions</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;listSessions&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L212"></a><span class="ln"> 212</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SwitchSession</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;switchSession&quot;</span>, <span class="hljs-title">Some</span> id)
+<a id="L213"></a><span class="ln"> 213</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">CreateSession</span> projects <span class="hljs-symbol">-&gt;</span>
+<a id="L214"></a><span class="ln"> 214</span>        <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;createSession&quot;</span>, <span class="hljs-title">Some</span> (<span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;,&quot;</span> projects))
+<a id="L215"></a><span class="ln"> 215</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">ConfigureWarmupAutoOpen</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;configureWarmupAutoOpen&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L216"></a><span class="ln"> 216</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">StopSession</span> id <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;stopSession&quot;</span>, <span class="hljs-title">Some</span> id)
+<a id="L217"></a><span class="ln"> 217</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">HistorySearch</span> s <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;historySearch&quot;</span>, <span class="hljs-title">Some</span> s)
+<a id="L218"></a><span class="ln"> 218</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">ResetSession</span> <span class="hljs-symbol">-&gt;</span> withSession <span class="hljs-string">&quot;resetSession&quot;</span> <span class="hljs-title">None</span>
+<a id="L219"></a><span class="ln"> 219</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">HardResetSession</span> <span class="hljs-symbol">-&gt;</span> withSession <span class="hljs-string">&quot;hardResetSession&quot;</span> <span class="hljs-title">None</span>
+<a id="L220"></a><span class="ln"> 220</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SmartReset</span> <span class="hljs-symbol">-&gt;</span> withSession <span class="hljs-string">&quot;smartReset&quot;</span> <span class="hljs-title">None</span>
+<a id="L221"></a><span class="ln"> 221</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionNavUp</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;sessionNavUp&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L222"></a><span class="ln"> 222</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionNavDown</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;sessionNavDown&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L223"></a><span class="ln"> 223</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionSelect</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;sessionSelect&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L224"></a><span class="ln"> 224</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionDelete</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;sessionDelete&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L225"></a><span class="ln"> 225</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionStopOthers</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;sessionStopOthers&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L226"></a><span class="ln"> 226</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">ClearOutput</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;clearOutput&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L227"></a><span class="ln"> 227</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionSetIndex</span> idx <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;sessionSetIndex&quot;</span>, <span class="hljs-title">Some</span> (idx.<span class="hljs-title">ToString</span>()))
+<a id="L228"></a><span class="ln"> 228</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionCycleNext</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;sessionCycleNext&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L229"></a><span class="ln"> 229</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SessionCyclePrev</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;sessionCyclePrev&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L230"></a><span class="ln"> 230</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">PromptChar</span> c <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;promptChar&quot;</span>, <span class="hljs-title">Some</span> (c.<span class="hljs-title">ToString</span>()))
+<a id="L231"></a><span class="ln"> 231</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">PromptBackspace</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;promptBackspace&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L232"></a><span class="ln"> 232</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">PromptConfirm</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;promptConfirm&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L233"></a><span class="ln"> 233</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">PromptCancel</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Some</span> (<span class="hljs-string">&quot;promptCancel&quot;</span>, <span class="hljs-title">None</span>)
+<a id="L234"></a><span class="ln"> 234</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">EditorAction</span>.<span class="hljs-title">SwitchMode</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
+<a id="L235"></a><span class="ln"> 235</span>  
+<a id="L236"></a><span class="ln"> 236</span>    <span class="hljs-comment">/// Map an EditorAction to a (name, value) pair for the dispatch API.</span>
+<a id="L237"></a><span class="ln"> 237</span>    <span class="hljs-comment">/// The session-agnostic form: no session id is attached, which is what a</span>
+<a id="L238"></a><span class="ln"> 238</span>    <span class="hljs-comment">/// caller with no session context has. Session-scoped mutations over HTTP</span>
+<a id="L239"></a><span class="ln"> 239</span>    <span class="hljs-comment">/// should use `actionToApiWithSession` so the daemon never has to infer the</span>
+<a id="L240"></a><span class="ln"> 240</span>    <span class="hljs-comment">/// target from ambient state.</span>
+<a id="L241"></a><span class="ln"> 241</span>    <span class="hljs-keyword">let</span> actionToApi (action<span class="hljs-symbol">:</span> <span class="hljs-title">EditorAction</span>) <span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> string option) option <span class="hljs-symbol">=</span>
+<a id="L242"></a><span class="ln"> 242</span>      actionToApiWithSession <span class="hljs-title">None</span> action
+<a id="L243"></a><span class="ln"> 243</span>  
+<a id="L244"></a><span class="ln"> 244</span>    <span class="hljs-comment">/// Send an EditorAction to the daemon via POST /api/dispatch.</span>
+<a id="L245"></a><span class="ln"> 245</span>    <span class="hljs-keyword">let</span> dispatchAction (client<span class="hljs-symbol">:</span> <span class="hljs-title">HttpClient</span>) (baseUrl<span class="hljs-symbol">:</span> string) (actionName<span class="hljs-symbol">:</span> string) (value<span class="hljs-symbol">:</span> string option) <span class="hljs-symbol">=</span> task {
+<a id="L246"></a><span class="ln"> 246</span>      <span class="hljs-keyword">let</span> payload <span class="hljs-symbol">=</span>
+<a id="L247"></a><span class="ln"> 247</span>        <span class="hljs-keyword">match</span> value <span class="hljs-keyword">with</span>
+<a id="L248"></a><span class="ln"> 248</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> v <span class="hljs-symbol">-&gt;</span>
+<a id="L249"></a><span class="ln"> 249</span>          <span class="hljs-title">Json</span>.serialize <span class="hljs-title">Json</span>.standard {<span class="hljs-symbol">|</span> action <span class="hljs-symbol">=</span> actionName; value <span class="hljs-symbol">=</span> v <span class="hljs-symbol">|</span>}
+<a id="L250"></a><span class="ln"> 250</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L251"></a><span class="ln"> 251</span>          <span class="hljs-title">Json</span>.serialize <span class="hljs-title">Json</span>.standard {<span class="hljs-symbol">|</span> action <span class="hljs-symbol">=</span> actionName <span class="hljs-symbol">|</span>}
+<a id="L252"></a><span class="ln"> 252</span>      <span class="hljs-keyword">let</span> content <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">StringContent</span>(payload, <span class="hljs-title">Text</span>.<span class="hljs-title">Encoding</span>.<span class="hljs-title">UTF8</span>, <span class="hljs-string">&quot;application/json&quot;</span>)
+<a id="L253"></a><span class="ln"> 253</span>      <span class="hljs-keyword">try</span>
+<a id="L254"></a><span class="ln"> 254</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resp <span class="hljs-symbol">=</span> client.<span class="hljs-title">PostAsync</span>(sprintf <span class="hljs-string">&quot;%s/api/dispatch&quot;</span> baseUrl, content)
+<a id="L255"></a><span class="ln"> 255</span>        resp.<span class="hljs-title">EnsureSuccessStatusCode</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L256"></a><span class="ln"> 256</span>      <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L257"></a><span class="ln"> 257</span>        <span class="hljs-title">Utils</span>.<span class="hljs-title">Log</span>.warn <span class="hljs-string">&quot;[DaemonClient] dispatchAction &#39;%s&#39; failed: %s&quot;</span> actionName ex.<span class="hljs-title">Message</span>
+<a id="L258"></a><span class="ln"> 258</span>        ()
+<a id="L259"></a><span class="ln"> 259</span>    }
+<a id="L260"></a><span class="ln"> 260</span>  
+<a id="L261"></a><span class="ln"> 261</span>    <span class="hljs-comment">/// Dispatch an EditorAction to the daemon, naming the session it means.</span>
+<a id="L262"></a><span class="ln"> 262</span>    <span class="hljs-comment">/// Session-scoped mutations are then targeted explicitly instead of via the</span>
+<a id="L263"></a><span class="ln"> 263</span>    <span class="hljs-comment">/// daemon&#39;s shared active-session pointer.</span>
+<a id="L264"></a><span class="ln"> 264</span>    <span class="hljs-keyword">let</span> dispatchForSession (client<span class="hljs-symbol">:</span> <span class="hljs-title">HttpClient</span>) (baseUrl<span class="hljs-symbol">:</span> string) (sessionId<span class="hljs-symbol">:</span> string option) (action<span class="hljs-symbol">:</span> <span class="hljs-title">EditorAction</span>) <span class="hljs-symbol">=</span> task {
+<a id="L265"></a><span class="ln"> 265</span>      <span class="hljs-keyword">match</span> actionToApiWithSession sessionId action <span class="hljs-keyword">with</span>
+<a id="L266"></a><span class="ln"> 266</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> (name, value) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> dispatchAction client baseUrl name value
+<a id="L267"></a><span class="ln"> 267</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L268"></a><span class="ln"> 268</span>    }
+<a id="L269"></a><span class="ln"> 269</span>  
+<a id="L270"></a><span class="ln"> 270</span>    <span class="hljs-comment">/// Dispatch an EditorAction to the daemon (convenience wrapper).</span>
+<a id="L271"></a><span class="ln"> 271</span>    <span class="hljs-keyword">let</span> dispatch (client<span class="hljs-symbol">:</span> <span class="hljs-title">HttpClient</span>) (baseUrl<span class="hljs-symbol">:</span> string) (action<span class="hljs-symbol">:</span> <span class="hljs-title">EditorAction</span>) <span class="hljs-symbol">=</span> task {
+<a id="L272"></a><span class="ln"> 272</span>      <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> dispatchForSession client baseUrl <span class="hljs-title">None</span> action
+<a id="L273"></a><span class="ln"> 273</span>    }
+<a id="L274"></a><span class="ln"> 274</span>  
+<a id="L275"></a><span class="ln"> 275</span>    <span class="hljs-comment">/// Verify daemon is reachable. Returns Ok baseUrl or Error message.</span>
+<a id="L276"></a><span class="ln"> 276</span>    <span class="hljs-keyword">let</span> verifyConnection (daemonInfo<span class="hljs-symbol">:</span> <span class="hljs-title">DaemonInfo</span>) <span class="hljs-symbol">=</span> task {
+<a id="L277"></a><span class="ln"> 277</span>      <span class="hljs-keyword">let</span> dashboardPort <span class="hljs-symbol">=</span> daemonInfo.<span class="hljs-title">DashboardPort</span>
+<a id="L278"></a><span class="ln"> 278</span>      <span class="hljs-keyword">let</span> baseUrl <span class="hljs-symbol">=</span> sprintf <span class="hljs-string">&quot;http://localhost:%d&quot;</span> dashboardPort
+<a id="L279"></a><span class="ln"> 279</span>      <span class="hljs-keyword">use</span> handler <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">HttpClientHandler</span>(<span class="hljs-title">AutomaticDecompression</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Net</span>.<span class="hljs-title">DecompressionMethods</span>.<span class="hljs-title">All</span>)
+<a id="L280"></a><span class="ln"> 280</span>      <span class="hljs-keyword">use</span> client <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">HttpClient</span>(handler)
+<a id="L281"></a><span class="ln"> 281</span>      <span class="hljs-keyword">try</span>
+<a id="L282"></a><span class="ln"> 282</span>        <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> resp <span class="hljs-symbol">=</span> client.<span class="hljs-title">GetAsync</span>(sprintf <span class="hljs-string">&quot;%s/dashboard&quot;</span> baseUrl)
+<a id="L283"></a><span class="ln"> 283</span>        resp.<span class="hljs-title">EnsureSuccessStatusCode</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L284"></a><span class="ln"> 284</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">Ok</span> baseUrl
+<a id="L285"></a><span class="ln"> 285</span>      <span class="hljs-keyword">with</span> ex <span class="hljs-symbol">-&gt;</span>
+<a id="L286"></a><span class="ln"> 286</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;Cannot connect to SageFs daemon at %s\n  %s&quot;</span> baseUrl ex.<span class="hljs-title">Message</span>)
+<a id="L287"></a><span class="ln"> 287</span>    }
+<a id="L288"></a><span class="ln"> 288</span>  
+<a id="L289"></a><span class="ln"> 289</span>    <span class="hljs-comment">/// Callback invoked when new state arrives from the SSE stream.</span>
+<a id="L290"></a><span class="ln"> 290</span>    <span class="hljs-keyword">type</span> <span class="hljs-title">StateCallback</span> <span class="hljs-symbol">=</span> <span class="hljs-title">StateEvent</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">RenderRegion</span> list <span class="hljs-symbol">-&gt;</span> unit
+<a id="L291"></a><span class="ln"> 291</span>  
+<a id="L292"></a><span class="ln"> 292</span>    <span class="hljs-comment">/// Run SSE listener with auto-reconnect. Calls onState for each update.</span>
+<a id="L293"></a><span class="ln"> 293</span>    <span class="hljs-comment">/// Calls onReconnecting when connection drops. Blocks until cancelled.</span>
+<a id="L294"></a><span class="ln"> 294</span>    <span class="hljs-keyword">let</span> runSseListener
+<a id="L295"></a><span class="ln"> 295</span>      (baseUrl<span class="hljs-symbol">:</span> string)
+<a id="L296"></a><span class="ln"> 296</span>      (onState<span class="hljs-symbol">:</span> <span class="hljs-title">StateCallback</span>)
+<a id="L297"></a><span class="ln"> 297</span>      (onReconnecting<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> unit)
+<a id="L298"></a><span class="ln"> 298</span>      (ct<span class="hljs-symbol">:</span> <span class="hljs-title">CancellationToken</span>) <span class="hljs-symbol">=</span> task {
+<a id="L299"></a><span class="ln"> 299</span>      <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> retryDelay <span class="hljs-symbol">=</span> <span class="hljs-number">1000</span>
+<a id="L300"></a><span class="ln"> 300</span>      <span class="hljs-keyword">let</span> maxRetryDelay <span class="hljs-symbol">=</span> <span class="hljs-number">30000</span>
+<a id="L301"></a><span class="ln"> 301</span>      <span class="hljs-keyword">while</span> <span class="hljs-keyword">not</span> ct.<span class="hljs-title">IsCancellationRequested</span> <span class="hljs-keyword">do</span>
+<a id="L302"></a><span class="ln"> 302</span>        <span class="hljs-keyword">try</span>
+<a id="L303"></a><span class="ln"> 303</span>          <span class="hljs-keyword">use</span> sseHandler <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">HttpClientHandler</span>(<span class="hljs-title">AutomaticDecompression</span> <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Net</span>.<span class="hljs-title">DecompressionMethods</span>.<span class="hljs-title">All</span>)
+<a id="L304"></a><span class="ln"> 304</span>          <span class="hljs-keyword">use</span> sseClient <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">HttpClient</span>(sseHandler)
+<a id="L305"></a><span class="ln"> 305</span>          sseClient.<span class="hljs-title">Timeout</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Timeouts</span>.sseKeepAlive
+<a id="L306"></a><span class="ln"> 306</span>          <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> stream <span class="hljs-symbol">=</span> sseClient.<span class="hljs-title">GetStreamAsync</span>(sprintf <span class="hljs-string">&quot;%s/api/state&quot;</span> baseUrl, ct)
+<a id="L307"></a><span class="ln"> 307</span>          <span class="hljs-keyword">use</span> reader <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">IO</span>.<span class="hljs-title">StreamReader</span>(stream)
+<a id="L308"></a><span class="ln"> 308</span>          retryDelay <span class="hljs-symbol">&lt;-</span> <span class="hljs-number">1000</span>
+<a id="L309"></a><span class="ln"> 309</span>          <span class="hljs-keyword">while</span> <span class="hljs-keyword">not</span> ct.<span class="hljs-title">IsCancellationRequested</span> <span class="hljs-keyword">do</span>
+<a id="L310"></a><span class="ln"> 310</span>            <span class="hljs-keyword">let</span><span class="hljs-symbol">!</span> line <span class="hljs-symbol">=</span> reader.<span class="hljs-title">ReadLineAsync</span>(ct)
+<a id="L311"></a><span class="ln"> 311</span>            <span class="hljs-keyword">match</span> isNull line <span class="hljs-keyword">with</span>
+<a id="L312"></a><span class="ln"> 312</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> raise (<span class="hljs-title">IO</span>.<span class="hljs-title">IOException</span>(<span class="hljs-string">&quot;SSE stream ended&quot;</span>))
+<a id="L313"></a><span class="ln"> 313</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L314"></a><span class="ln"> 314</span>            <span class="hljs-keyword">match</span> line.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;data: &quot;</span>, <span class="hljs-title">System</span>.<span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-keyword">with</span>
+<a id="L315"></a><span class="ln"> 315</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L316"></a><span class="ln"> 316</span>              <span class="hljs-keyword">let</span> json <span class="hljs-symbol">=</span> line.<span class="hljs-title">Substring</span>(<span class="hljs-number">6</span>)
+<a id="L317"></a><span class="ln"> 317</span>              <span class="hljs-keyword">match</span> parseStateEvent json <span class="hljs-keyword">with</span>
+<a id="L318"></a><span class="ln"> 318</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> event <span class="hljs-symbol">-&gt;</span>
+<a id="L319"></a><span class="ln"> 319</span>                <span class="hljs-keyword">let</span> regions <span class="hljs-symbol">=</span> event.<span class="hljs-title">Regions</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map <span class="hljs-title">DaemonRegionData</span>.toRenderRegion
+<a id="L320"></a><span class="ln"> 320</span>                onState event regions
+<a id="L321"></a><span class="ln"> 321</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L322"></a><span class="ln"> 322</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L323"></a><span class="ln"> 323</span>        <span class="hljs-keyword">with</span>
+<a id="L324"></a><span class="ln"> 324</span>        <span class="hljs-symbol">|</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">OperationCanceledException</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L325"></a><span class="ln"> 325</span>        <span class="hljs-symbol">|</span> _ <span class="hljs-keyword">when</span> <span class="hljs-keyword">not</span> ct.<span class="hljs-title">IsCancellationRequested</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L326"></a><span class="ln"> 326</span>          onReconnecting <span class="hljs-string">&quot;reconnecting...&quot;</span>
+<a id="L327"></a><span class="ln"> 327</span>          <span class="hljs-keyword">try</span>
+<a id="L328"></a><span class="ln"> 328</span>            <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> <span class="hljs-title">Threading</span>.<span class="hljs-title">Tasks</span>.<span class="hljs-title">Task</span>.<span class="hljs-title">Delay</span>(retryDelay, ct)
+<a id="L329"></a><span class="ln"> 329</span>          <span class="hljs-keyword">with</span> <span class="hljs-symbol">:?</span> <span class="hljs-title">OperationCanceledException</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L330"></a><span class="ln"> 330</span>          retryDelay <span class="hljs-symbol">&lt;-</span> min (retryDelay <span class="hljs-symbol">*</span> <span class="hljs-number">2</span>) maxRetryDelay
+<a id="L331"></a><span class="ln"> 331</span>    }
+<a id="L332"></a><span class="ln"> 332</span>  
+</pre></body></html>

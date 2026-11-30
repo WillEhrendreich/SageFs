@@ -7,14 +7,14 @@
 <rect width="1600" height="900" fill="#1a120c"/>
 
 <!-- ============ title ============ -->
-<text x="800" y="64" font-family="Georgia, serif" font-size="34" fill="#f0e6d2" text-anchor="middle">Name the fields. Name the states. Carry the failure.</text>
-<text x="800" y="98" font-family="Georgia, serif" font-size="20" fill="#cdbfa6" text-anchor="middle">A record is one slip with named compartments. A union is a wall with only the doors it names. Result carries both halves.</text>
+<text x="800" y="64" font-family="Georgia, serif" font-size="58.29" fill="#f0e6d2" text-anchor="middle">Name the fields. Name the states. Carry the failure.</text>
+<text x="800" y="98" font-family="Georgia, serif" font-size="34.29" fill="#cdbfa6" text-anchor="middle">A record is one slip with named compartments. A union is a wall with only the doors it names. Result carries both halves.</text>
 
 <!-- ============ band 1: the record slip ============ -->
 <g>
   <path d="M112 210 L474 200 L482 464 L120 474 Z" fill="#1a120c"/>
   <path d="M104 202 L468 192 L476 458 L112 468 Z" fill="#f0e6d2" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
-  <text x="290" y="238" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="21" fill="#1a120c" text-anchor="middle">FsiDiagnostic</text>
+  <text x="290" y="238" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="36.00" fill="#1a120c" text-anchor="middle">FsiDiagnostic</text>
   <path d="M136 254 L446 248" stroke="#4a3122" stroke-width="3"/>
   <!-- compartments: each fact gets one named cell -->
   <g fill="#f0e6d2" stroke="#1a120c" stroke-width="5" stroke-linejoin="round">
@@ -23,7 +23,7 @@
     <rect x="132" y="330" width="156" height="42" transform="rotate(1 210 351)"/>
     <rect x="302" y="334" width="156" height="42" transform="rotate(-1 380 355)"/>
   </g>
-  <g font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="17" fill="#1a120c" text-anchor="middle">
+  <g font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="29.14" fill="#1a120c" text-anchor="middle">
     <text x="208" y="296" transform="rotate(-1 208 291)">Severity</text>
     <text x="378" y="292" transform="rotate(1 378 287)">ErrorNumber</text>
     <text x="210" y="356" transform="rotate(1 210 351)">Message</text>
@@ -31,9 +31,9 @@
   </g>
   <!-- the fifth and sixth facts in a folded-over corner -->
   <path d="M358 404 L430 396 L436 458 L364 466 Z" fill="#cdbfa6" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
-  <text x="396" y="438" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="15" fill="#1a120c" text-anchor="middle">EndLine</text>
-  <text x="290" y="510" font-family="Georgia, serif" font-size="20" fill="#f0e6d2" text-anchor="middle">one record, one field per fact</text>
-  <text x="290" y="534" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.FsiHost/FsiProtocol.fs</text>
+  <text x="396" y="438" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="25.71" fill="#1a120c" text-anchor="middle">EndLine</text>
+  <text x="290" y="510" font-family="Georgia, serif" font-size="34.29" fill="#f0e6d2" text-anchor="middle">one record, one field per fact</text>
+  <text x="290" y="534" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.FsiHost/FsiProtocol.fs</text>
 </g>
 
 <!-- ============ band 2: the union wall of doors ============ -->
@@ -41,39 +41,39 @@
   <ellipse cx="800" cy="330" rx="330" ry="150" fill="url(#torch)"/>
   <path d="M470 500 L470 220 Q478 150 800 142 Q1122 150 1130 220 L1130 500 Z" fill="#332317" stroke="#1a120c" stroke-width="12" stroke-linejoin="round"/>
   <path d="M496 492 L496 238 Q504 176 800 168 Q1096 176 1104 238 L1104 492 Z" fill="#20160f" stroke="#9a7048" stroke-width="6" stroke-linejoin="round"/>
-  <text x="800" y="206" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="22" fill="#f0e6d2" text-anchor="middle">EvalOutcome</text>
+  <text x="800" y="206" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="37.71" fill="#f0e6d2" text-anchor="middle">EvalOutcome</text>
 
   <!-- four named doors -->
   <g>
     <path d="M540 470 L540 300 Q578 264 616 300 L616 470 Z" fill="#1a120c" stroke="#9a7048" stroke-width="8" stroke-linejoin="round"/>
     <circle cx="578" cy="386" r="7" fill="#9cc27f" stroke="#1a120c" stroke-width="4"/>
-    <text x="578" y="496" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#f0e6d2" text-anchor="middle">EvalSucceeded</text>
+    <text x="578" y="496" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#f0e6d2" text-anchor="middle">EvalSucceeded</text>
 
     <path d="M660 470 L660 300 Q698 264 736 300 L736 470 Z" fill="#1a120c" stroke="#9a7048" stroke-width="8" stroke-linejoin="round"/>
     <circle cx="698" cy="386" r="7" fill="#ee7048" stroke="#1a120c" stroke-width="4"/>
-    <text x="698" y="496" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#f0e6d2" text-anchor="middle">EvalFailed</text>
+    <text x="698" y="496" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#f0e6d2" text-anchor="middle">EvalFailed</text>
 
     <path d="M780 470 L780 300 Q818 264 856 300 L856 470 Z" fill="#1a120c" stroke="#9a7048" stroke-width="8" stroke-linejoin="round"/>
     <circle cx="818" cy="386" r="7" fill="#f2a33a" stroke="#1a120c" stroke-width="4"/>
-    <text x="818" y="496" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#f0e6d2" text-anchor="middle">EvalInterrupted</text>
+    <text x="818" y="496" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#f0e6d2" text-anchor="middle">EvalInterrupted</text>
 
     <path d="M900 470 L900 300 Q938 264 976 300 L976 470 Z" fill="#1a120c" stroke="#9a7048" stroke-width="8" stroke-linejoin="round"/>
     <circle cx="938" cy="386" r="7" fill="#cdbfa6" stroke="#1a120c" stroke-width="4"/>
-    <text x="938" y="496" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#f0e6d2" text-anchor="middle">EvalNeverRan</text>
+    <text x="938" y="496" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#f0e6d2" text-anchor="middle">EvalNeverRan</text>
   </g>
 
   <!-- no fifth slot: a dashed frame and the torn door leaning against the wall -->
   <g>
     <path d="M1010 470 L1010 300 Q1046 266 1082 300 L1082 470 Z" fill="none" stroke="#4a3122" stroke-width="6" stroke-dasharray="12 9" stroke-linejoin="round"/>
-    <text x="1046" y="388" font-family="Georgia, serif" font-size="17" fill="#cdbfa6" text-anchor="middle">no fifth</text>
-    <text x="1046" y="410" font-family="Georgia, serif" font-size="17" fill="#cdbfa6" text-anchor="middle">door fits</text>
+    <text x="1046" y="388" font-family="Georgia, serif" font-size="29.14" fill="#cdbfa6" text-anchor="middle">no fifth</text>
+    <text x="1046" y="410" font-family="Georgia, serif" font-size="29.14" fill="#cdbfa6" text-anchor="middle">door fits</text>
     <g transform="rotate(-14 1046 528)">
       <path d="M1018 522 L1022 486 Q1046 476 1070 486 L1074 522 Z" fill="#6e4c30" stroke="#1a120c" stroke-width="7" stroke-linejoin="round"/>
       <path d="M1036 502 L1058 500 M1040 510 L1054 509" stroke="#1a120c" stroke-width="4"/>
     </g>
   </g>
-  <text x="800" y="540" font-family="Georgia, serif" font-size="20" fill="#f0e6d2" text-anchor="middle">a new case must open on this wall, and every match must answer it</text>
-  <text x="800" y="564" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">FsiProtocol.fs:47 · EvalNeverRan is not an interrupted eval: no code ran</text>
+  <text x="800" y="540" font-family="Georgia, serif" font-size="34.29" fill="#f0e6d2" text-anchor="middle">a new case must open on this wall, and every match must answer it</text>
+  <text x="800" y="564" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">FsiProtocol.fs:47 · EvalNeverRan is not an interrupted eval: no code ran</text>
 </g>
 
 <!-- ============ band 3: the Result parcel ============ -->
@@ -83,16 +83,16 @@
     <rect x="1170" y="230" width="264" height="210" fill="#6e4c30" stroke="#1a120c" stroke-width="10" stroke-linejoin="round"/>
     <rect x="1186" y="246" width="116" height="178" fill="#9cc27f" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
     <rect x="1302" y="246" width="116" height="178" fill="#ee7048" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
-    <text x="1244" y="330" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="19" fill="#1a120c" text-anchor="middle">Ok</text>
-    <text x="1360" y="316" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="17" fill="#1a120c" text-anchor="middle">Error</text>
-    <text x="1360" y="342" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="15" fill="#1a120c" text-anchor="middle">typed</text>
+    <text x="1244" y="330" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="32.57" fill="#1a120c" text-anchor="middle">Ok</text>
+    <text x="1360" y="316" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="29.14" fill="#1a120c" text-anchor="middle">Error</text>
+    <text x="1360" y="342" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="25.71" fill="#1a120c" text-anchor="middle">typed</text>
     <!-- tie string holding the two halves shut -->
     <path d="M1170 336 Q1302 356 1434 336" fill="none" stroke="#f0e6d2" stroke-width="5" stroke-linecap="round"/>
     <circle cx="1302" cy="347" r="9" fill="#f0e6d2" stroke="#1a120c" stroke-width="4"/>
   </g>
-  <text x="1310" y="510" font-family="Georgia, serif" font-size="20" fill="#f0e6d2" text-anchor="middle">failure rides beside success,</text>
-  <text x="1310" y="534" font-family="Georgia, serif" font-size="20" fill="#f0e6d2" text-anchor="middle">in the same channel the caller matches</text>
-  <text x="1310" y="558" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">FsiProtocol.fs:281#Proves</text>
+  <text x="1310" y="510" font-family="Georgia, serif" font-size="34.29" fill="#f0e6d2" text-anchor="middle">failure rides beside success,</text>
+  <text x="1310" y="534" font-family="Georgia, serif" font-size="34.29" fill="#f0e6d2" text-anchor="middle">in the same channel the caller matches</text>
+  <text x="1310" y="558" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">FsiProtocol.fs:281#Proves</text>
 </g>
 
 <!-- ============ band 4: the match bench ============ -->
@@ -127,21 +127,21 @@
   <g font-family="'DejaVu Sans Mono', 'Courier New', monospace" text-anchor="middle">
     <g>
       <rect x="500" y="640" width="150" height="34" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" transform="rotate(-3 575 657)"/>
-      <text x="575" y="663" font-size="15" fill="#1a120c" transform="rotate(-3 575 657)">UnmergedCommits</text>
+      <text x="575" y="663" font-size="25.71" fill="#1a120c" transform="rotate(-3 575 657)">UnmergedCommits</text>
       <rect x="470" y="726" width="196" height="30" fill="#f0e6d2" stroke="#1a120c" stroke-width="4" transform="rotate(2 568 741)"/>
-      <text x="568" y="747" font-size="14" fill="#1a120c" transform="rotate(2 568 741)">→ CleanButUnmerged</text>
+      <text x="568" y="747" font-size="24.00" fill="#1a120c" transform="rotate(2 568 741)">→ CleanButUnmerged</text>
     </g>
     <g>
       <rect x="712" y="636" width="172" height="34" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" transform="rotate(2 798 653)"/>
-      <text x="798" y="659" font-size="15" fill="#1a120c" transform="rotate(2 798 653)">MergeNotDecidable</text>
+      <text x="798" y="659" font-size="25.71" fill="#1a120c" transform="rotate(2 798 653)">MergeNotDecidable</text>
       <rect x="706" y="722" width="196" height="30" fill="#f0e6d2" stroke="#1a120c" stroke-width="4" transform="rotate(-2 804 737)"/>
-      <text x="804" y="743" font-size="14" fill="#1a120c" transform="rotate(-2 804 737)">→ Unknown</text>
+      <text x="804" y="743" font-size="24.00" fill="#1a120c" transform="rotate(-2 804 737)">→ Unknown</text>
     </g>
     <g>
       <rect x="926" y="644" width="132" height="34" fill="#f0e6d2" stroke="#1a120c" stroke-width="5" transform="rotate(-2 992 661)"/>
-      <text x="992" y="667" font-size="15" fill="#1a120c" transform="rotate(-2 992 661)">MergedInto</text>
+      <text x="992" y="667" font-size="25.71" fill="#1a120c" transform="rotate(-2 992 661)">MergedInto</text>
       <rect x="916" y="728" width="176" height="30" fill="#f0e6d2" stroke="#1a120c" stroke-width="4" transform="rotate(1 1004 743)"/>
-      <text x="1004" y="749" font-size="14" fill="#1a120c" transform="rotate(1 1004 743)">→ Merged</text>
+      <text x="1004" y="749" font-size="24.00" fill="#1a120c" transform="rotate(1 1004 743)">→ Merged</text>
     </g>
   </g>
   <!-- the torn wildcard slip with a fire cross -->
@@ -151,10 +151,10 @@
       <path d="M1240 700 L1268 706 L1246 716 L1272 724 L1244 736 L1266 742" fill="none" stroke="#1a120c" stroke-width="3"/>
       <path d="M1224 714 L1254 736 M1254 714 L1224 736" stroke="#ee7048" stroke-width="7" stroke-linecap="round"/>
     </g>
-    <text x="1240" y="786" font-family="Georgia, serif" font-size="17" fill="#f0e6d2" text-anchor="middle">the wildcard slip hides a state</text>
-    <text x="1240" y="808" font-family="Georgia, serif" font-size="17" fill="#ee7048" text-anchor="middle">until a worktree gets it wrong</text>
+    <text x="1240" y="786" font-family="Georgia, serif" font-size="29.14" fill="#f0e6d2" text-anchor="middle">the wildcard slip hides a state</text>
+    <text x="1240" y="808" font-family="Georgia, serif" font-size="29.14" fill="#ee7048" text-anchor="middle">until a worktree gets it wrong</text>
   </g>
-  <text x="760" y="852" font-family="Georgia, serif" font-size="20" fill="#f0e6d2" text-anchor="middle">every evidence slip gets its own named answer</text>
-  <text x="760" y="876" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="14" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.Core/WorkspaceHygiene.fs byGit</text>
+  <text x="760" y="852" font-family="Georgia, serif" font-size="34.29" fill="#f0e6d2" text-anchor="middle">every evidence slip gets its own named answer</text>
+  <text x="760" y="876" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.Core/WorkspaceHygiene.fs byGit</text>
 </g>
 </svg>

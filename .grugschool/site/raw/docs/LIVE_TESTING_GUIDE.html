@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>LIVE_TESTING_GUIDE</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="doc" data-root="../../">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="doc.html" data-page="doc" aria-current="page">LIVE_TESTING_GUIDE</a></li></ol></nav></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<div class="doc-page"><h1 id="sagefs-live-testing-coverage-system-implementation-guide">================================================================================
+SAGEFS LIVE TESTING &amp; COVERAGE SYSTEM - IMPLEMENTATION GUIDE</h1>
+<p>STATUS: Live testing is functional but still being stabilized. Rough edges
+remain around session switching and test-discovery timing. Expecto has the
+best coverage. It's what I test against every day, so it's what gets
+exercised hardest. This guide describes the internal design for people who
+want to go spelunking in the source; line numbers are approximate and drift
+as the code changes, so treat them as &ldquo;look near here,&rdquo; not &ldquo;line X exactly.&rdquo;
+I'd rather you find the real thing three lines off than trust a number I
+never re-checked.</p>
+<h1 id="quick-reference-key-files-functions">QUICK REFERENCE - KEY FILES &amp; FUNCTIONS</h1>
+<ol>
+<li><p>Test Discovery &amp; Execution:</p>
+<ul>
+<li>File: SageFs.Core/Features/LiveTestingExecutors.fs</li>
+<li>Key Functions:
+<ul>
+<li>AttributeDiscovery.discoverInAssembly: Scan types for test attributes</li>
+<li>AttributeDiscovery.discoverWithRunner: Discovery + execution closures</li>
+<li>ReflectionExecutor.executeMethod: Invoke via MethodInfo.Invoke</li>
+<li>ExpectoExecutor: Custom reflection-based Expecto runner</li>
+</ul>
+</li>
+<li>Frameworks: Expecto is driven end to end. xUnit (incl. xUnit v3), NUnit, MSTest and TUnit share one attribute path
+that is tested only with made-up attributes, so for those four it is expected to work and unproven</li>
+<li>Key Type: DiscoveryResult { Tests: TestCase list; RunTest: TestCase → Async<TestResult> }</li>
+</ul>
+</li>
+<li><p>Coverage Instrumentation (IL-Level):</p>
+<ul>
+<li>File: SageFs.Core/Features/CoverageInstrumenter.fs</li>
+<li>Key Functions:
+<ul>
+<li>collectSequencePoints: Extract all non-hidden IL probes</li>
+<li>injectTracker: Create __SageFsCoverage class</li>
+<li>insertProbes: Inject Hit() calls before sequence points</li>
+<li>instrumentAssembly: Full instrumentation pipeline</li>
+</ul>
+</li>
+<li>Key Type: InstrumentationMap { Slots: SequencePoint[]; TotalProbes: int }</li>
+<li>Coverage Bitmap: CoverageBitmap { Bits: uint64[]; Count: int } (8x memory vs bool[])</li>
+</ul>
+</li>
+<li><p>Dependency Graph (Symbol → Test Mapping):</p>
+<ul>
+<li>File: SageFs.Core/Features/LiveTestingTypes.fs</li>
+<li>Key Functions:
+<ul>
+<li>TestDependencyGraph.buildFromSymbolUses: Build from FCS extracts</li>
+<li>TestDependencyGraph.findAffected: Get tests for changed symbols</li>
+<li>TestDependencyGraph.computeTransitiveCoverage: BFS through call graph</li>
+</ul>
+</li>
+<li>Key Type: TestDependencyGraph { SymbolToTests; TransitiveCoverage; PerFileIndex; SourceVersion }</li>
+</ul>
+</li>
+<li><p>Flaky Test Classification:</p>
+<ul>
+<li>File: SageFs.Core/Features/LiveTestingTypes.fs</li>
+<li>Key Functions:
+<ul>
+<li>FlakyDetection.classifyFlakiness: Classify Environmental vs Property</li>
+<li>FlakyDetection.isFsCheckFailure: Extract shrunk counterexample</li>
+</ul>
+</li>
+<li>Key Type:
+<ul>
+<li>FlakyClassification = Insufficient | Stable | Environmental(int) | PropertyCounterexample(string)</li>
+<li>ResultWindow (circular buffer): Track last 10 outcomes, count flips</li>
+</ul>
+</li>
+<li>Defaults: windowSize=10, flipThreshold=2, minSamples=3</li>
+</ul>
+</li>
+<li><p>Failure Narratives (Causal Analysis):</p>
+<ul>
+<li>File: SageFs.Core/Features/LiveTestingTypes.fs</li>
+<li>Key Types:
+<ul>
+<li>FailureNarrative { LastPassedAt; TimeSinceLastPass; CausalChanges; PropertyViolation; Summary }</li>
+<li>CausalChange = SymbolChanged(string) | FileChanged(string) | Unknown</li>
+<li>PropertyViolationDetail { PropertyName; ShrunkCounterexample; AlgebraicCategory }</li>
+</ul>
+</li>
+<li>Algebraic Categories Detected: associativity, commutativity, identity, idempotence, distributivity, inverse, absorption, closure</li>
+</ul>
+</li>
+<li><p>Test Prioritization:</p>
+<ul>
+<li>File: SageFs.Core/Features/LiveTestingTypes.fs</li>
+<li>Key Functions:
+<ul>
+<li>TestPrioritization.computeTier: Assign tier (0=failed, 4=notrun)</li>
+<li>TestPrioritization.buildSortKey: Lexicographic (tier, -coverage, duration)</li>
+</ul>
+</li>
+<li>Tier Rules: Failed(0) → New(1) → Passed(2) → Skipped(3) → NotRun(4)</li>
+<li>Environmental flaky failures demoted from tier 0 to tier 2</li>
+</ul>
+</li>
+<li><p>Test Explainer &amp; Verification:</p>
+<ul>
+<li>File: SageFs/Mcp.fs</li>
+<li>MCP tools (what agents actually call):
+<ul>
+<li>explain_test_failure: why a test failed</li>
+<li>targeted_verify: run and verify specific tests</li>
+<li>list_tests: list discovered tests</li>
+<li>coverage_intel: coverage summary</li>
+</ul>
+</li>
+<li>Internal functions behind these (not standalone MCP tools):
+<ul>
+<li>explainTestRun: computes why a test ran</li>
+<li>getFileCoverage: per-line coverage; surfaced to editors via SSE
+file_annotations and the HTTP API (GET /api/live-testing/file-annotations),
+not as an MCP tool</li>
+</ul>
+</li>
+<li>run_tests is the one MCP door for running tests. It dispatches the same
+RunTestsRequested event the editors and the dashboard use (POST
+/api/live-testing/run) and reads the engine's own record of that request back
+as a receipt, so the result is never a second runner's opinion.</li>
+<li>There is no enable_live_testing, get_live_test_status, get_test_trace,
+explain_test_run, or get_file_coverage MCP tool. Live-testing
+enable/disable/status are HTTP API endpoints under /api/live-testing/&hellip;
+used by editors and the dashboard, on purpose.</li>
+</ul>
+</li>
+<li><p>Per-Line Coverage Data:</p>
+<ul>
+<li>File: SageFs.Core/Features/LiveTestingTypes.fs</li>
+<li>Key Functions:
+<ul>
+<li>FileAnnotations.projectWithCoverage: Get per-line coverage</li>
+<li>FileAnnotations.resolveFilePath: Resolve partial paths</li>
+</ul>
+</li>
+<li>Output: CoverageLineAnnotation { Line; EndLine; EndColumn; Detail; CoveringTestIds; BranchCoverage }</li>
+<li>BranchCoverage: FullyCovered | PartiallyCovered(covered, total) | NotCovered</li>
+</ul>
+</li>
+</ol>
+<h1 id="execution-flow-as-you-type-live-testing">================================================================================
+EXECUTION FLOW - AS-YOU-TYPE LIVE TESTING</h1>
+<ol>
+<li><p>KEYSTROKE EVENT:</p>
+<ul>
+<li>LiveTestCycleState.onKeystroke marks phase as edited</li>
+<li>Triggers the TreeSitter debounce (50 ms by default, <code>Timeouts.liveTestTreeSitterDebounce</code>);
+the FCS type-check waits 300 ms (<code>liveTestFcsDebounce</code>) and backs off to 2 s when typing
+keeps cancelling it</li>
+</ul>
+</li>
+<li><p>TREESITTER PARSES FILE:</p>
+<ul>
+<li>Extract test function locations (source-mapped)</li>
+<li>Emit TreeSitterComplete effect</li>
+</ul>
+</li>
+<li><p>AFTER TREESITTER:</p>
+<ul>
+<li>Request FCS type-check for file</li>
+</ul>
+</li>
+<li><p>FCS TYPE-CHECK COMPLETES:</p>
+<ul>
+<li>Extract symbol references (SymbolUse with FullName, UseKind)</li>
+<li>FileAnalysisCache.update: compute changed symbols</li>
+<li>SymbolGraphBuilder.updateGraph: incrementally update DepGraph</li>
+<li>Emit ChangedSymbols list</li>
+</ul>
+</li>
+<li><p>TEST CYCLE ORCHESTRATOR DECIDES:</p>
+<ul>
+<li>Get affected tests: TestDependencyGraph.findAffected(changedSymbols)</li>
+<li>Filter by RunPolicy (OnEveryChange, OnSaveOnly, OnDemand, Disabled)</li>
+<li>If any tests → FullCycle decision, else TreeSitterOnly</li>
+</ul>
+</li>
+<li><p>TEST EXECUTION (If FullCycle):</p>
+<ul>
+<li>Prioritize tests: tier → -coverageWeight → duration</li>
+<li>Execute (per-session executors): in parallel chunks for a project with no instrumented
+assemblies, one test at a time for one with them, so each coverage reading is one test's</li>
+<li>Collect TestRunResult + coverage bitmaps</li>
+<li>Update FlakyHistory (ResultWindow)</li>
+<li>Build FailureNarratives for Passed→Failed transitions</li>
+<li>Recompute StatusEntries</li>
+</ul>
+</li>
+<li><p>STREAM RESULTS:</p>
+<ul>
+<li>SSE (Server-Sent Events) deduped via StateVersion</li>
+<li>Only send if LiveTestState changed</li>
+</ul>
+</li>
+</ol>
+<h1 id="state-machine-key-types">================================================================================
+STATE MACHINE - KEY TYPES</h1>
+<p>TestCase:
+{
+Id: TestId                          // Stable SHA256 hash
+FullName: string                    // e.g. &ldquo;MyTests.test_add&rdquo;
+DisplayName: string                 // e.g. &ldquo;test_add&rdquo;
+Origin: TestOrigin                  // SourceMapped(file, line) | ReflectionOnly
+Labels: string list
+Framework: TestFramework            // Expecto | XUnit | NUnit | MSTest | TUnit | Unknown of string
+Category: TestCategory              // Unit | Integration | Browser | Benchmark | Architecture | Property | Custom of string
+}</p>
+<p>TestRunResult:
+{
+TestId: TestId
+TestName: string
+Result: TestResult                  // Passed(duration) | Failed(failure, duration) | Skipped | NotRun
+Timestamp: DateTimeOffset
+Output: string option               // Captured console output
+}</p>
+<p>LiveTestState:
+{
+DiscoveredTests: TestCase[]
+LastResults: Map&lt;TestId, TestRunResult&gt;           // Latest outcome per test
+StatusEntries: TestStatusEntry[]                  // state behind the editor marks
+RunPhases: Map&lt;string, TestRunPhase&gt;              // Per-session execution phase
+TestSessionMap: Map&lt;TestId, string&gt;               // Routing: TestId → session
+TestCoverageBitmaps: Map&lt;TestId, CoverageBitmap&gt;  // IL coverage per test
+FlakyHistory: Map&lt;TestId, ResultWindow&gt;           // Classification input
+FailureNarratives: Map&lt;TestId, FailureNarrative&gt;  // Why test failed
+StateVersion: int64                               // Dedup counter
+// ... more fields
+}</p>
+<p>LiveTestCycleState:
+{
+TestState: LiveTestState
+DepGraph: TestDependencyGraph                        // Symbol → test mapping
+InstrumentationMaps: Map&lt;sessionId, InstrumentationMap[]&gt;  // IL coverage maps
+AnalysisCache: FileAnalysisCache                    // File → symbol defs
+Debounce: TestCycleDebounce                         // TreeSitter + FCS channels
+AdaptiveDebounce: AdaptiveDebounce                  // Dynamic delay tuning
+LastTrigger: RunTrigger
+ChangedSymbols: string[]
+// ... more fields
+}</p>
+<h1 id="key-invariants-guarantees">================================================================================
+KEY INVARIANTS &amp; GUARANTEES</h1>
+<ol>
+<li><p>InstrumentationMap Slot Order: Once assigned, slot IDs never change
+→ Enables stable CoverageBitmap comparison across test runs</p>
+</li>
+<li><p>CoverageBitmap Compatibility: All bitmaps must match current InstrumentationMap size
+→ Stale instrumentation generation detected + skipped</p>
+</li>
+<li><p>TestId Determinism: SHA256(fullName + framework) always produces same ID
+→ Enables stable cross-session test identity</p>
+</li>
+<li><p>StateVersion Monotonic: Increments on every LiveTestState mutation
+→ O(1) dedup via version check instead of deep equality</p>
+</li>
+<li><p>FlakyHistory Circular: Never shrinks, overwrites oldest when full
+→ Bounded memory for result windows</p>
+</li>
+<li><p>FailureNarrative Transient: Cleared when test passes, rebuilt on next failure
+→ Captures transition points, not static state</p>
+</li>
+<li><p>Tier Invariant: Environmental flaky failures demoted tier 0→2
+→ Prevents attention-stealing; allows honest failures to surface</p>
+</li>
+<li><p>Coverage is attributed per test: the worker reads and clears the coverage probes
+after each test and sends the reading with that test's result, so a bitmap belongs
+to one test. To make that true, the tests of a project with instrumented assemblies
+run one at a time. (Earlier there was one bitmap per run batch, shared by every
+test in it, which was a safe upper bound and could not say which test reached a
+line. <a href="how-live-testing-works.html">how-live-testing-works.html</a> has the details.)</p>
+</li>
+</ol>
+<h1 id="extension-points-for-customization">================================================================================
+EXTENSION POINTS FOR CUSTOMIZATION</h1>
+<p>To build on top of SageFs live testing:</p>
+<ol>
+<li><p>Custom Test Frameworks:
+→ Implement TestExecutor with custom Discover function
+→ Register in BuiltInExecutors list
+→ Examples: Pytest, Jest, Go testing, Rust criterion</p>
+</li>
+<li><p>Custom Failure Analysis:
+→ Hook FailureNarrativeBuilder.detectAlgebraicCategory for new patterns
+→ Extend PropertyViolationDetail with custom fields
+→ Add regex matchers for domain-specific failures</p>
+</li>
+<li><p>Custom Test Prioritization:
+→ Extend PrioritizationContext with custom fields
+→ Implement custom buildSortKey logic
+→ Example: prioritize by test cost (speed × resource usage)</p>
+</li>
+<li><p>Custom Symbol Analysis:
+→ Override SymbolGraphBuilder.updateGraph for language-specific semantics
+→ Implement custom FileAnalysisCache.update for different parsers
+→ Example: Support Python, TypeScript, C# analyzers</p>
+</li>
+<li><p>Custom Coverage Analysis:
+→ Extend CoverageBitmap operations (beyond intersect/union/xor)
+→ Implement custom file masking logic
+→ Example: Code-churn based coverage weighting</p>
+</li>
+<li><p>Custom Flaky Detection:
+→ Hook FlakyDetection.classifyFlakiness with new classifiers
+→ Add custom Result Window strategies (e.g., exponential weighting)
+→ Example: Network timeout detection, resource exhaustion patterns</p>
+</li>
+<li><p>Custom Reporting:
+→ Extend formatFileCoverageResponse for custom metrics
+→ Implement custom FailurePresentation formats
+→ Example: Generate HTML reports, integrations with issue tracking</p>
+</li>
+</ol>
+<p>None of these extension points have an actual second implementation behind
+them yet. I've kept the seams open (interfaces, registries, extend-not-edit
+shapes) because I've been burned before by code that assumed it would only
+ever have one test framework, one language, one output format. Nobody's
+built a Pytest bridge. If you do, I'd love to hear about it.</p>
+<p>================================================================================</p>
+<h2 id="sse-event-formats">SSE Event Formats</h2>
+<p>Wire formats for live-testing SSE events consumed by editor integrations.</p>
+<h3 id="test_source_locations">test_source_locations</h3>
+<pre><code>event: test_source_locations
+data: {&quot;SessionId&quot;:&quot;&lt;id&gt;&quot;, &quot;Locations&quot;: [{&quot;CellId&quot;:int, &quot;TestName&quot;:&quot;string&quot;, &quot;FilePath&quot;:&quot;string&quot;, &quot;StartLine&quot;:int, &quot;EndLine&quot;:int}]}
+</code></pre>
+<h3 id="file_annotations">file_annotations</h3>
+<pre><code>event: file_annotations
+data: {&quot;SessionId&quot;:&quot;&lt;id&gt;&quot;, &quot;Annotations&quot;: {&quot;&lt;filePath&gt;&quot;: {&quot;CoverageAnnotations&quot;: [{&quot;Line&quot;:int, &quot;Health&quot;:&quot;AllPassing|SomeFailing|NoCoverage&quot;, &quot;Tests&quot;:[&quot;testName&quot;]}], &quot;InlineFailures&quot;: [{&quot;Line&quot;:int, &quot;TestName&quot;:&quot;string&quot;, &quot;Presentation&quot;:&quot;AssertionDiff|ExceptionMessage|Timeout|RawMessage&quot;, &quot;Details&quot;:{...}}]}}}
+</code></pre>
+<h3 id="failure_narratives">failure_narratives</h3>
+<pre><code>event: failure_narratives
+data: {&quot;SessionId&quot;:&quot;&lt;id&gt;&quot;, &quot;Narratives&quot;: [{&quot;TestId&quot;:&quot;string&quot;, &quot;TestName&quot;:&quot;string&quot;, &quot;Summary&quot;:&quot;string&quot;, &quot;TimeSinceLastPass&quot;:&quot;string&quot;, &quot;CausalChanges&quot;:[{&quot;Symbol&quot;:&quot;string&quot;, &quot;File&quot;:&quot;string&quot;}], &quot;PropertyViolation&quot;:null|{...}}]}
+</code></pre>
+<h2 id="debugging-a-failing-test">Debugging a failing test</h2>
+<p>You can debug a failing test from VS Code and from Neovim. In VS Code a failing test gets a Debug lens next to its result, a Debug link in the hover of its mark, and Debug Test in the Test Explorer (that is also what puts Debug Test on the glyph). In Neovim, <code>:SageFsDebugTest</code> debugs the failing test on the cursor's line (or the file's only failing test after you confirm, or a test you name by name or id), <code>&lt;leader&gt;rtg</code> does the same from a buffer, and <code>D</code> on a row of the test panel debugs that row's test. Neovim attaches through <a href="https://github.com/mfussenegger/nvim-dap">nvim-dap</a> and netcoredbg. Without nvim-dap it still holds the test and prints the process id to attach to.</p>
+<p>How it works: the test runs in the process that loaded your code, which is the isolated FSI host (or the worker, for an in-process session). So the editor attaches a .NET debugger to that process.</p>
+<ol>
+<li>The editor asks the daemon to debug a test. The host holds the test and answers with its process id and a ticket.</li>
+<li>The editor attaches its <code>coreclr</code> debugger to that process.</li>
+<li>The editor continues. The host checks that a debugger is really attached, runs the test under it, and answers when it finishes. The editor then detaches.</li>
+<li>The daemon puts the verdict on the test's row, the same row a normal run fills, so the mark, the lens, the Test Explorer row and every other client show what you just saw, with no normal run. The row carries the provenance of the code the test ran against (<code>Compiled</code> when it had a PDB, <code>Evaluated</code> when an eval defined it) and no duration, because the host's clock ran through every breakpoint. A debug run is not a flake sample, not a line in the run summary and not a discovery. A hold that ended without a verdict (nobody released it, no debugger attached, the host ended) changes no row. The daemon records a ticket once, so a repeated <code>continue</code> records nothing more.</li>
+</ol>
+<p>While VS Code holds a test, it pauses live testing for the session (when it was running) and resumes it when the debug run ends, however it ends, so no automatic run queues behind a test stopped at a breakpoint. A pause you set yourself stays as it is.</p>
+<p><strong>Several tests.</strong> Select more than one test in the Test Explorer and choose Debug Test. VS Code attaches once, to the first test, and takes the tests in turn: each later test is held and released with the debugger still attached, and each verdict lands on its row as that test ends. A test the daemon does not know is skipped and the rest go on. If the debug session ends, the host is lost or no debugger attaches, the batch stops and the summary says how many did not run. The host still holds one test at a time, so the tests run one after another and never in parallel.</p>
+<p>If nobody releases the test within two minutes (<code>Timeouts.debugHold</code>), the host drops the hold and the test never runs. Nothing runs without a debugger. An editor can release the test as soon as its attach request is accepted, ahead of the debugger (netcoredbg took longer than 1.5 seconds to finish attaching to the host), so a release that finds no debugger yet is not refused at once: the host waits for one that is still attaching, for <code>Timeouts.debugAttachGrace</code> (five seconds on a fast machine, scaled by the machine tier). A debugger that attaches inside that wait runs the test. If none does, the answer is <code>released_without_debugger</code> and the test does not run. The host looks for the attach every <code>Timeouts.debugAttachLook</code> because the runtime raises no event when a debugger attaches. A host that ends during the wait is told as <code>host_lost</code>, not as a missing debugger. The <code>continue</code> request stays open through the wait, like it does while the test runs.</p>
+<p><strong>Which debugger you need.</strong> One that provides the <code>coreclr</code> debug type. In Microsoft's VS Code that is the C# extension (<code>ms-dotnettools.csharp</code>). If nothing installed provides it, the extension says so and offers to install it. Microsoft's debugger is licensed for Microsoft's own build of VS Code. In another build you need some other extension that provides <code>coreclr</code>. In Neovim it is netcoredbg, which nvim-dap drives as its <code>coreclr</code> adapter.</p>
+<p><strong>What the debugger can stop in.</strong></p>
+<ul>
+<li>Code in your project's compiled assemblies has a PDB, so breakpoints bind. Build in Debug, or with portable PDBs. An optimized build will skip lines and hide locals, like any optimized build. The session runs an instrumented copy of the assembly (for coverage) from a shadow directory; its debug directory names the pdb that sits beside it, which is how a debugger finds the symbols. Until 2026-11-10 it named a <code>.instrumented.pdb</code> that did not exist, so netcoredbg said &ldquo;no symbols loaded&rdquo; and a breakpoint stayed pending.</li>
+<li>Code you evaluated in the session (a test file SageFs re-evaluated when you saved it) lives in a dynamic assembly. It has no PDB, so breakpoints inside it will not bind. The debugger still runs the test, it just will not stop in that code. SageFs says so when you start. To debug the compiled copy, hard reset the session with a rebuild first.</li>
+<li>A compiled method that hot reload has detoured to a new body has the same problem for that method.</li>
+</ul>
+<p><strong>Linux.</strong> Attaching to a process that is not your child needs ptrace permission. With <code>kernel.yama.ptrace_scope</code> at 1 (the default on many distros) the host opens that door itself for the length of the hold and closes it after, so the attach works without you changing anything. At 2 only root may attach, and at 3 nobody may. SageFs tells you which one it hit and what to change, but it cannot fix those for you.</p>
+<p><strong>What it does not do yet.</strong></p>
+<ul>
+<li>Neovim debugs one test at a time (<code>:SageFsDebugTest</code>). VS Code takes several, one after another. The host holds one test, and a second hold request is refused until the first ends.</li>
+<li>Breakpoints do not bind in a test an eval defined. The daemon says so when it holds the test. Offering the compiled copy waits on <a href="plans/confirm-builds-without-restarting-the-worker.html">confirm builds without restarting the worker</a>.</li>
+<li>A debug run does not record the coverage it set: the host clears the probes around it, so the next ordinary test's reading starts clean.</li>
+<li>I have run the host side against a real isolated host with a real managed debugger, netcoredbg 3.2.0-1092 (<code>netcoredbg --interpreter=cli --attach &lt;pid&gt;</code>, then <code>continue</code> on its console, then the release), and the <code>--integration-lt</code> tier runs that path on every gate: the test runs under the debugger and answers <code>attached</code>, the row shows the verdict with its provenance and no duration, a breakpoint in the test's own source binds and stops the host (the release answers <code>host_not_answering</code> and names netcoredbg, and the same ticket answers <code>attached</code> once the debugger goes on), and a ticket held across a confirming build is not lost. I have not run a full attach with Microsoft's C# extension debugger from this repo's tests: that adapter is checked by hand per release. The VS Code side is covered by contract tests that run without VS Code, and by the extension-host case in <code>--integration-host</code>, which drives netcoredbg as the <code>coreclr</code> adapter.</li>
+</ul>
+<p><strong>A test held across a confirming build.</strong> A build that confirms an edit swaps the session's worker when the worker holds nothing a swap would lose, and the host the test is held in goes with the worker. So a held test counts as something a swap would lose, like a value you bound by hand in the REPL: the confirmation runs in a throwaway worker, the session's own worker keeps its pid, and the ticket still releases to a verdict. The daemon notes a hold when it forwards the hold or any release, and takes the note back when a release hears that the hold ended. A note nobody has renewed for <code>Timeouts.debugHold</code> lapses, because the host drops a hold by itself and says nothing when it does. Before this, a hold on a session with nothing else in it was swapped away and the release answered 409 <code>no_such_hold</code> (hand run, 2026-11-10).</p>
+<p>The two routes, for any editor client. Both answer the same JSON shape (camelCase) and read the body whatever the status code is.</p>
+<table>
+<thead>
+<tr>
+<th>Route</th>
+<th>Body</th>
+<th>Answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST /api/live-testing/debug</code></td>
+<td><code>{ &quot;testId&quot;: &quot;&lt;id&gt;&quot; }</code> or <code>{ &quot;pattern&quot;: &quot;&lt;name&gt;&quot; }</code>, and <code>&quot;sessionId&quot;</code> (VS Code and Neovim both send it; without it the daemon picks a session by its fallback rules)</td>
+<td><code>status</code> <code>held</code> with <code>pid</code>, <code>ticket</code>, <code>testName</code>, <code>symbols</code> (<code>compiled</code> or <code>eval</code>), <code>symbolsNote</code>, <code>access</code> (<code>open</code> or <code>blocked</code>), <code>accessNote</code>, <code>holdMs</code></td>
+</tr>
+<tr>
+<td><code>POST /api/live-testing/debug/continue</code></td>
+<td><code>{ &quot;ticket&quot;: &quot;&lt;ticket&gt;&quot; }</code>, optional <code>&quot;sessionId&quot;</code></td>
+<td><code>still_running</code> (ask again), <code>host_not_answering</code> (HTTP 504, ask again after whatever holds the host lets go), or <code>attached</code> with <code>outcome</code> and <code>detail</code>, or one of the dead ends below</td>
+</tr>
+</tbody>
+</table>
+<p><strong>A host that answers nothing.</strong> A debugger stopped at a breakpoint, an inspector such as <code>dotnet-debug attach</code> or <code>dotnet-dump</code>, and a debugger that was killed and left the runtime stopped all freeze the test host. The host process is alive and its connection is open, so nothing says it died, and it reads nothing. <code>continue</code> used to wait for it with no bound, so the request never answered (measured on 2026-11-09: no answer in 120 seconds with an inspector attached, and again on three releases after the inspector was killed). Now the wait ends at <code>Timeouts.debugContinuePark</code> (20 seconds) plus <code>Timeouts.debugHostAnswerGrace</code> (five seconds on a fast machine, scaled by the machine tier), and the daemon answers <code>host_not_answering</code> with HTTP 504. The host is alive, so this is not <code>host_lost</code>. The message says the host's pid, how long it was given, what holds it when that can be found (a process the kernel names as tracing it, or a known debugger or inspector that names the pid in its command line; otherwise it says a debugger or inspector may hold it), and the next action: continue it in the debugger, or detach the debugger or quit the inspector, then ask again. The ticket stays valid. The hold is the host's and the silence does not touch it, so asking again after the host runs finds its real answer: <code>still_running</code>, <code>attached</code>, or a typed ending such as <code>released_without_debugger</code> (the host handles the release it had read when it thaws, finds no debugger, and says so). If nothing is attached and the host stays silent, hard reset the session. A <code>begin</code> sent to a silent host answers <code>host_unavailable</code> with the same description. The daemon's own wait on the worker that relays the answer ends one more grace later (<code>worker_failed</code>), so a stuck worker also ends in a named answer.</p>
+<p>While the host is silent the session does not read plain Ready: its health is <code>Degraded</code> with the same description, in <code>/api/sessions</code>, <code>get_session_status</code>, and the dashboard's viewed-session panel. The daemon notes the silence when a <code>continue</code> ends with <code>host_not_answering</code> and takes the note back when the host answers a later <code>continue</code> or <code>debug</code> request. A host that is stopped with nobody asking it anything is not noticed, because only a request finds out.</p>
+<p>The other statuses are <code>hold_already_open</code>, <code>no_debugger_within</code>, <code>released_without_debugger</code>, <code>no_such_hold</code>, <code>host_lost</code>, <code>host_unavailable</code>, <code>not_discovered</code>, <code>no_test_matched</code>, <code>ambiguous_test</code>, <code>no_session</code>, <code>no_worker</code>, <code>worker_failed</code> and <code>bad_request</code>. Every response carries a <code>message</code> that says what happened and what to do about it.</p>
+<h2 id="editor-integrations">Editor Integrations</h2>
+<ul>
+<li><strong>VS Code</strong>: <code>FileAnnotationsListener.fs</code> parses file_annotations. <code>Extension.fs</code> renders the coverage marks (text in front of the code, not gutter icons) + inline failures. <code>TestControllerAdapter.fs</code> enriches test items with failure narratives, and registers the Debug profile. <code>TestDebugCommand.fs</code> and <code>TestDebugPure.fs</code> debug a failing test (see above).</li>
+<li><strong>Neovim</strong>: lives in its own repo, <a href="https://github.com/WillEhrendreich/sagefs.nvim"><code>sagefs.nvim</code></a> (not in this tree). Its <code>testing.lua</code> caches source_locations and failure_narratives, <code>telescope_picker.lua</code> jumps to source on <code>&lt;CR&gt;</code>, and <code>commands.lua</code> shows a narrative floating window on <code>&lt;C-d&gt;</code>. <code>debug_test.lua</code> and <code>debug_test_ui.lua</code> debug a failing test through nvim-dap (<code>:SageFsDebugTest</code>, <code>&lt;leader&gt;rtg</code>, <code>D</code> on a panel row; see above).</li>
+</ul>
+
+</div>      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

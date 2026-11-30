@@ -1,213 +1,226 @@
-/// The delta route for an app SageFs started with `run_app`.
-///
-/// The app runs in this process, out of the reach of the reload agent, so a detour cannot change it. What
-/// can: the project's own build, and the difference between that build and the assembly this process
-/// loaded, handed to the runtime as a metadata delta. This is the part that does the doing, one save at a
-/// time. What it decides comes from `DeltaSession`, which is pure and is what the simulation folds.
-///
-/// One `Session` per loaded module. A restart replaces the process and so the session; a second run of the
-/// app in the same process continues the chain, because the module is the same patched module.
-module SageFs.RunAppDelta
-
-open System
-open System.Collections.Generic
-open System.Diagnostics
-open System.IO
-open System.Reflection
-open System.Threading
-open SageFs.Features.MetadataDelta
-open SageFs.Features.PatchConfirmation
-open SageFs.Middleware.EntryProbes
-
-/// How long each part of a save took, in milliseconds. Measured so the route's cost is a number, not a feeling.
-type SaveTimings =
-  { BuildMs: float
-    PrepareMs: float
-    ApplyMs: float }
-
-/// A save the runtime took.
-type Landed =
-  { /// The methods whose new bodies are watched, each with the probe that says it started.
-    Watched: WatchedDecl list
-    /// Methods the delta added. Nothing runs them until a caller does, so they are not watched.
-    Added: int
-    /// What a metadata-update handler threw while telling the process, if anything. The code is patched.
-    HandlerFailures: string list
-    Timings: SaveTimings }
-
-/// What a save came to.
-[<RequireQualifiedAccess>]
-type SaveResult =
-  /// The build is the one the process already runs.
-  | Unchanged
-  /// The app restarts, for these reasons.
-  | Restart of first: Refusal * rest: Refusal list
-  /// The project did not build. The process is as it was.
-  | BuildFailed of message: string
-  | Landed of Landed
-
-/// A save that always answers. An exception a step throws that none of them turned into an answer (the built file
-/// missing or unreadable, a key the writer did not index, a probe hook it cannot name) becomes a restart whose reason
-/// names the exception. Without this the file watcher reported it as an internal fault and the old body kept serving.
-let answerFaults (onFault: exn -> unit) (save: unit -> Async<SaveResult>) : Async<SaveResult> =
-  async {
-    match! Async.Catch(async { return! save () }) with
-    | Choice1Of2 result -> return result
-    | Choice2Of2 e ->
-      onFault e
-      return SaveResult.Restart(DeltaSession.faulted e, [])
-  }
-
-/// Where the build of this assembly lands: the directory the shadow copy was made from.
-let private builtPathOf (loadedPath: string) : Result<string, string> =
-  match SageFs.ShadowCopy.tryReadOriginDir loadedPath with
-  | Some originDir -> Result.Ok (Path.Combine(originDir, Path.GetFileName loadedPath))
-  | None -> Result.Error (sprintf "%s is not a shadow copy, so the build it came from is not known" loadedPath)
-
-let private probeTarget : ProbeTarget =
-  ProbeTarget.ofMethod (typeof<EntryHooks>.GetMethod "Enter")
-
-/// Where one assembly's route is. A chain exists only for a route that was started; a route refused at the start, or
-/// retired after a fault, has none and says why.
-[<RequireQualifiedAccess>]
-type private Route =
-  /// A chain started at the loaded module, and what `DeltaSession` says it is good for now.
-  | Chained of standing: Standing * chain: DeltaChain
-  /// No save can be a delta in this process.
-  | Retired of why: string
-
-let private standingOf (route: Route) : Standing =
-  match route with
-  | Route.Chained(standing, _) -> standing
-  | Route.Retired why -> Standing.Unusable why
-
-/// The route for one loaded assembly. Saves are taken one at a time: a delta is prepared from the generation the
-/// chain is at, so two saves in flight would prepare from the same one, and the second would be refused as stale.
-[<Sealed>]
-type Session private (assembly: Assembly, project: string, workingDir: string, builtPath: string, initial: Route) =
-  let gate = new SemaphoreSlim(1, 1)
-  let mutable route = initial
-  // Set from the moment the runtime is handed a delta until the save answers: a step that throws in that window
-  // leaves the process holding a delta the chain may not have recorded, so the route is not used again.
-  let mutable handedToRuntime = false
-
-  // One save, run while the gate is held.
-  let saveUnderGate () : Async<SaveResult> =
-    async {
-        let running = assembly.ManifestModule.ModuleVersionId
-        let capability = DeltaApply.capability ()
-        let gaps = DeltaApply.moduleGaps capability assembly
-        match route with
-        | Route.Retired why -> return SaveResult.Restart(Refusal.Unavailable why, [])
-        | Route.Chained(standing, current) ->
-        match DeltaSession.precheck standing running gaps with
-        | Result.Error refusal -> return SaveResult.Restart(refusal, [])
-        | Result.Ok _ ->
-          let watch = Stopwatch.StartNew()
-          match! SageFs.SessionBuild.runBuildAsync [ project ] workingDir with
-          | Result.Error err -> return SaveResult.BuildFailed (SageFs.SageFsError.describe err)
-          | Result.Ok _ ->
-            let buildMs = watch.Elapsed.TotalMilliseconds
-            watch.Restart()
-            let next = PeImage.OfFile builtPath
-            // A save gets a fresh probe per method it patches, so a probe says "this save's body ran". Asked for more than
-            // once while the delta is written, and the same method keeps its probe within one.
-            let allocated = Dictionary<MethodId, EntryProbe>()
-            let assign (method': MethodId) : int64 =
-              match allocated.TryGetValue method' with
-              | true, probe -> probe.Id
-              | false, _ ->
-                let probe = ProbeRegistry.Shared.Allocate(MethodId.describe method')
-                allocated[method'] <- probe
-                probe.Id
-            let prepared = current.PrepareProbing(Guid.NewGuid(), next, EntryProbing.ProbeEntry(probeTarget, assign))
-            let prepareMs = watch.Elapsed.TotalMilliseconds
-            let preparation =
-              match prepared with
-              | PrepareOutcome.NothingChanged -> Preparation.NothingChanged
-              | PrepareOutcome.Refused causes -> Preparation.Refused causes
-              | PrepareOutcome.Ready delta -> Preparation.Ready delta.FromGeneration
-            match DeltaSession.decide standing running gaps preparation, prepared with
-            | SaveDecision.Unchanged, _ -> return SaveResult.Unchanged
-            | SaveDecision.Restart(first, rest), _ -> return SaveResult.Restart(first, rest)
-            | SaveDecision.Apply, (PrepareOutcome.NothingChanged | PrepareOutcome.Refused _) ->
-              return SaveResult.Restart(Refusal.Unavailable "the route decided to apply a delta that was not prepared", [])
-            | SaveDecision.Apply, PrepareOutcome.Ready delta ->
-              match DeltaApply.check capability assembly delta.Payload, DeltaSession.decide (standingOf route) running gaps (Preparation.Ready delta.FromGeneration) with
-              | CapabilityCheck.Incapable found, _ ->
-                return SaveResult.Restart(Refusal.Unavailable(found |> List.map DeltaApply.describeGap |> String.concat "; "), [])
-              // Asked again at the moment of the call, against the standing as it is then: the saves are taken one at a time,
-              // and this is what makes that a property of the decision and not only of the lock around it.
-              | CapabilityCheck.Capable, SaveDecision.Restart(first, rest) -> return SaveResult.Restart(first, rest)
-              | CapabilityCheck.Capable, SaveDecision.Unchanged -> return SaveResult.Unchanged
-              | CapabilityCheck.Capable, SaveDecision.Apply ->
-                watch.Restart()
-                handedToRuntime <- true
-                let outcome = DeltaApply.apply assembly delta.Payload
-                let applyMs = watch.Elapsed.TotalMilliseconds
-                let landing = DeltaSession.landingOf outcome
-                let settled = DeltaSession.settle (standingOf route) landing
-                route <- Route.Chained(settled, current)
-                match landing with
-                | Landing.DidNotLand why -> return SaveResult.Restart(Refusal.Unavailable why, [])
-                | Landing.Landed
-                | Landing.LandedWithHandlerFailures _ ->
-                  route <- Route.Chained(settled, current.Commit delta)
-                  // This save's bodies are the ones that run now: an earlier probe of the same method that never ran is superseded.
-                  for probe in allocated.Values do
-                    ProbeRegistry.Shared.Commit probe
-                  let failures =
-                    match landing with
-                    | Landing.LandedWithHandlerFailures found -> found
-                    | _ -> []
-                  let watched =
-                    delta.Payload.Probes
-                    |> List.map (fun (method', id) -> { Declaration = MethodId.describe method'; Probes = [ id ] })
-                  return
-                    SaveResult.Landed
-                      { Watched = watched
-                        Added = delta.Payload.AddedMethods.Length
-                        HandlerFailures = failures
-                        Timings = { BuildMs = buildMs; PrepareMs = prepareMs; ApplyMs = applyMs } }
-    }
-
-  /// The assembly this session patches.
-  member _.Assembly : Assembly = assembly
-
-  member _.Standing : Standing = standingOf route
-
-  /// Capture the baseline: the module this process loaded, as it is now. What it can do is read from the runtime
-  /// here, once, and again before every save (a debugger can attach later).
-  static member Start(assembly: Assembly, project: string, workingDir: string) : Session =
-    let running = assembly.ManifestModule.ModuleVersionId
-    let gaps = DeltaApply.moduleGaps (DeltaApply.capability ()) assembly
-    let unusable (why: string) = Session(assembly, project, workingDir, "", Route.Retired why)
-    match DeltaSession.start running gaps, builtPathOf assembly.Location with
-    | Standing.Unusable why, _ -> unusable why
-    | _, Result.Error why -> unusable why
-    | tracking, Result.Ok builtPath ->
-      try
-        let image = PeImage.OfFile assembly.Location
-        match image.Mvid = running with
-        | false -> unusable "the file this assembly was loaded from is not the module in memory"
-        | true ->
-          let chain = DeltaChain.Start(image, ProbeStripping.StripCoverageProbes CoverageProbe.hitSymbol)
-          Session(assembly, project, workingDir, builtPath, Route.Chained(tracking, chain))
-      with e -> unusable (sprintf "the loaded assembly cannot be read: %s" e.Message)
-
-  /// Build the project and take what changed as a delta. Always answers: a step that throws is a restart naming the
-  /// exception (`answerFaults`), and one that throws after the runtime was handed the delta also retires the route.
-  member _.Save() : Async<SaveResult> =
-    async {
-      do! gate.WaitAsync() |> Async.AwaitTask
-      try
-        handedToRuntime <- false
-        let afterFault (e: exn) =
-          match handedToRuntime with
-          | true ->
-            route <- Route.Retired(sprintf "a save failed with %s after its delta was handed to the runtime" (e.GetType().Name))
-          | false -> ()
-        return! answerFaults afterFault saveUnderGate
-      finally
-        gate.Release() |> ignore
-    }
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Host/RunAppDelta.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Host/RunAppDelta.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// The delta route for an app SageFs started with `run_app`.</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">///</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// The app runs in this process, out of the reach of the reload agent, so a detour cannot change it. What</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-comment">/// can: the project&#39;s own build, and the difference between that build and the assembly this process</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-comment">/// loaded, handed to the runtime as a metadata delta. This is the part that does the doing, one save at a</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-comment">/// time. What it decides comes from `DeltaSession`, which is pure and is what the simulation folds.</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-comment">///</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-comment">/// One `Session` per loaded module. A restart replaces the process and so the session; a second run of the</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-comment">/// app in the same process continues the chain, because the module is the same patched module.</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">RunAppDelta</span>
+<a id="L11"></a><span class="ln">  11</span>  
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Collections</span>.<span class="hljs-title">Generic</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Diagnostics</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Reflection</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">MetadataDelta</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">PatchConfirmation</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Middleware</span>.<span class="hljs-title">EntryProbes</span>
+<a id="L21"></a><span class="ln">  21</span>  
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-comment">/// How long each part of a save took, in milliseconds. Measured so the route&#39;s cost is a number, not a feeling.</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">SaveTimings</span> <span class="hljs-symbol">=</span>
+<a id="L24"></a><span class="ln">  24</span>    { <span class="hljs-title">BuildMs</span><span class="hljs-symbol">:</span> float
+<a id="L25"></a><span class="ln">  25</span>      <span class="hljs-title">PrepareMs</span><span class="hljs-symbol">:</span> float
+<a id="L26"></a><span class="ln">  26</span>      <span class="hljs-title">ApplyMs</span><span class="hljs-symbol">:</span> float }
+<a id="L27"></a><span class="ln">  27</span>  
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-comment">/// A save the runtime took.</span>
+<a id="L29"></a><span class="ln">  29</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Landed</span> <span class="hljs-symbol">=</span>
+<a id="L30"></a><span class="ln">  30</span>    { <span class="hljs-comment">/// The methods whose new bodies are watched, each with the probe that says it started.</span>
+<a id="L31"></a><span class="ln">  31</span>      <span class="hljs-title">Watched</span><span class="hljs-symbol">:</span> <span class="hljs-title">WatchedDecl</span> list
+<a id="L32"></a><span class="ln">  32</span>      <span class="hljs-comment">/// Methods the delta added. Nothing runs them until a caller does, so they are not watched.</span>
+<a id="L33"></a><span class="ln">  33</span>      <span class="hljs-title">Added</span><span class="hljs-symbol">:</span> int
+<a id="L34"></a><span class="ln">  34</span>      <span class="hljs-comment">/// What a metadata-update handler threw while telling the process, if anything. The code is patched.</span>
+<a id="L35"></a><span class="ln">  35</span>      <span class="hljs-title">HandlerFailures</span><span class="hljs-symbol">:</span> string list
+<a id="L36"></a><span class="ln">  36</span>      <span class="hljs-title">Timings</span><span class="hljs-symbol">:</span> <span class="hljs-title">SaveTimings</span> }
+<a id="L37"></a><span class="ln">  37</span>  
+<a id="L38"></a><span class="ln">  38</span>  <span class="hljs-comment">/// What a save came to.</span>
+<a id="L39"></a><span class="ln">  39</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L40"></a><span class="ln">  40</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">SaveResult</span> <span class="hljs-symbol">=</span>
+<a id="L41"></a><span class="ln">  41</span>    <span class="hljs-comment">/// The build is the one the process already runs.</span>
+<a id="L42"></a><span class="ln">  42</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Unchanged</span>
+<a id="L43"></a><span class="ln">  43</span>    <span class="hljs-comment">/// The app restarts, for these reasons.</span>
+<a id="L44"></a><span class="ln">  44</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Restart</span> <span class="hljs-keyword">of</span> first<span class="hljs-symbol">:</span> <span class="hljs-title">Refusal</span> <span class="hljs-symbol">*</span> rest<span class="hljs-symbol">:</span> <span class="hljs-title">Refusal</span> list
+<a id="L45"></a><span class="ln">  45</span>    <span class="hljs-comment">/// The project did not build. The process is as it was.</span>
+<a id="L46"></a><span class="ln">  46</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">BuildFailed</span> <span class="hljs-keyword">of</span> message<span class="hljs-symbol">:</span> string
+<a id="L47"></a><span class="ln">  47</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Landed</span> <span class="hljs-keyword">of</span> <span class="hljs-title">Landed</span>
+<a id="L48"></a><span class="ln">  48</span>  
+<a id="L49"></a><span class="ln">  49</span>  <span class="hljs-comment">/// A save that always answers. An exception a step throws that none of them turned into an answer (the built file</span>
+<a id="L50"></a><span class="ln">  50</span>  <span class="hljs-comment">/// missing or unreadable, a key the writer did not index, a probe hook it cannot name) becomes a restart whose reason</span>
+<a id="L51"></a><span class="ln">  51</span>  <span class="hljs-comment">/// names the exception. Without this the file watcher reported it as an internal fault and the old body kept serving.</span>
+<a id="L52"></a><span class="ln">  52</span>  <span class="hljs-keyword">let</span> answerFaults (onFault<span class="hljs-symbol">:</span> exn <span class="hljs-symbol">-&gt;</span> unit) (save<span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SaveResult</span><span class="hljs-symbol">&gt;</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SaveResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L53"></a><span class="ln">  53</span>    async {
+<a id="L54"></a><span class="ln">  54</span>      <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> <span class="hljs-title">Async</span>.<span class="hljs-title">Catch</span>(async { <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> save () }) <span class="hljs-keyword">with</span>
+<a id="L55"></a><span class="ln">  55</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Choice1Of2</span> result <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> result
+<a id="L56"></a><span class="ln">  56</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Choice2Of2</span> e <span class="hljs-symbol">-&gt;</span>
+<a id="L57"></a><span class="ln">  57</span>        onFault e
+<a id="L58"></a><span class="ln">  58</span>        <span class="hljs-keyword">return</span> <span class="hljs-title">SaveResult</span>.<span class="hljs-title">Restart</span>(<span class="hljs-title">DeltaSession</span>.faulted e, [])
+<a id="L59"></a><span class="ln">  59</span>    }
+<a id="L60"></a><span class="ln">  60</span>  
+<a id="L61"></a><span class="ln">  61</span>  <span class="hljs-comment">/// Where the build of this assembly lands: the directory the shadow copy was made from.</span>
+<a id="L62"></a><span class="ln">  62</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> builtPathOf (loadedPath<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Result</span><span class="hljs-symbol">&lt;</span>string, string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L63"></a><span class="ln">  63</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ShadowCopy</span>.tryReadOriginDir loadedPath <span class="hljs-keyword">with</span>
+<a id="L64"></a><span class="ln">  64</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> originDir <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> (<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(originDir, <span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span> loadedPath))
+<a id="L65"></a><span class="ln">  65</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (sprintf <span class="hljs-string">&quot;%s is not a shadow copy, so the build it came from is not known&quot;</span> loadedPath)
+<a id="L66"></a><span class="ln">  66</span>  
+<a id="L67"></a><span class="ln">  67</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> probeTarget <span class="hljs-symbol">:</span> <span class="hljs-title">ProbeTarget</span> <span class="hljs-symbol">=</span>
+<a id="L68"></a><span class="ln">  68</span>    <span class="hljs-title">ProbeTarget</span>.ofMethod (typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">EntryHooks</span><span class="hljs-symbol">&gt;</span>.<span class="hljs-title">GetMethod</span> <span class="hljs-string">&quot;Enter&quot;</span>)
+<a id="L69"></a><span class="ln">  69</span>  
+<a id="L70"></a><span class="ln">  70</span>  <span class="hljs-comment">/// Where one assembly&#39;s route is. A chain exists only for a route that was started; a route refused at the start, or</span>
+<a id="L71"></a><span class="ln">  71</span>  <span class="hljs-comment">/// retired after a fault, has none and says why.</span>
+<a id="L72"></a><span class="ln">  72</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">RequireQualifiedAccess</span><span class="hljs-symbol">&gt;</span>]
+<a id="L73"></a><span class="ln">  73</span>  <span class="hljs-keyword">type</span> <span class="hljs-keyword">private</span> <span class="hljs-title">Route</span> <span class="hljs-symbol">=</span>
+<a id="L74"></a><span class="ln">  74</span>    <span class="hljs-comment">/// A chain started at the loaded module, and what `DeltaSession` says it is good for now.</span>
+<a id="L75"></a><span class="ln">  75</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Chained</span> <span class="hljs-keyword">of</span> standing<span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span> <span class="hljs-symbol">*</span> chain<span class="hljs-symbol">:</span> <span class="hljs-title">DeltaChain</span>
+<a id="L76"></a><span class="ln">  76</span>    <span class="hljs-comment">/// No save can be a delta in this process.</span>
+<a id="L77"></a><span class="ln">  77</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Retired</span> <span class="hljs-keyword">of</span> why<span class="hljs-symbol">:</span> string
+<a id="L78"></a><span class="ln">  78</span>  
+<a id="L79"></a><span class="ln">  79</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> standingOf (route<span class="hljs-symbol">:</span> <span class="hljs-title">Route</span>) <span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span>
+<a id="L80"></a><span class="ln">  80</span>    <span class="hljs-keyword">match</span> route <span class="hljs-keyword">with</span>
+<a id="L81"></a><span class="ln">  81</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Route</span>.<span class="hljs-title">Chained</span>(standing, _) <span class="hljs-symbol">-&gt;</span> standing
+<a id="L82"></a><span class="ln">  82</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Route</span>.<span class="hljs-title">Retired</span> why <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unusable</span> why
+<a id="L83"></a><span class="ln">  83</span>  
+<a id="L84"></a><span class="ln">  84</span>  <span class="hljs-comment">/// The route for one loaded assembly. Saves are taken one at a time: a delta is prepared from the generation the</span>
+<a id="L85"></a><span class="ln">  85</span>  <span class="hljs-comment">/// chain is at, so two saves in flight would prepare from the same one, and the second would be refused as stale.</span>
+<a id="L86"></a><span class="ln">  86</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Sealed</span><span class="hljs-symbol">&gt;</span>]
+<a id="L87"></a><span class="ln">  87</span>  <span class="hljs-keyword">type</span> <span class="hljs-title">Session</span> <span class="hljs-keyword">private</span> (assembly<span class="hljs-symbol">:</span> <span class="hljs-title">Assembly</span>, project<span class="hljs-symbol">:</span> string, workingDir<span class="hljs-symbol">:</span> string, builtPath<span class="hljs-symbol">:</span> string, initial<span class="hljs-symbol">:</span> <span class="hljs-title">Route</span>) <span class="hljs-symbol">=</span>
+<a id="L88"></a><span class="ln">  88</span>    <span class="hljs-keyword">let</span> gate <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">SemaphoreSlim</span>(<span class="hljs-number">1</span>, <span class="hljs-number">1</span>)
+<a id="L89"></a><span class="ln">  89</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> route <span class="hljs-symbol">=</span> initial
+<a id="L90"></a><span class="ln">  90</span>    <span class="hljs-comment">// Set from the moment the runtime is handed a delta until the save answers: a step that throws in that window</span>
+<a id="L91"></a><span class="ln">  91</span>    <span class="hljs-comment">// leaves the process holding a delta the chain may not have recorded, so the route is not used again.</span>
+<a id="L92"></a><span class="ln">  92</span>    <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> handedToRuntime <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L93"></a><span class="ln">  93</span>  
+<a id="L94"></a><span class="ln">  94</span>    <span class="hljs-comment">// One save, run while the gate is held.</span>
+<a id="L95"></a><span class="ln">  95</span>    <span class="hljs-keyword">let</span> saveUnderGate () <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SaveResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L96"></a><span class="ln">  96</span>      async {
+<a id="L97"></a><span class="ln">  97</span>          <span class="hljs-keyword">let</span> running <span class="hljs-symbol">=</span> assembly.<span class="hljs-title">ManifestModule</span>.<span class="hljs-title">ModuleVersionId</span>
+<a id="L98"></a><span class="ln">  98</span>          <span class="hljs-keyword">let</span> capability <span class="hljs-symbol">=</span> <span class="hljs-title">DeltaApply</span>.capability ()
+<a id="L99"></a><span class="ln">  99</span>          <span class="hljs-keyword">let</span> gaps <span class="hljs-symbol">=</span> <span class="hljs-title">DeltaApply</span>.moduleGaps capability assembly
+<a id="L100"></a><span class="ln"> 100</span>          <span class="hljs-keyword">match</span> route <span class="hljs-keyword">with</span>
+<a id="L101"></a><span class="ln"> 101</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Route</span>.<span class="hljs-title">Retired</span> why <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">SaveResult</span>.<span class="hljs-title">Restart</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">Unavailable</span> why, [])
+<a id="L102"></a><span class="ln"> 102</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Route</span>.<span class="hljs-title">Chained</span>(standing, current) <span class="hljs-symbol">-&gt;</span>
+<a id="L103"></a><span class="ln"> 103</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">DeltaSession</span>.precheck standing running gaps <span class="hljs-keyword">with</span>
+<a id="L104"></a><span class="ln"> 104</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">SaveResult</span>.<span class="hljs-title">Restart</span>(refusal, [])
+<a id="L105"></a><span class="ln"> 105</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L106"></a><span class="ln"> 106</span>            <span class="hljs-keyword">let</span> watch <span class="hljs-symbol">=</span> <span class="hljs-title">Stopwatch</span>.<span class="hljs-title">StartNew</span>()
+<a id="L107"></a><span class="ln"> 107</span>            <span class="hljs-keyword">match</span><span class="hljs-symbol">!</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">SessionBuild</span>.runBuildAsync [ project ] workingDir <span class="hljs-keyword">with</span>
+<a id="L108"></a><span class="ln"> 108</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">SaveResult</span>.<span class="hljs-title">BuildFailed</span> (<span class="hljs-title">SageFs</span>.<span class="hljs-title">SageFsError</span>.describe err)
+<a id="L109"></a><span class="ln"> 109</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L110"></a><span class="ln"> 110</span>              <span class="hljs-keyword">let</span> buildMs <span class="hljs-symbol">=</span> watch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L111"></a><span class="ln"> 111</span>              watch.<span class="hljs-title">Restart</span>()
+<a id="L112"></a><span class="ln"> 112</span>              <span class="hljs-keyword">let</span> next <span class="hljs-symbol">=</span> <span class="hljs-title">PeImage</span>.<span class="hljs-title">OfFile</span> builtPath
+<a id="L113"></a><span class="ln"> 113</span>              <span class="hljs-comment">// A save gets a fresh probe per method it patches, so a probe says &quot;this save&#39;s body ran&quot;. Asked for more than</span>
+<a id="L114"></a><span class="ln"> 114</span>              <span class="hljs-comment">// once while the delta is written, and the same method keeps its probe within one.</span>
+<a id="L115"></a><span class="ln"> 115</span>              <span class="hljs-keyword">let</span> allocated <span class="hljs-symbol">=</span> <span class="hljs-title">Dictionary</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">MethodId</span>, <span class="hljs-title">EntryProbe</span><span class="hljs-symbol">&gt;</span>()
+<a id="L116"></a><span class="ln"> 116</span>              <span class="hljs-keyword">let</span> assign (method&#39;<span class="hljs-symbol">:</span> <span class="hljs-title">MethodId</span>) <span class="hljs-symbol">:</span> int64 <span class="hljs-symbol">=</span>
+<a id="L117"></a><span class="ln"> 117</span>                <span class="hljs-keyword">match</span> allocated.<span class="hljs-title">TryGetValue</span> method&#39; <span class="hljs-keyword">with</span>
+<a id="L118"></a><span class="ln"> 118</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, probe <span class="hljs-symbol">-&gt;</span> probe.<span class="hljs-title">Id</span>
+<a id="L119"></a><span class="ln"> 119</span>                <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L120"></a><span class="ln"> 120</span>                  <span class="hljs-keyword">let</span> probe <span class="hljs-symbol">=</span> <span class="hljs-title">ProbeRegistry</span>.<span class="hljs-title">Shared</span>.<span class="hljs-title">Allocate</span>(<span class="hljs-title">MethodId</span>.describe method&#39;)
+<a id="L121"></a><span class="ln"> 121</span>                  allocated[method&#39;] <span class="hljs-symbol">&lt;-</span> probe
+<a id="L122"></a><span class="ln"> 122</span>                  probe.<span class="hljs-title">Id</span>
+<a id="L123"></a><span class="ln"> 123</span>              <span class="hljs-keyword">let</span> prepared <span class="hljs-symbol">=</span> current.<span class="hljs-title">PrepareProbing</span>(<span class="hljs-title">Guid</span>.<span class="hljs-title">NewGuid</span>(), next, <span class="hljs-title">EntryProbing</span>.<span class="hljs-title">ProbeEntry</span>(probeTarget, assign))
+<a id="L124"></a><span class="ln"> 124</span>              <span class="hljs-keyword">let</span> prepareMs <span class="hljs-symbol">=</span> watch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L125"></a><span class="ln"> 125</span>              <span class="hljs-keyword">let</span> preparation <span class="hljs-symbol">=</span>
+<a id="L126"></a><span class="ln"> 126</span>                <span class="hljs-keyword">match</span> prepared <span class="hljs-keyword">with</span>
+<a id="L127"></a><span class="ln"> 127</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">PrepareOutcome</span>.<span class="hljs-title">NothingChanged</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Preparation</span>.<span class="hljs-title">NothingChanged</span>
+<a id="L128"></a><span class="ln"> 128</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">PrepareOutcome</span>.<span class="hljs-title">Refused</span> causes <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Preparation</span>.<span class="hljs-title">Refused</span> causes
+<a id="L129"></a><span class="ln"> 129</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">PrepareOutcome</span>.<span class="hljs-title">Ready</span> delta <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Preparation</span>.<span class="hljs-title">Ready</span> delta.<span class="hljs-title">FromGeneration</span>
+<a id="L130"></a><span class="ln"> 130</span>              <span class="hljs-keyword">match</span> <span class="hljs-title">DeltaSession</span>.decide standing running gaps preparation, prepared <span class="hljs-keyword">with</span>
+<a id="L131"></a><span class="ln"> 131</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Unchanged</span>, _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">SaveResult</span>.<span class="hljs-title">Unchanged</span>
+<a id="L132"></a><span class="ln"> 132</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Restart</span>(first, rest), _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">SaveResult</span>.<span class="hljs-title">Restart</span>(first, rest)
+<a id="L133"></a><span class="ln"> 133</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Apply</span>, (<span class="hljs-title">PrepareOutcome</span>.<span class="hljs-title">NothingChanged</span> <span class="hljs-symbol">|</span> <span class="hljs-title">PrepareOutcome</span>.<span class="hljs-title">Refused</span> _) <span class="hljs-symbol">-&gt;</span>
+<a id="L134"></a><span class="ln"> 134</span>                <span class="hljs-keyword">return</span> <span class="hljs-title">SaveResult</span>.<span class="hljs-title">Restart</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">Unavailable</span> <span class="hljs-string">&quot;the route decided to apply a delta that was not prepared&quot;</span>, [])
+<a id="L135"></a><span class="ln"> 135</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Apply</span>, <span class="hljs-title">PrepareOutcome</span>.<span class="hljs-title">Ready</span> delta <span class="hljs-symbol">-&gt;</span>
+<a id="L136"></a><span class="ln"> 136</span>                <span class="hljs-keyword">match</span> <span class="hljs-title">DeltaApply</span>.check capability assembly delta.<span class="hljs-title">Payload</span>, <span class="hljs-title">DeltaSession</span>.decide (standingOf route) running gaps (<span class="hljs-title">Preparation</span>.<span class="hljs-title">Ready</span> delta.<span class="hljs-title">FromGeneration</span>) <span class="hljs-keyword">with</span>
+<a id="L137"></a><span class="ln"> 137</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">CapabilityCheck</span>.<span class="hljs-title">Incapable</span> found, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L138"></a><span class="ln"> 138</span>                  <span class="hljs-keyword">return</span> <span class="hljs-title">SaveResult</span>.<span class="hljs-title">Restart</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">Unavailable</span>(found <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map <span class="hljs-title">DeltaApply</span>.describeGap <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;; &quot;</span>), [])
+<a id="L139"></a><span class="ln"> 139</span>                <span class="hljs-comment">// Asked again at the moment of the call, against the standing as it is then: the saves are taken one at a time,</span>
+<a id="L140"></a><span class="ln"> 140</span>                <span class="hljs-comment">// and this is what makes that a property of the decision and not only of the lock around it.</span>
+<a id="L141"></a><span class="ln"> 141</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">CapabilityCheck</span>.<span class="hljs-title">Capable</span>, <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Restart</span>(first, rest) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">SaveResult</span>.<span class="hljs-title">Restart</span>(first, rest)
+<a id="L142"></a><span class="ln"> 142</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">CapabilityCheck</span>.<span class="hljs-title">Capable</span>, <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Unchanged</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">SaveResult</span>.<span class="hljs-title">Unchanged</span>
+<a id="L143"></a><span class="ln"> 143</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">CapabilityCheck</span>.<span class="hljs-title">Capable</span>, <span class="hljs-title">SaveDecision</span>.<span class="hljs-title">Apply</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L144"></a><span class="ln"> 144</span>                  watch.<span class="hljs-title">Restart</span>()
+<a id="L145"></a><span class="ln"> 145</span>                  handedToRuntime <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L146"></a><span class="ln"> 146</span>                  <span class="hljs-keyword">let</span> outcome <span class="hljs-symbol">=</span> <span class="hljs-title">DeltaApply</span>.apply assembly delta.<span class="hljs-title">Payload</span>
+<a id="L147"></a><span class="ln"> 147</span>                  <span class="hljs-keyword">let</span> applyMs <span class="hljs-symbol">=</span> watch.<span class="hljs-title">Elapsed</span>.<span class="hljs-title">TotalMilliseconds</span>
+<a id="L148"></a><span class="ln"> 148</span>                  <span class="hljs-keyword">let</span> landing <span class="hljs-symbol">=</span> <span class="hljs-title">DeltaSession</span>.landingOf outcome
+<a id="L149"></a><span class="ln"> 149</span>                  <span class="hljs-keyword">let</span> settled <span class="hljs-symbol">=</span> <span class="hljs-title">DeltaSession</span>.settle (standingOf route) landing
+<a id="L150"></a><span class="ln"> 150</span>                  route <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Route</span>.<span class="hljs-title">Chained</span>(settled, current)
+<a id="L151"></a><span class="ln"> 151</span>                  <span class="hljs-keyword">match</span> landing <span class="hljs-keyword">with</span>
+<a id="L152"></a><span class="ln"> 152</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Landing</span>.<span class="hljs-title">DidNotLand</span> why <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">return</span> <span class="hljs-title">SaveResult</span>.<span class="hljs-title">Restart</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">Unavailable</span> why, [])
+<a id="L153"></a><span class="ln"> 153</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Landing</span>.<span class="hljs-title">Landed</span>
+<a id="L154"></a><span class="ln"> 154</span>                  <span class="hljs-symbol">|</span> <span class="hljs-title">Landing</span>.<span class="hljs-title">LandedWithHandlerFailures</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L155"></a><span class="ln"> 155</span>                    route <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Route</span>.<span class="hljs-title">Chained</span>(settled, current.<span class="hljs-title">Commit</span> delta)
+<a id="L156"></a><span class="ln"> 156</span>                    <span class="hljs-comment">// This save&#39;s bodies are the ones that run now: an earlier probe of the same method that never ran is superseded.</span>
+<a id="L157"></a><span class="ln"> 157</span>                    <span class="hljs-keyword">for</span> probe <span class="hljs-keyword">in</span> allocated.<span class="hljs-title">Values</span> <span class="hljs-keyword">do</span>
+<a id="L158"></a><span class="ln"> 158</span>                      <span class="hljs-title">ProbeRegistry</span>.<span class="hljs-title">Shared</span>.<span class="hljs-title">Commit</span> probe
+<a id="L159"></a><span class="ln"> 159</span>                    <span class="hljs-keyword">let</span> failures <span class="hljs-symbol">=</span>
+<a id="L160"></a><span class="ln"> 160</span>                      <span class="hljs-keyword">match</span> landing <span class="hljs-keyword">with</span>
+<a id="L161"></a><span class="ln"> 161</span>                      <span class="hljs-symbol">|</span> <span class="hljs-title">Landing</span>.<span class="hljs-title">LandedWithHandlerFailures</span> found <span class="hljs-symbol">-&gt;</span> found
+<a id="L162"></a><span class="ln"> 162</span>                      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> []
+<a id="L163"></a><span class="ln"> 163</span>                    <span class="hljs-keyword">let</span> watched <span class="hljs-symbol">=</span>
+<a id="L164"></a><span class="ln"> 164</span>                      delta.<span class="hljs-title">Payload</span>.<span class="hljs-title">Probes</span>
+<a id="L165"></a><span class="ln"> 165</span>                      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (method&#39;, id) <span class="hljs-symbol">-&gt;</span> { <span class="hljs-title">Declaration</span> <span class="hljs-symbol">=</span> <span class="hljs-title">MethodId</span>.describe method&#39;; <span class="hljs-title">Probes</span> <span class="hljs-symbol">=</span> [ id ] })
+<a id="L166"></a><span class="ln"> 166</span>                    <span class="hljs-keyword">return</span>
+<a id="L167"></a><span class="ln"> 167</span>                      <span class="hljs-title">SaveResult</span>.<span class="hljs-title">Landed</span>
+<a id="L168"></a><span class="ln"> 168</span>                        { <span class="hljs-title">Watched</span> <span class="hljs-symbol">=</span> watched
+<a id="L169"></a><span class="ln"> 169</span>                          <span class="hljs-title">Added</span> <span class="hljs-symbol">=</span> delta.<span class="hljs-title">Payload</span>.<span class="hljs-title">AddedMethods</span>.<span class="hljs-title">Length</span>
+<a id="L170"></a><span class="ln"> 170</span>                          <span class="hljs-title">HandlerFailures</span> <span class="hljs-symbol">=</span> failures
+<a id="L171"></a><span class="ln"> 171</span>                          <span class="hljs-title">Timings</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">BuildMs</span> <span class="hljs-symbol">=</span> buildMs; <span class="hljs-title">PrepareMs</span> <span class="hljs-symbol">=</span> prepareMs; <span class="hljs-title">ApplyMs</span> <span class="hljs-symbol">=</span> applyMs } }
+<a id="L172"></a><span class="ln"> 172</span>      }
+<a id="L173"></a><span class="ln"> 173</span>  
+<a id="L174"></a><span class="ln"> 174</span>    <span class="hljs-comment">/// The assembly this session patches.</span>
+<a id="L175"></a><span class="ln"> 175</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Assembly</span> <span class="hljs-symbol">:</span> <span class="hljs-title">Assembly</span> <span class="hljs-symbol">=</span> assembly
+<a id="L176"></a><span class="ln"> 176</span>  
+<a id="L177"></a><span class="ln"> 177</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Standing</span> <span class="hljs-symbol">:</span> <span class="hljs-title">Standing</span> <span class="hljs-symbol">=</span> standingOf route
+<a id="L178"></a><span class="ln"> 178</span>  
+<a id="L179"></a><span class="ln"> 179</span>    <span class="hljs-comment">/// Capture the baseline: the module this process loaded, as it is now. What it can do is read from the runtime</span>
+<a id="L180"></a><span class="ln"> 180</span>    <span class="hljs-comment">/// here, once, and again before every save (a debugger can attach later).</span>
+<a id="L181"></a><span class="ln"> 181</span>    <span class="hljs-keyword">static</span> <span class="hljs-keyword">member</span> <span class="hljs-title">Start</span>(assembly<span class="hljs-symbol">:</span> <span class="hljs-title">Assembly</span>, project<span class="hljs-symbol">:</span> string, workingDir<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">Session</span> <span class="hljs-symbol">=</span>
+<a id="L182"></a><span class="ln"> 182</span>      <span class="hljs-keyword">let</span> running <span class="hljs-symbol">=</span> assembly.<span class="hljs-title">ManifestModule</span>.<span class="hljs-title">ModuleVersionId</span>
+<a id="L183"></a><span class="ln"> 183</span>      <span class="hljs-keyword">let</span> gaps <span class="hljs-symbol">=</span> <span class="hljs-title">DeltaApply</span>.moduleGaps (<span class="hljs-title">DeltaApply</span>.capability ()) assembly
+<a id="L184"></a><span class="ln"> 184</span>      <span class="hljs-keyword">let</span> unusable (why<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> <span class="hljs-title">Session</span>(assembly, project, workingDir, <span class="hljs-string">&quot;&quot;</span>, <span class="hljs-title">Route</span>.<span class="hljs-title">Retired</span> why)
+<a id="L185"></a><span class="ln"> 185</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">DeltaSession</span>.start running gaps, builtPathOf assembly.<span class="hljs-title">Location</span> <span class="hljs-keyword">with</span>
+<a id="L186"></a><span class="ln"> 186</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Standing</span>.<span class="hljs-title">Unusable</span> why, _ <span class="hljs-symbol">-&gt;</span> unusable why
+<a id="L187"></a><span class="ln"> 187</span>      <span class="hljs-symbol">|</span> _, <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> why <span class="hljs-symbol">-&gt;</span> unusable why
+<a id="L188"></a><span class="ln"> 188</span>      <span class="hljs-symbol">|</span> tracking, <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> builtPath <span class="hljs-symbol">-&gt;</span>
+<a id="L189"></a><span class="ln"> 189</span>        <span class="hljs-keyword">try</span>
+<a id="L190"></a><span class="ln"> 190</span>          <span class="hljs-keyword">let</span> image <span class="hljs-symbol">=</span> <span class="hljs-title">PeImage</span>.<span class="hljs-title">OfFile</span> assembly.<span class="hljs-title">Location</span>
+<a id="L191"></a><span class="ln"> 191</span>          <span class="hljs-keyword">match</span> image.<span class="hljs-title">Mvid</span> <span class="hljs-symbol">=</span> running <span class="hljs-keyword">with</span>
+<a id="L192"></a><span class="ln"> 192</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> unusable <span class="hljs-string">&quot;the file this assembly was loaded from is not the module in memory&quot;</span>
+<a id="L193"></a><span class="ln"> 193</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L194"></a><span class="ln"> 194</span>            <span class="hljs-keyword">let</span> chain <span class="hljs-symbol">=</span> <span class="hljs-title">DeltaChain</span>.<span class="hljs-title">Start</span>(image, <span class="hljs-title">ProbeStripping</span>.<span class="hljs-title">StripCoverageProbes</span> <span class="hljs-title">CoverageProbe</span>.hitSymbol)
+<a id="L195"></a><span class="ln"> 195</span>            <span class="hljs-title">Session</span>(assembly, project, workingDir, builtPath, <span class="hljs-title">Route</span>.<span class="hljs-title">Chained</span>(tracking, chain))
+<a id="L196"></a><span class="ln"> 196</span>        <span class="hljs-keyword">with</span> e <span class="hljs-symbol">-&gt;</span> unusable (sprintf <span class="hljs-string">&quot;the loaded assembly cannot be read: %s&quot;</span> e.<span class="hljs-title">Message</span>)
+<a id="L197"></a><span class="ln"> 197</span>  
+<a id="L198"></a><span class="ln"> 198</span>    <span class="hljs-comment">/// Build the project and take what changed as a delta. Always answers: a step that throws is a restart naming the</span>
+<a id="L199"></a><span class="ln"> 199</span>    <span class="hljs-comment">/// exception (`answerFaults`), and one that throws after the runtime was handed the delta also retires the route.</span>
+<a id="L200"></a><span class="ln"> 200</span>    <span class="hljs-keyword">member</span> _.<span class="hljs-title">Save</span>() <span class="hljs-symbol">:</span> <span class="hljs-title">Async</span><span class="hljs-symbol">&lt;</span><span class="hljs-title">SaveResult</span><span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span>
+<a id="L201"></a><span class="ln"> 201</span>      async {
+<a id="L202"></a><span class="ln"> 202</span>        <span class="hljs-keyword">do</span><span class="hljs-symbol">!</span> gate.<span class="hljs-title">WaitAsync</span>() <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Async</span>.<span class="hljs-title">AwaitTask</span>
+<a id="L203"></a><span class="ln"> 203</span>        <span class="hljs-keyword">try</span>
+<a id="L204"></a><span class="ln"> 204</span>          handedToRuntime <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">false</span>
+<a id="L205"></a><span class="ln"> 205</span>          <span class="hljs-keyword">let</span> afterFault (e<span class="hljs-symbol">:</span> exn) <span class="hljs-symbol">=</span>
+<a id="L206"></a><span class="ln"> 206</span>            <span class="hljs-keyword">match</span> handedToRuntime <span class="hljs-keyword">with</span>
+<a id="L207"></a><span class="ln"> 207</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L208"></a><span class="ln"> 208</span>              route <span class="hljs-symbol">&lt;-</span> <span class="hljs-title">Route</span>.<span class="hljs-title">Retired</span>(sprintf <span class="hljs-string">&quot;a save failed with %s after its delta was handed to the runtime&quot;</span> (e.<span class="hljs-title">GetType</span>().<span class="hljs-title">Name</span>))
+<a id="L209"></a><span class="ln"> 209</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> ()
+<a id="L210"></a><span class="ln"> 210</span>          <span class="hljs-keyword">return</span><span class="hljs-symbol">!</span> answerFaults afterFault saveUnderGate
+<a id="L211"></a><span class="ln"> 211</span>        <span class="hljs-keyword">finally</span>
+<a id="L212"></a><span class="ln"> 212</span>          gate.<span class="hljs-title">Release</span>() <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L213"></a><span class="ln"> 213</span>      }
+<a id="L214"></a><span class="ln"> 214</span>  
+</pre></body></html>

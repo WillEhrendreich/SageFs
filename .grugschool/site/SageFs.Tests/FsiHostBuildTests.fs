@@ -1,312 +1,325 @@
-module SageFs.Tests.FsiHostBuildTests
-
-open System
-open System.IO
-open System.Text.Json
-open Expecto
-open Expecto.Flip
-open SageFs.FsiHostBuild
-open SageFs.Tests.TestInfrastructure
-
-let private sources = [ "FsiHost.fsproj", "<Project/>"; "Program.fs", "module P"; "FsiProtocol.fs", "module Q" ]
-
-let private repoRoot = RepoPaths.repoPathFull [||]
-
-/// The dotnet the tests run with (honours DOTNET_HOST_PATH like the daemon does).
-let private dotnet =
-  match Environment.GetEnvironmentVariable "DOTNET_HOST_PATH" with
-  | null
-  | "" -> "dotnet"
-  | path -> path
-
-let private withTempCache (body: string -> unit) =
-  let cache = Path.Combine(Path.GetTempPath(), "sagefs-fsihost-" + Guid.NewGuid().ToString "N")
-  try body cache
-  finally
-    try Directory.Delete(cache, true) with _ -> ()
-
-let private builtDll (cache: string) : string =
-  match resolveSdkVersion dotnet repoRoot |> Result.bind (fun sdk -> ensureBuilt dotnet sdk cache) with
-  | Result.Ok(Built dll)
-  | Result.Ok(Reused dll) -> dll
-  | Result.Error reason -> failtest (describeBuildError reason)
-
-[<Tests>]
-let tests =
-  testList "FsiHostBuild" [
-    testList "cacheKey" [
-      testCase "is stable for identical inputs" <| fun _ ->
-        Expect.equal "same inputs, same key" (cacheKey "10.0.401" sources) (cacheKey "10.0.401" sources)
-
-      testCase "changes with the SDK version" <| fun _ ->
-        Expect.notEqual "different SDK, different key" (cacheKey "10.0.401" sources) (cacheKey "11.0.100" sources)
-
-      testCase "changes when any source changes" <| fun _ ->
-        let edited = sources |> List.map (fun (name, content) -> if name = "Program.fs" then name, content + " " else name, content)
-        Expect.notEqual "edited source, different key" (cacheKey "10.0.401" sources) (cacheKey "10.0.401" edited)
-
-      testCase "does not depend on the order the sources are listed" <| fun _ ->
-        Expect.equal "order-independent" (cacheKey "10.0.401" sources) (cacheKey "10.0.401" (List.rev sources))
-
-      testCase "is a safe directory name" <| fun _ ->
-        let key = cacheKey "11.0.100-rc.1.26425.128" sources
-        Expect.isFalse "no path separators or invalid characters" (key.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-    ]
-
-    testList "globalJson" [
-      testCase "pins exactly one SDK with no roll-forward" <| fun _ ->
-        use document = JsonDocument.Parse(globalJson "11.0.100-rc.1.26425.128")
-        let sdk = document.RootElement.GetProperty "sdk"
-        Expect.equal "version" "11.0.100-rc.1.26425.128" (sdk.GetProperty("version").GetString())
-        Expect.equal "no roll-forward" "disable" (sdk.GetProperty("rollForward").GetString())
-    ]
-
-    testList "hostBuildRuntimeEnvironment" [
-      testCase "the build's own processes (MSBuild and fsc) run with tiered PGO off, so a cold host build spends less CPU" <| fun _ ->
-        hostBuildRuntimeEnvironment |> Expect.contains "DOTNET_TieredPGO=0 reaches the build" ("DOTNET_TieredPGO", "0")
-
-      testCase "it names nothing that would change what the build produces" <| fun _ ->
-        hostBuildRuntimeEnvironment
-        |> List.map fst
-        |> List.filter (fun name -> not (name.StartsWith("DOTNET_Tiered", StringComparison.Ordinal)))
-        |> Expect.isEmpty "only runtime tiering knobs, which change how fast the compiler runs and never what it emits"
-    ]
-
-    testList "embedded sources" [
-      testCase "every host source is embedded and non-empty" <| fun _ ->
-        match embeddedSources () with
-        | Result.Error reason -> failtest (describeBuildError reason)
-        | Result.Ok found ->
-          Expect.equal "all host files, in order" hostSourceNames (found |> List.map fst)
-          for name, content in found do
-            Expect.isFalse (sprintf "%s is empty" name) (String.IsNullOrWhiteSpace content)
-
-      TestInfrastructure.Ratchet.case TestInfrastructure.Ratchet.Invariant "the host's source list is exactly the compile and embedded-resource list of FsiHost.fsproj, in order" <| fun _ ->
-        let project = System.Xml.Linq.XDocument.Load(Path.Combine(repoRoot, "SageFs.FsiHost", "FsiHost.fsproj"))
-        let compiled =
-          project.Descendants()
-          |> Seq.filter (fun element -> element.Name.LocalName = "Compile" || element.Name.LocalName = "EmbeddedResource")
-          |> Seq.map (fun element -> element.Attribute(System.Xml.Linq.XName.Get "Include").Value)
-          |> Seq.toList
-        hostSourceNames
-        |> List.filter (fun name -> name <> "FsiHost.fsproj")
-        |> Expect.equal "a file the project compiles but the build does not write is a host that cannot be built" compiled
-
-      TestInfrastructure.Ratchet.case TestInfrastructure.Ratchet.Invariant "the embedded protocol is the file the tests were built from" <| fun _ ->
-        let onDisk = File.ReadAllText(Path.Combine(repoRoot, "SageFs.FsiHost", "FsiProtocol.fs"))
-        match embeddedSources () with
-        | Result.Error reason -> failtest (describeBuildError reason)
-        | Result.Ok found ->
-          Expect.equal "embedded == source" onDisk (found |> List.find (fun (name, _) -> name = "FsiProtocol.fs") |> snd)
-    ]
-
-    testList "hostCacheRoot" [
-      testCase "defaults to hosts/ under the data dir" <| fun _ ->
-        SageFs.IsolatedFsiSession.hostCacheRootWith (fun _ -> null) "/data"
-        |> Expect.equal "default" (Path.Combine("/data", "hosts"))
-
-      testCase "an explicit cache dir wins, so daemons with isolated data dirs can share content-addressed hosts" <| fun _ ->
-        SageFs.IsolatedFsiSession.hostCacheRootWith (fun _ -> "/shared/hosts") "/data"
-        |> Expect.equal "override" "/shared/hosts"
-
-      testCase "a blank value is ignored, not treated as a path" <| fun _ ->
-        SageFs.IsolatedFsiSession.hostCacheRootWith (fun _ -> "  ") "/data"
-        |> Expect.equal "default" (Path.Combine("/data", "hosts"))
-
-      testCase "reads exactly the documented variable" <| fun _ ->
-        let mutable asked = ""
-        SageFs.IsolatedFsiSession.hostCacheRootWith (fun name -> asked <- name; null) "/data" |> ignore
-        Expect.equal "variable" SageFs.IsolatedFsiSession.HostCacheEnvironmentVariable asked
-    ]
-
-    testList "the host's Harmony" [
-      testCase "renameAssembly re-identifies the assembly and leaves its types alone" <| fun _ ->
-        let source = File.ReadAllBytes(typeof<HarmonyLib.Harmony>.Assembly.Location)
-        use renamed = new MemoryStream(renameAssembly "Renamed.Harmony" source)
-        use assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly renamed
-        Expect.equal "the new identity" "Renamed.Harmony" assembly.Name.Name
-        Expect.isNotNull "HarmonyLib.Harmony is still there, so source compiled against it is unchanged" (assembly.MainModule.GetType "HarmonyLib.Harmony")
-
-      testCase "the host's Harmony is never called 0Harmony, so a project's own Lib.Harmony cannot collide with it" <| fun _ ->
-        Expect.notEqual "identity" "0Harmony" HostHarmonyName
-    ]
-
-    // A host built for the SDK carries the SDK's FSharp.Core. A project that pins a newer one runs on a host
-    // whose FSharp.Core IS that one, because the runtime will not take a newer app-local assembly from an
-    // extra manifest and refuses a second FSharp.Core in the default context. The variant is a cheap copy.
-    testList "ensureFSharpCoreVariant" [
-      let writeFakeHost (root: string) =
-        let bin = Path.Combine(root, "sdk-1.0.0-abc", "bin")
-        Directory.CreateDirectory(Path.Combine(bin, "cs")) |> ignore
-        for name, text in
-          [ "FsiHost.dll", "host"
-            "FsiHost.deps.json", "{}"
-            "FsiHost.runtimeconfig.json", "{}"
-            "FSharp.Core.dll", "sdk fsharp core"
-            "FSharp.Core.xml", "docs"
-            "FSharp.Compiler.Service.dll", "compiler service" ] do
-          File.WriteAllText(Path.Combine(bin, name), text)
-        File.WriteAllText(Path.Combine(bin, "cs", "FSharp.Core.resources.dll"), "satellite")
-        Path.Combine(bin, "FsiHost.dll")
-
-      let writeProjectCore (root: string) (text: string) =
-        let path = Path.Combine(root, "project", text, "FSharp.Core.dll")
-        Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
-        File.WriteAllText(path, text)
-        path
-
-      let ensure (hostDll: string) (core: string) =
-        match ensureFSharpCoreVariant hostDll core with
-        | Result.Ok variantDll -> variantDll
-        | Result.Error reason -> failtest (describeBuildError reason)
-
-      testCase "the variant's FSharp.Core is the project's, and the original host is untouched" <| fun _ ->
-        withTempCache (fun root ->
-          let hostDll = writeFakeHost root
-          let core = writeProjectCore root "project fsharp core"
-          let variantDll = ensure hostDll core
-          let variantBin = Path.GetDirectoryName variantDll
-          File.ReadAllText(Path.Combine(variantBin, "FSharp.Core.dll"))
-          |> Expect.equal "the project's FSharp.Core" "project fsharp core"
-          File.ReadAllText(Path.Combine(Path.GetDirectoryName hostDll, "FSharp.Core.dll"))
-          |> Expect.equal "the original host keeps the SDK's" "sdk fsharp core")
-
-      testCase "the host dll is a real copy, because the runtime finds the app folder from its real path" <| fun _ ->
-        withTempCache (fun root ->
-          let hostDll = writeFakeHost root
-          let variantDll = ensure hostDll (writeProjectCore root "core")
-          FileInfo(variantDll).LinkTarget |> Expect.isNull "FsiHost.dll is not a symbolic link"
-          for name in [ "FsiHost.deps.json"; "FsiHost.runtimeconfig.json" ] do
-            FileInfo(Path.Combine(Path.GetDirectoryName variantDll, name)).LinkTarget |> Expect.isNull (sprintf "%s is a real copy" name))
-
-      testCase "everything else of the host is there, the satellite folders too, and the old FSharp.Core docs are not" <| fun _ ->
-        withTempCache (fun root ->
-          let hostDll = writeFakeHost root
-          let variantBin = Path.GetDirectoryName(ensure hostDll (writeProjectCore root "core"))
-          File.ReadAllText(Path.Combine(variantBin, "FSharp.Compiler.Service.dll")) |> Expect.equal "the compiler service" "compiler service"
-          File.ReadAllText(Path.Combine(variantBin, "cs", "FSharp.Core.resources.dll")) |> Expect.equal "the satellite" "satellite"
-          File.Exists(Path.Combine(variantBin, "FSharp.Core.xml")) |> Expect.isFalse "docs belong to the SDK's build")
-
-      testCase "asking again for the same FSharp.Core reuses the variant, and a different one gets its own" <| fun _ ->
-        withTempCache (fun root ->
-          let hostDll = writeFakeHost root
-          let core = writeProjectCore root "core one"
-          let first = ensure hostDll core
-          let stamp = File.GetLastWriteTimeUtc first
-          ensure hostDll core |> Expect.equal "the same variant" first
-          File.GetLastWriteTimeUtc first |> Expect.equal "not rebuilt" stamp
-          let other = ensure hostDll (writeProjectCore root "core two")
-          other |> Expect.notEqual "a different FSharp.Core is a different folder" first)
-
-      testCase "a FSharp.Core that does not exist is an error that names it, not an exception" <| fun _ ->
-        withTempCache (fun root ->
-          let hostDll = writeFakeHost root
-          let missing = Path.Combine(root, "nowhere", "FSharp.Core.dll")
-          match ensureFSharpCoreVariant hostDll missing with
-          | Result.Error reason -> describeBuildError reason |> Expect.stringContains "names the file" "nowhere"
-          | Result.Ok variant -> failtestf "expected an error, got %s" variant)
-    ]
-
-    testList "parseSdkList" [
-      testCase "reads the version at the start of each line" <| fun _ ->
-        parseSdkList "10.0.401 [~/.dotnet/sdk]\n11.0.100-rc.1.26425.128 [~/.dotnet/sdk]\n"
-        |> Expect.equal "both versions" [ "10.0.401"; "11.0.100-rc.1.26425.128" ]
-
-      testCase "ignores blank and non-version lines" <| fun _ ->
-        parseSdkList "\n  \nWARNING: nothing here\n9.0.300 [/x]\r\n"
-        |> Expect.equal "only the version" [ "9.0.300" ]
-    ]
-
-    Integration.hostList "ensureBuilt (real SDK build)" [
-      // FCS's API differs between SDKs (SDK 11 changed a tooltip type), so the ONE host source must compile with
-      // EVERY installed SDK. A build that fails on any of them is a real bug, not an environment quirk.
-      testCase "the host builds with every installed SDK" <| fun _ ->
-        withTempCache (fun cache ->
-          let sdks =
-            match installedSdkVersions dotnet with
-            | Result.Ok sdks -> sdks
-            | Result.Error reason -> failtest (describeBuildError reason)
-          Expect.isNonEmpty "at least one SDK is installed" sdks
-          for sdk in sdks do
-            match ensureBuilt dotnet sdk cache with
-            | Result.Ok _ -> ()
-            | Result.Error reason -> failtestf "the host does not build with SDK %s:\n%s" sdk (describeBuildError reason))
-
-      testCase "a built host directory holds the agent's Harmony under its own name, and no 0Harmony and no SageFs assembly" <| fun _ ->
-        withTempCache (fun cache ->
-          let files = Directory.GetFiles(Path.GetDirectoryName(builtDll cache)) |> Array.map Path.GetFileName
-          Expect.contains "the renamed Harmony ships with the host" (HostHarmonyName + ".dll") files
-          Expect.isFalse "no 0Harmony" (files |> Array.contains "0Harmony.dll")
-          let foreign =
-            files
-            |> Array.filter (fun name -> name.StartsWith("SageFs", StringComparison.OrdinalIgnoreCase) && name.EndsWith ".dll")
-            |> Array.filter (fun name -> name <> HostHarmonyName + ".dll")
-          Expect.isEmpty "no other SageFs assembly can reach the user's process" foreign)
-
-      testCase "the built host's runtimeconfig turns tiered PGO off, so its start does not pay for profile instrumentation" <| fun _ ->
-        withTempCache (fun cache ->
-          let config = Path.Combine(Path.GetDirectoryName(builtDll cache) |> string, "FsiHost.runtimeconfig.json")
-          use doc = JsonDocument.Parse(File.ReadAllText config)
-          let mutable value = Unchecked.defaultof<JsonElement>
-          let found =
-            doc.RootElement.GetProperty("runtimeOptions").GetProperty("configProperties").TryGetProperty("System.Runtime.TieredPGO", &value)
-          Expect.isTrue "the runtimeconfig names System.Runtime.TieredPGO (<TieredPGO> in SageFs.FsiHost/FsiHost.fsproj)" found
-          Expect.equal "and it is false" JsonValueKind.False value.ValueKind)
-
-      testCase "builds the host once, then reuses it from the cache" <| fun _ ->
-        withTempCache (fun cache ->
-          let sdk =
-            match resolveSdkVersion dotnet repoRoot with
-            | Result.Ok sdk -> sdk
-            | Result.Error reason -> failtest (describeBuildError reason)
-          let dll =
-            match ensureBuilt dotnet sdk cache with
-            | Result.Ok(Built dll) -> dll
-            | other -> failtestf "first call should build, got %A" other
-          Expect.isTrue "host assembly exists" (File.Exists dll)
-          Expect.isTrue "the SDK's own compiler service sits beside it" (File.Exists(Path.Combine(Path.GetDirectoryName dll |> string, "FSharp.Compiler.Service.dll")))
-          let stamp = File.GetLastWriteTimeUtc dll
-          match ensureBuilt dotnet sdk cache with
-          | Result.Ok(Reused again) ->
-            Expect.equal "same path" dll again
-            Expect.equal "not rebuilt" stamp (File.GetLastWriteTimeUtc dll)
-          | other -> failtestf "second call should reuse, got %A" other)
-
-      testCase "the host closure contains nothing SageFs-owned" <| fun _ ->
-        withTempCache (fun cache ->
-          let dll = builtDll cache
-          let owned = [ "SageFs"; "Fantomas"; "Cecil"; "Harmony"; "Adaptive"; "Ionide"; "TreeSitter"; "SystemTextJson" ]
-          let assemblies =
-            Directory.GetFiles(Path.GetDirectoryName dll |> string, "*.dll")
-            |> Array.map (fun path -> Path.GetFileName(path: string) |> string)
-          // The one exception is the agent's own Harmony, which ships under a name no user package can share.
-          let offenders =
-            assemblies
-            |> Array.filter (fun name -> name <> HostHarmonyName + ".dll")
-            |> Array.filter (fun name -> owned |> List.exists (fun o -> name.Contains o))
-          Expect.isEmpty (sprintf "SageFs-owned assemblies in the host: %A" offenders) offenders)
-    ]
-
-    // The host's sources are named in three places that must agree: FsiHost.fsproj (what the host build
-    // compiles), hostSourceNames (what the cache copies), and the embeds in this assembly (what the copy
-    // reads). A file named in one and not the others surfaces as an FSC error inside a materialized cache
-    // directory, far from the edit that caused it.
-    Ratchet.register Ratchet.Invariant <|
-      testCase "the host's fsproj, embedded sources and hostSourceNames name the same files" (fun _ ->
-        let fsprojPath = Path.Combine(RepoPaths.repoPathFull [||], "SageFs.FsiHost", "FsiHost.fsproj")
-        let pattern = "<Compile Include=\"([^\"]+)\""
-        let compiled =
-          System.Text.RegularExpressions.Regex.Matches(File.ReadAllText fsprojPath, pattern)
-          |> Seq.cast<System.Text.RegularExpressions.Match>
-          |> Seq.map (fun m -> m.Groups.[1].Value)
-          |> Seq.filter (fun name -> name.EndsWith ".fs")
-          |> Seq.sort
-          |> List.ofSeq
-        let copied = hostSourceNames |> List.filter (fun name -> name.EndsWith ".fs") |> List.sort
-        let embedded =
-          match embeddedSources () with
-          | Ok sources -> sources |> List.filter (fun (name, _) -> name.EndsWith ".fs") |> Seq.map fst |> Seq.sort |> List.ofSeq
-          | Error failure -> failtestf "an embedded host source is missing from SageFs.Core: %A" failure
-        Expect.equal "the cache's copy list matches the host build's compile list" copied compiled
-        embedded |> Expect.equal "every copied source is embedded in SageFs.Core" copied)
-  ]
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Tests/FsiHostBuildTests.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/FsiHostBuildTests.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">FsiHostBuildTests</span>
+<a id="L2"></a><span class="ln">   2</span>  
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">IO</span>
+<a id="L5"></a><span class="ln">   5</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">Json</span>
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>.<span class="hljs-title">Flip</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">FsiHostBuild</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">TestInfrastructure</span>
+<a id="L10"></a><span class="ln">  10</span>  
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> sources <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;FsiHost.fsproj&quot;</span>, <span class="hljs-string">&quot;&lt;Project/&gt;&quot;</span>; <span class="hljs-string">&quot;Program.fs&quot;</span>, <span class="hljs-string">&quot;module P&quot;</span>; <span class="hljs-string">&quot;FsiProtocol.fs&quot;</span>, <span class="hljs-string">&quot;module Q&quot;</span> ]
+<a id="L12"></a><span class="ln">  12</span>  
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> repoRoot <span class="hljs-symbol">=</span> <span class="hljs-title">RepoPaths</span>.repoPathFull [<span class="hljs-symbol">||</span>]
+<a id="L14"></a><span class="ln">  14</span>  
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-comment">/// The dotnet the tests run with (honours DOTNET_HOST_PATH like the daemon does).</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> dotnet <span class="hljs-symbol">=</span>
+<a id="L17"></a><span class="ln">  17</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">GetEnvironmentVariable</span> <span class="hljs-string">&quot;DOTNET_HOST_PATH&quot;</span> <span class="hljs-keyword">with</span>
+<a id="L18"></a><span class="ln">  18</span>    <span class="hljs-symbol">|</span> <span class="hljs-keyword">null</span>
+<a id="L19"></a><span class="ln">  19</span>    <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;dotnet&quot;</span>
+<a id="L20"></a><span class="ln">  20</span>    <span class="hljs-symbol">|</span> path <span class="hljs-symbol">-&gt;</span> path
+<a id="L21"></a><span class="ln">  21</span>  
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> withTempCache (body<span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> unit) <span class="hljs-symbol">=</span>
+<a id="L23"></a><span class="ln">  23</span>    <span class="hljs-keyword">let</span> cache <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetTempPath</span>(), <span class="hljs-string">&quot;sagefs-fsihost-&quot;</span> <span class="hljs-symbol">+</span> <span class="hljs-title">Guid</span>.<span class="hljs-title">NewGuid</span>().<span class="hljs-title">ToString</span> <span class="hljs-string">&quot;N&quot;</span>)
+<a id="L24"></a><span class="ln">  24</span>    <span class="hljs-keyword">try</span> body cache
+<a id="L25"></a><span class="ln">  25</span>    <span class="hljs-keyword">finally</span>
+<a id="L26"></a><span class="ln">  26</span>      <span class="hljs-keyword">try</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">Delete</span>(cache, <span class="hljs-literal">true</span>) <span class="hljs-keyword">with</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L27"></a><span class="ln">  27</span>  
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> builtDll (cache<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L29"></a><span class="ln">  29</span>    <span class="hljs-keyword">match</span> resolveSdkVersion dotnet repoRoot <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.bind (<span class="hljs-keyword">fun</span> sdk <span class="hljs-symbol">-&gt;</span> ensureBuilt dotnet sdk cache) <span class="hljs-keyword">with</span>
+<a id="L30"></a><span class="ln">  30</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">Built</span> dll)
+<a id="L31"></a><span class="ln">  31</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">Reused</span> dll) <span class="hljs-symbol">-&gt;</span> dll
+<a id="L32"></a><span class="ln">  32</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> failtest (describeBuildError reason)
+<a id="L33"></a><span class="ln">  33</span>  
+<a id="L34"></a><span class="ln">  34</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L35"></a><span class="ln">  35</span>  <span class="hljs-keyword">let</span> tests <span class="hljs-symbol">=</span>
+<a id="L36"></a><span class="ln">  36</span>    testList <span class="hljs-string">&quot;FsiHostBuild&quot;</span> [
+<a id="L37"></a><span class="ln">  37</span>      testList <span class="hljs-string">&quot;cacheKey&quot;</span> [
+<a id="L38"></a><span class="ln">  38</span>        testCase <span class="hljs-string">&quot;is stable for identical inputs&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L39"></a><span class="ln">  39</span>          <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;same inputs, same key&quot;</span> (cacheKey <span class="hljs-string">&quot;10.0.401&quot;</span> sources) (cacheKey <span class="hljs-string">&quot;10.0.401&quot;</span> sources)
+<a id="L40"></a><span class="ln">  40</span>  
+<a id="L41"></a><span class="ln">  41</span>        testCase <span class="hljs-string">&quot;changes with the SDK version&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L42"></a><span class="ln">  42</span>          <span class="hljs-title">Expect</span>.notEqual <span class="hljs-string">&quot;different SDK, different key&quot;</span> (cacheKey <span class="hljs-string">&quot;10.0.401&quot;</span> sources) (cacheKey <span class="hljs-string">&quot;11.0.100&quot;</span> sources)
+<a id="L43"></a><span class="ln">  43</span>  
+<a id="L44"></a><span class="ln">  44</span>        testCase <span class="hljs-string">&quot;changes when any source changes&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L45"></a><span class="ln">  45</span>          <span class="hljs-keyword">let</span> edited <span class="hljs-symbol">=</span> sources <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (name, content) <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">if</span> name <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Program.fs&quot;</span> <span class="hljs-keyword">then</span> name, content <span class="hljs-symbol">+</span> <span class="hljs-string">&quot; &quot;</span> <span class="hljs-keyword">else</span> name, content)
+<a id="L46"></a><span class="ln">  46</span>          <span class="hljs-title">Expect</span>.notEqual <span class="hljs-string">&quot;edited source, different key&quot;</span> (cacheKey <span class="hljs-string">&quot;10.0.401&quot;</span> sources) (cacheKey <span class="hljs-string">&quot;10.0.401&quot;</span> edited)
+<a id="L47"></a><span class="ln">  47</span>  
+<a id="L48"></a><span class="ln">  48</span>        testCase <span class="hljs-string">&quot;does not depend on the order the sources are listed&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L49"></a><span class="ln">  49</span>          <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;order-independent&quot;</span> (cacheKey <span class="hljs-string">&quot;10.0.401&quot;</span> sources) (cacheKey <span class="hljs-string">&quot;10.0.401&quot;</span> (<span class="hljs-title">List</span>.rev sources))
+<a id="L50"></a><span class="ln">  50</span>  
+<a id="L51"></a><span class="ln">  51</span>        testCase <span class="hljs-string">&quot;is a safe directory name&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L52"></a><span class="ln">  52</span>          <span class="hljs-keyword">let</span> key <span class="hljs-symbol">=</span> cacheKey <span class="hljs-string">&quot;11.0.100-rc.1.26425.128&quot;</span> sources
+<a id="L53"></a><span class="ln">  53</span>          <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no path separators or invalid characters&quot;</span> (key.<span class="hljs-title">IndexOfAny</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetInvalidFileNameChars</span>()) <span class="hljs-symbol">&gt;=</span> <span class="hljs-number">0</span>)
+<a id="L54"></a><span class="ln">  54</span>      ]
+<a id="L55"></a><span class="ln">  55</span>  
+<a id="L56"></a><span class="ln">  56</span>      testList <span class="hljs-string">&quot;globalJson&quot;</span> [
+<a id="L57"></a><span class="ln">  57</span>        testCase <span class="hljs-string">&quot;pins exactly one SDK with no roll-forward&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L58"></a><span class="ln">  58</span>          <span class="hljs-keyword">use</span> document <span class="hljs-symbol">=</span> <span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span>(globalJson <span class="hljs-string">&quot;11.0.100-rc.1.26425.128&quot;</span>)
+<a id="L59"></a><span class="ln">  59</span>          <span class="hljs-keyword">let</span> sdk <span class="hljs-symbol">=</span> document.<span class="hljs-title">RootElement</span>.<span class="hljs-title">GetProperty</span> <span class="hljs-string">&quot;sdk&quot;</span>
+<a id="L60"></a><span class="ln">  60</span>          <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;version&quot;</span> <span class="hljs-string">&quot;11.0.100-rc.1.26425.128&quot;</span> (sdk.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;version&quot;</span>).<span class="hljs-title">GetString</span>())
+<a id="L61"></a><span class="ln">  61</span>          <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no roll-forward&quot;</span> <span class="hljs-string">&quot;disable&quot;</span> (sdk.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;rollForward&quot;</span>).<span class="hljs-title">GetString</span>())
+<a id="L62"></a><span class="ln">  62</span>      ]
+<a id="L63"></a><span class="ln">  63</span>  
+<a id="L64"></a><span class="ln">  64</span>      testList <span class="hljs-string">&quot;hostBuildRuntimeEnvironment&quot;</span> [
+<a id="L65"></a><span class="ln">  65</span>        testCase <span class="hljs-string">&quot;the build&#39;s own processes (MSBuild and fsc) run with tiered PGO off, so a cold host build spends less CPU&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L66"></a><span class="ln">  66</span>          hostBuildRuntimeEnvironment <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;DOTNET_TieredPGO=0 reaches the build&quot;</span> (<span class="hljs-string">&quot;DOTNET_TieredPGO&quot;</span>, <span class="hljs-string">&quot;0&quot;</span>)
+<a id="L67"></a><span class="ln">  67</span>  
+<a id="L68"></a><span class="ln">  68</span>        testCase <span class="hljs-string">&quot;it names nothing that would change what the build produces&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L69"></a><span class="ln">  69</span>          hostBuildRuntimeEnvironment
+<a id="L70"></a><span class="ln">  70</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map fst
+<a id="L71"></a><span class="ln">  71</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">not</span> (name.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;DOTNET_Tiered&quot;</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>)))
+<a id="L72"></a><span class="ln">  72</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;only runtime tiering knobs, which change how fast the compiler runs and never what it emits&quot;</span>
+<a id="L73"></a><span class="ln">  73</span>      ]
+<a id="L74"></a><span class="ln">  74</span>  
+<a id="L75"></a><span class="ln">  75</span>      testList <span class="hljs-string">&quot;embedded sources&quot;</span> [
+<a id="L76"></a><span class="ln">  76</span>        testCase <span class="hljs-string">&quot;every host source is embedded and non-empty&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L77"></a><span class="ln">  77</span>          <span class="hljs-keyword">match</span> embeddedSources () <span class="hljs-keyword">with</span>
+<a id="L78"></a><span class="ln">  78</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> failtest (describeBuildError reason)
+<a id="L79"></a><span class="ln">  79</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> found <span class="hljs-symbol">-&gt;</span>
+<a id="L80"></a><span class="ln">  80</span>            <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;all host files, in order&quot;</span> hostSourceNames (found <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map fst)
+<a id="L81"></a><span class="ln">  81</span>            <span class="hljs-keyword">for</span> name, content <span class="hljs-keyword">in</span> found <span class="hljs-keyword">do</span>
+<a id="L82"></a><span class="ln">  82</span>              <span class="hljs-title">Expect</span>.isFalse (sprintf <span class="hljs-string">&quot;%s is empty&quot;</span> name) (<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> content)
+<a id="L83"></a><span class="ln">  83</span>  
+<a id="L84"></a><span class="ln">  84</span>        <span class="hljs-title">TestInfrastructure</span>.<span class="hljs-title">Ratchet</span>.case <span class="hljs-title">TestInfrastructure</span>.<span class="hljs-title">Ratchet</span>.<span class="hljs-title">Invariant</span> <span class="hljs-string">&quot;the host&#39;s source list is exactly the compile and embedded-resource list of FsiHost.fsproj, in order&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L85"></a><span class="ln">  85</span>          <span class="hljs-keyword">let</span> project <span class="hljs-symbol">=</span> <span class="hljs-title">System</span>.<span class="hljs-title">Xml</span>.<span class="hljs-title">Linq</span>.<span class="hljs-title">XDocument</span>.<span class="hljs-title">Load</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(repoRoot, <span class="hljs-string">&quot;SageFs.FsiHost&quot;</span>, <span class="hljs-string">&quot;FsiHost.fsproj&quot;</span>))
+<a id="L86"></a><span class="ln">  86</span>          <span class="hljs-keyword">let</span> compiled <span class="hljs-symbol">=</span>
+<a id="L87"></a><span class="ln">  87</span>            project.<span class="hljs-title">Descendants</span>()
+<a id="L88"></a><span class="ln">  88</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.filter (<span class="hljs-keyword">fun</span> element <span class="hljs-symbol">-&gt;</span> element.<span class="hljs-title">Name</span>.<span class="hljs-title">LocalName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Compile&quot;</span> <span class="hljs-symbol">||</span> element.<span class="hljs-title">Name</span>.<span class="hljs-title">LocalName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;EmbeddedResource&quot;</span>)
+<a id="L89"></a><span class="ln">  89</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> element <span class="hljs-symbol">-&gt;</span> element.<span class="hljs-title">Attribute</span>(<span class="hljs-title">System</span>.<span class="hljs-title">Xml</span>.<span class="hljs-title">Linq</span>.<span class="hljs-title">XName</span>.<span class="hljs-title">Get</span> <span class="hljs-string">&quot;Include&quot;</span>).<span class="hljs-title">Value</span>)
+<a id="L90"></a><span class="ln">  90</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L91"></a><span class="ln">  91</span>          hostSourceNames
+<a id="L92"></a><span class="ln">  92</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span> name <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-string">&quot;FsiHost.fsproj&quot;</span>)
+<a id="L93"></a><span class="ln">  93</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a file the project compiles but the build does not write is a host that cannot be built&quot;</span> compiled
+<a id="L94"></a><span class="ln">  94</span>  
+<a id="L95"></a><span class="ln">  95</span>        <span class="hljs-title">TestInfrastructure</span>.<span class="hljs-title">Ratchet</span>.case <span class="hljs-title">TestInfrastructure</span>.<span class="hljs-title">Ratchet</span>.<span class="hljs-title">Invariant</span> <span class="hljs-string">&quot;the embedded protocol is the file the tests were built from&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L96"></a><span class="ln">  96</span>          <span class="hljs-keyword">let</span> onDisk <span class="hljs-symbol">=</span> <span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(repoRoot, <span class="hljs-string">&quot;SageFs.FsiHost&quot;</span>, <span class="hljs-string">&quot;FsiProtocol.fs&quot;</span>))
+<a id="L97"></a><span class="ln">  97</span>          <span class="hljs-keyword">match</span> embeddedSources () <span class="hljs-keyword">with</span>
+<a id="L98"></a><span class="ln">  98</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> failtest (describeBuildError reason)
+<a id="L99"></a><span class="ln">  99</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> found <span class="hljs-symbol">-&gt;</span>
+<a id="L100"></a><span class="ln"> 100</span>            <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;embedded == source&quot;</span> onDisk (found <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.find (<span class="hljs-keyword">fun</span> (name, _) <span class="hljs-symbol">-&gt;</span> name <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;FsiProtocol.fs&quot;</span>) <span class="hljs-symbol">|&gt;</span> snd)
+<a id="L101"></a><span class="ln"> 101</span>      ]
+<a id="L102"></a><span class="ln"> 102</span>  
+<a id="L103"></a><span class="ln"> 103</span>      testList <span class="hljs-string">&quot;hostCacheRoot&quot;</span> [
+<a id="L104"></a><span class="ln"> 104</span>        testCase <span class="hljs-string">&quot;defaults to hosts/ under the data dir&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L105"></a><span class="ln"> 105</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">IsolatedFsiSession</span>.hostCacheRootWith (<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-keyword">null</span>) <span class="hljs-string">&quot;/data&quot;</span>
+<a id="L106"></a><span class="ln"> 106</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;default&quot;</span> (<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-string">&quot;/data&quot;</span>, <span class="hljs-string">&quot;hosts&quot;</span>))
+<a id="L107"></a><span class="ln"> 107</span>  
+<a id="L108"></a><span class="ln"> 108</span>        testCase <span class="hljs-string">&quot;an explicit cache dir wins, so daemons with isolated data dirs can share content-addressed hosts&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L109"></a><span class="ln"> 109</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">IsolatedFsiSession</span>.hostCacheRootWith (<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;/shared/hosts&quot;</span>) <span class="hljs-string">&quot;/data&quot;</span>
+<a id="L110"></a><span class="ln"> 110</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;override&quot;</span> <span class="hljs-string">&quot;/shared/hosts&quot;</span>
+<a id="L111"></a><span class="ln"> 111</span>  
+<a id="L112"></a><span class="ln"> 112</span>        testCase <span class="hljs-string">&quot;a blank value is ignored, not treated as a path&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L113"></a><span class="ln"> 113</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">IsolatedFsiSession</span>.hostCacheRootWith (<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;  &quot;</span>) <span class="hljs-string">&quot;/data&quot;</span>
+<a id="L114"></a><span class="ln"> 114</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;default&quot;</span> (<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-string">&quot;/data&quot;</span>, <span class="hljs-string">&quot;hosts&quot;</span>))
+<a id="L115"></a><span class="ln"> 115</span>  
+<a id="L116"></a><span class="ln"> 116</span>        testCase <span class="hljs-string">&quot;reads exactly the documented variable&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L117"></a><span class="ln"> 117</span>          <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> asked <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L118"></a><span class="ln"> 118</span>          <span class="hljs-title">SageFs</span>.<span class="hljs-title">IsolatedFsiSession</span>.hostCacheRootWith (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span> asked <span class="hljs-symbol">&lt;-</span> name; <span class="hljs-keyword">null</span>) <span class="hljs-string">&quot;/data&quot;</span> <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L119"></a><span class="ln"> 119</span>          <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;variable&quot;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">IsolatedFsiSession</span>.<span class="hljs-title">HostCacheEnvironmentVariable</span> asked
+<a id="L120"></a><span class="ln"> 120</span>      ]
+<a id="L121"></a><span class="ln"> 121</span>  
+<a id="L122"></a><span class="ln"> 122</span>      testList <span class="hljs-string">&quot;the host&#39;s Harmony&quot;</span> [
+<a id="L123"></a><span class="ln"> 123</span>        testCase <span class="hljs-string">&quot;renameAssembly re-identifies the assembly and leaves its types alone&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L124"></a><span class="ln"> 124</span>          <span class="hljs-keyword">let</span> source <span class="hljs-symbol">=</span> <span class="hljs-title">File</span>.<span class="hljs-title">ReadAllBytes</span>(typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">HarmonyLib</span>.<span class="hljs-title">Harmony</span><span class="hljs-symbol">&gt;</span>.<span class="hljs-title">Assembly</span>.<span class="hljs-title">Location</span>)
+<a id="L125"></a><span class="ln"> 125</span>          <span class="hljs-keyword">use</span> renamed <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">MemoryStream</span>(renameAssembly <span class="hljs-string">&quot;Renamed.Harmony&quot;</span> source)
+<a id="L126"></a><span class="ln"> 126</span>          <span class="hljs-keyword">use</span> assembly <span class="hljs-symbol">=</span> <span class="hljs-title">Mono</span>.<span class="hljs-title">Cecil</span>.<span class="hljs-title">AssemblyDefinition</span>.<span class="hljs-title">ReadAssembly</span> renamed
+<a id="L127"></a><span class="ln"> 127</span>          <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the new identity&quot;</span> <span class="hljs-string">&quot;Renamed.Harmony&quot;</span> assembly.<span class="hljs-title">Name</span>.<span class="hljs-title">Name</span>
+<a id="L128"></a><span class="ln"> 128</span>          <span class="hljs-title">Expect</span>.isNotNull <span class="hljs-string">&quot;HarmonyLib.Harmony is still there, so source compiled against it is unchanged&quot;</span> (assembly.<span class="hljs-title">MainModule</span>.<span class="hljs-title">GetType</span> <span class="hljs-string">&quot;HarmonyLib.Harmony&quot;</span>)
+<a id="L129"></a><span class="ln"> 129</span>  
+<a id="L130"></a><span class="ln"> 130</span>        testCase <span class="hljs-string">&quot;the host&#39;s Harmony is never called 0Harmony, so a project&#39;s own Lib.Harmony cannot collide with it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L131"></a><span class="ln"> 131</span>          <span class="hljs-title">Expect</span>.notEqual <span class="hljs-string">&quot;identity&quot;</span> <span class="hljs-string">&quot;0Harmony&quot;</span> <span class="hljs-title">HostHarmonyName</span>
+<a id="L132"></a><span class="ln"> 132</span>      ]
+<a id="L133"></a><span class="ln"> 133</span>  
+<a id="L134"></a><span class="ln"> 134</span>      <span class="hljs-comment">// A host built for the SDK carries the SDK&#39;s FSharp.Core. A project that pins a newer one runs on a host</span>
+<a id="L135"></a><span class="ln"> 135</span>      <span class="hljs-comment">// whose FSharp.Core IS that one, because the runtime will not take a newer app-local assembly from an</span>
+<a id="L136"></a><span class="ln"> 136</span>      <span class="hljs-comment">// extra manifest and refuses a second FSharp.Core in the default context. The variant is a cheap copy.</span>
+<a id="L137"></a><span class="ln"> 137</span>      testList <span class="hljs-string">&quot;ensureFSharpCoreVariant&quot;</span> [
+<a id="L138"></a><span class="ln"> 138</span>        <span class="hljs-keyword">let</span> writeFakeHost (root<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L139"></a><span class="ln"> 139</span>          <span class="hljs-keyword">let</span> bin <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(root, <span class="hljs-string">&quot;sdk-1.0.0-abc&quot;</span>, <span class="hljs-string">&quot;bin&quot;</span>)
+<a id="L140"></a><span class="ln"> 140</span>          <span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(bin, <span class="hljs-string">&quot;cs&quot;</span>)) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L141"></a><span class="ln"> 141</span>          <span class="hljs-keyword">for</span> name, text <span class="hljs-keyword">in</span>
+<a id="L142"></a><span class="ln"> 142</span>            [ <span class="hljs-string">&quot;FsiHost.dll&quot;</span>, <span class="hljs-string">&quot;host&quot;</span>
+<a id="L143"></a><span class="ln"> 143</span>              <span class="hljs-string">&quot;FsiHost.deps.json&quot;</span>, <span class="hljs-string">&quot;{}&quot;</span>
+<a id="L144"></a><span class="ln"> 144</span>              <span class="hljs-string">&quot;FsiHost.runtimeconfig.json&quot;</span>, <span class="hljs-string">&quot;{}&quot;</span>
+<a id="L145"></a><span class="ln"> 145</span>              <span class="hljs-string">&quot;FSharp.Core.dll&quot;</span>, <span class="hljs-string">&quot;sdk fsharp core&quot;</span>
+<a id="L146"></a><span class="ln"> 146</span>              <span class="hljs-string">&quot;FSharp.Core.xml&quot;</span>, <span class="hljs-string">&quot;docs&quot;</span>
+<a id="L147"></a><span class="ln"> 147</span>              <span class="hljs-string">&quot;FSharp.Compiler.Service.dll&quot;</span>, <span class="hljs-string">&quot;compiler service&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L148"></a><span class="ln"> 148</span>            <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(bin, name), text)
+<a id="L149"></a><span class="ln"> 149</span>          <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(bin, <span class="hljs-string">&quot;cs&quot;</span>, <span class="hljs-string">&quot;FSharp.Core.resources.dll&quot;</span>), <span class="hljs-string">&quot;satellite&quot;</span>)
+<a id="L150"></a><span class="ln"> 150</span>          <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(bin, <span class="hljs-string">&quot;FsiHost.dll&quot;</span>)
+<a id="L151"></a><span class="ln"> 151</span>  
+<a id="L152"></a><span class="ln"> 152</span>        <span class="hljs-keyword">let</span> writeProjectCore (root<span class="hljs-symbol">:</span> string) (text<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L153"></a><span class="ln"> 153</span>          <span class="hljs-keyword">let</span> path <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(root, <span class="hljs-string">&quot;project&quot;</span>, text, <span class="hljs-string">&quot;FSharp.Core.dll&quot;</span>)
+<a id="L154"></a><span class="ln"> 154</span>          <span class="hljs-title">Directory</span>.<span class="hljs-title">CreateDirectory</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> path) <span class="hljs-symbol">|&gt;</span> ignore
+<a id="L155"></a><span class="ln"> 155</span>          <span class="hljs-title">File</span>.<span class="hljs-title">WriteAllText</span>(path, text)
+<a id="L156"></a><span class="ln"> 156</span>          path
+<a id="L157"></a><span class="ln"> 157</span>  
+<a id="L158"></a><span class="ln"> 158</span>        <span class="hljs-keyword">let</span> ensure (hostDll<span class="hljs-symbol">:</span> string) (core<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L159"></a><span class="ln"> 159</span>          <span class="hljs-keyword">match</span> ensureFSharpCoreVariant hostDll core <span class="hljs-keyword">with</span>
+<a id="L160"></a><span class="ln"> 160</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> variantDll <span class="hljs-symbol">-&gt;</span> variantDll
+<a id="L161"></a><span class="ln"> 161</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> failtest (describeBuildError reason)
+<a id="L162"></a><span class="ln"> 162</span>  
+<a id="L163"></a><span class="ln"> 163</span>        testCase <span class="hljs-string">&quot;the variant&#39;s FSharp.Core is the project&#39;s, and the original host is untouched&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L164"></a><span class="ln"> 164</span>          withTempCache (<span class="hljs-keyword">fun</span> root <span class="hljs-symbol">-&gt;</span>
+<a id="L165"></a><span class="ln"> 165</span>            <span class="hljs-keyword">let</span> hostDll <span class="hljs-symbol">=</span> writeFakeHost root
+<a id="L166"></a><span class="ln"> 166</span>            <span class="hljs-keyword">let</span> core <span class="hljs-symbol">=</span> writeProjectCore root <span class="hljs-string">&quot;project fsharp core&quot;</span>
+<a id="L167"></a><span class="ln"> 167</span>            <span class="hljs-keyword">let</span> variantDll <span class="hljs-symbol">=</span> ensure hostDll core
+<a id="L168"></a><span class="ln"> 168</span>            <span class="hljs-keyword">let</span> variantBin <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> variantDll
+<a id="L169"></a><span class="ln"> 169</span>            <span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(variantBin, <span class="hljs-string">&quot;FSharp.Core.dll&quot;</span>))
+<a id="L170"></a><span class="ln"> 170</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the project&#39;s FSharp.Core&quot;</span> <span class="hljs-string">&quot;project fsharp core&quot;</span>
+<a id="L171"></a><span class="ln"> 171</span>            <span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> hostDll, <span class="hljs-string">&quot;FSharp.Core.dll&quot;</span>))
+<a id="L172"></a><span class="ln"> 172</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the original host keeps the SDK&#39;s&quot;</span> <span class="hljs-string">&quot;sdk fsharp core&quot;</span>)
+<a id="L173"></a><span class="ln"> 173</span>  
+<a id="L174"></a><span class="ln"> 174</span>        testCase <span class="hljs-string">&quot;the host dll is a real copy, because the runtime finds the app folder from its real path&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L175"></a><span class="ln"> 175</span>          withTempCache (<span class="hljs-keyword">fun</span> root <span class="hljs-symbol">-&gt;</span>
+<a id="L176"></a><span class="ln"> 176</span>            <span class="hljs-keyword">let</span> hostDll <span class="hljs-symbol">=</span> writeFakeHost root
+<a id="L177"></a><span class="ln"> 177</span>            <span class="hljs-keyword">let</span> variantDll <span class="hljs-symbol">=</span> ensure hostDll (writeProjectCore root <span class="hljs-string">&quot;core&quot;</span>)
+<a id="L178"></a><span class="ln"> 178</span>            <span class="hljs-title">FileInfo</span>(variantDll).<span class="hljs-title">LinkTarget</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isNull <span class="hljs-string">&quot;FsiHost.dll is not a symbolic link&quot;</span>
+<a id="L179"></a><span class="ln"> 179</span>            <span class="hljs-keyword">for</span> name <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;FsiHost.deps.json&quot;</span>; <span class="hljs-string">&quot;FsiHost.runtimeconfig.json&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L180"></a><span class="ln"> 180</span>              <span class="hljs-title">FileInfo</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> variantDll, name)).<span class="hljs-title">LinkTarget</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isNull (sprintf <span class="hljs-string">&quot;%s is a real copy&quot;</span> name))
+<a id="L181"></a><span class="ln"> 181</span>  
+<a id="L182"></a><span class="ln"> 182</span>        testCase <span class="hljs-string">&quot;everything else of the host is there, the satellite folders too, and the old FSharp.Core docs are not&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L183"></a><span class="ln"> 183</span>          withTempCache (<span class="hljs-keyword">fun</span> root <span class="hljs-symbol">-&gt;</span>
+<a id="L184"></a><span class="ln"> 184</span>            <span class="hljs-keyword">let</span> hostDll <span class="hljs-symbol">=</span> writeFakeHost root
+<a id="L185"></a><span class="ln"> 185</span>            <span class="hljs-keyword">let</span> variantBin <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span>(ensure hostDll (writeProjectCore root <span class="hljs-string">&quot;core&quot;</span>))
+<a id="L186"></a><span class="ln"> 186</span>            <span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(variantBin, <span class="hljs-string">&quot;FSharp.Compiler.Service.dll&quot;</span>)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the compiler service&quot;</span> <span class="hljs-string">&quot;compiler service&quot;</span>
+<a id="L187"></a><span class="ln"> 187</span>            <span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(variantBin, <span class="hljs-string">&quot;cs&quot;</span>, <span class="hljs-string">&quot;FSharp.Core.resources.dll&quot;</span>)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the satellite&quot;</span> <span class="hljs-string">&quot;satellite&quot;</span>
+<a id="L188"></a><span class="ln"> 188</span>            <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(variantBin, <span class="hljs-string">&quot;FSharp.Core.xml&quot;</span>)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;docs belong to the SDK&#39;s build&quot;</span>)
+<a id="L189"></a><span class="ln"> 189</span>  
+<a id="L190"></a><span class="ln"> 190</span>        testCase <span class="hljs-string">&quot;asking again for the same FSharp.Core reuses the variant, and a different one gets its own&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L191"></a><span class="ln"> 191</span>          withTempCache (<span class="hljs-keyword">fun</span> root <span class="hljs-symbol">-&gt;</span>
+<a id="L192"></a><span class="ln"> 192</span>            <span class="hljs-keyword">let</span> hostDll <span class="hljs-symbol">=</span> writeFakeHost root
+<a id="L193"></a><span class="ln"> 193</span>            <span class="hljs-keyword">let</span> core <span class="hljs-symbol">=</span> writeProjectCore root <span class="hljs-string">&quot;core one&quot;</span>
+<a id="L194"></a><span class="ln"> 194</span>            <span class="hljs-keyword">let</span> first <span class="hljs-symbol">=</span> ensure hostDll core
+<a id="L195"></a><span class="ln"> 195</span>            <span class="hljs-keyword">let</span> stamp <span class="hljs-symbol">=</span> <span class="hljs-title">File</span>.<span class="hljs-title">GetLastWriteTimeUtc</span> first
+<a id="L196"></a><span class="ln"> 196</span>            ensure hostDll core <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the same variant&quot;</span> first
+<a id="L197"></a><span class="ln"> 197</span>            <span class="hljs-title">File</span>.<span class="hljs-title">GetLastWriteTimeUtc</span> first <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;not rebuilt&quot;</span> stamp
+<a id="L198"></a><span class="ln"> 198</span>            <span class="hljs-keyword">let</span> other <span class="hljs-symbol">=</span> ensure hostDll (writeProjectCore root <span class="hljs-string">&quot;core two&quot;</span>)
+<a id="L199"></a><span class="ln"> 199</span>            other <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.notEqual <span class="hljs-string">&quot;a different FSharp.Core is a different folder&quot;</span> first)
+<a id="L200"></a><span class="ln"> 200</span>  
+<a id="L201"></a><span class="ln"> 201</span>        testCase <span class="hljs-string">&quot;a FSharp.Core that does not exist is an error that names it, not an exception&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L202"></a><span class="ln"> 202</span>          withTempCache (<span class="hljs-keyword">fun</span> root <span class="hljs-symbol">-&gt;</span>
+<a id="L203"></a><span class="ln"> 203</span>            <span class="hljs-keyword">let</span> hostDll <span class="hljs-symbol">=</span> writeFakeHost root
+<a id="L204"></a><span class="ln"> 204</span>            <span class="hljs-keyword">let</span> missing <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(root, <span class="hljs-string">&quot;nowhere&quot;</span>, <span class="hljs-string">&quot;FSharp.Core.dll&quot;</span>)
+<a id="L205"></a><span class="ln"> 205</span>            <span class="hljs-keyword">match</span> ensureFSharpCoreVariant hostDll missing <span class="hljs-keyword">with</span>
+<a id="L206"></a><span class="ln"> 206</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> describeBuildError reason <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;names the file&quot;</span> <span class="hljs-string">&quot;nowhere&quot;</span>
+<a id="L207"></a><span class="ln"> 207</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> variant <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected an error, got %s&quot;</span> variant)
+<a id="L208"></a><span class="ln"> 208</span>      ]
+<a id="L209"></a><span class="ln"> 209</span>  
+<a id="L210"></a><span class="ln"> 210</span>      testList <span class="hljs-string">&quot;parseSdkList&quot;</span> [
+<a id="L211"></a><span class="ln"> 211</span>        testCase <span class="hljs-string">&quot;reads the version at the start of each line&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L212"></a><span class="ln"> 212</span>          parseSdkList <span class="hljs-string">&quot;10.0.401 [~/.dotnet/sdk]\n11.0.100-rc.1.26425.128 [~/.dotnet/sdk]\n&quot;</span>
+<a id="L213"></a><span class="ln"> 213</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;both versions&quot;</span> [ <span class="hljs-string">&quot;10.0.401&quot;</span>; <span class="hljs-string">&quot;11.0.100-rc.1.26425.128&quot;</span> ]
+<a id="L214"></a><span class="ln"> 214</span>  
+<a id="L215"></a><span class="ln"> 215</span>        testCase <span class="hljs-string">&quot;ignores blank and non-version lines&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L216"></a><span class="ln"> 216</span>          parseSdkList <span class="hljs-string">&quot;\n  \nWARNING: nothing here\n9.0.300 [/x]\r\n&quot;</span>
+<a id="L217"></a><span class="ln"> 217</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;only the version&quot;</span> [ <span class="hljs-string">&quot;9.0.300&quot;</span> ]
+<a id="L218"></a><span class="ln"> 218</span>      ]
+<a id="L219"></a><span class="ln"> 219</span>  
+<a id="L220"></a><span class="ln"> 220</span>      <span class="hljs-title">Integration</span>.hostList <span class="hljs-string">&quot;ensureBuilt (real SDK build)&quot;</span> [
+<a id="L221"></a><span class="ln"> 221</span>        <span class="hljs-comment">// FCS&#39;s API differs between SDKs (SDK 11 changed a tooltip type), so the ONE host source must compile with</span>
+<a id="L222"></a><span class="ln"> 222</span>        <span class="hljs-comment">// EVERY installed SDK. A build that fails on any of them is a real bug, not an environment quirk.</span>
+<a id="L223"></a><span class="ln"> 223</span>        testCase <span class="hljs-string">&quot;the host builds with every installed SDK&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L224"></a><span class="ln"> 224</span>          withTempCache (<span class="hljs-keyword">fun</span> cache <span class="hljs-symbol">-&gt;</span>
+<a id="L225"></a><span class="ln"> 225</span>            <span class="hljs-keyword">let</span> sdks <span class="hljs-symbol">=</span>
+<a id="L226"></a><span class="ln"> 226</span>              <span class="hljs-keyword">match</span> installedSdkVersions dotnet <span class="hljs-keyword">with</span>
+<a id="L227"></a><span class="ln"> 227</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> sdks <span class="hljs-symbol">-&gt;</span> sdks
+<a id="L228"></a><span class="ln"> 228</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> failtest (describeBuildError reason)
+<a id="L229"></a><span class="ln"> 229</span>            <span class="hljs-title">Expect</span>.isNonEmpty <span class="hljs-string">&quot;at least one SDK is installed&quot;</span> sdks
+<a id="L230"></a><span class="ln"> 230</span>            <span class="hljs-keyword">for</span> sdk <span class="hljs-keyword">in</span> sdks <span class="hljs-keyword">do</span>
+<a id="L231"></a><span class="ln"> 231</span>              <span class="hljs-keyword">match</span> ensureBuilt dotnet sdk cache <span class="hljs-keyword">with</span>
+<a id="L232"></a><span class="ln"> 232</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> _ <span class="hljs-symbol">-&gt;</span> ()
+<a id="L233"></a><span class="ln"> 233</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;the host does not build with SDK %s:\n%s&quot;</span> sdk (describeBuildError reason))
+<a id="L234"></a><span class="ln"> 234</span>  
+<a id="L235"></a><span class="ln"> 235</span>        testCase <span class="hljs-string">&quot;a built host directory holds the agent&#39;s Harmony under its own name, and no 0Harmony and no SageFs assembly&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L236"></a><span class="ln"> 236</span>          withTempCache (<span class="hljs-keyword">fun</span> cache <span class="hljs-symbol">-&gt;</span>
+<a id="L237"></a><span class="ln"> 237</span>            <span class="hljs-keyword">let</span> files <span class="hljs-symbol">=</span> <span class="hljs-title">Directory</span>.<span class="hljs-title">GetFiles</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span>(builtDll cache)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map <span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span>
+<a id="L238"></a><span class="ln"> 238</span>            <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;the renamed Harmony ships with the host&quot;</span> (<span class="hljs-title">HostHarmonyName</span> <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;.dll&quot;</span>) files
+<a id="L239"></a><span class="ln"> 239</span>            <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no 0Harmony&quot;</span> (files <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.contains <span class="hljs-string">&quot;0Harmony.dll&quot;</span>)
+<a id="L240"></a><span class="ln"> 240</span>            <span class="hljs-keyword">let</span> foreign <span class="hljs-symbol">=</span>
+<a id="L241"></a><span class="ln"> 241</span>              files
+<a id="L242"></a><span class="ln"> 242</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span> name.<span class="hljs-title">StartsWith</span>(<span class="hljs-string">&quot;SageFs&quot;</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">OrdinalIgnoreCase</span>) <span class="hljs-symbol">&amp;&amp;</span> name.<span class="hljs-title">EndsWith</span> <span class="hljs-string">&quot;.dll&quot;</span>)
+<a id="L243"></a><span class="ln"> 243</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span> name <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">HostHarmonyName</span> <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;.dll&quot;</span>)
+<a id="L244"></a><span class="ln"> 244</span>            <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;no other SageFs assembly can reach the user&#39;s process&quot;</span> foreign)
+<a id="L245"></a><span class="ln"> 245</span>  
+<a id="L246"></a><span class="ln"> 246</span>        testCase <span class="hljs-string">&quot;the built host&#39;s runtimeconfig turns tiered PGO off, so its start does not pay for profile instrumentation&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L247"></a><span class="ln"> 247</span>          withTempCache (<span class="hljs-keyword">fun</span> cache <span class="hljs-symbol">-&gt;</span>
+<a id="L248"></a><span class="ln"> 248</span>            <span class="hljs-keyword">let</span> config <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span>(builtDll cache) <span class="hljs-symbol">|&gt;</span> string, <span class="hljs-string">&quot;FsiHost.runtimeconfig.json&quot;</span>)
+<a id="L249"></a><span class="ln"> 249</span>            <span class="hljs-keyword">use</span> doc <span class="hljs-symbol">=</span> <span class="hljs-title">JsonDocument</span>.<span class="hljs-title">Parse</span>(<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span> config)
+<a id="L250"></a><span class="ln"> 250</span>            <span class="hljs-keyword">let</span> <span class="hljs-keyword">mutable</span> value <span class="hljs-symbol">=</span> <span class="hljs-title">Unchecked</span>.defaultof<span class="hljs-symbol">&lt;</span><span class="hljs-title">JsonElement</span><span class="hljs-symbol">&gt;</span>
+<a id="L251"></a><span class="ln"> 251</span>            <span class="hljs-keyword">let</span> found <span class="hljs-symbol">=</span>
+<a id="L252"></a><span class="ln"> 252</span>              doc.<span class="hljs-title">RootElement</span>.<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;runtimeOptions&quot;</span>).<span class="hljs-title">GetProperty</span>(<span class="hljs-string">&quot;configProperties&quot;</span>).<span class="hljs-title">TryGetProperty</span>(<span class="hljs-string">&quot;System.Runtime.TieredPGO&quot;</span>, <span class="hljs-symbol">&amp;</span>value)
+<a id="L253"></a><span class="ln"> 253</span>            <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;the runtimeconfig names System.Runtime.TieredPGO (&lt;TieredPGO&gt; in SageFs.FsiHost/FsiHost.fsproj)&quot;</span> found
+<a id="L254"></a><span class="ln"> 254</span>            <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;and it is false&quot;</span> <span class="hljs-title">JsonValueKind</span>.<span class="hljs-title">False</span> value.<span class="hljs-title">ValueKind</span>)
+<a id="L255"></a><span class="ln"> 255</span>  
+<a id="L256"></a><span class="ln"> 256</span>        testCase <span class="hljs-string">&quot;builds the host once, then reuses it from the cache&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L257"></a><span class="ln"> 257</span>          withTempCache (<span class="hljs-keyword">fun</span> cache <span class="hljs-symbol">-&gt;</span>
+<a id="L258"></a><span class="ln"> 258</span>            <span class="hljs-keyword">let</span> sdk <span class="hljs-symbol">=</span>
+<a id="L259"></a><span class="ln"> 259</span>              <span class="hljs-keyword">match</span> resolveSdkVersion dotnet repoRoot <span class="hljs-keyword">with</span>
+<a id="L260"></a><span class="ln"> 260</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> sdk <span class="hljs-symbol">-&gt;</span> sdk
+<a id="L261"></a><span class="ln"> 261</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> reason <span class="hljs-symbol">-&gt;</span> failtest (describeBuildError reason)
+<a id="L262"></a><span class="ln"> 262</span>            <span class="hljs-keyword">let</span> dll <span class="hljs-symbol">=</span>
+<a id="L263"></a><span class="ln"> 263</span>              <span class="hljs-keyword">match</span> ensureBuilt dotnet sdk cache <span class="hljs-keyword">with</span>
+<a id="L264"></a><span class="ln"> 264</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">Built</span> dll) <span class="hljs-symbol">-&gt;</span> dll
+<a id="L265"></a><span class="ln"> 265</span>              <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;first call should build, got %A&quot;</span> other
+<a id="L266"></a><span class="ln"> 266</span>            <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;host assembly exists&quot;</span> (<span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> dll)
+<a id="L267"></a><span class="ln"> 267</span>            <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;the SDK&#39;s own compiler service sits beside it&quot;</span> (<span class="hljs-title">File</span>.<span class="hljs-title">Exists</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> dll <span class="hljs-symbol">|&gt;</span> string, <span class="hljs-string">&quot;FSharp.Compiler.Service.dll&quot;</span>)))
+<a id="L268"></a><span class="ln"> 268</span>            <span class="hljs-keyword">let</span> stamp <span class="hljs-symbol">=</span> <span class="hljs-title">File</span>.<span class="hljs-title">GetLastWriteTimeUtc</span> dll
+<a id="L269"></a><span class="ln"> 269</span>            <span class="hljs-keyword">match</span> ensureBuilt dotnet sdk cache <span class="hljs-keyword">with</span>
+<a id="L270"></a><span class="ln"> 270</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span>(<span class="hljs-title">Reused</span> again) <span class="hljs-symbol">-&gt;</span>
+<a id="L271"></a><span class="ln"> 271</span>              <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;same path&quot;</span> dll again
+<a id="L272"></a><span class="ln"> 272</span>              <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;not rebuilt&quot;</span> stamp (<span class="hljs-title">File</span>.<span class="hljs-title">GetLastWriteTimeUtc</span> dll)
+<a id="L273"></a><span class="ln"> 273</span>            <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;second call should reuse, got %A&quot;</span> other)
+<a id="L274"></a><span class="ln"> 274</span>  
+<a id="L275"></a><span class="ln"> 275</span>        testCase <span class="hljs-string">&quot;the host closure contains nothing SageFs-owned&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L276"></a><span class="ln"> 276</span>          withTempCache (<span class="hljs-keyword">fun</span> cache <span class="hljs-symbol">-&gt;</span>
+<a id="L277"></a><span class="ln"> 277</span>            <span class="hljs-keyword">let</span> dll <span class="hljs-symbol">=</span> builtDll cache
+<a id="L278"></a><span class="ln"> 278</span>            <span class="hljs-keyword">let</span> owned <span class="hljs-symbol">=</span> [ <span class="hljs-string">&quot;SageFs&quot;</span>; <span class="hljs-string">&quot;Fantomas&quot;</span>; <span class="hljs-string">&quot;Cecil&quot;</span>; <span class="hljs-string">&quot;Harmony&quot;</span>; <span class="hljs-string">&quot;Adaptive&quot;</span>; <span class="hljs-string">&quot;Ionide&quot;</span>; <span class="hljs-string">&quot;TreeSitter&quot;</span>; <span class="hljs-string">&quot;SystemTextJson&quot;</span> ]
+<a id="L279"></a><span class="ln"> 279</span>            <span class="hljs-keyword">let</span> assemblies <span class="hljs-symbol">=</span>
+<a id="L280"></a><span class="ln"> 280</span>              <span class="hljs-title">Directory</span>.<span class="hljs-title">GetFiles</span>(<span class="hljs-title">Path</span>.<span class="hljs-title">GetDirectoryName</span> dll <span class="hljs-symbol">|&gt;</span> string, <span class="hljs-string">&quot;*.dll&quot;</span>)
+<a id="L281"></a><span class="ln"> 281</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.map (<span class="hljs-keyword">fun</span> path <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Path</span>.<span class="hljs-title">GetFileName</span>(path<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">|&gt;</span> string)
+<a id="L282"></a><span class="ln"> 282</span>            <span class="hljs-comment">// The one exception is the agent&#39;s own Harmony, which ships under a name no user package can share.</span>
+<a id="L283"></a><span class="ln"> 283</span>            <span class="hljs-keyword">let</span> offenders <span class="hljs-symbol">=</span>
+<a id="L284"></a><span class="ln"> 284</span>              assemblies
+<a id="L285"></a><span class="ln"> 285</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span> name <span class="hljs-symbol">&lt;&gt;</span> <span class="hljs-title">HostHarmonyName</span> <span class="hljs-symbol">+</span> <span class="hljs-string">&quot;.dll&quot;</span>)
+<a id="L286"></a><span class="ln"> 286</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span> owned <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.exists (<span class="hljs-keyword">fun</span> o <span class="hljs-symbol">-&gt;</span> name.<span class="hljs-title">Contains</span> o))
+<a id="L287"></a><span class="ln"> 287</span>            <span class="hljs-title">Expect</span>.isEmpty (sprintf <span class="hljs-string">&quot;SageFs-owned assemblies in the host: %A&quot;</span> offenders) offenders)
+<a id="L288"></a><span class="ln"> 288</span>      ]
+<a id="L289"></a><span class="ln"> 289</span>  
+<a id="L290"></a><span class="ln"> 290</span>      <span class="hljs-comment">// The host&#39;s sources are named in three places that must agree: FsiHost.fsproj (what the host build</span>
+<a id="L291"></a><span class="ln"> 291</span>      <span class="hljs-comment">// compiles), hostSourceNames (what the cache copies), and the embeds in this assembly (what the copy</span>
+<a id="L292"></a><span class="ln"> 292</span>      <span class="hljs-comment">// reads). A file named in one and not the others surfaces as an FSC error inside a materialized cache</span>
+<a id="L293"></a><span class="ln"> 293</span>      <span class="hljs-comment">// directory, far from the edit that caused it.</span>
+<a id="L294"></a><span class="ln"> 294</span>      <span class="hljs-title">Ratchet</span>.register <span class="hljs-title">Ratchet</span>.<span class="hljs-title">Invariant</span> <span class="hljs-symbol">&lt;|</span>
+<a id="L295"></a><span class="ln"> 295</span>        testCase <span class="hljs-string">&quot;the host&#39;s fsproj, embedded sources and hostSourceNames name the same files&quot;</span> (<span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L296"></a><span class="ln"> 296</span>          <span class="hljs-keyword">let</span> fsprojPath <span class="hljs-symbol">=</span> <span class="hljs-title">Path</span>.<span class="hljs-title">Combine</span>(<span class="hljs-title">RepoPaths</span>.repoPathFull [<span class="hljs-symbol">||</span>], <span class="hljs-string">&quot;SageFs.FsiHost&quot;</span>, <span class="hljs-string">&quot;FsiHost.fsproj&quot;</span>)
+<a id="L297"></a><span class="ln"> 297</span>          <span class="hljs-keyword">let</span> pattern <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;&lt;Compile Include=\&quot;([^\&quot;]+)\&quot;&quot;</span>
+<a id="L298"></a><span class="ln"> 298</span>          <span class="hljs-keyword">let</span> compiled <span class="hljs-symbol">=</span>
+<a id="L299"></a><span class="ln"> 299</span>            <span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Matches</span>(<span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span> fsprojPath, pattern)
+<a id="L300"></a><span class="ln"> 300</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.cast<span class="hljs-symbol">&lt;</span><span class="hljs-title">System</span>.<span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Match</span><span class="hljs-symbol">&gt;</span>
+<a id="L301"></a><span class="ln"> 301</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>)
+<a id="L302"></a><span class="ln"> 302</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.filter (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span> name.<span class="hljs-title">EndsWith</span> <span class="hljs-string">&quot;.fs&quot;</span>)
+<a id="L303"></a><span class="ln"> 303</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.sort
+<a id="L304"></a><span class="ln"> 304</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq
+<a id="L305"></a><span class="ln"> 305</span>          <span class="hljs-keyword">let</span> copied <span class="hljs-symbol">=</span> hostSourceNames <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> name <span class="hljs-symbol">-&gt;</span> name.<span class="hljs-title">EndsWith</span> <span class="hljs-string">&quot;.fs&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.sort
+<a id="L306"></a><span class="ln"> 306</span>          <span class="hljs-keyword">let</span> embedded <span class="hljs-symbol">=</span>
+<a id="L307"></a><span class="ln"> 307</span>            <span class="hljs-keyword">match</span> embeddedSources () <span class="hljs-keyword">with</span>
+<a id="L308"></a><span class="ln"> 308</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> sources <span class="hljs-symbol">-&gt;</span> sources <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> (name, _) <span class="hljs-symbol">-&gt;</span> name.<span class="hljs-title">EndsWith</span> <span class="hljs-string">&quot;.fs&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map fst <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.sort <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq
+<a id="L309"></a><span class="ln"> 309</span>            <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> failure <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;an embedded host source is missing from SageFs.Core: %A&quot;</span> failure
+<a id="L310"></a><span class="ln"> 310</span>          <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the cache&#39;s copy list matches the host build&#39;s compile list&quot;</span> copied compiled
+<a id="L311"></a><span class="ln"> 311</span>          embedded <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;every copied source is embedded in SageFs.Core&quot;</span> copied)
+<a id="L312"></a><span class="ln"> 312</span>    ]
+<a id="L313"></a><span class="ln"> 313</span>  
+</pre></body></html>

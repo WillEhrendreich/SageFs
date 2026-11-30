@@ -1,0 +1,1230 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>the cave</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="grug.css">
+    <link rel="stylesheet" href="art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script src="quiz-titles.js"></script>
+  </head>
+  <body data-page="cave">
+    <div class="frame">
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="cave.html" data-page="cave" aria-current="page">the cave</a></li></ol></nav></aside>
+      <main id="main">
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+<header class="cave-header">
+  <h1>the cave</h1>
+  <p>one project, six depths, and the discoveries inside them. follow a passage when you are ready; grug keep every lesson where it is.</p>
+</header>
+<nav class="depth-nav" aria-label="depths"><ol>
+  <li><a href="#depth-1">junior grug (level 1 of 6)</a></li>
+  <li><a href="#depth-2">mid grug (level 2 of 6)</a></li>
+  <li><a href="#depth-3">senior grug (level 3 of 6)</a></li>
+  <li><a href="#depth-4">staff grug (level 4 of 6)</a></li>
+  <li><a href="#depth-5">principal grug (level 5 of 6)</a></li>
+  <li><a href="#depth-6">distinguished grug (level 6 of 6)</a></li>
+</ol></nav>
+<section class="cave-map" aria-label="the cave, arranged in six depths">
+<section class="depth" id="depth-1" data-depth="1" aria-labelledby="depth-1-title">
+  <h2 id="depth-1-title">junior grug (level 1 of 6)</h2>
+    <ol class="chambers">
+    <li class="chamber" id="chamber-1-0-sagefs">
+      <h3>SageFs</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-1-0-daemon-worker-model">
+        <a href="daemon-worker-process-model.html">daemon-worker-model</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-1-1-worker-per-session">
+        <a href="daemon-worker-process-model.html">worker-per-session</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-1-2-http-sse-client-edge">
+        <a href="daemon-worker-process-model.html">http-sse-client-edge</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-1-3-separate-fsi-host">
+        <a href="daemon-worker-process-model.html">separate-fsi-host</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      </ol>
+    </li>
+    <li class="chamber" id="chamber-1-1-sagefs-fsihost">
+      <h3>SageFs.FsiHost</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-1-0-records-name-fields">
+        <a href="fsharp-values-make-state-explicit.html">records-name-fields</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-1-1-closed-unions-name-states">
+        <a href="fsharp-values-make-state-explicit.html">closed-unions-name-states</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-1-2-exhaustive-matches-force-changes">
+        <a href="fsharp-values-make-state-explicit.html">exhaustive-matches-force-changes</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-1-3-result-carries-failure">
+        <a href="fsharp-values-make-state-explicit.html">result-carries-failure</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    </ol>
+</section>
+<section class="depth" id="depth-2" data-depth="2" aria-labelledby="depth-2-title">
+  <h2 id="depth-2-title">mid grug (level 2 of 6)</h2>
+    <ol class="chambers">
+    <li class="chamber" id="chamber-2-0-scripts">
+      <h3>scripts</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-2-0-oracle-verdict">
+        <a href="oracle-owns-the-verdict.html">oracle-verdict</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-2-1-task-contract">
+        <a href="oracle-owns-the-verdict.html">task-contract</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-2-2-completed-call-evidence">
+        <a href="oracle-owns-the-verdict.html">completed-call-evidence</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      </ol>
+    </li>
+    </ol>
+</section>
+<section class="depth" id="depth-3" data-depth="3" aria-labelledby="depth-3-title">
+  <h2 id="depth-3-title">senior grug (level 3 of 6)</h2>
+    <ol class="chambers">
+    <li class="chamber" id="chamber-3-0-sagefs">
+      <h3>SageFs</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-3-0-settings-before-timeouts">
+        <a href="sagefs-boot.html">settings-before-timeouts</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-1-one-port">
+        <a href="sagefs-boot.html">one-port</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-2-closed-verbs">
+        <a href="sagefs-boot.html">closed-verbs</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-3-fail-closed-sweeps">
+        <a href="sagefs-boot.html">fail-closed-sweeps</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    <li class="chamber" id="chamber-3-1-sagefs-demos">
+      <h3>SageFs.Demos</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-3-0-standalone-tool">
+        <a href="recorder-keeps-the-edge-explicit.html">standalone-tool</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-boot.html">passage from boot fixes settings and ownership before work starts</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-1-injected-effects">
+        <a href="recorder-keeps-the-edge-explicit.html">injected-effects</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-boot.html">passage from boot fixes settings and ownership before work starts</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-2-skipped-beats">
+        <a href="recorder-keeps-the-edge-explicit.html">skipped-beats</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-boot.html">passage from boot fixes settings and ownership before work starts</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-3-exception-boundary">
+        <a href="recorder-keeps-the-edge-explicit.html">exception-boundary</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-boot.html">passage from boot fixes settings and ownership before work starts</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-4-browser-evidence-contract">
+        <a href="recorder-keeps-the-edge-explicit.html">browser-evidence-contract</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-boot.html">passage from boot fixes settings and ownership before work starts</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    <li class="chamber" id="chamber-3-2-docs">
+      <h3>docs</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-3-0-initial-state-snapshot">
+        <a href="sse-snapshot-contract.html">initial-state-snapshot</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-1-snapshot-cadence">
+        <a href="sse-snapshot-contract.html">snapshot-cadence</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-2-derived-client-parity">
+        <a href="sse-snapshot-contract.html">derived-client-parity</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-3-named-client-gaps">
+        <a href="sse-snapshot-contract.html">named-client-gaps</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    <li class="chamber" id="chamber-3-3-scripts">
+      <h3>scripts</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-3-0-seed-before-baseline">
+        <a href="seed-before-the-baseline.html">seed-before-baseline</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-1-exact-seed">
+        <a href="seed-before-the-baseline.html">exact-seed</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-2-tagged-diff">
+        <a href="seed-before-the-baseline.html">tagged-diff</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-3-build-noise">
+        <a href="seed-before-the-baseline.html">build-noise</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-4-pure-classification">
+        <a href="pure-outcome-scoring.html">pure-classification</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-5-recovery-standing">
+        <a href="pure-outcome-scoring.html">recovery-standing</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-6-eval-red-step">
+        <a href="pure-outcome-scoring.html">eval-red-step</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-7-setup-blocked">
+        <a href="pure-outcome-scoring.html">setup-blocked</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-8-passing-summary">
+        <a href="suite-proof-needs-a-summary.html">passing-summary</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-9-protected-tests">
+        <a href="suite-proof-needs-a-summary.html">protected-tests</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-3-10-unfiltered-run">
+        <a href="suite-proof-needs-a-summary.html">unfiltered-run</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    </ol>
+</section>
+<section class="depth" id="depth-4" data-depth="4" aria-labelledby="depth-4-title">
+  <h2 id="depth-4-title">staff grug (level 4 of 6)</h2>
+    <ol class="chambers">
+    <li class="chamber" id="chamber-4-0-sagefs-core">
+      <h3>SageFs.Core</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-4-0-checkout-marker-boundary">
+        <a href="worktree-session-roots.html">checkout-marker-boundary</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-boot.html">passage from boot fixes settings and ownership before work starts</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-1-deep-route-without-fallback">
+        <a href="worktree-session-roots.html">deep-route-without-fallback</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-boot.html">passage from boot fixes settings and ownership before work starts</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-2-session-availability-states">
+        <a href="worktree-session-roots.html">session-availability-states</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-boot.html">passage from boot fixes settings and ownership before work starts</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-3-warming-is-not-gone">
+        <a href="worktree-session-roots.html">warming-is-not-gone</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-boot.html">passage from boot fixes settings and ownership before work starts</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-4-port-precedence">
+        <a href="daemon-port-ownership-ttl.html">port-precedence</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-5-custom-port-lease">
+        <a href="daemon-port-ownership-ttl.html">custom-port-lease</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-6-owner-start-fence">
+        <a href="daemon-port-ownership-ttl.html">owner-start-fence</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-7-idle-ttl-liveness">
+        <a href="daemon-port-ownership-ttl.html">idle-ttl-liveness</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-8-api-version-contract">
+        <a href="http-api-version-gate.html">api-version-contract</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-9-plugin-first-wire">
+        <a href="http-api-version-gate.html">plugin-first-wire</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-10-compat-release-refusal">
+        <a href="http-api-version-gate.html">compat-release-refusal</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-11-persistence-file-split">
+        <a href="binary-persistence-contract.html">persistence-file-split</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-12-crc-version-contract">
+        <a href="binary-persistence-contract.html">crc-version-contract</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-13-atomic-write-one-backup">
+        <a href="binary-persistence-contract.html">atomic-write-one-backup</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-14-corruption-quarantine">
+        <a href="binary-persistence-contract.html">corruption-quarantine</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-15-opaque-format-cost">
+        <a href="binary-persistence-contract.html">opaque-format-cost</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-16-sdk-pinned-host">
+        <a href="host-build-cache.html">sdk-pinned-host</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-17-host-last-used-marker">
+        <a href="host-build-cache.html">host-last-used-marker</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-18-watcher-single-owner">
+        <a href="watcher-mailbox.html">watcher-single-owner</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-19-directory-claim-attribution">
+        <a href="watcher-mailbox.html">directory-claim-attribution</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-20-watcher-edge-bounds">
+        <a href="watcher-mailbox.html">watcher-edge-bounds</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-21-unsaved-buffer-evaluation">
+        <a href="buffer-vs-disk-freshness.html">unsaved-buffer-evaluation</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+          <li class="passage"><a href="watcher-mailbox.html">passage from one mailbox owns every live-test file watch</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-22-disk-staleness-reading">
+        <a href="buffer-vs-disk-freshness.html">disk-staleness-reading</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+          <li class="passage"><a href="watcher-mailbox.html">passage from one mailbox owns every live-test file watch</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-23-last-good-buffer-state">
+        <a href="buffer-vs-disk-freshness.html">last-good-buffer-state</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+          <li class="passage"><a href="watcher-mailbox.html">passage from one mailbox owns every live-test file watch</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-24-runtime-repo-root">
+        <a href="repo-root-resolution.html">runtime-repo-root</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-25-worktree-sibling-lookup">
+        <a href="repo-root-resolution.html">worktree-sibling-lookup</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-26-standing-before-risk">
+        <a href="hygiene-decisions.html">standing-before-risk</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-27-pure-plan-confirm">
+        <a href="hygiene-decisions.html">pure-plan-confirm</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-28-recheck-before-effects">
+        <a href="hygiene-decisions.html">recheck-before-effects</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-29-guarded-reclamation">
+        <a href="hygiene-decisions.html">guarded-reclamation</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-30-project-core-host-variant">
+        <a href="fsharp-core-variant.html">project-core-host-variant</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-31-variant-copy-layout">
+        <a href="fsharp-core-variant.html">variant-copy-layout</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-32-fcs-free-session-port">
+        <a href="session-seam.html">fcs-free-session-port</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="wire-contract.html">passage from one wire shape, one plan per type, one first error</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-33-separate-host-lifetime">
+        <a href="session-seam.html">separate-host-lifetime</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="wire-contract.html">passage from one wire shape, one plan per type, one first error</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-34-post-eval-snapshot">
+        <a href="session-seam.html">post-eval-snapshot</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="wire-contract.html">passage from one wire shape, one plan per type, one first error</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-35-isolated-member-eval">
+        <a href="session-seam.html">isolated-member-eval</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="wire-contract.html">passage from one wire shape, one plan per type, one first error</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    <li class="chamber" id="chamber-4-1-sagefs">
+      <h3>SageFs</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-4-0-session-invalid-heal">
+        <a href="mcp-bridge-and-test-contracts.html">session-invalid-heal</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-1-single-heal-owner">
+        <a href="mcp-bridge-and-test-contracts.html">single-heal-owner</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-2-run-tests-receipt">
+        <a href="mcp-bridge-and-test-contracts.html">run-tests-receipt</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-3-structured-verdict-tokens">
+        <a href="mcp-bridge-and-test-contracts.html">structured-verdict-tokens</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-4-absent-tool-contract">
+        <a href="mcp-bridge-and-test-contracts.html">absent-tool-contract</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-5-trust-over-exit-zero">
+        <a href="mcp-bridge-and-test-contracts.html">trust-over-exit-zero</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-6-one-message">
+        <a href="sagefs-loop.html">one-message</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-4-7-effect-edge">
+        <a href="sagefs-loop.html">effect-edge</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-4-8-bounded-summary">
+        <a href="sagefs-loop.html">bounded-summary</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-4-9-source-bound">
+        <a href="sagefs-loop.html">source-bound</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-4-10-cycle-by-session">
+        <a href="sagefs-loop.html">cycle-by-session</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-4-11-primary-owner">
+        <a href="sagefs-loop.html">primary-owner</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-4-12-signal-owned-pin">
+        <a href="dock-view-state.html">signal-owned-pin</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-13-id-bound-preserved-classes">
+        <a href="dock-view-state.html">id-bound-preserved-classes</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-14-mutation-driven-flash">
+        <a href="dock-view-state.html">mutation-driven-flash</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-15-binding-source-filter">
+        <a href="dock-view-state.html">binding-source-filter</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-16-one-morph">
+        <a href="sagefs-dashboard-shell.html">one-morph</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-loop.html">passage from one message changes state, and effects cross one edge</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-17-browser-state-shell">
+        <a href="sagefs-dashboard-shell.html">browser-state-shell</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-loop.html">passage from one message changes state, and effects cross one edge</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-18-escape-once">
+        <a href="sagefs-encoding-sinks.html">escape-once</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-19-user-text-type">
+        <a href="sagefs-encoding-sinks.html">user-text-type</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-20-connection-retarget">
+        <a href="sagefs-session-target.html">connection-retarget</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-21-viewing-signal">
+        <a href="sagefs-session-target.html">viewing-signal</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-22-name-the-session">
+        <a href="sagefs-route-refusal.html">name-the-session</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-session-target.html">passage from one connection names the session it is watching</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-23-eval-refusal">
+        <a href="sagefs-route-refusal.html">eval-refusal</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-session-target.html">passage from one connection names the session it is watching</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-24-theme-vars">
+        <a href="sagefs-theme-vars.html">theme-vars</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-25-preset-refusal">
+        <a href="sagefs-theme-vars.html">preset-refusal</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-26-keyboard-navigation">
+        <a href="sagefs-workflow-payload.html">keyboard-navigation</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-session-target.html">passage from one connection names the session it is watching</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-27-post-payload">
+        <a href="sagefs-workflow-payload.html">post-payload</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-session-target.html">passage from one connection names the session it is watching</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    <li class="chamber" id="chamber-4-2-scripts">
+      <h3>scripts</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-4-0-prebuilt-fixture">
+        <a href="cohort-gate-proves-a-negative.html">prebuilt-fixture</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-1-green-baseline">
+        <a href="cohort-gate-proves-a-negative.html">green-baseline</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-2-queue-then-verify">
+        <a href="cohort-gate-proves-a-negative.html">queue-then-verify</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-3-negative-assertion">
+        <a href="cohort-gate-proves-a-negative.html">negative-assertion</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-4-held-claim">
+        <a href="cohort-gate-proves-a-negative.html">held-claim</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-5-process-sandbox">
+        <a href="sandbox-tripwire-and-version-skew.html">process-sandbox</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+          <li class="passage"><a href="pure-outcome-scoring.html">passage from scoring stays pure so failure and recovery stay separate</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-6-daemon-code-limit">
+        <a href="sandbox-tripwire-and-version-skew.html">daemon-code-limit</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+          <li class="passage"><a href="pure-outcome-scoring.html">passage from scoring stays pure so failure and recovery stay separate</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-7-path-tripwire">
+        <a href="sandbox-tripwire-and-version-skew.html">path-tripwire</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+          <li class="passage"><a href="pure-outcome-scoring.html">passage from scoring stays pure so failure and recovery stay separate</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-8-strict-containment">
+        <a href="sandbox-tripwire-and-version-skew.html">strict-containment</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+          <li class="passage"><a href="pure-outcome-scoring.html">passage from scoring stays pure so failure and recovery stay separate</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-4-9-version-skew">
+        <a href="sandbox-tripwire-and-version-skew.html">version-skew</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="oracle-owns-the-verdict.html">passage from measured evidence owns the verdict</a></li>
+          <li class="passage"><a href="pure-outcome-scoring.html">passage from scoring stays pure so failure and recovery stay separate</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    <li class="chamber" id="chamber-4-3-sagefs-fsihost">
+      <h3>SageFs.FsiHost</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-4-0-shared-wire-boundary">
+        <a href="wire-contract.html">shared-wire-boundary</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-4-1-per-type-codec-plan">
+        <a href="wire-contract.html">per-type-codec-plan</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-4-2-plan-cache-evidence">
+        <a href="wire-contract.html">plan-cache-evidence</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      <li class="discovery" id="discovery-4-3-typed-decode-errors">
+        <a href="wire-contract.html">typed-decode-errors</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+      </li>
+      </ol>
+    </li>
+    </ol>
+</section>
+<section class="depth" id="depth-5" data-depth="5" aria-labelledby="depth-5-title">
+  <h2 id="depth-5-title">principal grug (level 5 of 6)</h2>
+    <ol class="chambers">
+    <li class="chamber" id="chamber-5-0-sagefs-core">
+      <h3>SageFs.Core</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-5-0-presence-before-authority">
+        <a href="cohort-state-and-veto-proofs.html">presence-before-authority</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-1-typed-conductor-vacancy">
+        <a href="cohort-state-and-veto-proofs.html">typed-conductor-vacancy</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-2-claim-fence-ownership">
+        <a href="cohort-state-and-veto-proofs.html">claim-fence-ownership</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-3-veto-standing-and-state">
+        <a href="cohort-state-and-veto-proofs.html">veto-standing-and-state</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-4-bounded-proof-with-twins">
+        <a href="cohort-state-and-veto-proofs.html">bounded-proof-with-twins</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="worktree-session-roots.html">passage from a worktree is a session boundary</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-5-request-id-routing">
+        <a href="host-lifecycle.html">request-id-routing</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="cohort-state-and-veto-proofs.html">passage from cohort authority lives in state that can tell the truth</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-6-one-host-ending">
+        <a href="host-lifecycle.html">one-host-ending</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="cohort-state-and-veto-proofs.html">passage from cohort authority lives in state that can tell the truth</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-7-silent-host-recovery">
+        <a href="host-lifecycle.html">silent-host-recovery</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="cohort-state-and-veto-proofs.html">passage from cohort authority lives in state that can tell the truth</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-8-scoped-cancel">
+        <a href="host-lifecycle.html">scoped-cancel</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="cohort-state-and-veto-proofs.html">passage from cohort authority lives in state that can tell the truth</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-9-bounded-admission">
+        <a href="host-lifecycle.html">bounded-admission</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="cohort-state-and-veto-proofs.html">passage from cohort authority lives in state that can tell the truth</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-10-native-binder-boundary">
+        <a href="core-adoption-version-gate.html">native-binder-boundary</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-11-three-fact-adoption">
+        <a href="core-adoption-version-gate.html">three-fact-adoption</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-12-stale-copy-repair">
+        <a href="core-adoption-version-gate.html">stale-copy-repair</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-13-private-host-root">
+        <a href="core-adoption-version-gate.html">private-host-root</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="daemon-worker-process-model.html">passage from the daemon owns sessions and workers do the work</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-14-debug-hold-liveness">
+        <a href="debug-hold-lifetime.html">debug-hold-liveness</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="core-adoption-version-gate.html">passage from core adoption happens before the worker exists</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-15-silent-host-bound">
+        <a href="debug-hold-lifetime.html">silent-host-bound</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="core-adoption-version-gate.html">passage from core adoption happens before the worker exists</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-16-bounded-rows">
+        <a href="sagefs-cohort-rows.html">bounded-rows</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-cohort-seats.html">passage from the panel counts present seats, and the ledger keeps history</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-17-overflow-line">
+        <a href="sagefs-cohort-rows.html">overflow-line</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-cohort-seats.html">passage from the panel counts present seats, and the ledger keeps history</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    <li class="chamber" id="chamber-5-1-sagefs">
+      <h3>SageFs</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-5-0-worker-per-session">
+        <a href="sagefs-mcp.html">worker-per-session</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-loop.html">passage from one message changes state, and effects cross one edge</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-1-typed-refusal">
+        <a href="sagefs-mcp.html">typed-refusal</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-loop.html">passage from one message changes state, and effects cross one edge</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-2-call-time-tool-gate">
+        <a href="sagefs-mcp.html">call-time-tool-gate</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-loop.html">passage from one message changes state, and effects cross one edge</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-3-connection-identity">
+        <a href="sagefs-mcp.html">connection-identity</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-loop.html">passage from one message changes state, and effects cross one edge</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-4-fanout-ledger">
+        <a href="sagefs-mcp.html">fanout-ledger</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-loop.html">passage from one message changes state, and effects cross one edge</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-5-state-said-once">
+        <a href="sagefs-live-tweaks.html">state-said-once</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-6-signal-not-morph">
+        <a href="sagefs-live-tweaks.html">signal-not-morph</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-7-stale-refusal">
+        <a href="sagefs-live-tweaks.html">stale-refusal</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-8-panel-presence">
+        <a href="sagefs-live-tweaks.html">panel-presence</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-9-readable-rectangles">
+        <a href="sagefs-live-tweaks.html">readable-rectangles</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-10-drill-signal">
+        <a href="coverage-drill-state.html">drill-signal</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-live-tweaks.html">passage from panels say what they know, and live controls keep their state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-11-coverage-rectangles">
+        <a href="coverage-drill-state.html">coverage-rectangles</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-live-tweaks.html">passage from panels say what they know, and live controls keep their state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-12-heartbeat-proof">
+        <a href="sagefs-dashboard-stream.html">heartbeat-proof</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+          <li class="passage"><a href="sagefs-session-target.html">passage from one connection names the session it is watching</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-13-snapshot-cache-guard">
+        <a href="sagefs-dashboard-stream.html">snapshot-cache-guard</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+          <li class="passage"><a href="sagefs-session-target.html">passage from one connection names the session it is watching</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-14-present-seats">
+        <a href="sagefs-cohort-seats.html">present-seats</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+          <li class="passage"><a href="sagefs-live-tweaks.html">passage from panels say what they know, and live controls keep their state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-15-holder-lookup">
+        <a href="sagefs-cohort-seats.html">holder-lookup</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-dashboard-shell.html">passage from the server renders one main region, and the shell keeps the browser's state</a></li>
+          <li class="passage"><a href="sagefs-live-tweaks.html">passage from panels say what they know, and live controls keep their state</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-16-owner-subscription">
+        <a href="sagefs-cohort-owner.html">owner-subscription</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-cohort-seats.html">passage from the panel counts present seats, and the ledger keeps history</a></li>
+          <li class="passage"><a href="sagefs-loop.html">passage from one message changes state, and effects cross one edge</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-17-scoped-events">
+        <a href="sagefs-cohort-owner.html">scoped-events</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="sagefs-cohort-seats.html">passage from the panel counts present seats, and the ledger keeps history</a></li>
+          <li class="passage"><a href="sagefs-loop.html">passage from one message changes state, and effects cross one edge</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    <li class="chamber" id="chamber-5-2-sagefs-host">
+      <h3>SageFs.Host</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-5-0-host-bound-forgetting">
+        <a href="host-bound-reset.html">host-bound-forgetting</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="core-adoption-version-gate.html">passage from core adoption happens before the worker exists</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-1-volatile-host-slots">
+        <a href="host-bound-reset.html">volatile-host-slots</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="core-adoption-version-gate.html">passage from core adoption happens before the worker exists</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-2-serialized-delta-route">
+        <a href="run-app-delta-serialization.html">serialized-delta-route</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="core-adoption-version-gate.html">passage from core adoption happens before the worker exists</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-3-fault-answers-restart">
+        <a href="run-app-delta-serialization.html">fault-answers-restart</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="core-adoption-version-gate.html">passage from core adoption happens before the worker exists</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-5-4-delta-route-twins">
+        <a href="run-app-delta-serialization.html">delta-route-twins</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="core-adoption-version-gate.html">passage from core adoption happens before the worker exists</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    </ol>
+</section>
+<section class="depth" id="depth-6" data-depth="6" aria-labelledby="depth-6-title">
+  <h2 id="depth-6-title">distinguished grug (level 6 of 6)</h2>
+    <ol class="chambers">
+    <li class="chamber" id="chamber-6-0-sagefs-core">
+      <h3>SageFs.Core</h3>
+      <ol class="discoveries">
+      <li class="discovery" id="discovery-6-0-same-version-mismatch">
+        <a href="fsharp-core-rewrite.html">same-version-mismatch</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="cohort-state-and-veto-proofs.html">passage from cohort authority lives in state that can tell the truth</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-6-1-selective-member-rewrite">
+        <a href="fsharp-core-rewrite.html">selective-member-rewrite</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="cohort-state-and-veto-proofs.html">passage from cohort authority lives in state that can tell the truth</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-6-2-metadata-shape-traps">
+        <a href="fsharp-core-rewrite.html">metadata-shape-traps</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="cohort-state-and-veto-proofs.html">passage from cohort authority lives in state that can tell the truth</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-6-3-nested-closure-walk">
+        <a href="fsharp-core-rewrite.html">nested-closure-walk</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="cohort-state-and-veto-proofs.html">passage from cohort authority lives in state that can tell the truth</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-6-4-inline-hint-removal">
+        <a href="fsharp-core-rewrite.html">inline-hint-removal</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="cohort-state-and-veto-proofs.html">passage from cohort authority lives in state that can tell the truth</a></li>
+        </ol>
+      </li>
+      <li class="discovery" id="discovery-6-5-shadow-copy-libpath">
+        <a href="fsharp-core-rewrite.html">shadow-copy-libpath</a>
+        <span class="state-chip" data-state="unexplored">unexplored</span>
+        <ol class="passages" aria-label="passages into this discovery">
+          <li class="passage"><a href="cohort-state-and-veto-proofs.html">passage from cohort authority lives in state that can tell the truth</a></li>
+        </ol>
+      </li>
+      </ol>
+    </li>
+    </ol>
+</section>
+</section>
+<aside class="cave-inspector" aria-label="how to read the cave"><details><summary>how to read this cave</summary><p>each depth opens its own section. a chamber groups discoveries from one part of the project. a passage names the lesson a discovery builds on. every discovery links straight to its lesson.</p></details></aside>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="nav.js"></script>
+    <script src="highlight.min.js"></script>
+    <script src="fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="grug.js"></script>
+  </body>
+</html>

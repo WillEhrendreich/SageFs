@@ -1,834 +1,847 @@
-/// The bottom dock as the dashboard renders it: the live bindings where the Evaluate box used to be. Whatever the session is
-/// doing the dock says something (a tree, or ONE line that says why there is no tree), the pin opens it anyway, and the tree
-/// shows each row's kind, a filter by name and a pin to the top. All of it goes through Datastar's typed helpers.
-module SageFs.Tests.LiveBindingsDockTests
-
-open System
-open Expecto
-open Expecto.Flip
-open FsCheck
-open FsCheck.FSharp
-open Falco.Markup
-open SageFs
-open SageFs.Features
-open SageFs.Features.LiveBindingsPane
-open SageFs.Features.LiveValueTree
-open SageFs.Features.Tweak.TweakAddress
-open SageFs.Features.Tweak.LiteralEdit
-open SageFs.Features.Tweak.Nudge
-open SageFs.Features.Tweak.BindingTweak
-open SageFs.Features.Tweak.BindingTweakRows
-open SageFs.Server
-open SageFs.Server.DashboardTypes
-open SageFs.Server.DockPanes
-open SageFs.Server.LiveBindingsDock
-open SageFs.Server.LiveBindingsTweakView
-open SageFs.Tests.SharedGenerators
-
-let private decoded (node: XmlNode) = Net.WebUtility.HtmlDecode(renderNode node)
-
-let private node label kind (preview: string) children : LiveValueNode =
-  { Label = label
-    TypeName = "T"
-    Preview = preview
-    Kind = kind
-    Children = children
-    BestEffort = false
-    Assign = Assignment.NotKnown
-    Depth = 0 }
-
-let private binding name kind children : LiveBindingValue =
-  { Name = name; TypeSignature = "T"; Root = node name kind "{ ... }" children }
-
-let private view (bindings: LiveBindingValue list) : PaneView =
-  { Snapshot =
-      { SessionId = "abcd1234"
-        Generation = 7L
-        Bindings = bindings
-        Truncated = false
-        CapturedAt = DateTimeOffset.UnixEpoch }
-    Notes = { Mode = ValueWalk.standard; Click = NoClickYet } }
-
-let private dock (source: BindingsSource) = renderDock SessionInView "abcd1234" source |> decoded
-
-let private count (needle: string) (html: string) = html.Split([| needle |], StringSplitOptions.None).Length - 1
-
-let private person = binding "person" NodeKind.Record [ node "Name" NodeKind.Leaf "\"Ada\"" []; node "Age" NodeKind.Leaf "36" [] ]
-let private scores = binding "scores" NodeKind.List [ node "[0]" NodeKind.Leaf "1" [] ]
-
-[<Tests>]
-let dockStateTests =
-  testList "the dock: every state says something" [
-
-    testCase "a session with bindings shows the tree with the pane's id, how many bindings there are, and no collapsed bar" <| fun _ ->
-      let html = dock (WalkedBindings(view [ person; scores ]))
-      html |> Expect.stringContains "the pane keeps its id" (sprintf "id=\"%s\"" DomIds.BindingsPanel)
-      html |> Expect.stringContains "the count" "2 bindings"
-      html |> Expect.stringContains "a binding's name" "person"
-      html.Contains DockIds.CollapsedBar |> Expect.isFalse "nothing is collapsed"
-      html.Contains "live-pane live-hidden" |> Expect.isFalse "the pane is not hidden at first paint"
-
-    testCase "the pane carries its own fold, so the tree can be taken away without finding the drag handle" <| fun _ ->
-      let html = dock (WalkedBindings(view [ person; scores ]))
-      html |> Expect.stringContains "the fold's button" (sprintf "id=\"%s\"" DockIds.PaneCollapse)
-      html |> Expect.stringContains "the fold is a signal of its own" (sprintf "$%s = !$%s" DockSignals.LivePaneCollapsed DockSignals.LivePaneCollapsed)
-      html |> Expect.stringContains "the tree is hidden while the fold is on" (sprintf "$%s" DockSignals.LivePaneCollapsed)
-      html |> Expect.stringContains "the morph leaves the fold alone" "data-preserve-attr=\"class\""
-      html |> Expect.stringContains "the button says whether the tree is open" "aria-expanded"
-
-    testCase "a session with no bindings collapses to ONE line that says why, and the pane is there but hidden until the pin opens it" <| fun _ ->
-      let html = dock NothingBound
-      html |> Expect.stringContains "the reason, in words" (CollapsedBecause.text NothingBoundYet)
-      html |> Expect.stringContains "the bar" (sprintf "id=\"%s\"" DockIds.CollapsedBar)
-      html |> Expect.stringContains "a pin to open it anyway" "live-pane-pin"
-      html |> Expect.stringContains "the pane is rendered, hidden at first paint" "live-pane live-hidden"
-      html |> Expect.stringContains "its empty state says why too" "live-bindings-empty"
-      html |> Expect.stringContains "the pin picks which shows" (sprintf "$%s" DockSignals.LivePanePinned)
-
-    testCase "with no session the dock says so, and offers no pin because there is nothing to pin it on" <| fun _ ->
-      let html = renderDock NoSessionInView "" NothingBound |> decoded
-      html |> Expect.stringContains "the reason" (CollapsedBecause.text NoSessionOpen)
-      html.Contains "live-pane-pin" |> Expect.isFalse "no pin"
-      html.Contains(sprintf "id=\"%s\"" DomIds.BindingsPanel) |> Expect.isFalse "no pane to open"
-
-    testCase "FSI's printed bindings still show when no walk has come back, in the text panel, and say where they were read from" <| fun _ ->
-      let printed : BindingExplorer.BindingInfo =
-        { Name = "x"; TypeSig = "int"; Value = Some "3"; CellIndex = 1; ShadowedBy = []; ReferencedIn = [] }
-      let scope : BindingExplorer.BindingScopeSnapshot =
-        { Bindings = [ printed ]; ActiveBindings = Map.ofList [ "x", printed ]; ShadowedBindings = [] }
-      let html = dock (PrintedBindings scope)
-      html |> Expect.stringContains "its name" "x"
-      html |> Expect.stringContains "its value" "= 3"
-      html |> Expect.stringContains "where it was read from" "printed output"
-      (count (sprintf "id=\"%s\"" DomIds.BindingsPanel) html) |> Expect.equal "the id appears once" 1
-
-    testPropertyWithConfig propConfig "whatever the session holds, the dock is never blank: it shows bindings or a reason"
-      (Prop.forAll (Arb.fromGen (Gen.zip (Gen.elements [ NoSessionInView; SessionInView ]) (Gen.choose (0, 6)))) (fun (session, n) ->
-        let bindings = [ for i in 1..n -> binding (sprintf "b%d" i) NodeKind.Leaf [] ]
-        let html = renderDock session "abcd1234" (match n with | 0 -> NothingBound | _ -> WalkedBindings(view bindings)) |> decoded
-        match session, n with
-        | NoSessionInView, _ -> html.Contains(CollapsedBecause.text NoSessionOpen)
-        | SessionInView, 0 -> html.Contains(CollapsedBecause.text NothingBoundYet)
-        | SessionInView, _ -> html.Contains(sprintf "%d binding" n)))
-  ]
-
-[<Tests>]
-let dockTreeTests =
-  testList "the dock's tree: kind, filter, pin" [
-
-    testCase "WHY — a row's kind is a small glyph with the word on hover and as its accessible name, because the shape says what a node is and a boxed word on every row costs width" <| fun _ ->
-      let html = dock (WalkedBindings(view [ person; scores ]))
-      (count "live-glyph" html, 5) |> Expect.isGreaterThanOrEqual "a glyph on every row"
-      html |> Expect.stringContains "a record's word on hover" "title=\"record\""
-      html |> Expect.stringContains "and as its name" "aria-label=\"record\""
-      html |> Expect.stringContains "a list" "title=\"list\""
-      html |> Expect.stringContains "a leaf" "title=\"value\""
-      html.Contains "live-kind" |> Expect.isFalse "no boxed word"
-      kindLabel NodeKind.Class |> Expect.equal "class" "class"
-      kindLabel (NodeKind.NotEvaluated NotEvaluatedReason.GetterLoops) |> Expect.equal "held" "held"
-
-    testCase "every kind of node has a glyph, and a leaf's glyph says whether it is text or a number" <| fun _ ->
-      let kinds =
-        [ NodeKind.Leaf; NodeKind.NotEvaluated NotEvaluatedReason.GetterLoops; NodeKind.Record; NodeKind.List; NodeKind.Map; NodeKind.Option
-          NodeKind.Union; NodeKind.Tuple; NodeKind.Array; NodeKind.Class; NodeKind.Closure; NodeKind.Cycle; NodeKind.Truncated ]
-      for kind in kinds do
-        (String.IsNullOrWhiteSpace(kindGlyph kind "T")) |> Expect.isFalse (sprintf "%s has a glyph" (kindLabel kind))
-      kindGlyph NodeKind.Leaf "String" |> Expect.equal "text" "ab"
-      for number in [ "Int32"; "Int64"; "Double"; "Single"; "Decimal"; "Byte" ] do
-        kindGlyph NodeKind.Leaf number |> Expect.equal (sprintf "%s is a number" number) "#"
-      kindGlyph NodeKind.Leaf "Person" |> Expect.equal "anything else" "·"
-      kindGlyph NodeKind.Record "Person" |> Expect.equal "a record" "{}"
-
-    testCase "WHY — a row reads glyph, name, value, then type, because the value belongs next to its name and the type is the quietest part" <| fun _ ->
-      let html = dock (WalkedBindings(view [ person ]))
-      let at (needle: string) = html.IndexOf(needle, StringComparison.Ordinal)
-      (at "live-glyph" < at "class=\"live-name\"") |> Expect.isTrue "glyph before name"
-      (at "class=\"live-name\"" < at "live-preview") |> Expect.isTrue "name before value"
-      (at "live-preview" < at "class=\"live-type\"") |> Expect.isTrue "value before type"
-
-    testCase "WHY — the title is a panel heading with no red circle, because red means failure everywhere else and this pane is working" <| fun _ ->
-      for html in [ dock (WalkedBindings(view [ person ])); dock NothingBound ] do
-        html.Contains "🔴" |> Expect.isFalse "no red circle in either state of the pane"
-        html |> Expect.stringContains "the title" "Live bindings"
-
-    testCase "WHY — REPL only is said once in the title bar with its reason on hover, and a count, because ten rows saying it again cost ten lines" <| fun _ ->
-      let replOnly : RowView =
-        { State = PersistenceState.NotInAFile NotInFileWhy.NoOwnedFileBindsIt
-          Control = Control.NoControl
-          Place = PlaceOf.NotPlaced
-          Watching = WatchStatus.Watched
-          Reload = RowReload.NoWriteYet
-          Undo = HistoryStep.NothingToStep
-          Redo = HistoryStep.NothingToStep
-          Through = ThroughCall.NoCall; Limits = SageFs.Features.Tweak.NumberLimits.unlimited; Storage = Storage.NotKnown; Push = PushOffer.NotOffered; Via = PushVia.RebindBinding }
-      let tweaks : TweakView = { Rows = Map.ofList [ RowKey.top "person", replOnly; RowKey.top "scores", replOnly ] }
-      let html = renderDockWith (SageFs.View.recommended SageFs.ViewWorkflow.Repl) None tweaks SessionInView "abcd1234" (WalkedBindings(view [ person; scores ])) None |> decoded
-      html |> Expect.stringContains "the count, in the bar, in words that say what it counts" (PaneNote.text (PaneNote.NotInAnyFile 2))
-      html |> Expect.stringContains "the chip's own test id" "data-testid=\"live-repl-only\""
-      html |> Expect.stringContains "the reason on hover" "nothing to save it to"
-      count "Bound in the REPL" html |> Expect.equal "the sentence appears once, in the chip, and not on each row" 1
-      (dock (WalkedBindings(view [ person; scores ]))).Contains "live-repl-only" |> Expect.isFalse "no chip when the files were not asked about"
-
-    testCase "WHY — the chip says what it counts: bindings no file defines, and never the word REPL a new user has not met" <| fun _ ->
-      for count in [ 1; 2; 30 ] do
-        let said = PaneNote.text (PaneNote.NotInAnyFile count)
-        said |> Expect.stringContains "the number" (string count)
-        said.Contains "REPL" |> Expect.isFalse "no jargon on the chip"
-        said |> Expect.stringContains "what it counts" "file"
-
-    testCase "the filter is a typed signal binding, and each binding hides itself by name through a typed class toggle" <| fun _ ->
-      let html = dock (WalkedBindings(view [ person; scores ]))
-      html |> Expect.stringContains "the filter box is bound (Datastar writes the camelCase signal in kebab case)" "data-bind:live-filter"
-      html |> Expect.stringContains "a binding hides when the filter does not match" "data-class:live-hidden"
-      html |> Expect.stringContains "matching is by lowercase name" "'person'.includes("
-      html |> Expect.stringContains "a notice when nothing matches, with a way out" (PaneNote.text PaneNote.NoNameMatchesFilter)
-
-    testCase "each top-level binding has a pin button that shows its real state and moves it to the top" <| fun _ ->
-      let html = dock (WalkedBindings(view [ person; scores ]))
-      count "live-binding-pin" html |> Expect.equal "one pin per binding" 2
-      html |> Expect.stringContains "the pinned class follows the signal" "data-class:live-pinned"
-      html |> Expect.stringContains "the pins are one signal" (sprintf "$%s" DockSignals.LivePins)
-      html |> Expect.stringContains "the morph leaves class and aria-pressed to the client" "data-preserve-attr=\"class aria-pressed\""
-
-    testCase "two nodes that share a label never share an open signal, even under different bindings" <| fun _ ->
-      let a = binding "a" NodeKind.Record [ node "inner" NodeKind.Record "{ x = 1 }" [ node "x" NodeKind.Leaf "1" [] ] ]
-      let b = binding "b" NodeKind.Record [ node "inner" NodeKind.Record "{ x = 1 }" [ node "x" NodeKind.Leaf "1" [] ] ]
-      let html = renderDock SessionInView "abcd1234" (WalkedBindings(view [ a; b ])) |> renderNode
-      let ids =
-        Text.RegularExpressions.Regex.Matches(html, "<details id=\"(open_[^\"]+)\"")
-        |> Seq.map (fun found -> found.Groups[1].Value)
-        |> List.ofSeq
-      ids.Length |> Expect.equal "two bindings, two nested nodes each" 4
-      ids |> List.distinct |> List.length |> Expect.equal "every open signal is its own" 4
-
-    testCase "a row that was cut says so, and a snapshot that was truncated says so under the tree" <| fun _ ->
-      let cut = binding "deep" NodeKind.Record [ node "…" NodeKind.Truncated "…" [] ]
-      let v = view [ cut ]
-      let html = dock (WalkedBindings { v with Snapshot = { v.Snapshot with Truncated = true } })
-      html |> Expect.stringContains "the row marker" "… (truncated)"
-      html |> Expect.stringContains "the note, with the limits and what to do" (PaneNote.text PaneNote.ValuesCutShort)
-
-    testCase "every element whose class the client owns has an id, so the morph matches it by id and never by position" <| fun _ ->
-      let sources =
-        [ WalkedBindings(view [ person; scores ])
-          NothingBound
-          WalkedBindings(view [ person ]) ]
-      for source in sources do
-        for session in [ SessionInView; NoSessionInView ] do
-          let html = renderDock session "abcd1234" source |> renderNode
-          let clientOwned = html.Split('<') |> Array.filter (fun tag -> tag.Contains "data-preserve-attr=\"class")
-          for tag in clientOwned do
-            tag.Contains " id=\"" |> Expect.isTrue (sprintf "a client-owned class needs an id: <%s" (tag.Substring(0, min 80 tag.Length)))
-
-    testCase "the tooling's own bindings are neither shown nor counted, so a session with only those has no bindings yet" <| fun _ ->
-      let own = binding "_SageFsHotReload" NodeKind.Leaf []
-      match BindingsSource.ofWalked (view [ own; person ]) with
-      | WalkedBindings v -> v.Snapshot.Bindings |> List.map (fun b -> b.Name) |> Expect.equal "only the user's" [ "person" ]
-      | other -> failtestf "expected walked bindings, got %A" other
-      BindingsSource.ofWalked (view [ own ]) |> BindingsSource.presence |> Expect.equal "none yet" NoBindingsYet
-
-    testCase "a name that is markup is shown as text and never lands in an attribute as markup" <| fun _ ->
-      let hostile = binding "<img src=x onerror=alert(1)>" NodeKind.Leaf []
-      let raw = renderDock SessionInView "abcd1234" (WalkedBindings(view [ hostile ])) |> renderNode
-      raw.Contains "<img" |> Expect.isFalse "never injected"
-
-    testCase "nothing is hand-written: no raw onclick or data-on attribute strings" <| fun _ ->
-      let html = dock (WalkedBindings(view [ person ]))
-      html.Contains " onclick=" |> Expect.isFalse "no raw onclick"
-  ]
-
-/// The bodies of every stylesheet rule that ends its selector list with exactly `selector`, joined. A selector can be the last of a group
-/// as well as a rule of its own, and both are what the stylesheet says about it.
-let private ruleBody (selector: string) : string =
-  let matches = Text.RegularExpressions.Regex.Matches(Dashboard.dashboardCss, sprintf @"(?m)^\s*%s\s*\{([^}]*)\}" (Text.RegularExpressions.Regex.Escape selector))
-  match matches.Count with
-  | 0 -> failtestf "the stylesheet has no rule for %s" selector
-  | _ -> matches |> Seq.map (fun m -> m.Groups.[1].Value) |> String.concat "\n"
-
-[<Tests>]
-let dockColourTests =
-  testList "the dock's colours follow the theme's meanings" [
-
-    testCase "WHY — the pane title is the panel heading colour, because red means failure everywhere else and this pane is working" <| fun _ ->
-      let body = ruleBody ".live-pane-title"
-      body |> Expect.stringContains "the heading colour every other panel uses" "var(--fg-blue)"
-      body.Contains "--fg-red" |> Expect.isFalse "never red"
-
-    testCase "WHY — a pinned row is marked with the focus colour and never the warning yellow, because choosing a row is not a warning" <| fun _ ->
-      for selector in [ ".live-binding.live-pinned"; ".live-binding-pin.session-btn-on" ] do
-        let body = ruleBody selector
-        body |> Expect.stringContains (sprintf "%s uses the focus colour" selector) "--border-focus"
-        body.Contains "--fg-yellow" |> Expect.isFalse (sprintf "%s is not the warning colour" selector)
-
-    testCase "a name and a value take their syntax tokens, so a theme changes them with the editor, and the stylesheet declares a fallback for each" <| fun _ ->
-      ruleBody ".live-name" |> Expect.stringContains "names are properties" "var(--syn-property)"
-      ruleBody ".live-v-string" |> Expect.stringContains "text" "var(--syn-string)"
-      ruleBody ".live-v-number" |> Expect.stringContains "numbers" "var(--syn-number)"
-      for token in [ "--syn-property"; "--syn-string"; "--syn-number" ] do
-        Text.RegularExpressions.Regex.IsMatch(Dashboard.dashboardCss, sprintf @"%s:\s*#[0-9a-fA-F]{6}" token)
-        |> Expect.isTrue (sprintf "%s has a declared fallback until the theme's own arrives" token)
-
-    testCase "a leaf's value is drawn in the colour of what it is, text or number, and anything else keeps the default" <| fun _ ->
-      let leaf typeName = { node "x" NodeKind.Leaf "1" [] with TypeName = typeName }
-      let html typeName = dock (WalkedBindings(view [ { Name = "x"; TypeSignature = typeName; Root = leaf typeName } ]))
-      html "String" |> Expect.stringContains "text" "live-v-string"
-      html "Int32" |> Expect.stringContains "number" "live-v-number"
-      (html "Person").Contains "live-v-" |> Expect.isFalse "nothing for anything else"
-  ]
-
-/// A binding the files hold as a literal, as the pane would know it: the row view the service builds for `gravity`.
-let private gravityTweaks : TweakView =
-  let place : SourceRef =
-    { File = "/work/game/Tuning.fs"
-      Address = SageFs.Tests.BindingTweakTests.addressOf "gravity" []
-      Text = "9.8"
-      Hash = String('a', 64)
-      Span = { Line = 3; Column = 14; EndLine = 3; EndColumn = 17 }
-      Kind = ItemKind.Knob(SageFs.Features.Tweak.LiteralEdit.LiteralValue.Real 9.8) }
-  let row : RowView =
-    { State = PersistenceState.InSource place
-      Control = Control.NoControl
-      Place = PlaceOf.Placed place
-      Watching = WatchStatus.Watched
-      Reload = RowReload.NoWriteYet
-      Undo = HistoryStep.NothingToStep
-      Redo = HistoryStep.NothingToStep
-      Through = ThroughCall.NoCall; Limits = SageFs.Features.Tweak.NumberLimits.unlimited
-      Storage = Storage.NotKnown; Push = PushOffer.NotOffered; Via = PushVia.RebindBinding }
-  { Rows = Map.ofList [ RowKey.top "gravity", row ] }
-
-/// The same binding with a value tried in the session and not saved: the pane has a tweak to count, so the changes strip has something to say.
-let private gravityTweaked : TweakView =
-  match Map.tryFind (RowKey.top "gravity") gravityTweaks.Rows with
-  | Some row ->
-    match row.Place with
-    | PlaceOf.Placed place -> { Rows = Map.ofList [ RowKey.top "gravity", { row with State = PersistenceState.Tweaked("9.5", place) } ] }
-    | PlaceOf.NotPlaced -> gravityTweaks
-  | None -> gravityTweaks
-
-/// The dock draws from the view it is handed (docs/plans/live-bindings-watch-view.md, phase 1, step 2b).
-[<Tests>]
-let dockViewTests =
-  let recommended = View.recommended ViewWorkflow.Repl
-  let drawn (look: View) =
-    renderDockWith look None TweakView.none SessionInView "abcd1234" (WalkedBindings(view [ person; scores ])) None |> decoded
-  let attribute (name: string) (html: string) : string =
-    let m = Text.RegularExpressions.Regex.Match(html, sprintf "<div id=\"live-tree\"[^>]*%s=\"([^\"]*)\"" name)
-    match m.Success with
-    | true -> m.Groups.[1].Value
-    | false -> ""
-  testList "the dock draws from the view" [
-
-    testCase "WHY — with the Type column on every node has a type cell, and with it off no node has one and the cell is not merely hidden" <| fun _ ->
-      let on = drawn { recommended with Layout = { recommended.Layout with Type = On } }
-      let off = drawn { recommended with Layout = { recommended.Layout with Type = Off } }
-      (count "class=\"live-type\"" on > 0) |> Expect.isTrue "type cells are drawn when asked for"
-      count "class=\"live-type\"" off |> Expect.equal "no type cell when the column is off" 0
-      off |> Expect.stringContains "the rest of the row is still there" "live-preview"
-
-    testCase "WHY — how much of a value prints and how tall a row is are attributes of the tree, because a morph rewrites an attribute and keeps a class" <| fun _ ->
-      for values in [ ValueMode.Clipped; ValueMode.Full ] do
-        for row in [ RowHeight.Compact; RowHeight.Roomy ] do
-          let html = drawn { recommended with Values = values; Row = row }
-          attribute "data-values" html |> Expect.equal "the value mode" (AxisValue.token (AxisValue.ValueMode values))
-          attribute "data-row" html |> Expect.equal "the row height" (AxisValue.token (AxisValue.RowHeight row))
-
-    testCase "WHY — the tree with nothing in it carries the same attributes, so the empty page and the full page agree" <| fun _ ->
-      let html = renderDockWith { recommended with Values = ValueMode.Full } None TweakView.none SessionInView "abcd1234" NothingBound None |> decoded
-      attribute "data-values" html |> Expect.equal "the empty tree says the mode too" "full"
-
-    testCase "WHY — the stylesheet holds the generated container rules verbatim, because the thresholds are the pure fit's numbers and a hand edit would drift from them" <| fun _ ->
-      Dashboard.dashboardCss |> Expect.stringContains "the generated block, between its markers" columnCss
-      // The pure fit agrees with a threshold: at the width Name, Value and Type need, less one, Type is hidden; one pixel wider it is shown.
-      for values in [ ValueMode.Clipped; ValueMode.Full ] do
-        let hidesAt = ViewColumns.needed values [ OptionalColumn.Type ] - 1
-        let layout = { recommended.Layout with Type = On; State = Off; Source = Off }
-        (ViewColumns.fit values layout hidesAt).Hidden |> Expect.equal "hidden at the threshold" [ OptionalColumn.Type ]
-        (ViewColumns.fit values layout (hidesAt + 1)).Hidden |> Expect.isEmpty "shown one pixel wider"
-
-    testCase "WHY — the tree names the columns it was asked for, so the stylesheet can pick the rules that hide them in the right order" <| fun _ ->
-      let tokenOf (layout: Layout) = attribute "data-cols" (drawn { recommended with Layout = layout })
-      tokenOf { recommended.Layout with Type = On; State = Off; Source = Off } |> Expect.equal "type alone" "type"
-      tokenOf { recommended.Layout with Type = On; State = On; Source = On } |> Expect.equal "all three" "type source state"
-      tokenOf { recommended.Layout with Type = Off; State = Off; Source = Off } |> Expect.equal "none" ""
-
-    testCase "WHY — with the State column on, the row says its state in its own line, and with it off the row has no state cell and the strip alone says it" <| fun _ ->
-      let leaf = binding "gravity" NodeKind.Leaf []
-      let withLayout (layout: Layout) =
-        renderDockWith { recommended with Layout = layout } None gravityTweaks SessionInView "abcd1234" (WalkedBindings(view [ leaf ])) None |> decoded
-      let rowOf (html: string) : string =
-        // The row is the one flex line; its cells are spans, so the first closing div ends it.
-        let start = html.IndexOf("class=\"live-binding-node\"", StringComparison.Ordinal)
-        html.Substring(start, html.IndexOf("</div>", start, StringComparison.Ordinal) - start)
-      let on = withLayout { recommended.Layout with State = On; Source = Off }
-      let off = withLayout { recommended.Layout with State = Off; Source = Off }
-      rowOf on |> Expect.stringContains "the cell is in the row" "live-cell-state"
-      rowOf on |> Expect.stringContains "and says the state's word" (LiveBindingsTweakView.tagLabel StateTag.InSource)
-      (rowOf off).Contains "live-cell-state" |> Expect.isFalse "no cell when the column is off"
-      off |> Expect.stringContains "the strip still says it" "live-state"
-      on |> Expect.stringContains "the strip says it too, for a pane too narrow for the column" "live-state"
-
-    testCase "WHY — with the Source column on, the row names its file and line, and the cell is a column of its own and not the strip's chip" <| fun _ ->
-      let leaf = binding "gravity" NodeKind.Leaf []
-      let html (source: Toggle) =
-        renderDockWith { recommended with Layout = { recommended.Layout with State = Off; Source = source } } None gravityTweaks SessionInView "abcd1234" (WalkedBindings(view [ leaf ])) None |> decoded
-      let start = (html On).IndexOf("class=\"live-binding-node\"", StringComparison.Ordinal)
-      let row = (html On).Substring(start, (html On).IndexOf("</div>", start, StringComparison.Ordinal) - start)
-      row |> Expect.stringContains "the file and line are in the row" "Tuning.fs:3"
-      row |> Expect.stringContains "as its own cell" "live-cell-source"
-      (html Off).Contains "live-cell-source" |> Expect.isFalse "no cell when the column is off"
-
-    testCase "WHY — a row the pane has nothing to say about draws no state or source cell, so a column is never an empty box" <| fun _ ->
-      let html =
-        renderDockWith { recommended with Layout = { recommended.Layout with State = On; Source = On } } None TweakView.none SessionInView "abcd1234" (WalkedBindings(view [ person; scores ])) None |> decoded
-      html.Contains "live-cell-state" |> Expect.isFalse "no state cell without a row view"
-      html.Contains "live-cell-source" |> Expect.isFalse "no source cell without a row view"
-  ]
-
-/// The view panel the pane bar opens (docs/plans/live-bindings-watch-view.md, phase 1, step 3).
-[<Tests>]
-let viewPanelTests =
-  let sessionId = "abcd1234"
-  let resolvedOf (workflow: ViewWorkflow) (sources: (ViewAxis * ConfigLayer) list) (edits: AxisValue list) : ResolvedView =
-    { View = edits |> List.fold (fun v value -> View.withValue value v) (View.recommended workflow)
-      Sources = Map.ofList sources }
-  let panelHtml (workflow: ViewWorkflow) (resolved: ResolvedView) : string =
-    let controls = LiveBindingsViewPanel.render sessionId workflow resolved
-    decoded (Elem.div [] [ controls.Button; controls.Panel ])
-  let untouched (workflow: ViewWorkflow) = resolvedOf workflow [] []
-  /// Every click a panel offers, as the (verb, axis, value) it stages.
-  let clicksIn (html: string) : (string * string * string) list =
-    Text.RegularExpressions.Regex.Matches(html, @"\$bvAction = '([^']*)'; \$bvAxis = '([^']*)'; \$bvValue = '([^']*)';")
-    |> Seq.map (fun m -> m.Groups.[1].Value, m.Groups.[2].Value, m.Groups.[3].Value)
-    |> Seq.toList
-  testList "the view panel" [
-
-    testProperty "WHY — every click the panel offers is a request the route accepts, so no control can post something it refuses" <| fun (workflowSeed: int) (touched: bool) ->
-      let workflow = ViewWorkflow.all.[abs (workflowSeed % ViewWorkflow.all.Length)]
-      let resolved =
-        match touched with
-        | true -> resolvedOf workflow (ViewAxis.drawn |> List.map (fun a -> a, LRepo)) [ AxisValue.RowHeight RowHeight.Roomy ]
-        | false -> untouched workflow
-      let clicks = clicksIn (panelHtml workflow resolved)
-      not clicks.IsEmpty
-      && clicks |> List.forall (fun (verb, axis, value) -> ViewEdit.parse workflow { Verb = verb; Setting = axis; Choice = value } |> Result.isOk)
-
-    testCase "WHY — the panel offers a control for each axis the dock draws and for no other, so none of them changes nothing" <| fun _ ->
-      let axesOffered =
-        clicksIn (panelHtml ViewWorkflow.Repl (untouched ViewWorkflow.Repl))
-        |> List.filter (fun (verb, _, _) -> verb = ViewAction.token ViewAction.SetAxis)
-        |> List.map (fun (_, axis, _) -> axis)
-        |> List.distinct
-      axesOffered |> Expect.equal "exactly the drawn axes, in order" (ViewAxis.drawn |> List.map ViewAxis.token)
-
-    testCase "WHY — each drawn axis, set to each of its values, changes what the dock draws, so the axis list is true" <| fun _ ->
-      let recommended = View.recommended ViewWorkflow.Repl
-      let drawn (look: View) =
-        renderDockWith look None gravityTweaked SessionInView sessionId (WalkedBindings(view [ person; scores ])) None |> decoded
-      for axis in ViewAxis.drawn do
-        let pages = AxisValue.allFor axis |> List.map (fun value -> drawn (View.withValue value recommended))
-        (pages |> List.distinct |> List.length) |> Expect.equal (sprintf "%s: each value draws a different dock" (ViewAxis.label axis)) pages.Length
-
-    testCase "WHY — the pressed button is the view's current value, and one button puts everything back to the recommended view" <| fun _ ->
-      let html = panelHtml ViewWorkflow.Repl (resolvedOf ViewWorkflow.Repl [ ViewAxis.RowHeight, LRepo ] [ AxisValue.RowHeight RowHeight.Roomy ])
-      html |> Expect.stringContains "the way back to the recommended view is offered" "Reset to recommended"
-      let pressed = Text.RegularExpressions.Regex.Matches(html, "aria-pressed=\"true\"").Count
-      // One per drawn axis.
-      pressed |> Expect.equal "one pressed button per drawn axis" ViewAxis.drawn.Length
-
-    testCase "WHY — the panel's visible words are plain: none of 'column', 'workflow', 'fact' or 'pane', which three reviewers could not decode" <| fun _ ->
-      // What a person reads is the text outside the tags. The words are the code's nouns for a thing the person sees as a
-      // table column, a kind of work, or a part of the window, and "fact" is a developer's word for a datum.
-      let saved = resolvedOf ViewWorkflow.Repl [ ViewAxis.RowHeight, LRepo ] [ AxisValue.RowHeight RowHeight.Roomy ]
-      for html in [ panelHtml ViewWorkflow.Repl (untouched ViewWorkflow.Repl); panelHtml ViewWorkflow.Repl saved ] do
-        let visible = Text.RegularExpressions.Regex.Replace(html, "<[^>]*>", " ").ToLowerInvariant()
-        for word in [ "column"; "workflow"; "fact"; "pane" ] do
-          Text.RegularExpressions.Regex.IsMatch(visible, sprintf @"\b%s\b" word)
-          |> Expect.isFalse (sprintf "the visible text never says '%s': %s" word visible)
-
-    testCase "WHY — a reset appears beside an axis only when a file holds a choice for it, and says where it came from" <| fun _ ->
-      let none = panelHtml ViewWorkflow.Repl (untouched ViewWorkflow.Repl)
-      count "live-view-reset\"" none |> Expect.equal "no per-axis reset when nothing is saved" 0
-      // A default says nothing beside its axis: the panel's one reset names the recommended view once. The word repeated beside
-      // every pair read as noise to three reviewers.
-      count "live-view-source\"" none |> Expect.equal "no source word beside an axis nobody saved" 0
-      none |> Expect.stringContains "the panel's one reset names the recommendation once" "Reset to recommended"
-      let saved = panelHtml ViewWorkflow.Repl (resolvedOf ViewWorkflow.Repl [ ViewAxis.RowHeight, LRepo ] [ AxisValue.RowHeight RowHeight.Roomy ])
-      count "live-view-reset\"" saved |> Expect.equal "one reset, for the saved axis" 1
-      saved |> Expect.stringContains "the source is named" "saved for this project"
-
-    testCase "WHY — the panel is closed until the button opens it, the scope starts at this app, and a page with no session has neither button nor panel" <| fun _ ->
-      let html = panelHtml ViewWorkflow.Repl (untouched ViewWorkflow.Repl)
-      html |> Expect.stringContains "closed by default" "live-view-panel live-hidden"
-      (LiveBindingsViewPanel.ViewSignals.initial |> List.length) > 3 |> Expect.isTrue "the signals are declared"
-      let page = renderDock NoSessionInView "" NothingBound |> decoded
-      page.Contains "live-view-btn" |> Expect.isFalse "no button without a session"
-
-    testCase "WHY — the chosen button is marked with the focus colour and the panel heading with the heading colour, never the warning yellow or failure red" <| fun _ ->
-      let pressed = ruleBody ".live-view-opt[aria-pressed=\"true\"]"
-      pressed |> Expect.stringContains "the focus colour" "--border-focus"
-      for selector in [ ".live-view-opt[aria-pressed=\"true\"]"; ".live-view-head"; ".live-view-source" ] do
-        let body = ruleBody selector
-        body.Contains "--fg-yellow" |> Expect.isFalse (sprintf "%s is not the warning colour" selector)
-        body.Contains "--fg-red" |> Expect.isFalse (sprintf "%s is not the failure colour" selector)
-      ruleBody ".live-view-head" |> Expect.stringContains "the heading colour" "var(--fg-blue)"
-
-    testCase "WHY — the view panel is a popover under the View button, and its position rule outranks the tooltip rule that makes every aria-label element relative" <| fun _ ->
-      // `[aria-label]:not(input):not(textarea) { position: relative }` (specificity 0,1,2) sets position on the panel, which has an
-      // aria-label. `.live-view-panel` alone (0,1,0) lost to it and the panel sat inside the dock, hiding the bindings. The rule
-      // with the dock in its selector (0,2,0) wins.
-      ruleBody ".live-dock .live-view-panel" |> Expect.stringContains "absolute, so it leaves the dock's flow" "position: absolute"
-      // It sits under the pane's bar, beside the button that opened it, and no longer above the dock over Output, where it left Output
-      // one line tall and far from its button.
-      ruleBody ".live-view-panel" |> Expect.stringContains "anchored under the bar, at the button" "top: 2.9rem"
-      (ruleBody ".live-view-panel").Contains "translateY(-100%)" |> Expect.isFalse "and not lifted above the dock over Output"
-
-    testCase "WHY — every control in the dock shows where keyboard focus is, because the step buttons and the slider drew no ring at all" <| fun _ ->
-      // Measured in a real browser: `outline-style` was none on `.live-step` and `.live-slider` when focused by keyboard, so a person
-      // tabbing through a row could not see which control they were on. One rule covers the dock, in the focus colour every chosen
-      // control in the pane already uses.
-      let body = ruleBody ".live-dock :is(button, input, select, summary):focus-visible"
-      body |> Expect.stringContains "a solid outline" "outline: 2px solid var(--border-focus)"
-      body |> Expect.stringContains "that stands off the control" "outline-offset"
-
-    testCase "WHY — the dock's default ceiling has one home: the stylesheet starts at the same length the page's signal and the double-click reset use" <| fun _ ->
-      // The body's style attribute writes `--dock-max-height` from the DockHeight signal, so a stylesheet default that differs
-      // from the signal's initial value is never seen: the first change to the CSS did nothing until this was held.
-      Dashboard.dashboardCss
-      |> Expect.stringContains "the stylesheet's default is the signal's default" (sprintf "--dock-max-height: %s;" Signals.DockHeightDefault)
-
-    testCase "WHY — no text in the live bindings pane is set below 11px, because the state chip at 0.6rem was 8.4px and three reviewers could not read it" <| fun _ ->
-      // The root font size is 14px, so a `rem` size is 14 times its number. 11px is the smallest size the pane's chips and
-      // captions use; anything under it is the unreadable text the reviewers named.
-      let floorPx = 11.0
-      let rootPx = 14.0
-      let rules =
-        Text.RegularExpressions.Regex.Matches(Dashboard.dashboardCss, @"(?m)^\s*(\.live-[^{}]*)\{([^}]*)\}")
-        |> Seq.map (fun m -> m.Groups.[1].Value.Trim(), m.Groups.[2].Value)
-        |> List.ofSeq
-      (rules.Length > 20) |> Expect.isTrue "the stylesheet's live-* rules were found (the pattern did not silently match nothing)"
-      let tooSmall =
-        rules
-        |> List.collect (fun (selector, body) ->
-          Text.RegularExpressions.Regex.Matches(body, @"font-size:\s*([0-9.]+)(px|rem)")
-          |> Seq.map (fun m ->
-            let n = float m.Groups.[1].Value
-            let px = match m.Groups.[2].Value with | "rem" -> n * rootPx | _ -> n
-            selector, px)
-          |> List.ofSeq)
-        |> List.filter (fun (_, px) -> px < floorPx)
-      tooSmall |> Expect.isEmpty (sprintf "every live-* font size is at least %gpx, but these are smaller: %A" floorPx tooSmall)
-
-    testCase "WHY — the page has one corner language, square, so no label, chip or button is a pill beside square controls" <| fun _ ->
-      // A filled state label and the agent chips were first drawn with `border-radius: 999px` beside buttons with none, and it looked
-      // wrong at once. Nothing is rounded: the switch's track and thumb, the settings chips and the select boxes are square too.
-      let allowed : Set<string> = Set.empty
-      let rules =
-        Text.RegularExpressions.Regex.Matches(Dashboard.dashboardCss, @"(?m)^([^\s{}/*@][^{}]*)\{([^}]*)\}")
-        |> Seq.map (fun m -> m.Groups.[1].Value.Trim(), m.Groups.[2].Value)
-        |> List.ofSeq
-      (rules.Length > 100) |> Expect.isTrue "the stylesheet's rules were found (the pattern did not silently match nothing)"
-      let rounded =
-        rules
-        |> List.filter (fun (selector, body) ->
-          Text.RegularExpressions.Regex.IsMatch(body, @"border-radius:(?>[ \t]*)(?!0[ \t]*[;}])[^;]+;") && not (allowed.Contains selector))
-        |> List.map fst
-      rounded |> Expect.isEmpty (sprintf "no rule rounds a corner, but these do: %A" rounded)
-  ]
-
-/// What the pane says about itself and its rows in words a person can read cold (three reviewers who saw only screenshots scored the
-/// wording 4 of 10). The sentences are chosen by DU cases, so these tests check the data and the property that no sentence leaks a raw
-/// case name, not the exact words.
-[<Tests>]
-let dockWordingTests =
-  let withKnob : TweakView =
-    let place : SourceRef =
-      { File = "/work/Tuning.fs"
-        Address = { ModulePath = []; BindingName = "person"; Path = [] }
-        Text = "36"
-        Hash = String('a', 64)
-        Span = { Line = 3; Column = 1; EndLine = 3; EndColumn = 3 }
-        Kind = ItemKind.Knob(LiteralValue.Integer 36L) }
-    { Rows =
-        Map.ofList
-          [ RowKey.top "person",
-            { State = PersistenceState.InSource place
-              Control = Control.IntegerStepper 36L
-              Place = PlaceOf.Placed place
-              Watching = WatchStatus.Watched
-              Reload = RowReload.NoWriteYet
-              Undo = HistoryStep.NothingToStep
-              Redo = HistoryStep.NothingToStep
-              Through = ThroughCall.NoCall; Limits = SageFs.Features.Tweak.NumberLimits.unlimited; Storage = Storage.NotKnown; Push = PushOffer.NotOffered; Via = PushVia.RebindBinding } ] }
-  let allNotes : PaneNote list =
-    [ PaneNote.NoNameMatchesFilter
-      PaneNote.ValuesCutShort
-      PaneNote.ValuesAsOf "14:03:22 UTC"
-      PaneNote.LegendSummary
-      PaneNote.ReadFromPrinted
-      PaneNote.ChangesGoToTheFile
-      PaneNote.ChangesGoToAnUnwatchedFile
-      PaneNote.PendingChange [ "gravity" ]
-      PaneNote.PendingChange [ "gravity"; "maxHealth" ]
-      PaneNote.ModeGoverns
-      PaneNote.ModeMeans WalkSafe
-      PaneNote.ModeMeans WalkEverything
-      PaneNote.ModeMeans WalkOff
-      PaneNote.NotInAnyFile 3 ]
-  let dockWith (tweaks: TweakView) (mode: ValueWalk) (typeColumn: Toggle) (bindings: LiveBindingValue list) : string =
-    let recommended = SageFs.View.recommended SageFs.ViewWorkflow.Repl
-    let look = { recommended with Layout = { recommended.Layout with Type = typeColumn } }
-    let v = view bindings
-    renderDockWith look None tweaks SessionInView "abcd1234" (WalkedBindings { v with Notes = { v.Notes with Mode = mode } }) None |> decoded
-  /// The same dock drawn with the Display panel, which holds the mode buttons and the legend (`LiveBindingsDock.modeRows`).
-  let dockWithPanel (tweaks: TweakView) (mode: ValueWalk) (bindings: LiveBindingValue list) : string =
-    let recommended = SageFs.View.recommended SageFs.ViewWorkflow.Repl
-    let controls = LiveBindingsViewPanel.render "abcd1234" SageFs.ViewWorkflow.Repl { View = recommended; Sources = Map.empty }
-    let v = view bindings
-    renderDockWith recommended (Some controls) tweaks SessionInView "abcd1234" (WalkedBindings { v with Notes = { v.Notes with Mode = mode } }) None |> decoded
-
-  testList "the pane says what its controls govern and where a change goes, before anyone has to find out" [
-
-    testCase "WHY — the pane's one line under its title says where an edit goes, and a list with an editable row adds no standing caption of its own to the header" <| fun _ ->
-      let editable = dockWith withKnob ValueWalk.standard On [ person ]
-      editable |> Expect.stringContains "the line under the title is there, under its own test id" "data-testid=\"live-pane-sub\""
-      editable |> Expect.stringContains "it says the file changes now" "Edit one: the file changes now"
-      editable |> Expect.stringContains "and that the row says how the session catches up" "the row says how the session catches up"
-      editable.Contains "live-writes-caption" |> Expect.isFalse "no change is pending, so the header has no caption"
-      editable.Contains "live-writes-banner" |> Expect.isFalse "and no banner"
-      editable.Contains (PaneNote.text PaneNote.ChangesGoToTheFile) |> Expect.isFalse "the standing sentence is not drawn"
-      (dockWith TweakView.none ValueWalk.standard On [ person ]) |> Expect.stringContains "the line under the title is there with no editable row too" "data-testid=\"live-pane-sub\""
-      TweakView.hasKnob withKnob |> Expect.isTrue "the pure fact: this list has an editable row"
-      TweakView.hasKnob TweakView.none |> Expect.isFalse "no rows, no knob"
-
-    testCase "WHY — the line under the title has a one-line form for a phone, because at 400px the full sentence took three lines of the first screen before the first binding" <| fun _ ->
-      let html = dockWith withKnob ValueWalk.standard On [ person ]
-      html |> Expect.stringContains "the short form says where an edit goes" "class=\"pane-sub-short\">Edit a value: the file changes now."
-      html |> Expect.stringContains "the long form is still there for a wide pane" "class=\"pane-sub-long\">The values in this session."
-
-    testCase "WHY — when nothing watches the files the rows are in and nothing is pending, the header says nothing about it, and a row nobody has written says nothing: the sentence under every row was noise" <| fun _ ->
-      // Seen in a real browser once hot reload was left off (the usual state in a REPL session): after one nudge every row in the file
-      // said "Nothing is watching Tuning.fs, so a change saved to it will not reach the running session", ten rows of the same sentence.
-      // The line under the pane's title carries the one general rule, and a change that is saved and not live gets the banner.
-      let unwatched : TweakView = { Rows = withKnob.Rows |> Map.map (fun _ row -> { row with Watching = WatchStatus.NotWatched }) }
-      let said = PaneNote.text PaneNote.ChangesGoToAnUnwatchedFile
-      let html = dockWith unwatched ValueWalk.standard On [ person ]
-      html.Contains said |> Expect.isFalse "no standing caption names the consequence"
-      html.Contains "live-writes-caption" |> Expect.isFalse "the header draws no caption while nothing is pending"
-      html |> Expect.stringContains "the line under the title is still there" "data-testid=\"live-pane-sub\""
-      html.Contains "tweak-watching" |> Expect.isFalse "and no unwritten row repeats the sentence"
-      TweakView.anyUnwatched unwatched |> Expect.isTrue "the pure fact: nothing watches these files"
-      TweakView.anyUnwatched withKnob |> Expect.isFalse "a watched one has none"
-
-    testCase "WHY — while a change is saved and not live, the banner is the one place that names it and both remedies, with the buttons beside the sentence: the same fact was said four times" <| fun _ ->
-      let pending : TweakView =
-        { Rows =
-            withKnob.Rows
-            |> Map.map (fun _ row ->
-              match row.Place with
-              | PlaceOf.Placed place -> { row with Watching = WatchStatus.NotWatched; State = PersistenceState.DiffersFromFile("35", place) }
-              | PlaceOf.NotPlaced -> row) }
-      let html = dockWith pending ValueWalk.standard On [ person ]
-      let said = PaneNote.text (PaneNote.PendingChange [ "person" ])
-      html |> Expect.stringContains "the banner is drawn, under its own test id" "data-testid=\"live-writes-banner\""
-      html |> Expect.stringContains "its caption names the changed binding and what to do" said
-      said |> Expect.stringContains "it says the change is saved but not live" "saved but not live"
-      said |> Expect.stringContains "it names the first remedy" "Apply to this session"
-      said |> Expect.stringContains "and the second, with what it covers" "Rebuild and reload makes every changed file live"
-      html.Contains (PaneNote.text PaneNote.ChangesGoToAnUnwatchedFile) |> Expect.isFalse "the standing rule is not said beside it"
-      LiveBindingsTweakView.pendingChanges pending |> Expect.equal "the names the caption follows" [ "person" ]
-      LiveBindingsTweakView.pendingChanges withKnob |> Expect.isEmpty "nothing pending, nothing named"
-
-    testCase "WHY — values come first: the mode buttons live in the Display panel, the standard mode spends no line on its meaning, and a mode that is not the standard says what it does on one line" <| fun _ ->
-      for mode in ValueWalk.all do
-        let html = dockWithPanel TweakView.none mode [ person ]
-        (dockWith TweakView.none mode On [ person ]).Contains DockIds.ModeLabel |> Expect.isFalse "the pane's own header holds no mode buttons"
-        html |> Expect.stringContains "the group's label" (PaneNote.text PaneNote.ModeGoverns)
-        html |> Expect.stringContains "the group is named by that label" (sprintf "aria-labelledby=\"%s\"" DockIds.ModeLabel)
-        html |> Expect.stringContains "the label has the id the group names" (sprintf "id=\"%s\"" DockIds.ModeLabel)
-        match ModeCaption.ofMode mode with
-        | ModeCaption.NotShown ->
-          mode |> Expect.equal "only the standard mode is quiet" ValueWalk.standard
-          html.Contains "live-mode-caption" |> Expect.isFalse "no line for the standard mode"
-        | ModeCaption.Shown chosen ->
-          chosen |> Expect.equal "the caption is for the chosen mode" mode
-          html |> Expect.stringContains (sprintf "the meaning of %s, as text" (ValueWalk.name mode)) (PaneNote.text (PaneNote.ModeMeans mode))
-          count "data-testid=\"live-mode-caption\"" html |> Expect.equal "exactly one caption" 1
-      ValueWalk.all |> List.filter (fun mode -> ModeCaption.ofMode mode = ModeCaption.NotShown) |> Expect.equal "exactly one mode is the standard" [ ValueWalk.standard ]
-      ValueWalk.all |> List.map (fun mode -> PaneNote.text (PaneNote.ModeMeans mode)) |> List.distinct |> List.length |> Expect.equal "each mode says its own thing" 3
-      PaneNote.text (PaneNote.ModeMeans WalkEverything) |> Expect.stringContains "Everything says it runs getters" "runs your property getters"
-
-    testCase "WHY — the Type column shows F# names and keeps the full .NET name in the tooltip" <| fun _ ->
-      let typed = { node "xs" NodeKind.Leaf "[1; 2]" [] with TypeName = "FSharpList`1[Int32]" }
-      let root = { Name = "xs"; TypeSignature = "T"; Root = typed }
-      let html = dockWith TweakView.none ValueWalk.standard On [ root ]
-      html |> Expect.stringContains "the F# spelling is the text" ">int list<"
-      html |> Expect.stringContains "the full .NET name is the tooltip" "title=\"FSharpList`1[Int32]\""
-      let visible = Text.RegularExpressions.Regex.Matches(html, "class=\"live-type\"[^>]*>([^<]*)<") |> Seq.map (fun m -> m.Groups.[1].Value) |> List.ofSeq
-      visible |> Expect.isNonEmpty "a type cell was drawn"
-      for text in visible do text.Contains "`" |> Expect.isFalse "no backtick in the visible type"
-
-    testCase "the stamp says what it is, with no generation number and no eval jargon: the values as of a time" <| fun _ ->
-      let html = dockWith TweakView.none ValueWalk.standard On [ person ]
-      html |> Expect.stringContains "the stamp" (PaneNote.text (PaneNote.ValuesAsOf ""))
-      html.Contains "gen 7" |> Expect.isFalse "no bare generation number"
-      html.Contains "after eval" |> Expect.isFalse "no eval jargon"
-
-    testCase "WHY — the stamp is on the output panel's clock, UTC, and says so, because two times on one screen that differ by the machine's offset read as a bug" <| fun _ ->
-      // The output lines beside the pane print the daemon's UTC clock. The stamp used the machine's local time, so a machine at
-      // UTC-6 showed 11:17:31 under output lines stamped 17:17:31: the same moment, written two ways.
-      let walked = view [ person ]
-      let at = DateTimeOffset(2026, 11, 5, 17, 17, 31, TimeSpan.Zero)
-      let html = dock (WalkedBindings { walked with Snapshot = { walked.Snapshot with CapturedAt = at } })
-      html |> Expect.stringContains "the stamp is the UTC time, labelled" (PaneNote.text (PaneNote.ValuesAsOf "17:17:31 UTC"))
-
-    testCase "WHY — the legend sits in the Display panel, closed until opened, and has one line for every badge and every glyph, generated from the sets they come from" <| fun _ ->
-      (dockWith withKnob ValueWalk.standard On [ person ]).Contains "live-legend" |> Expect.isFalse "the pane's own header holds no legend"
-      let html = dockWithPanel withKnob ValueWalk.standard [ person ]
-      let opening = Text.RegularExpressions.Regex.Match(html, "<details[^>]*id=\"live-legend\"[^>]*>")
-      opening.Success |> Expect.isTrue "the legend is a details element"
-      opening.Value.Contains " open" |> Expect.isFalse "and it starts closed"
-      html |> Expect.stringContains "its summary says what it is for" (PaneNote.text PaneNote.LegendSummary)
-      count "data-testid=\"live-legend-tag\"" html |> Expect.equal "a line per badge" StateTag.all.Length
-      count "data-testid=\"live-legend-glyph\"" html |> Expect.equal "a line per glyph" GlyphKind.all.Length
-      for tag in StateTag.all do
-        html |> Expect.stringContains (sprintf "the badge %A is named" tag) (tagLabel tag)
-        html |> Expect.stringContains (sprintf "and explained" ) (tagMeaning tag)
-      for glyph in GlyphKind.all do
-        html |> Expect.stringContains (sprintf "the glyph %A is explained" glyph) (GlyphKind.meaning glyph)
-
-    testCase "WHY — information reads as information: the reach hint is in the dim text colour and not a link's blue, and the count of bindings no file holds is plain text and not a bordered box" <| fun _ ->
-      let hint = ruleBody ".live-detail.live-tone-info"
-      hint |> Expect.stringContains "the dim text colour" "var(--fg-dim)"
-      hint.Contains "--fg-blue" |> Expect.isFalse "not the colour of a link"
-      hint.Contains "--fg-yellow" |> Expect.isFalse "not the warning colour"
-      ruleBody ".live-binding-node > .live-preview:has(+ .live-number-tag)" |> Expect.stringContains "a value with its word keeps to its own width, so the word sits beside it" "flex: 0 1 auto"
-      let chip = ruleBody ".live-repl-chip"
-      chip.Contains "border" |> Expect.isFalse "no box around the count"
-      chip.Contains "padding" |> Expect.isFalse "and no padding that makes it a button's shape"
-
-    testCase "every glyph a row can wear is one the legend lists, and the closed set names every case of the glyph's own kinds" <| fun _ ->
-      GlyphKind.all.Length |> Expect.equal "the list names every case" (Microsoft.FSharp.Reflection.FSharpType.GetUnionCases(typeof<GlyphKind>).Length)
-      let kinds =
-        [ NodeKind.Leaf, "String"; NodeKind.Leaf, "Int32"; NodeKind.Leaf, "Boolean"; NodeKind.NotEvaluated NotEvaluatedReason.GetterRunsCode, "T"
-          NodeKind.Record, "T"; NodeKind.List, "T"; NodeKind.Map, "T"; NodeKind.Option, "T"; NodeKind.Union, "T"; NodeKind.Tuple, "T"
-          NodeKind.Array, "T"; NodeKind.Class, "T"; NodeKind.Closure, "T"; NodeKind.Cycle, "T"; NodeKind.Truncated, "T" ]
-      for kind, typeName in kinds do
-        let glyph = GlyphKind.ofNode kind typeName
-        List.contains glyph GlyphKind.all |> Expect.isTrue (sprintf "%A is in the legend" kind)
-        kindGlyph kind typeName |> Expect.equal "the drawn glyph is the kind's glyph" (GlyphKind.glyph glyph)
-      (kinds |> List.map (fun (kind, typeName) -> GlyphKind.ofNode kind typeName) |> List.distinct).Length
-      |> Expect.equal "the kinds reach every glyph" GlyphKind.all.Length
-
-    testCase "WHY — while a row differs from its file the heading's value says running and the knob's number says file, so no number is unlabelled" <| fun _ ->
-      let place : SourceRef =
-        { File = "/work/Tuning.fs"
-          Address = { ModulePath = []; BindingName = "gravity"; Path = [] }
-          Text = "9.9"
-          Hash = String('a', 64)
-          Span = { Line = 3; Column = 1; EndLine = 3; EndColumn = 3 }
-          Kind = ItemKind.Knob(LiteralValue.Real 9.9) }
-      let rowOf state : RowView =
-        { State = state
-          Control = Control.RealStepper(9.9, Step.Fraction 1)
-          Place = PlaceOf.Placed place
-          Watching = WatchStatus.Watched
-          Reload = RowReload.NoWriteYet
-          Undo = HistoryStep.NothingToStep
-          Redo = HistoryStep.NothingToStep
-          Through = ThroughCall.NoCall; Limits = SageFs.Features.Tweak.NumberLimits.unlimited; Storage = Storage.NotKnown; Push = PushOffer.NotOffered; Via = PushVia.RebindBinding }
-      let gravity = binding "gravity" NodeKind.Leaf []
-      let differing = dockWith { Rows = Map.ofList [ RowKey.top "gravity", rowOf (PersistenceState.DiffersFromFile("9.8", place)) ] } ValueWalk.standard On [ gravity ]
-      differing |> Expect.stringContains "the heading's value says running" "data-testid=\"tweak-running-tag\""
-      differing |> Expect.stringContains "the knob's number says file" "data-testid=\"tweak-file-tag\""
-      let inStep = dockWith { Rows = Map.ofList [ RowKey.top "gravity", rowOf (PersistenceState.InSource place) ] } ValueWalk.standard On [ gravity ]
-      inStep.Contains "tweak-running-tag" |> Expect.isFalse "a row in step has one number"
-      inStep.Contains "tweak-file-tag" |> Expect.isFalse "and needs no word for it"
-
-    testCase "WHY — every binding the title bar counts as not in a file wears its badge on its row, so the number and the rows agree" <| fun _ ->
-      let replOnly : RowView =
-        { State = PersistenceState.NotInAFile NotInFileWhy.NoOwnedFileBindsIt
-          Control = Control.NoControl
-          Place = PlaceOf.NotPlaced
-          Watching = WatchStatus.Watched
-          Reload = RowReload.NoWriteYet
-          Undo = HistoryStep.NothingToStep
-          Redo = HistoryStep.NothingToStep
-          Through = ThroughCall.NoCall; Limits = SageFs.Features.Tweak.NumberLimits.unlimited; Storage = Storage.NotKnown; Push = PushOffer.NotOffered; Via = PushVia.RebindBinding }
-      let tweaks : TweakView = { Rows = Map.ofList [ RowKey.top "person", replOnly; RowKey.top "scores", replOnly ] }
-      let html = dockWith tweaks ValueWalk.standard On [ person; scores ]
-      let counted = TweakView.replOnlyCount tweaks [ "person"; "scores" ]
-      count "data-testid=\"tweak-row-badge\"" html |> Expect.equal "a badge per counted binding" counted
-      html |> Expect.stringContains "the chip's number is that count" (PaneNote.text (PaneNote.NotInAnyFile counted))
-      html |> Expect.stringContains "the badge says what it is" (tagLabel StateTag.NotInAFile)
-
-    testCase "WHY — a sentence about a call is said once for the rows it covers, because 'makeRig builds this value' under each of a record's fields was the same line twice" <| fun _ ->
-      // Reviewers read the repeat as clutter that "reads as a separate item". Consecutive rows that owe the same sentence say it on the
-      // first, and the others are silent; a row with a different sentence says its own.
-      let viaCall (callee: string) : RowView =
-        { State = PersistenceState.Held
-          Control = Control.NoControl
-          Place = PlaceOf.NotPlaced
-          Watching = WatchStatus.Watched
-          Reload = RowReload.NoWriteYet
-          Undo = HistoryStep.NothingToStep
-          Redo = HistoryStep.NothingToStep
-          Through = ThroughCall.CouldNotFollow(Refusal.NoCalleeInFiles callee); Limits = SageFs.Features.Tweak.NumberLimits.unlimited; Storage = Storage.NotKnown; Push = PushOffer.NotOffered; Via = PushVia.RebindBinding }
-      let fieldKey (label: string) : RowKey = { Binding = "rig"; Labels = [ label ] }
-      let tweaks : TweakView =
-        { Rows = Map.ofList [ fieldKey "Mass", viaCall "makeRig"; fieldKey "Drag", viaCall "makeRig"; fieldKey "Spin", viaCall "makeSpin" ] }
-      let rig = binding "rig" NodeKind.Record [ node "Mass" NodeKind.Leaf "80.0" []; node "Drag" NodeKind.Leaf "0.25" []; node "Spin" NodeKind.Leaf "1.0" [] ]
-      let html = dockWith tweaks ValueWalk.standard On [ rig ]
-      count "Built by makeRig," html |> Expect.equal "the shared sentence is said once" 1
-      count "Built by makeSpin," html |> Expect.equal "a different sentence is still said" 1
-
-    testCase "WHY — at the standard mode the header spends no line at all: no line of its own for the mode, no standing edit caption, and no mode buttons or legend, which are in the Display panel" <| fun _ ->
-      let head (html: string) =
-        let start = html.IndexOf "class=\"live-pane-head\""
-        html.Substring(start, html.IndexOf("id=\"live-tree\"", start) - start)
-      let standardHead = head (dockWith withKnob ValueWalk.standard On [ person ])
-      standardHead.Contains "live-containment" |> Expect.isFalse "nothing in the head takes a full line at the standard mode"
-      standardHead.Contains "live-writes-caption" |> Expect.isFalse "no change is pending, so no edit caption"
-      standardHead.Contains "live-mode-btn" |> Expect.isFalse "the mode buttons are not in the head"
-      standardHead.Contains "live-legend" |> Expect.isFalse "and neither is the legend"
-      let otherHead = head (dockWith withKnob WalkEverything On [ person ])
-      count "live-containment" otherHead |> Expect.equal "a mode that is not the standard takes exactly one more line" 1
-
-    testCase "WHY — a state tag says what is true, in words a person uses: 'in the file', 'expandable', and 'saved but not live' for a file that is ahead of the app" <| fun _ ->
-      // Reviewers read "DIFFERS FROM THE FILE" over a sentence that said "Saved to the file" as a contradiction (is the file the same
-      // or not?), "IN SOURCE" as unrelated to "NOT IN A FILE", and "MADE OF PARTS" as vague. The pairs now read as pairs.
-      LiveBindingsTweakView.tagLabel StateTag.InSource |> Expect.equal "the pair of 'not in a file'" "in the file"
-      LiveBindingsTweakView.tagLabel StateTag.MadeOfParts |> Expect.equal "what a record or list is" "expandable"
-      LiveBindingsTweakView.tagLabel StateTag.DiffersFromFile |> Expect.equal "what the row says about the app: the file's value has not been applied, and the program is not stopped" "saved but not live"
-
-    testCase "WHY — the label on the mode buttons is plain: it says they govern what is looked at inside an object, not 'class values'" <| fun _ ->
-      // Three reviewers: "Class values is not explained, what is a class, what does Safe do". The label names the act.
-      PaneNote.text PaneNote.ModeGoverns |> Expect.equal "the label" "Show inside objects (Safe skips properties that could run your code):"
-
-    testCase "WHY — the view panel offers only the settings the list still obeys: state and source always have their own columns above 900px, so a Show state switch set to Off beside a State column on screen read as a bug" <| fun _ ->
-      ViewAxis.drawn |> Expect.equal "type, the changes strip, long values and row height" [ ViewAxis.TypeColumn; ViewAxis.ChangesStrip; ViewAxis.ValueMode; ViewAxis.RowHeight ]
-
-    testCase "WHY — a value carries its full text as a title, because the cell clips a long one with an ellipsis and the rest was out of reach" <| fun _ ->
-      let long = "{ JumpVelocity = 13.2; CoyoteTime = 0.12; Buffer = 0.08; Apex = 0.4 }"
-      let b = { Name = "feel"; TypeSignature = "Feel"; Root = node "feel" NodeKind.Leaf long [] }
-      let html = dock (WalkedBindings(view [ b ]))
-      let titles = Text.RegularExpressions.Regex.Matches(html, "class=\"live-preview[^\"]*\" title=\"([^\"]*)\"") |> Seq.map (fun m -> m.Groups.[1].Value) |> List.ofSeq
-      titles |> Expect.contains "the preview's title is the whole value" long
-
-    testCase "WHY — the walked tree is headed by the names of its columns, so a chip or a knob in a column has a label, and the type label follows the Type setting" <| fun _ ->
-      // Above 900px the rows share columns (the CSS lays them out), and a column nobody names is a column a reader has to guess.
-      // The header is decoration for the eye: the rows carry their own accessible names.
-      let on = dock (WalkedBindings(view [ person ]))
-      on |> Expect.stringContains "the header is drawn" "live-cols"
-      for name in [ "Name · running value"; "State"; "Source"; "Edit (saves to file)" ] do on |> Expect.stringContains (sprintf "the %s column is named" name) name
-      on |> Expect.stringContains "the type column is named while it is shown" ">Type<"
-      let off = renderDockWith { View.recommended ViewWorkflow.Repl with Layout = { (View.recommended ViewWorkflow.Repl).Layout with Type = Off } } None TweakView.none SessionInView "abcd1234" (WalkedBindings(view [ person ])) None |> decoded
-      off.Contains ">Type<" |> Expect.isFalse "and the label goes when the column is off"
-      let header = Text.RegularExpressions.Regex.Match(on, "<div[^>]*class=\"live-cols\"[^>]*>").Value
-      header |> Expect.stringContains "it is hidden from assistive technology, the rows speak for themselves" "aria-hidden=\"true\""
-
-    testPropertyWithConfig propConfig "WHY — no sentence the pane says about itself carries a raw case name, a backtick or a format hole"
-      (Prop.forAll (Arb.fromGen (Gen.elements allNotes)) (fun note ->
-        let said = PaneNote.text note
-        not (String.IsNullOrWhiteSpace said) && not (said.Contains "`") && not (said.Contains "%") && not (said.Contains "WalkSafe") && not (said.Contains "NoNameMatches")))
-  ]
+<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>SageFs.Tests/LiveBindingsDockTests.fs</title>
+<link rel="stylesheet" href="../grug.css">
+<link rel="stylesheet" href="../art/art.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+</head><body class="source-viewer">
+<p class="back"><a href="../index.html">back to the school</a></p>
+<h1>SageFs.Tests/LiveBindingsDockTests.fs</h1>
+<pre class="src">
+<a id="L1"></a><span class="ln">   1</span>  <span class="hljs-comment">/// The bottom dock as the dashboard renders it: the live bindings where the Evaluate box used to be. Whatever the session is</span>
+<a id="L2"></a><span class="ln">   2</span>  <span class="hljs-comment">/// doing the dock says something (a tree, or ONE line that says why there is no tree), the pin opens it anyway, and the tree</span>
+<a id="L3"></a><span class="ln">   3</span>  <span class="hljs-comment">/// shows each row&#39;s kind, a filter by name and a pin to the top. All of it goes through Datastar&#39;s typed helpers.</span>
+<a id="L4"></a><span class="ln">   4</span>  <span class="hljs-keyword">module</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">LiveBindingsDockTests</span>
+<a id="L5"></a><span class="ln">   5</span>  
+<a id="L6"></a><span class="ln">   6</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">System</span>
+<a id="L7"></a><span class="ln">   7</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>
+<a id="L8"></a><span class="ln">   8</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Expecto</span>.<span class="hljs-title">Flip</span>
+<a id="L9"></a><span class="ln">   9</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">FsCheck</span>
+<a id="L10"></a><span class="ln">  10</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">FsCheck</span>.<span class="hljs-title">FSharp</span>
+<a id="L11"></a><span class="ln">  11</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">Falco</span>.<span class="hljs-title">Markup</span>
+<a id="L12"></a><span class="ln">  12</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>
+<a id="L13"></a><span class="ln">  13</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>
+<a id="L14"></a><span class="ln">  14</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveBindingsPane</span>
+<a id="L15"></a><span class="ln">  15</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">LiveValueTree</span>
+<a id="L16"></a><span class="ln">  16</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">TweakAddress</span>
+<a id="L17"></a><span class="ln">  17</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">LiteralEdit</span>
+<a id="L18"></a><span class="ln">  18</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">Nudge</span>
+<a id="L19"></a><span class="ln">  19</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">BindingTweak</span>
+<a id="L20"></a><span class="ln">  20</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">BindingTweakRows</span>
+<a id="L21"></a><span class="ln">  21</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>
+<a id="L22"></a><span class="ln">  22</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">DashboardTypes</span>
+<a id="L23"></a><span class="ln">  23</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">DockPanes</span>
+<a id="L24"></a><span class="ln">  24</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">LiveBindingsDock</span>
+<a id="L25"></a><span class="ln">  25</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">LiveBindingsTweakView</span>
+<a id="L26"></a><span class="ln">  26</span>  <span class="hljs-keyword">open</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">SharedGenerators</span>
+<a id="L27"></a><span class="ln">  27</span>  
+<a id="L28"></a><span class="ln">  28</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> decoded (node<span class="hljs-symbol">:</span> <span class="hljs-title">XmlNode</span>) <span class="hljs-symbol">=</span> <span class="hljs-title">Net</span>.<span class="hljs-title">WebUtility</span>.<span class="hljs-title">HtmlDecode</span>(renderNode node)
+<a id="L29"></a><span class="ln">  29</span>  
+<a id="L30"></a><span class="ln">  30</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> node label kind (preview<span class="hljs-symbol">:</span> string) children <span class="hljs-symbol">:</span> <span class="hljs-title">LiveValueNode</span> <span class="hljs-symbol">=</span>
+<a id="L31"></a><span class="ln">  31</span>    { <span class="hljs-title">Label</span> <span class="hljs-symbol">=</span> label
+<a id="L32"></a><span class="ln">  32</span>      <span class="hljs-title">TypeName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;T&quot;</span>
+<a id="L33"></a><span class="ln">  33</span>      <span class="hljs-title">Preview</span> <span class="hljs-symbol">=</span> preview
+<a id="L34"></a><span class="ln">  34</span>      <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> kind
+<a id="L35"></a><span class="ln">  35</span>      <span class="hljs-title">Children</span> <span class="hljs-symbol">=</span> children
+<a id="L36"></a><span class="ln">  36</span>      <span class="hljs-title">BestEffort</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L37"></a><span class="ln">  37</span>      <span class="hljs-title">Assign</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Assignment</span>.<span class="hljs-title">NotKnown</span>
+<a id="L38"></a><span class="ln">  38</span>      <span class="hljs-title">Depth</span> <span class="hljs-symbol">=</span> <span class="hljs-number">0</span> }
+<a id="L39"></a><span class="ln">  39</span>  
+<a id="L40"></a><span class="ln">  40</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> binding name kind children <span class="hljs-symbol">:</span> <span class="hljs-title">LiveBindingValue</span> <span class="hljs-symbol">=</span>
+<a id="L41"></a><span class="ln">  41</span>    { <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> name; <span class="hljs-title">TypeSignature</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;T&quot;</span>; <span class="hljs-title">Root</span> <span class="hljs-symbol">=</span> node name kind <span class="hljs-string">&quot;{ ... }&quot;</span> children }
+<a id="L42"></a><span class="ln">  42</span>  
+<a id="L43"></a><span class="ln">  43</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> view (bindings<span class="hljs-symbol">:</span> <span class="hljs-title">LiveBindingValue</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">PaneView</span> <span class="hljs-symbol">=</span>
+<a id="L44"></a><span class="ln">  44</span>    { <span class="hljs-title">Snapshot</span> <span class="hljs-symbol">=</span>
+<a id="L45"></a><span class="ln">  45</span>        { <span class="hljs-title">SessionId</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;abcd1234&quot;</span>
+<a id="L46"></a><span class="ln">  46</span>          <span class="hljs-title">Generation</span> <span class="hljs-symbol">=</span> <span class="hljs-number">7L</span>
+<a id="L47"></a><span class="ln">  47</span>          <span class="hljs-title">Bindings</span> <span class="hljs-symbol">=</span> bindings
+<a id="L48"></a><span class="ln">  48</span>          <span class="hljs-title">Truncated</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">false</span>
+<a id="L49"></a><span class="ln">  49</span>          <span class="hljs-title">CapturedAt</span> <span class="hljs-symbol">=</span> <span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UnixEpoch</span> }
+<a id="L50"></a><span class="ln">  50</span>      <span class="hljs-title">Notes</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Mode</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ValueWalk</span>.standard; <span class="hljs-title">Click</span> <span class="hljs-symbol">=</span> <span class="hljs-title">NoClickYet</span> } }
+<a id="L51"></a><span class="ln">  51</span>  
+<a id="L52"></a><span class="ln">  52</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> dock (source<span class="hljs-symbol">:</span> <span class="hljs-title">BindingsSource</span>) <span class="hljs-symbol">=</span> renderDock <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> source <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L53"></a><span class="ln">  53</span>  
+<a id="L54"></a><span class="ln">  54</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> count (needle<span class="hljs-symbol">:</span> string) (html<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> html.<span class="hljs-title">Split</span>([<span class="hljs-symbol">|</span> needle <span class="hljs-symbol">|</span>], <span class="hljs-title">StringSplitOptions</span>.<span class="hljs-title">None</span>).<span class="hljs-title">Length</span> <span class="hljs-symbol">-</span> <span class="hljs-number">1</span>
+<a id="L55"></a><span class="ln">  55</span>  
+<a id="L56"></a><span class="ln">  56</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> person <span class="hljs-symbol">=</span> binding <span class="hljs-string">&quot;person&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Record</span> [ node <span class="hljs-string">&quot;Name&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;\&quot;Ada\&quot;&quot;</span> []; node <span class="hljs-string">&quot;Age&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;36&quot;</span> [] ]
+<a id="L57"></a><span class="ln">  57</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> scores <span class="hljs-symbol">=</span> binding <span class="hljs-string">&quot;scores&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">List</span> [ node <span class="hljs-string">&quot;[0]&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;1&quot;</span> [] ]
+<a id="L58"></a><span class="ln">  58</span>  
+<a id="L59"></a><span class="ln">  59</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L60"></a><span class="ln">  60</span>  <span class="hljs-keyword">let</span> dockStateTests <span class="hljs-symbol">=</span>
+<a id="L61"></a><span class="ln">  61</span>    testList <span class="hljs-string">&quot;the dock: every state says something&quot;</span> [
+<a id="L62"></a><span class="ln">  62</span>  
+<a id="L63"></a><span class="ln">  63</span>      testCase <span class="hljs-string">&quot;a session with bindings shows the tree with the pane&#39;s id, how many bindings there are, and no collapsed bar&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L64"></a><span class="ln">  64</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span>(view [ person; scores ]))
+<a id="L65"></a><span class="ln">  65</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the pane keeps its id&quot;</span> (sprintf <span class="hljs-string">&quot;id=\&quot;%s\&quot;&quot;</span> <span class="hljs-title">DomIds</span>.<span class="hljs-title">BindingsPanel</span>)
+<a id="L66"></a><span class="ln">  66</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the count&quot;</span> <span class="hljs-string">&quot;2 bindings&quot;</span>
+<a id="L67"></a><span class="ln">  67</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;a binding&#39;s name&quot;</span> <span class="hljs-string">&quot;person&quot;</span>
+<a id="L68"></a><span class="ln">  68</span>        html.<span class="hljs-title">Contains</span> <span class="hljs-title">DockIds</span>.<span class="hljs-title">CollapsedBar</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;nothing is collapsed&quot;</span>
+<a id="L69"></a><span class="ln">  69</span>        html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-pane live-hidden&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the pane is not hidden at first paint&quot;</span>
+<a id="L70"></a><span class="ln">  70</span>  
+<a id="L71"></a><span class="ln">  71</span>      testCase <span class="hljs-string">&quot;the pane carries its own fold, so the tree can be taken away without finding the drag handle&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L72"></a><span class="ln">  72</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span>(view [ person; scores ]))
+<a id="L73"></a><span class="ln">  73</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the fold&#39;s button&quot;</span> (sprintf <span class="hljs-string">&quot;id=\&quot;%s\&quot;&quot;</span> <span class="hljs-title">DockIds</span>.<span class="hljs-title">PaneCollapse</span>)
+<a id="L74"></a><span class="ln">  74</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the fold is a signal of its own&quot;</span> (sprintf <span class="hljs-string">&quot;$%s = !$%s&quot;</span> <span class="hljs-title">DockSignals</span>.<span class="hljs-title">LivePaneCollapsed</span> <span class="hljs-title">DockSignals</span>.<span class="hljs-title">LivePaneCollapsed</span>)
+<a id="L75"></a><span class="ln">  75</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the tree is hidden while the fold is on&quot;</span> (sprintf <span class="hljs-string">&quot;$%s&quot;</span> <span class="hljs-title">DockSignals</span>.<span class="hljs-title">LivePaneCollapsed</span>)
+<a id="L76"></a><span class="ln">  76</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the morph leaves the fold alone&quot;</span> <span class="hljs-string">&quot;data-preserve-attr=\&quot;class\&quot;&quot;</span>
+<a id="L77"></a><span class="ln">  77</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the button says whether the tree is open&quot;</span> <span class="hljs-string">&quot;aria-expanded&quot;</span>
+<a id="L78"></a><span class="ln">  78</span>  
+<a id="L79"></a><span class="ln">  79</span>      testCase <span class="hljs-string">&quot;a session with no bindings collapses to ONE line that says why, and the pane is there but hidden until the pin opens it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L80"></a><span class="ln">  80</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock <span class="hljs-title">NothingBound</span>
+<a id="L81"></a><span class="ln">  81</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the reason, in words&quot;</span> (<span class="hljs-title">CollapsedBecause</span>.text <span class="hljs-title">NothingBoundYet</span>)
+<a id="L82"></a><span class="ln">  82</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the bar&quot;</span> (sprintf <span class="hljs-string">&quot;id=\&quot;%s\&quot;&quot;</span> <span class="hljs-title">DockIds</span>.<span class="hljs-title">CollapsedBar</span>)
+<a id="L83"></a><span class="ln">  83</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;a pin to open it anyway&quot;</span> <span class="hljs-string">&quot;live-pane-pin&quot;</span>
+<a id="L84"></a><span class="ln">  84</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the pane is rendered, hidden at first paint&quot;</span> <span class="hljs-string">&quot;live-pane live-hidden&quot;</span>
+<a id="L85"></a><span class="ln">  85</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;its empty state says why too&quot;</span> <span class="hljs-string">&quot;live-bindings-empty&quot;</span>
+<a id="L86"></a><span class="ln">  86</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the pin picks which shows&quot;</span> (sprintf <span class="hljs-string">&quot;$%s&quot;</span> <span class="hljs-title">DockSignals</span>.<span class="hljs-title">LivePanePinned</span>)
+<a id="L87"></a><span class="ln">  87</span>  
+<a id="L88"></a><span class="ln">  88</span>      testCase <span class="hljs-string">&quot;with no session the dock says so, and offers no pin because there is nothing to pin it on&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L89"></a><span class="ln">  89</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderDock <span class="hljs-title">NoSessionInView</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-title">NothingBound</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L90"></a><span class="ln">  90</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the reason&quot;</span> (<span class="hljs-title">CollapsedBecause</span>.text <span class="hljs-title">NoSessionOpen</span>)
+<a id="L91"></a><span class="ln">  91</span>        html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-pane-pin&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no pin&quot;</span>
+<a id="L92"></a><span class="ln">  92</span>        html.<span class="hljs-title">Contains</span>(sprintf <span class="hljs-string">&quot;id=\&quot;%s\&quot;&quot;</span> <span class="hljs-title">DomIds</span>.<span class="hljs-title">BindingsPanel</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no pane to open&quot;</span>
+<a id="L93"></a><span class="ln">  93</span>  
+<a id="L94"></a><span class="ln">  94</span>      testCase <span class="hljs-string">&quot;FSI&#39;s printed bindings still show when no walk has come back, in the text panel, and say where they were read from&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L95"></a><span class="ln">  95</span>        <span class="hljs-keyword">let</span> printed <span class="hljs-symbol">:</span> <span class="hljs-title">BindingExplorer</span>.<span class="hljs-title">BindingInfo</span> <span class="hljs-symbol">=</span>
+<a id="L96"></a><span class="ln">  96</span>          { <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;x&quot;</span>; <span class="hljs-title">TypeSig</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;int&quot;</span>; <span class="hljs-title">Value</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Some</span> <span class="hljs-string">&quot;3&quot;</span>; <span class="hljs-title">CellIndex</span> <span class="hljs-symbol">=</span> <span class="hljs-number">1</span>; <span class="hljs-title">ShadowedBy</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">ReferencedIn</span> <span class="hljs-symbol">=</span> [] }
+<a id="L97"></a><span class="ln">  97</span>        <span class="hljs-keyword">let</span> scope <span class="hljs-symbol">:</span> <span class="hljs-title">BindingExplorer</span>.<span class="hljs-title">BindingScopeSnapshot</span> <span class="hljs-symbol">=</span>
+<a id="L98"></a><span class="ln">  98</span>          { <span class="hljs-title">Bindings</span> <span class="hljs-symbol">=</span> [ printed ]; <span class="hljs-title">ActiveBindings</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-string">&quot;x&quot;</span>, printed ]; <span class="hljs-title">ShadowedBindings</span> <span class="hljs-symbol">=</span> [] }
+<a id="L99"></a><span class="ln">  99</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock (<span class="hljs-title">PrintedBindings</span> scope)
+<a id="L100"></a><span class="ln"> 100</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;its name&quot;</span> <span class="hljs-string">&quot;x&quot;</span>
+<a id="L101"></a><span class="ln"> 101</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;its value&quot;</span> <span class="hljs-string">&quot;= 3&quot;</span>
+<a id="L102"></a><span class="ln"> 102</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;where it was read from&quot;</span> <span class="hljs-string">&quot;printed output&quot;</span>
+<a id="L103"></a><span class="ln"> 103</span>        (count (sprintf <span class="hljs-string">&quot;id=\&quot;%s\&quot;&quot;</span> <span class="hljs-title">DomIds</span>.<span class="hljs-title">BindingsPanel</span>) html) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the id appears once&quot;</span> <span class="hljs-number">1</span>
+<a id="L104"></a><span class="ln"> 104</span>  
+<a id="L105"></a><span class="ln"> 105</span>      testPropertyWithConfig propConfig <span class="hljs-string">&quot;whatever the session holds, the dock is never blank: it shows bindings or a reason&quot;</span>
+<a id="L106"></a><span class="ln"> 106</span>        (<span class="hljs-title">Prop</span>.forAll (<span class="hljs-title">Arb</span>.fromGen (<span class="hljs-title">Gen</span>.zip (<span class="hljs-title">Gen</span>.elements [ <span class="hljs-title">NoSessionInView</span>; <span class="hljs-title">SessionInView</span> ]) (<span class="hljs-title">Gen</span>.choose (<span class="hljs-number">0</span>, <span class="hljs-number">6</span>)))) (<span class="hljs-keyword">fun</span> (session, n) <span class="hljs-symbol">-&gt;</span>
+<a id="L107"></a><span class="ln"> 107</span>          <span class="hljs-keyword">let</span> bindings <span class="hljs-symbol">=</span> [ <span class="hljs-keyword">for</span> i <span class="hljs-keyword">in</span> <span class="hljs-number">1..n</span> <span class="hljs-symbol">-&gt;</span> binding (sprintf <span class="hljs-string">&quot;b%d&quot;</span> i) <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> [] ]
+<a id="L108"></a><span class="ln"> 108</span>          <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderDock session <span class="hljs-string">&quot;abcd1234&quot;</span> (<span class="hljs-keyword">match</span> n <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">NothingBound</span> <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">WalkedBindings</span>(view bindings)) <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L109"></a><span class="ln"> 109</span>          <span class="hljs-keyword">match</span> session, n <span class="hljs-keyword">with</span>
+<a id="L110"></a><span class="ln"> 110</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">NoSessionInView</span>, _ <span class="hljs-symbol">-&gt;</span> html.<span class="hljs-title">Contains</span>(<span class="hljs-title">CollapsedBecause</span>.text <span class="hljs-title">NoSessionOpen</span>)
+<a id="L111"></a><span class="ln"> 111</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionInView</span>, <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> html.<span class="hljs-title">Contains</span>(<span class="hljs-title">CollapsedBecause</span>.text <span class="hljs-title">NothingBoundYet</span>)
+<a id="L112"></a><span class="ln"> 112</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">SessionInView</span>, _ <span class="hljs-symbol">-&gt;</span> html.<span class="hljs-title">Contains</span>(sprintf <span class="hljs-string">&quot;%d binding&quot;</span> n)))
+<a id="L113"></a><span class="ln"> 113</span>    ]
+<a id="L114"></a><span class="ln"> 114</span>  
+<a id="L115"></a><span class="ln"> 115</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L116"></a><span class="ln"> 116</span>  <span class="hljs-keyword">let</span> dockTreeTests <span class="hljs-symbol">=</span>
+<a id="L117"></a><span class="ln"> 117</span>    testList <span class="hljs-string">&quot;the dock&#39;s tree: kind, filter, pin&quot;</span> [
+<a id="L118"></a><span class="ln"> 118</span>  
+<a id="L119"></a><span class="ln"> 119</span>      testCase <span class="hljs-string">&quot;WHY — a row&#39;s kind is a small glyph with the word on hover and as its accessible name, because the shape says what a node is and a boxed word on every row costs width&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L120"></a><span class="ln"> 120</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span>(view [ person; scores ]))
+<a id="L121"></a><span class="ln"> 121</span>        (count <span class="hljs-string">&quot;live-glyph&quot;</span> html, <span class="hljs-number">5</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isGreaterThanOrEqual <span class="hljs-string">&quot;a glyph on every row&quot;</span>
+<a id="L122"></a><span class="ln"> 122</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;a record&#39;s word on hover&quot;</span> <span class="hljs-string">&quot;title=\&quot;record\&quot;&quot;</span>
+<a id="L123"></a><span class="ln"> 123</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;and as its name&quot;</span> <span class="hljs-string">&quot;aria-label=\&quot;record\&quot;&quot;</span>
+<a id="L124"></a><span class="ln"> 124</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;a list&quot;</span> <span class="hljs-string">&quot;title=\&quot;list\&quot;&quot;</span>
+<a id="L125"></a><span class="ln"> 125</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;a leaf&quot;</span> <span class="hljs-string">&quot;title=\&quot;value\&quot;&quot;</span>
+<a id="L126"></a><span class="ln"> 126</span>        html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-kind&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no boxed word&quot;</span>
+<a id="L127"></a><span class="ln"> 127</span>        kindLabel <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Class</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;class&quot;</span> <span class="hljs-string">&quot;class&quot;</span>
+<a id="L128"></a><span class="ln"> 128</span>        kindLabel (<span class="hljs-title">NodeKind</span>.<span class="hljs-title">NotEvaluated</span> <span class="hljs-title">NotEvaluatedReason</span>.<span class="hljs-title">GetterLoops</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;held&quot;</span> <span class="hljs-string">&quot;held&quot;</span>
+<a id="L129"></a><span class="ln"> 129</span>  
+<a id="L130"></a><span class="ln"> 130</span>      testCase <span class="hljs-string">&quot;every kind of node has a glyph, and a leaf&#39;s glyph says whether it is text or a number&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L131"></a><span class="ln"> 131</span>        <span class="hljs-keyword">let</span> kinds <span class="hljs-symbol">=</span>
+<a id="L132"></a><span class="ln"> 132</span>          [ <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">NotEvaluated</span> <span class="hljs-title">NotEvaluatedReason</span>.<span class="hljs-title">GetterLoops</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Record</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">List</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Map</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Option</span>
+<a id="L133"></a><span class="ln"> 133</span>            <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Union</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Tuple</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Array</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Class</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Closure</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Cycle</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Truncated</span> ]
+<a id="L134"></a><span class="ln"> 134</span>        <span class="hljs-keyword">for</span> kind <span class="hljs-keyword">in</span> kinds <span class="hljs-keyword">do</span>
+<a id="L135"></a><span class="ln"> 135</span>          (<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span>(kindGlyph kind <span class="hljs-string">&quot;T&quot;</span>)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse (sprintf <span class="hljs-string">&quot;%s has a glyph&quot;</span> (kindLabel kind))
+<a id="L136"></a><span class="ln"> 136</span>        kindGlyph <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;String&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;text&quot;</span> <span class="hljs-string">&quot;ab&quot;</span>
+<a id="L137"></a><span class="ln"> 137</span>        <span class="hljs-keyword">for</span> number <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;Int32&quot;</span>; <span class="hljs-string">&quot;Int64&quot;</span>; <span class="hljs-string">&quot;Double&quot;</span>; <span class="hljs-string">&quot;Single&quot;</span>; <span class="hljs-string">&quot;Decimal&quot;</span>; <span class="hljs-string">&quot;Byte&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L138"></a><span class="ln"> 138</span>          kindGlyph <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> number <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal (sprintf <span class="hljs-string">&quot;%s is a number&quot;</span> number) <span class="hljs-string">&quot;#&quot;</span>
+<a id="L139"></a><span class="ln"> 139</span>        kindGlyph <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;Person&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;anything else&quot;</span> <span class="hljs-string">&quot;&#183;&quot;</span>
+<a id="L140"></a><span class="ln"> 140</span>        kindGlyph <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Record</span> <span class="hljs-string">&quot;Person&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a record&quot;</span> <span class="hljs-string">&quot;{}&quot;</span>
+<a id="L141"></a><span class="ln"> 141</span>  
+<a id="L142"></a><span class="ln"> 142</span>      testCase <span class="hljs-string">&quot;WHY — a row reads glyph, name, value, then type, because the value belongs next to its name and the type is the quietest part&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L143"></a><span class="ln"> 143</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span>(view [ person ]))
+<a id="L144"></a><span class="ln"> 144</span>        <span class="hljs-keyword">let</span> at (needle<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span> html.<span class="hljs-title">IndexOf</span>(needle, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>)
+<a id="L145"></a><span class="ln"> 145</span>        (at <span class="hljs-string">&quot;live-glyph&quot;</span> <span class="hljs-symbol">&lt;</span> at <span class="hljs-string">&quot;class=\&quot;live-name\&quot;&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;glyph before name&quot;</span>
+<a id="L146"></a><span class="ln"> 146</span>        (at <span class="hljs-string">&quot;class=\&quot;live-name\&quot;&quot;</span> <span class="hljs-symbol">&lt;</span> at <span class="hljs-string">&quot;live-preview&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;name before value&quot;</span>
+<a id="L147"></a><span class="ln"> 147</span>        (at <span class="hljs-string">&quot;live-preview&quot;</span> <span class="hljs-symbol">&lt;</span> at <span class="hljs-string">&quot;class=\&quot;live-type\&quot;&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;value before type&quot;</span>
+<a id="L148"></a><span class="ln"> 148</span>  
+<a id="L149"></a><span class="ln"> 149</span>      testCase <span class="hljs-string">&quot;WHY — the title is a panel heading with no red circle, because red means failure everywhere else and this pane is working&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L150"></a><span class="ln"> 150</span>        <span class="hljs-keyword">for</span> html <span class="hljs-keyword">in</span> [ dock (<span class="hljs-title">WalkedBindings</span>(view [ person ])); dock <span class="hljs-title">NothingBound</span> ] <span class="hljs-keyword">do</span>
+<a id="L151"></a><span class="ln"> 151</span>          html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;&#128308;&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no red circle in either state of the pane&quot;</span>
+<a id="L152"></a><span class="ln"> 152</span>          html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the title&quot;</span> <span class="hljs-string">&quot;Live bindings&quot;</span>
+<a id="L153"></a><span class="ln"> 153</span>  
+<a id="L154"></a><span class="ln"> 154</span>      testCase <span class="hljs-string">&quot;WHY — REPL only is said once in the title bar with its reason on hover, and a count, because ten rows saying it again cost ten lines&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L155"></a><span class="ln"> 155</span>        <span class="hljs-keyword">let</span> replOnly <span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span> <span class="hljs-symbol">=</span>
+<a id="L156"></a><span class="ln"> 156</span>          { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span> <span class="hljs-title">NotInFileWhy</span>.<span class="hljs-title">NoOwnedFileBindsIt</span>
+<a id="L157"></a><span class="ln"> 157</span>            <span class="hljs-title">Control</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Control</span>.<span class="hljs-title">NoControl</span>
+<a id="L158"></a><span class="ln"> 158</span>            <span class="hljs-title">Place</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span>
+<a id="L159"></a><span class="ln"> 159</span>            <span class="hljs-title">Watching</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">Watched</span>
+<a id="L160"></a><span class="ln"> 160</span>            <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">NoWriteYet</span>
+<a id="L161"></a><span class="ln"> 161</span>            <span class="hljs-title">Undo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L162"></a><span class="ln"> 162</span>            <span class="hljs-title">Redo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L163"></a><span class="ln"> 163</span>            <span class="hljs-title">Through</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">NoCall</span>; <span class="hljs-title">Limits</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">NumberLimits</span>.unlimited; <span class="hljs-title">Storage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Storage</span>.<span class="hljs-title">NotKnown</span>; <span class="hljs-title">Push</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushOffer</span>.<span class="hljs-title">NotOffered</span>; <span class="hljs-title">Via</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushVia</span>.<span class="hljs-title">RebindBinding</span> }
+<a id="L164"></a><span class="ln"> 164</span>        <span class="hljs-keyword">let</span> tweaks <span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Rows</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-title">RowKey</span>.top <span class="hljs-string">&quot;person&quot;</span>, replOnly; <span class="hljs-title">RowKey</span>.top <span class="hljs-string">&quot;scores&quot;</span>, replOnly ] }
+<a id="L165"></a><span class="ln"> 165</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderDockWith (<span class="hljs-title">SageFs</span>.<span class="hljs-title">View</span>.recommended <span class="hljs-title">SageFs</span>.<span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span>) <span class="hljs-title">None</span> tweaks <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> (<span class="hljs-title">WalkedBindings</span>(view [ person; scores ])) <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L166"></a><span class="ln"> 166</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the count, in the bar, in words that say what it counts&quot;</span> (<span class="hljs-title">PaneNote</span>.text (<span class="hljs-title">PaneNote</span>.<span class="hljs-title">NotInAnyFile</span> <span class="hljs-number">2</span>))
+<a id="L167"></a><span class="ln"> 167</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the chip&#39;s own test id&quot;</span> <span class="hljs-string">&quot;data-testid=\&quot;live-repl-only\&quot;&quot;</span>
+<a id="L168"></a><span class="ln"> 168</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the reason on hover&quot;</span> <span class="hljs-string">&quot;nothing to save it to&quot;</span>
+<a id="L169"></a><span class="ln"> 169</span>        count <span class="hljs-string">&quot;Bound in the REPL&quot;</span> html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the sentence appears once, in the chip, and not on each row&quot;</span> <span class="hljs-number">1</span>
+<a id="L170"></a><span class="ln"> 170</span>        (dock (<span class="hljs-title">WalkedBindings</span>(view [ person; scores ]))).<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-repl-only&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no chip when the files were not asked about&quot;</span>
+<a id="L171"></a><span class="ln"> 171</span>  
+<a id="L172"></a><span class="ln"> 172</span>      testCase <span class="hljs-string">&quot;WHY — the chip says what it counts: bindings no file defines, and never the word REPL a new user has not met&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L173"></a><span class="ln"> 173</span>        <span class="hljs-keyword">for</span> count <span class="hljs-keyword">in</span> [ <span class="hljs-number">1</span>; <span class="hljs-number">2</span>; <span class="hljs-number">30</span> ] <span class="hljs-keyword">do</span>
+<a id="L174"></a><span class="ln"> 174</span>          <span class="hljs-keyword">let</span> said <span class="hljs-symbol">=</span> <span class="hljs-title">PaneNote</span>.text (<span class="hljs-title">PaneNote</span>.<span class="hljs-title">NotInAnyFile</span> count)
+<a id="L175"></a><span class="ln"> 175</span>          said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the number&quot;</span> (string count)
+<a id="L176"></a><span class="ln"> 176</span>          said.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;REPL&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no jargon on the chip&quot;</span>
+<a id="L177"></a><span class="ln"> 177</span>          said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;what it counts&quot;</span> <span class="hljs-string">&quot;file&quot;</span>
+<a id="L178"></a><span class="ln"> 178</span>  
+<a id="L179"></a><span class="ln"> 179</span>      testCase <span class="hljs-string">&quot;the filter is a typed signal binding, and each binding hides itself by name through a typed class toggle&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L180"></a><span class="ln"> 180</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span>(view [ person; scores ]))
+<a id="L181"></a><span class="ln"> 181</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the filter box is bound (Datastar writes the camelCase signal in kebab case)&quot;</span> <span class="hljs-string">&quot;data-bind:live-filter&quot;</span>
+<a id="L182"></a><span class="ln"> 182</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;a binding hides when the filter does not match&quot;</span> <span class="hljs-string">&quot;data-class:live-hidden&quot;</span>
+<a id="L183"></a><span class="ln"> 183</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;matching is by lowercase name&quot;</span> <span class="hljs-string">&quot;&#39;person&#39;.includes(&quot;</span>
+<a id="L184"></a><span class="ln"> 184</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;a notice when nothing matches, with a way out&quot;</span> (<span class="hljs-title">PaneNote</span>.text <span class="hljs-title">PaneNote</span>.<span class="hljs-title">NoNameMatchesFilter</span>)
+<a id="L185"></a><span class="ln"> 185</span>  
+<a id="L186"></a><span class="ln"> 186</span>      testCase <span class="hljs-string">&quot;each top-level binding has a pin button that shows its real state and moves it to the top&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L187"></a><span class="ln"> 187</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span>(view [ person; scores ]))
+<a id="L188"></a><span class="ln"> 188</span>        count <span class="hljs-string">&quot;live-binding-pin&quot;</span> html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;one pin per binding&quot;</span> <span class="hljs-number">2</span>
+<a id="L189"></a><span class="ln"> 189</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the pinned class follows the signal&quot;</span> <span class="hljs-string">&quot;data-class:live-pinned&quot;</span>
+<a id="L190"></a><span class="ln"> 190</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the pins are one signal&quot;</span> (sprintf <span class="hljs-string">&quot;$%s&quot;</span> <span class="hljs-title">DockSignals</span>.<span class="hljs-title">LivePins</span>)
+<a id="L191"></a><span class="ln"> 191</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the morph leaves class and aria-pressed to the client&quot;</span> <span class="hljs-string">&quot;data-preserve-attr=\&quot;class aria-pressed\&quot;&quot;</span>
+<a id="L192"></a><span class="ln"> 192</span>  
+<a id="L193"></a><span class="ln"> 193</span>      testCase <span class="hljs-string">&quot;two nodes that share a label never share an open signal, even under different bindings&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L194"></a><span class="ln"> 194</span>        <span class="hljs-keyword">let</span> a <span class="hljs-symbol">=</span> binding <span class="hljs-string">&quot;a&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Record</span> [ node <span class="hljs-string">&quot;inner&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Record</span> <span class="hljs-string">&quot;{ x = 1 }&quot;</span> [ node <span class="hljs-string">&quot;x&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;1&quot;</span> [] ] ]
+<a id="L195"></a><span class="ln"> 195</span>        <span class="hljs-keyword">let</span> b <span class="hljs-symbol">=</span> binding <span class="hljs-string">&quot;b&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Record</span> [ node <span class="hljs-string">&quot;inner&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Record</span> <span class="hljs-string">&quot;{ x = 1 }&quot;</span> [ node <span class="hljs-string">&quot;x&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;1&quot;</span> [] ] ]
+<a id="L196"></a><span class="ln"> 196</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderDock <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> (<span class="hljs-title">WalkedBindings</span>(view [ a; b ])) <span class="hljs-symbol">|&gt;</span> renderNode
+<a id="L197"></a><span class="ln"> 197</span>        <span class="hljs-keyword">let</span> ids <span class="hljs-symbol">=</span>
+<a id="L198"></a><span class="ln"> 198</span>          <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Matches</span>(html, <span class="hljs-string">&quot;&lt;details id=\&quot;(open_[^\&quot;]+)\&quot;&quot;</span>)
+<a id="L199"></a><span class="ln"> 199</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> found <span class="hljs-symbol">-&gt;</span> found.<span class="hljs-title">Groups</span>[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>)
+<a id="L200"></a><span class="ln"> 200</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq
+<a id="L201"></a><span class="ln"> 201</span>        ids.<span class="hljs-title">Length</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;two bindings, two nested nodes each&quot;</span> <span class="hljs-number">4</span>
+<a id="L202"></a><span class="ln"> 202</span>        ids <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinct <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;every open signal is its own&quot;</span> <span class="hljs-number">4</span>
+<a id="L203"></a><span class="ln"> 203</span>  
+<a id="L204"></a><span class="ln"> 204</span>      testCase <span class="hljs-string">&quot;a row that was cut says so, and a snapshot that was truncated says so under the tree&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L205"></a><span class="ln"> 205</span>        <span class="hljs-keyword">let</span> cut <span class="hljs-symbol">=</span> binding <span class="hljs-string">&quot;deep&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Record</span> [ node <span class="hljs-string">&quot;…&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Truncated</span> <span class="hljs-string">&quot;…&quot;</span> [] ]
+<a id="L206"></a><span class="ln"> 206</span>        <span class="hljs-keyword">let</span> v <span class="hljs-symbol">=</span> view [ cut ]
+<a id="L207"></a><span class="ln"> 207</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span> { v <span class="hljs-keyword">with</span> <span class="hljs-title">Snapshot</span> <span class="hljs-symbol">=</span> { v.<span class="hljs-title">Snapshot</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Truncated</span> <span class="hljs-symbol">=</span> <span class="hljs-literal">true</span> } })
+<a id="L208"></a><span class="ln"> 208</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the row marker&quot;</span> <span class="hljs-string">&quot;… (truncated)&quot;</span>
+<a id="L209"></a><span class="ln"> 209</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the note, with the limits and what to do&quot;</span> (<span class="hljs-title">PaneNote</span>.text <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ValuesCutShort</span>)
+<a id="L210"></a><span class="ln"> 210</span>  
+<a id="L211"></a><span class="ln"> 211</span>      testCase <span class="hljs-string">&quot;every element whose class the client owns has an id, so the morph matches it by id and never by position&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L212"></a><span class="ln"> 212</span>        <span class="hljs-keyword">let</span> sources <span class="hljs-symbol">=</span>
+<a id="L213"></a><span class="ln"> 213</span>          [ <span class="hljs-title">WalkedBindings</span>(view [ person; scores ])
+<a id="L214"></a><span class="ln"> 214</span>            <span class="hljs-title">NothingBound</span>
+<a id="L215"></a><span class="ln"> 215</span>            <span class="hljs-title">WalkedBindings</span>(view [ person ]) ]
+<a id="L216"></a><span class="ln"> 216</span>        <span class="hljs-keyword">for</span> source <span class="hljs-keyword">in</span> sources <span class="hljs-keyword">do</span>
+<a id="L217"></a><span class="ln"> 217</span>          <span class="hljs-keyword">for</span> session <span class="hljs-keyword">in</span> [ <span class="hljs-title">SessionInView</span>; <span class="hljs-title">NoSessionInView</span> ] <span class="hljs-keyword">do</span>
+<a id="L218"></a><span class="ln"> 218</span>            <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderDock session <span class="hljs-string">&quot;abcd1234&quot;</span> source <span class="hljs-symbol">|&gt;</span> renderNode
+<a id="L219"></a><span class="ln"> 219</span>            <span class="hljs-keyword">let</span> clientOwned <span class="hljs-symbol">=</span> html.<span class="hljs-title">Split</span>(&#39;<span class="hljs-symbol">&lt;</span>&#39;) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.filter (<span class="hljs-keyword">fun</span> tag <span class="hljs-symbol">-&gt;</span> tag.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;data-preserve-attr=\&quot;class&quot;</span>)
+<a id="L220"></a><span class="ln"> 220</span>            <span class="hljs-keyword">for</span> tag <span class="hljs-keyword">in</span> clientOwned <span class="hljs-keyword">do</span>
+<a id="L221"></a><span class="ln"> 221</span>              tag.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot; id=\&quot;&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue (sprintf <span class="hljs-string">&quot;a client-owned class needs an id: &lt;%s&quot;</span> (tag.<span class="hljs-title">Substring</span>(<span class="hljs-number">0</span>, min <span class="hljs-number">80</span> tag.<span class="hljs-title">Length</span>)))
+<a id="L222"></a><span class="ln"> 222</span>  
+<a id="L223"></a><span class="ln"> 223</span>      testCase <span class="hljs-string">&quot;the tooling&#39;s own bindings are neither shown nor counted, so a session with only those has no bindings yet&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L224"></a><span class="ln"> 224</span>        <span class="hljs-keyword">let</span> own <span class="hljs-symbol">=</span> binding <span class="hljs-string">&quot;_SageFsHotReload&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> []
+<a id="L225"></a><span class="ln"> 225</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">BindingsSource</span>.ofWalked (view [ own; person ]) <span class="hljs-keyword">with</span>
+<a id="L226"></a><span class="ln"> 226</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">WalkedBindings</span> v <span class="hljs-symbol">-&gt;</span> v.<span class="hljs-title">Snapshot</span>.<span class="hljs-title">Bindings</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> b <span class="hljs-symbol">-&gt;</span> b.<span class="hljs-title">Name</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;only the user&#39;s&quot;</span> [ <span class="hljs-string">&quot;person&quot;</span> ]
+<a id="L227"></a><span class="ln"> 227</span>        <span class="hljs-symbol">|</span> other <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;expected walked bindings, got %A&quot;</span> other
+<a id="L228"></a><span class="ln"> 228</span>        <span class="hljs-title">BindingsSource</span>.ofWalked (view [ own ]) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">BindingsSource</span>.presence <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;none yet&quot;</span> <span class="hljs-title">NoBindingsYet</span>
+<a id="L229"></a><span class="ln"> 229</span>  
+<a id="L230"></a><span class="ln"> 230</span>      testCase <span class="hljs-string">&quot;a name that is markup is shown as text and never lands in an attribute as markup&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L231"></a><span class="ln"> 231</span>        <span class="hljs-keyword">let</span> hostile <span class="hljs-symbol">=</span> binding <span class="hljs-string">&quot;&lt;img src=x onerror=alert(1)&gt;&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> []
+<a id="L232"></a><span class="ln"> 232</span>        <span class="hljs-keyword">let</span> raw <span class="hljs-symbol">=</span> renderDock <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> (<span class="hljs-title">WalkedBindings</span>(view [ hostile ])) <span class="hljs-symbol">|&gt;</span> renderNode
+<a id="L233"></a><span class="ln"> 233</span>        raw.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;&lt;img&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;never injected&quot;</span>
+<a id="L234"></a><span class="ln"> 234</span>  
+<a id="L235"></a><span class="ln"> 235</span>      testCase <span class="hljs-string">&quot;nothing is hand-written: no raw onclick or data-on attribute strings&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L236"></a><span class="ln"> 236</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span>(view [ person ]))
+<a id="L237"></a><span class="ln"> 237</span>        html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot; onclick=&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no raw onclick&quot;</span>
+<a id="L238"></a><span class="ln"> 238</span>    ]
+<a id="L239"></a><span class="ln"> 239</span>  
+<a id="L240"></a><span class="ln"> 240</span>  <span class="hljs-comment">/// The bodies of every stylesheet rule that ends its selector list with exactly `selector`, joined. A selector can be the last of a group</span>
+<a id="L241"></a><span class="ln"> 241</span>  <span class="hljs-comment">/// as well as a rule of its own, and both are what the stylesheet says about it.</span>
+<a id="L242"></a><span class="ln"> 242</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> ruleBody (selector<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L243"></a><span class="ln"> 243</span>    <span class="hljs-keyword">let</span> matches <span class="hljs-symbol">=</span> <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Matches</span>(<span class="hljs-title">Dashboard</span>.dashboardCss, sprintf <span class="hljs-string">@&quot;(?m)^\s*%s\s*\{([^}]*)\}&quot;</span> (<span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Escape</span> selector))
+<a id="L244"></a><span class="ln"> 244</span>    <span class="hljs-keyword">match</span> matches.<span class="hljs-title">Count</span> <span class="hljs-keyword">with</span>
+<a id="L245"></a><span class="ln"> 245</span>    <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> failtestf <span class="hljs-string">&quot;the stylesheet has no rule for %s&quot;</span> selector
+<a id="L246"></a><span class="ln"> 246</span>    <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> matches <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">String</span>.concat <span class="hljs-string">&quot;\n&quot;</span>
+<a id="L247"></a><span class="ln"> 247</span>  
+<a id="L248"></a><span class="ln"> 248</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L249"></a><span class="ln"> 249</span>  <span class="hljs-keyword">let</span> dockColourTests <span class="hljs-symbol">=</span>
+<a id="L250"></a><span class="ln"> 250</span>    testList <span class="hljs-string">&quot;the dock&#39;s colours follow the theme&#39;s meanings&quot;</span> [
+<a id="L251"></a><span class="ln"> 251</span>  
+<a id="L252"></a><span class="ln"> 252</span>      testCase <span class="hljs-string">&quot;WHY — the pane title is the panel heading colour, because red means failure everywhere else and this pane is working&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L253"></a><span class="ln"> 253</span>        <span class="hljs-keyword">let</span> body <span class="hljs-symbol">=</span> ruleBody <span class="hljs-string">&quot;.live-pane-title&quot;</span>
+<a id="L254"></a><span class="ln"> 254</span>        body <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the heading colour every other panel uses&quot;</span> <span class="hljs-string">&quot;var(--fg-blue)&quot;</span>
+<a id="L255"></a><span class="ln"> 255</span>        body.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;--fg-red&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;never red&quot;</span>
+<a id="L256"></a><span class="ln"> 256</span>  
+<a id="L257"></a><span class="ln"> 257</span>      testCase <span class="hljs-string">&quot;WHY — a pinned row is marked with the focus colour and never the warning yellow, because choosing a row is not a warning&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L258"></a><span class="ln"> 258</span>        <span class="hljs-keyword">for</span> selector <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;.live-binding.live-pinned&quot;</span>; <span class="hljs-string">&quot;.live-binding-pin.session-btn-on&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L259"></a><span class="ln"> 259</span>          <span class="hljs-keyword">let</span> body <span class="hljs-symbol">=</span> ruleBody selector
+<a id="L260"></a><span class="ln"> 260</span>          body <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains (sprintf <span class="hljs-string">&quot;%s uses the focus colour&quot;</span> selector) <span class="hljs-string">&quot;--border-focus&quot;</span>
+<a id="L261"></a><span class="ln"> 261</span>          body.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;--fg-yellow&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse (sprintf <span class="hljs-string">&quot;%s is not the warning colour&quot;</span> selector)
+<a id="L262"></a><span class="ln"> 262</span>  
+<a id="L263"></a><span class="ln"> 263</span>      testCase <span class="hljs-string">&quot;a name and a value take their syntax tokens, so a theme changes them with the editor, and the stylesheet declares a fallback for each&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L264"></a><span class="ln"> 264</span>        ruleBody <span class="hljs-string">&quot;.live-name&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;names are properties&quot;</span> <span class="hljs-string">&quot;var(--syn-property)&quot;</span>
+<a id="L265"></a><span class="ln"> 265</span>        ruleBody <span class="hljs-string">&quot;.live-v-string&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;text&quot;</span> <span class="hljs-string">&quot;var(--syn-string)&quot;</span>
+<a id="L266"></a><span class="ln"> 266</span>        ruleBody <span class="hljs-string">&quot;.live-v-number&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;numbers&quot;</span> <span class="hljs-string">&quot;var(--syn-number)&quot;</span>
+<a id="L267"></a><span class="ln"> 267</span>        <span class="hljs-keyword">for</span> token <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;--syn-property&quot;</span>; <span class="hljs-string">&quot;--syn-string&quot;</span>; <span class="hljs-string">&quot;--syn-number&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L268"></a><span class="ln"> 268</span>          <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">IsMatch</span>(<span class="hljs-title">Dashboard</span>.dashboardCss, sprintf <span class="hljs-string">@&quot;%s:\s*#[0-9a-fA-F]{6}&quot;</span> token)
+<a id="L269"></a><span class="ln"> 269</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue (sprintf <span class="hljs-string">&quot;%s has a declared fallback until the theme&#39;s own arrives&quot;</span> token)
+<a id="L270"></a><span class="ln"> 270</span>  
+<a id="L271"></a><span class="ln"> 271</span>      testCase <span class="hljs-string">&quot;a leaf&#39;s value is drawn in the colour of what it is, text or number, and anything else keeps the default&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L272"></a><span class="ln"> 272</span>        <span class="hljs-keyword">let</span> leaf typeName <span class="hljs-symbol">=</span> { node <span class="hljs-string">&quot;x&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;1&quot;</span> [] <span class="hljs-keyword">with</span> <span class="hljs-title">TypeName</span> <span class="hljs-symbol">=</span> typeName }
+<a id="L273"></a><span class="ln"> 273</span>        <span class="hljs-keyword">let</span> html typeName <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span>(view [ { <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;x&quot;</span>; <span class="hljs-title">TypeSignature</span> <span class="hljs-symbol">=</span> typeName; <span class="hljs-title">Root</span> <span class="hljs-symbol">=</span> leaf typeName } ]))
+<a id="L274"></a><span class="ln"> 274</span>        html <span class="hljs-string">&quot;String&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;text&quot;</span> <span class="hljs-string">&quot;live-v-string&quot;</span>
+<a id="L275"></a><span class="ln"> 275</span>        html <span class="hljs-string">&quot;Int32&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;number&quot;</span> <span class="hljs-string">&quot;live-v-number&quot;</span>
+<a id="L276"></a><span class="ln"> 276</span>        (html <span class="hljs-string">&quot;Person&quot;</span>).<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-v-&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;nothing for anything else&quot;</span>
+<a id="L277"></a><span class="ln"> 277</span>    ]
+<a id="L278"></a><span class="ln"> 278</span>  
+<a id="L279"></a><span class="ln"> 279</span>  <span class="hljs-comment">/// A binding the files hold as a literal, as the pane would know it: the row view the service builds for `gravity`.</span>
+<a id="L280"></a><span class="ln"> 280</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> gravityTweaks <span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span> <span class="hljs-symbol">=</span>
+<a id="L281"></a><span class="ln"> 281</span>    <span class="hljs-keyword">let</span> place <span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span> <span class="hljs-symbol">=</span>
+<a id="L282"></a><span class="ln"> 282</span>      { <span class="hljs-title">File</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/work/game/Tuning.fs&quot;</span>
+<a id="L283"></a><span class="ln"> 283</span>        <span class="hljs-title">Address</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Tests</span>.<span class="hljs-title">BindingTweakTests</span>.addressOf <span class="hljs-string">&quot;gravity&quot;</span> []
+<a id="L284"></a><span class="ln"> 284</span>        <span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;9.8&quot;</span>
+<a id="L285"></a><span class="ln"> 285</span>        <span class="hljs-title">Hash</span> <span class="hljs-symbol">=</span> <span class="hljs-title">String</span>(&#39;a&#39;, <span class="hljs-number">64</span>)
+<a id="L286"></a><span class="ln"> 286</span>        <span class="hljs-title">Span</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Line</span> <span class="hljs-symbol">=</span> <span class="hljs-number">3</span>; <span class="hljs-title">Column</span> <span class="hljs-symbol">=</span> <span class="hljs-number">14</span>; <span class="hljs-title">EndLine</span> <span class="hljs-symbol">=</span> <span class="hljs-number">3</span>; <span class="hljs-title">EndColumn</span> <span class="hljs-symbol">=</span> <span class="hljs-number">17</span> }
+<a id="L287"></a><span class="ln"> 287</span>        <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ItemKind</span>.<span class="hljs-title">Knob</span>(<span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">LiteralEdit</span>.<span class="hljs-title">LiteralValue</span>.<span class="hljs-title">Real</span> <span class="hljs-number">9.8</span>) }
+<a id="L288"></a><span class="ln"> 288</span>    <span class="hljs-keyword">let</span> row <span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span> <span class="hljs-symbol">=</span>
+<a id="L289"></a><span class="ln"> 289</span>      { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> place
+<a id="L290"></a><span class="ln"> 290</span>        <span class="hljs-title">Control</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Control</span>.<span class="hljs-title">NoControl</span>
+<a id="L291"></a><span class="ln"> 291</span>        <span class="hljs-title">Place</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> place
+<a id="L292"></a><span class="ln"> 292</span>        <span class="hljs-title">Watching</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">Watched</span>
+<a id="L293"></a><span class="ln"> 293</span>        <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">NoWriteYet</span>
+<a id="L294"></a><span class="ln"> 294</span>        <span class="hljs-title">Undo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L295"></a><span class="ln"> 295</span>        <span class="hljs-title">Redo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L296"></a><span class="ln"> 296</span>        <span class="hljs-title">Through</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">NoCall</span>; <span class="hljs-title">Limits</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">NumberLimits</span>.unlimited
+<a id="L297"></a><span class="ln"> 297</span>        <span class="hljs-title">Storage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Storage</span>.<span class="hljs-title">NotKnown</span>; <span class="hljs-title">Push</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushOffer</span>.<span class="hljs-title">NotOffered</span>; <span class="hljs-title">Via</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushVia</span>.<span class="hljs-title">RebindBinding</span> }
+<a id="L298"></a><span class="ln"> 298</span>    { <span class="hljs-title">Rows</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-title">RowKey</span>.top <span class="hljs-string">&quot;gravity&quot;</span>, row ] }
+<a id="L299"></a><span class="ln"> 299</span>  
+<a id="L300"></a><span class="ln"> 300</span>  <span class="hljs-comment">/// The same binding with a value tried in the session and not saved: the pane has a tweak to count, so the changes strip has something to say.</span>
+<a id="L301"></a><span class="ln"> 301</span>  <span class="hljs-keyword">let</span> <span class="hljs-keyword">private</span> gravityTweaked <span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span> <span class="hljs-symbol">=</span>
+<a id="L302"></a><span class="ln"> 302</span>    <span class="hljs-keyword">match</span> <span class="hljs-title">Map</span>.tryFind (<span class="hljs-title">RowKey</span>.top <span class="hljs-string">&quot;gravity&quot;</span>) gravityTweaks.<span class="hljs-title">Rows</span> <span class="hljs-keyword">with</span>
+<a id="L303"></a><span class="ln"> 303</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> row <span class="hljs-symbol">-&gt;</span>
+<a id="L304"></a><span class="ln"> 304</span>      <span class="hljs-keyword">match</span> row.<span class="hljs-title">Place</span> <span class="hljs-keyword">with</span>
+<a id="L305"></a><span class="ln"> 305</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> place <span class="hljs-symbol">-&gt;</span> { <span class="hljs-title">Rows</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-title">RowKey</span>.top <span class="hljs-string">&quot;gravity&quot;</span>, { row <span class="hljs-keyword">with</span> <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Tweaked</span>(<span class="hljs-string">&quot;9.5&quot;</span>, place) } ] }
+<a id="L306"></a><span class="ln"> 306</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span> <span class="hljs-symbol">-&gt;</span> gravityTweaks
+<a id="L307"></a><span class="ln"> 307</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> gravityTweaks
+<a id="L308"></a><span class="ln"> 308</span>  
+<a id="L309"></a><span class="ln"> 309</span>  <span class="hljs-comment">/// The dock draws from the view it is handed (docs/plans/live-bindings-watch-view.md, phase 1, step 2b).</span>
+<a id="L310"></a><span class="ln"> 310</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L311"></a><span class="ln"> 311</span>  <span class="hljs-keyword">let</span> dockViewTests <span class="hljs-symbol">=</span>
+<a id="L312"></a><span class="ln"> 312</span>    <span class="hljs-keyword">let</span> recommended <span class="hljs-symbol">=</span> <span class="hljs-title">View</span>.recommended <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span>
+<a id="L313"></a><span class="ln"> 313</span>    <span class="hljs-keyword">let</span> drawn (look<span class="hljs-symbol">:</span> <span class="hljs-title">View</span>) <span class="hljs-symbol">=</span>
+<a id="L314"></a><span class="ln"> 314</span>      renderDockWith look <span class="hljs-title">None</span> <span class="hljs-title">TweakView</span>.none <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> (<span class="hljs-title">WalkedBindings</span>(view [ person; scores ])) <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L315"></a><span class="ln"> 315</span>    <span class="hljs-keyword">let</span> attribute (name<span class="hljs-symbol">:</span> string) (html<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L316"></a><span class="ln"> 316</span>      <span class="hljs-keyword">let</span> m <span class="hljs-symbol">=</span> <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Match</span>(html, sprintf <span class="hljs-string">&quot;&lt;div id=\&quot;live-tree\&quot;[^&gt;]*%s=\&quot;([^\&quot;]*)\&quot;&quot;</span> name)
+<a id="L317"></a><span class="ln"> 317</span>      <span class="hljs-keyword">match</span> m.<span class="hljs-title">Success</span> <span class="hljs-keyword">with</span>
+<a id="L318"></a><span class="ln"> 318</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>
+<a id="L319"></a><span class="ln"> 319</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L320"></a><span class="ln"> 320</span>    testList <span class="hljs-string">&quot;the dock draws from the view&quot;</span> [
+<a id="L321"></a><span class="ln"> 321</span>  
+<a id="L322"></a><span class="ln"> 322</span>      testCase <span class="hljs-string">&quot;WHY — with the Type column on every node has a type cell, and with it off no node has one and the cell is not merely hidden&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L323"></a><span class="ln"> 323</span>        <span class="hljs-keyword">let</span> on <span class="hljs-symbol">=</span> drawn { recommended <span class="hljs-keyword">with</span> <span class="hljs-title">Layout</span> <span class="hljs-symbol">=</span> { recommended.<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Type</span> <span class="hljs-symbol">=</span> <span class="hljs-title">On</span> } }
+<a id="L324"></a><span class="ln"> 324</span>        <span class="hljs-keyword">let</span> off <span class="hljs-symbol">=</span> drawn { recommended <span class="hljs-keyword">with</span> <span class="hljs-title">Layout</span> <span class="hljs-symbol">=</span> { recommended.<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Type</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span> } }
+<a id="L325"></a><span class="ln"> 325</span>        (count <span class="hljs-string">&quot;class=\&quot;live-type\&quot;&quot;</span> on <span class="hljs-symbol">&gt;</span> <span class="hljs-number">0</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;type cells are drawn when asked for&quot;</span>
+<a id="L326"></a><span class="ln"> 326</span>        count <span class="hljs-string">&quot;class=\&quot;live-type\&quot;&quot;</span> off <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no type cell when the column is off&quot;</span> <span class="hljs-number">0</span>
+<a id="L327"></a><span class="ln"> 327</span>        off <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the rest of the row is still there&quot;</span> <span class="hljs-string">&quot;live-preview&quot;</span>
+<a id="L328"></a><span class="ln"> 328</span>  
+<a id="L329"></a><span class="ln"> 329</span>      testCase <span class="hljs-string">&quot;WHY — how much of a value prints and how tall a row is are attributes of the tree, because a morph rewrites an attribute and keeps a class&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L330"></a><span class="ln"> 330</span>        <span class="hljs-keyword">for</span> values <span class="hljs-keyword">in</span> [ <span class="hljs-title">ValueMode</span>.<span class="hljs-title">Clipped</span>; <span class="hljs-title">ValueMode</span>.<span class="hljs-title">Full</span> ] <span class="hljs-keyword">do</span>
+<a id="L331"></a><span class="ln"> 331</span>          <span class="hljs-keyword">for</span> row <span class="hljs-keyword">in</span> [ <span class="hljs-title">RowHeight</span>.<span class="hljs-title">Compact</span>; <span class="hljs-title">RowHeight</span>.<span class="hljs-title">Roomy</span> ] <span class="hljs-keyword">do</span>
+<a id="L332"></a><span class="ln"> 332</span>            <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> drawn { recommended <span class="hljs-keyword">with</span> <span class="hljs-title">Values</span> <span class="hljs-symbol">=</span> values; <span class="hljs-title">Row</span> <span class="hljs-symbol">=</span> row }
+<a id="L333"></a><span class="ln"> 333</span>            attribute <span class="hljs-string">&quot;data-values&quot;</span> html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the value mode&quot;</span> (<span class="hljs-title">AxisValue</span>.token (<span class="hljs-title">AxisValue</span>.<span class="hljs-title">ValueMode</span> values))
+<a id="L334"></a><span class="ln"> 334</span>            attribute <span class="hljs-string">&quot;data-row&quot;</span> html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the row height&quot;</span> (<span class="hljs-title">AxisValue</span>.token (<span class="hljs-title">AxisValue</span>.<span class="hljs-title">RowHeight</span> row))
+<a id="L335"></a><span class="ln"> 335</span>  
+<a id="L336"></a><span class="ln"> 336</span>      testCase <span class="hljs-string">&quot;WHY — the tree with nothing in it carries the same attributes, so the empty page and the full page agree&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L337"></a><span class="ln"> 337</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> renderDockWith { recommended <span class="hljs-keyword">with</span> <span class="hljs-title">Values</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ValueMode</span>.<span class="hljs-title">Full</span> } <span class="hljs-title">None</span> <span class="hljs-title">TweakView</span>.none <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> <span class="hljs-title">NothingBound</span> <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L338"></a><span class="ln"> 338</span>        attribute <span class="hljs-string">&quot;data-values&quot;</span> html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the empty tree says the mode too&quot;</span> <span class="hljs-string">&quot;full&quot;</span>
+<a id="L339"></a><span class="ln"> 339</span>  
+<a id="L340"></a><span class="ln"> 340</span>      testCase <span class="hljs-string">&quot;WHY — the stylesheet holds the generated container rules verbatim, because the thresholds are the pure fit&#39;s numbers and a hand edit would drift from them&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L341"></a><span class="ln"> 341</span>        <span class="hljs-title">Dashboard</span>.dashboardCss <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the generated block, between its markers&quot;</span> columnCss
+<a id="L342"></a><span class="ln"> 342</span>        <span class="hljs-comment">// The pure fit agrees with a threshold: at the width Name, Value and Type need, less one, Type is hidden; one pixel wider it is shown.</span>
+<a id="L343"></a><span class="ln"> 343</span>        <span class="hljs-keyword">for</span> values <span class="hljs-keyword">in</span> [ <span class="hljs-title">ValueMode</span>.<span class="hljs-title">Clipped</span>; <span class="hljs-title">ValueMode</span>.<span class="hljs-title">Full</span> ] <span class="hljs-keyword">do</span>
+<a id="L344"></a><span class="ln"> 344</span>          <span class="hljs-keyword">let</span> hidesAt <span class="hljs-symbol">=</span> <span class="hljs-title">ViewColumns</span>.needed values [ <span class="hljs-title">OptionalColumn</span>.<span class="hljs-title">Type</span> ] <span class="hljs-symbol">-</span> <span class="hljs-number">1</span>
+<a id="L345"></a><span class="ln"> 345</span>          <span class="hljs-keyword">let</span> layout <span class="hljs-symbol">=</span> { recommended.<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Type</span> <span class="hljs-symbol">=</span> <span class="hljs-title">On</span>; <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span>; <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span> }
+<a id="L346"></a><span class="ln"> 346</span>          (<span class="hljs-title">ViewColumns</span>.fit values layout hidesAt).<span class="hljs-title">Hidden</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;hidden at the threshold&quot;</span> [ <span class="hljs-title">OptionalColumn</span>.<span class="hljs-title">Type</span> ]
+<a id="L347"></a><span class="ln"> 347</span>          (<span class="hljs-title">ViewColumns</span>.fit values layout (hidesAt <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>)).<span class="hljs-title">Hidden</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;shown one pixel wider&quot;</span>
+<a id="L348"></a><span class="ln"> 348</span>  
+<a id="L349"></a><span class="ln"> 349</span>      testCase <span class="hljs-string">&quot;WHY — the tree names the columns it was asked for, so the stylesheet can pick the rules that hide them in the right order&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L350"></a><span class="ln"> 350</span>        <span class="hljs-keyword">let</span> tokenOf (layout<span class="hljs-symbol">:</span> <span class="hljs-title">Layout</span>) <span class="hljs-symbol">=</span> attribute <span class="hljs-string">&quot;data-cols&quot;</span> (drawn { recommended <span class="hljs-keyword">with</span> <span class="hljs-title">Layout</span> <span class="hljs-symbol">=</span> layout })
+<a id="L351"></a><span class="ln"> 351</span>        tokenOf { recommended.<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Type</span> <span class="hljs-symbol">=</span> <span class="hljs-title">On</span>; <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span>; <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span> } <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;type alone&quot;</span> <span class="hljs-string">&quot;type&quot;</span>
+<a id="L352"></a><span class="ln"> 352</span>        tokenOf { recommended.<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Type</span> <span class="hljs-symbol">=</span> <span class="hljs-title">On</span>; <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">On</span>; <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> <span class="hljs-title">On</span> } <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;all three&quot;</span> <span class="hljs-string">&quot;type source state&quot;</span>
+<a id="L353"></a><span class="ln"> 353</span>        tokenOf { recommended.<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Type</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span>; <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span>; <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span> } <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;none&quot;</span> <span class="hljs-string">&quot;&quot;</span>
+<a id="L354"></a><span class="ln"> 354</span>  
+<a id="L355"></a><span class="ln"> 355</span>      testCase <span class="hljs-string">&quot;WHY — with the State column on, the row says its state in its own line, and with it off the row has no state cell and the strip alone says it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L356"></a><span class="ln"> 356</span>        <span class="hljs-keyword">let</span> leaf <span class="hljs-symbol">=</span> binding <span class="hljs-string">&quot;gravity&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> []
+<a id="L357"></a><span class="ln"> 357</span>        <span class="hljs-keyword">let</span> withLayout (layout<span class="hljs-symbol">:</span> <span class="hljs-title">Layout</span>) <span class="hljs-symbol">=</span>
+<a id="L358"></a><span class="ln"> 358</span>          renderDockWith { recommended <span class="hljs-keyword">with</span> <span class="hljs-title">Layout</span> <span class="hljs-symbol">=</span> layout } <span class="hljs-title">None</span> gravityTweaks <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> (<span class="hljs-title">WalkedBindings</span>(view [ leaf ])) <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L359"></a><span class="ln"> 359</span>        <span class="hljs-keyword">let</span> rowOf (html<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L360"></a><span class="ln"> 360</span>          <span class="hljs-comment">// The row is the one flex line; its cells are spans, so the first closing div ends it.</span>
+<a id="L361"></a><span class="ln"> 361</span>          <span class="hljs-keyword">let</span> start <span class="hljs-symbol">=</span> html.<span class="hljs-title">IndexOf</span>(<span class="hljs-string">&quot;class=\&quot;live-binding-node\&quot;&quot;</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>)
+<a id="L362"></a><span class="ln"> 362</span>          html.<span class="hljs-title">Substring</span>(start, html.<span class="hljs-title">IndexOf</span>(<span class="hljs-string">&quot;&lt;/div&gt;&quot;</span>, start, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-</span> start)
+<a id="L363"></a><span class="ln"> 363</span>        <span class="hljs-keyword">let</span> on <span class="hljs-symbol">=</span> withLayout { recommended.<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">On</span>; <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span> }
+<a id="L364"></a><span class="ln"> 364</span>        <span class="hljs-keyword">let</span> off <span class="hljs-symbol">=</span> withLayout { recommended.<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span>; <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span> }
+<a id="L365"></a><span class="ln"> 365</span>        rowOf on <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the cell is in the row&quot;</span> <span class="hljs-string">&quot;live-cell-state&quot;</span>
+<a id="L366"></a><span class="ln"> 366</span>        rowOf on <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;and says the state&#39;s word&quot;</span> (<span class="hljs-title">LiveBindingsTweakView</span>.tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">InSource</span>)
+<a id="L367"></a><span class="ln"> 367</span>        (rowOf off).<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-cell-state&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no cell when the column is off&quot;</span>
+<a id="L368"></a><span class="ln"> 368</span>        off <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the strip still says it&quot;</span> <span class="hljs-string">&quot;live-state&quot;</span>
+<a id="L369"></a><span class="ln"> 369</span>        on <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the strip says it too, for a pane too narrow for the column&quot;</span> <span class="hljs-string">&quot;live-state&quot;</span>
+<a id="L370"></a><span class="ln"> 370</span>  
+<a id="L371"></a><span class="ln"> 371</span>      testCase <span class="hljs-string">&quot;WHY — with the Source column on, the row names its file and line, and the cell is a column of its own and not the strip&#39;s chip&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L372"></a><span class="ln"> 372</span>        <span class="hljs-keyword">let</span> leaf <span class="hljs-symbol">=</span> binding <span class="hljs-string">&quot;gravity&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> []
+<a id="L373"></a><span class="ln"> 373</span>        <span class="hljs-keyword">let</span> html (source<span class="hljs-symbol">:</span> <span class="hljs-title">Toggle</span>) <span class="hljs-symbol">=</span>
+<a id="L374"></a><span class="ln"> 374</span>          renderDockWith { recommended <span class="hljs-keyword">with</span> <span class="hljs-title">Layout</span> <span class="hljs-symbol">=</span> { recommended.<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span>; <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> source } } <span class="hljs-title">None</span> gravityTweaks <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> (<span class="hljs-title">WalkedBindings</span>(view [ leaf ])) <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L375"></a><span class="ln"> 375</span>        <span class="hljs-keyword">let</span> start <span class="hljs-symbol">=</span> (html <span class="hljs-title">On</span>).<span class="hljs-title">IndexOf</span>(<span class="hljs-string">&quot;class=\&quot;live-binding-node\&quot;&quot;</span>, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>)
+<a id="L376"></a><span class="ln"> 376</span>        <span class="hljs-keyword">let</span> row <span class="hljs-symbol">=</span> (html <span class="hljs-title">On</span>).<span class="hljs-title">Substring</span>(start, (html <span class="hljs-title">On</span>).<span class="hljs-title">IndexOf</span>(<span class="hljs-string">&quot;&lt;/div&gt;&quot;</span>, start, <span class="hljs-title">StringComparison</span>.<span class="hljs-title">Ordinal</span>) <span class="hljs-symbol">-</span> start)
+<a id="L377"></a><span class="ln"> 377</span>        row <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the file and line are in the row&quot;</span> <span class="hljs-string">&quot;Tuning.fs:3&quot;</span>
+<a id="L378"></a><span class="ln"> 378</span>        row <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;as its own cell&quot;</span> <span class="hljs-string">&quot;live-cell-source&quot;</span>
+<a id="L379"></a><span class="ln"> 379</span>        (html <span class="hljs-title">Off</span>).<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-cell-source&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no cell when the column is off&quot;</span>
+<a id="L380"></a><span class="ln"> 380</span>  
+<a id="L381"></a><span class="ln"> 381</span>      testCase <span class="hljs-string">&quot;WHY — a row the pane has nothing to say about draws no state or source cell, so a column is never an empty box&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L382"></a><span class="ln"> 382</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span>
+<a id="L383"></a><span class="ln"> 383</span>          renderDockWith { recommended <span class="hljs-keyword">with</span> <span class="hljs-title">Layout</span> <span class="hljs-symbol">=</span> { recommended.<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">On</span>; <span class="hljs-title">Source</span> <span class="hljs-symbol">=</span> <span class="hljs-title">On</span> } } <span class="hljs-title">None</span> <span class="hljs-title">TweakView</span>.none <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> (<span class="hljs-title">WalkedBindings</span>(view [ person; scores ])) <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L384"></a><span class="ln"> 384</span>        html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-cell-state&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no state cell without a row view&quot;</span>
+<a id="L385"></a><span class="ln"> 385</span>        html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-cell-source&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no source cell without a row view&quot;</span>
+<a id="L386"></a><span class="ln"> 386</span>    ]
+<a id="L387"></a><span class="ln"> 387</span>  
+<a id="L388"></a><span class="ln"> 388</span>  <span class="hljs-comment">/// The view panel the pane bar opens (docs/plans/live-bindings-watch-view.md, phase 1, step 3).</span>
+<a id="L389"></a><span class="ln"> 389</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L390"></a><span class="ln"> 390</span>  <span class="hljs-keyword">let</span> viewPanelTests <span class="hljs-symbol">=</span>
+<a id="L391"></a><span class="ln"> 391</span>    <span class="hljs-keyword">let</span> sessionId <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;abcd1234&quot;</span>
+<a id="L392"></a><span class="ln"> 392</span>    <span class="hljs-keyword">let</span> resolvedOf (workflow<span class="hljs-symbol">:</span> <span class="hljs-title">ViewWorkflow</span>) (sources<span class="hljs-symbol">:</span> (<span class="hljs-title">ViewAxis</span> <span class="hljs-symbol">*</span> <span class="hljs-title">ConfigLayer</span>) list) (edits<span class="hljs-symbol">:</span> <span class="hljs-title">AxisValue</span> list) <span class="hljs-symbol">:</span> <span class="hljs-title">ResolvedView</span> <span class="hljs-symbol">=</span>
+<a id="L393"></a><span class="ln"> 393</span>      { <span class="hljs-title">View</span> <span class="hljs-symbol">=</span> edits <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold (<span class="hljs-keyword">fun</span> v value <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">View</span>.withValue value v) (<span class="hljs-title">View</span>.recommended workflow)
+<a id="L394"></a><span class="ln"> 394</span>        <span class="hljs-title">Sources</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList sources }
+<a id="L395"></a><span class="ln"> 395</span>    <span class="hljs-keyword">let</span> panelHtml (workflow<span class="hljs-symbol">:</span> <span class="hljs-title">ViewWorkflow</span>) (resolved<span class="hljs-symbol">:</span> <span class="hljs-title">ResolvedView</span>) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L396"></a><span class="ln"> 396</span>      <span class="hljs-keyword">let</span> controls <span class="hljs-symbol">=</span> <span class="hljs-title">LiveBindingsViewPanel</span>.render sessionId workflow resolved
+<a id="L397"></a><span class="ln"> 397</span>      decoded (<span class="hljs-title">Elem</span>.div [] [ controls.<span class="hljs-title">Button</span>; controls.<span class="hljs-title">Panel</span> ])
+<a id="L398"></a><span class="ln"> 398</span>    <span class="hljs-keyword">let</span> untouched (workflow<span class="hljs-symbol">:</span> <span class="hljs-title">ViewWorkflow</span>) <span class="hljs-symbol">=</span> resolvedOf workflow [] []
+<a id="L399"></a><span class="ln"> 399</span>    <span class="hljs-comment">/// Every click a panel offers, as the (verb, axis, value) it stages.</span>
+<a id="L400"></a><span class="ln"> 400</span>    <span class="hljs-keyword">let</span> clicksIn (html<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> (string <span class="hljs-symbol">*</span> string <span class="hljs-symbol">*</span> string) list <span class="hljs-symbol">=</span>
+<a id="L401"></a><span class="ln"> 401</span>      <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Matches</span>(html, <span class="hljs-string">@&quot;\$bvAction = &#39;([^&#39;]*)&#39;; \$bvAxis = &#39;([^&#39;]*)&#39;; \$bvValue = &#39;([^&#39;]*)&#39;;&quot;</span>)
+<a id="L402"></a><span class="ln"> 402</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>, m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">2</span>].<span class="hljs-title">Value</span>, m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">3</span>].<span class="hljs-title">Value</span>)
+<a id="L403"></a><span class="ln"> 403</span>      <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.toList
+<a id="L404"></a><span class="ln"> 404</span>    testList <span class="hljs-string">&quot;the view panel&quot;</span> [
+<a id="L405"></a><span class="ln"> 405</span>  
+<a id="L406"></a><span class="ln"> 406</span>      testProperty <span class="hljs-string">&quot;WHY — every click the panel offers is a request the route accepts, so no control can post something it refuses&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> (workflowSeed<span class="hljs-symbol">:</span> int) (touched<span class="hljs-symbol">:</span> bool) <span class="hljs-symbol">-&gt;</span>
+<a id="L407"></a><span class="ln"> 407</span>        <span class="hljs-keyword">let</span> workflow <span class="hljs-symbol">=</span> <span class="hljs-title">ViewWorkflow</span>.all.[abs (workflowSeed <span class="hljs-symbol">%</span> <span class="hljs-title">ViewWorkflow</span>.all.<span class="hljs-title">Length</span>)]
+<a id="L408"></a><span class="ln"> 408</span>        <span class="hljs-keyword">let</span> resolved <span class="hljs-symbol">=</span>
+<a id="L409"></a><span class="ln"> 409</span>          <span class="hljs-keyword">match</span> touched <span class="hljs-keyword">with</span>
+<a id="L410"></a><span class="ln"> 410</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span> resolvedOf workflow (<span class="hljs-title">ViewAxis</span>.drawn <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> a <span class="hljs-symbol">-&gt;</span> a, <span class="hljs-title">LRepo</span>)) [ <span class="hljs-title">AxisValue</span>.<span class="hljs-title">RowHeight</span> <span class="hljs-title">RowHeight</span>.<span class="hljs-title">Roomy</span> ]
+<a id="L411"></a><span class="ln"> 411</span>          <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span> untouched workflow
+<a id="L412"></a><span class="ln"> 412</span>        <span class="hljs-keyword">let</span> clicks <span class="hljs-symbol">=</span> clicksIn (panelHtml workflow resolved)
+<a id="L413"></a><span class="ln"> 413</span>        <span class="hljs-keyword">not</span> clicks.<span class="hljs-title">IsEmpty</span>
+<a id="L414"></a><span class="ln"> 414</span>        <span class="hljs-symbol">&amp;&amp;</span> clicks <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.forall (<span class="hljs-keyword">fun</span> (verb, axis, value) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ViewEdit</span>.parse workflow { <span class="hljs-title">Verb</span> <span class="hljs-symbol">=</span> verb; <span class="hljs-title">Setting</span> <span class="hljs-symbol">=</span> axis; <span class="hljs-title">Choice</span> <span class="hljs-symbol">=</span> value } <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Result</span>.isOk)
+<a id="L415"></a><span class="ln"> 415</span>  
+<a id="L416"></a><span class="ln"> 416</span>      testCase <span class="hljs-string">&quot;WHY — the panel offers a control for each axis the dock draws and for no other, so none of them changes nothing&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L417"></a><span class="ln"> 417</span>        <span class="hljs-keyword">let</span> axesOffered <span class="hljs-symbol">=</span>
+<a id="L418"></a><span class="ln"> 418</span>          clicksIn (panelHtml <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> (untouched <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span>))
+<a id="L419"></a><span class="ln"> 419</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> (verb, _, _) <span class="hljs-symbol">-&gt;</span> verb <span class="hljs-symbol">=</span> <span class="hljs-title">ViewAction</span>.token <span class="hljs-title">ViewAction</span>.<span class="hljs-title">SetAxis</span>)
+<a id="L420"></a><span class="ln"> 420</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (_, axis, _) <span class="hljs-symbol">-&gt;</span> axis)
+<a id="L421"></a><span class="ln"> 421</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinct
+<a id="L422"></a><span class="ln"> 422</span>        axesOffered <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;exactly the drawn axes, in order&quot;</span> (<span class="hljs-title">ViewAxis</span>.drawn <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map <span class="hljs-title">ViewAxis</span>.token)
+<a id="L423"></a><span class="ln"> 423</span>  
+<a id="L424"></a><span class="ln"> 424</span>      testCase <span class="hljs-string">&quot;WHY — each drawn axis, set to each of its values, changes what the dock draws, so the axis list is true&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L425"></a><span class="ln"> 425</span>        <span class="hljs-keyword">let</span> recommended <span class="hljs-symbol">=</span> <span class="hljs-title">View</span>.recommended <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span>
+<a id="L426"></a><span class="ln"> 426</span>        <span class="hljs-keyword">let</span> drawn (look<span class="hljs-symbol">:</span> <span class="hljs-title">View</span>) <span class="hljs-symbol">=</span>
+<a id="L427"></a><span class="ln"> 427</span>          renderDockWith look <span class="hljs-title">None</span> gravityTweaked <span class="hljs-title">SessionInView</span> sessionId (<span class="hljs-title">WalkedBindings</span>(view [ person; scores ])) <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L428"></a><span class="ln"> 428</span>        <span class="hljs-keyword">for</span> axis <span class="hljs-keyword">in</span> <span class="hljs-title">ViewAxis</span>.drawn <span class="hljs-keyword">do</span>
+<a id="L429"></a><span class="ln"> 429</span>          <span class="hljs-keyword">let</span> pages <span class="hljs-symbol">=</span> <span class="hljs-title">AxisValue</span>.allFor axis <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> value <span class="hljs-symbol">-&gt;</span> drawn (<span class="hljs-title">View</span>.withValue value recommended))
+<a id="L430"></a><span class="ln"> 430</span>          (pages <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinct <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal (sprintf <span class="hljs-string">&quot;%s: each value draws a different dock&quot;</span> (<span class="hljs-title">ViewAxis</span>.label axis)) pages.<span class="hljs-title">Length</span>
+<a id="L431"></a><span class="ln"> 431</span>  
+<a id="L432"></a><span class="ln"> 432</span>      testCase <span class="hljs-string">&quot;WHY — the pressed button is the view&#39;s current value, and one button puts everything back to the recommended view&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L433"></a><span class="ln"> 433</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> panelHtml <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> (resolvedOf <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> [ <span class="hljs-title">ViewAxis</span>.<span class="hljs-title">RowHeight</span>, <span class="hljs-title">LRepo</span> ] [ <span class="hljs-title">AxisValue</span>.<span class="hljs-title">RowHeight</span> <span class="hljs-title">RowHeight</span>.<span class="hljs-title">Roomy</span> ])
+<a id="L434"></a><span class="ln"> 434</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the way back to the recommended view is offered&quot;</span> <span class="hljs-string">&quot;Reset to recommended&quot;</span>
+<a id="L435"></a><span class="ln"> 435</span>        <span class="hljs-keyword">let</span> pressed <span class="hljs-symbol">=</span> <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Matches</span>(html, <span class="hljs-string">&quot;aria-pressed=\&quot;true\&quot;&quot;</span>).<span class="hljs-title">Count</span>
+<a id="L436"></a><span class="ln"> 436</span>        <span class="hljs-comment">// One per drawn axis.</span>
+<a id="L437"></a><span class="ln"> 437</span>        pressed <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;one pressed button per drawn axis&quot;</span> <span class="hljs-title">ViewAxis</span>.drawn.<span class="hljs-title">Length</span>
+<a id="L438"></a><span class="ln"> 438</span>  
+<a id="L439"></a><span class="ln"> 439</span>      testCase <span class="hljs-string">&quot;WHY — the panel&#39;s visible words are plain: none of &#39;column&#39;, &#39;workflow&#39;, &#39;fact&#39; or &#39;pane&#39;, which three reviewers could not decode&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L440"></a><span class="ln"> 440</span>        <span class="hljs-comment">// What a person reads is the text outside the tags. The words are the code&#39;s nouns for a thing the person sees as a</span>
+<a id="L441"></a><span class="ln"> 441</span>        <span class="hljs-comment">// table column, a kind of work, or a part of the window, and &quot;fact&quot; is a developer&#39;s word for a datum.</span>
+<a id="L442"></a><span class="ln"> 442</span>        <span class="hljs-keyword">let</span> saved <span class="hljs-symbol">=</span> resolvedOf <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> [ <span class="hljs-title">ViewAxis</span>.<span class="hljs-title">RowHeight</span>, <span class="hljs-title">LRepo</span> ] [ <span class="hljs-title">AxisValue</span>.<span class="hljs-title">RowHeight</span> <span class="hljs-title">RowHeight</span>.<span class="hljs-title">Roomy</span> ]
+<a id="L443"></a><span class="ln"> 443</span>        <span class="hljs-keyword">for</span> html <span class="hljs-keyword">in</span> [ panelHtml <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> (untouched <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span>); panelHtml <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> saved ] <span class="hljs-keyword">do</span>
+<a id="L444"></a><span class="ln"> 444</span>          <span class="hljs-keyword">let</span> visible <span class="hljs-symbol">=</span> <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Replace</span>(html, <span class="hljs-string">&quot;&lt;[^&gt;]*&gt;&quot;</span>, <span class="hljs-string">&quot; &quot;</span>).<span class="hljs-title">ToLowerInvariant</span>()
+<a id="L445"></a><span class="ln"> 445</span>          <span class="hljs-keyword">for</span> word <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;column&quot;</span>; <span class="hljs-string">&quot;workflow&quot;</span>; <span class="hljs-string">&quot;fact&quot;</span>; <span class="hljs-string">&quot;pane&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L446"></a><span class="ln"> 446</span>            <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">IsMatch</span>(visible, sprintf <span class="hljs-string">@&quot;\b%s\b&quot;</span> word)
+<a id="L447"></a><span class="ln"> 447</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse (sprintf <span class="hljs-string">&quot;the visible text never says &#39;%s&#39;: %s&quot;</span> word visible)
+<a id="L448"></a><span class="ln"> 448</span>  
+<a id="L449"></a><span class="ln"> 449</span>      testCase <span class="hljs-string">&quot;WHY — a reset appears beside an axis only when a file holds a choice for it, and says where it came from&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L450"></a><span class="ln"> 450</span>        <span class="hljs-keyword">let</span> none <span class="hljs-symbol">=</span> panelHtml <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> (untouched <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span>)
+<a id="L451"></a><span class="ln"> 451</span>        count <span class="hljs-string">&quot;live-view-reset\&quot;&quot;</span> none <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no per-axis reset when nothing is saved&quot;</span> <span class="hljs-number">0</span>
+<a id="L452"></a><span class="ln"> 452</span>        <span class="hljs-comment">// A default says nothing beside its axis: the panel&#39;s one reset names the recommended view once. The word repeated beside</span>
+<a id="L453"></a><span class="ln"> 453</span>        <span class="hljs-comment">// every pair read as noise to three reviewers.</span>
+<a id="L454"></a><span class="ln"> 454</span>        count <span class="hljs-string">&quot;live-view-source\&quot;&quot;</span> none <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;no source word beside an axis nobody saved&quot;</span> <span class="hljs-number">0</span>
+<a id="L455"></a><span class="ln"> 455</span>        none <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the panel&#39;s one reset names the recommendation once&quot;</span> <span class="hljs-string">&quot;Reset to recommended&quot;</span>
+<a id="L456"></a><span class="ln"> 456</span>        <span class="hljs-keyword">let</span> saved <span class="hljs-symbol">=</span> panelHtml <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> (resolvedOf <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> [ <span class="hljs-title">ViewAxis</span>.<span class="hljs-title">RowHeight</span>, <span class="hljs-title">LRepo</span> ] [ <span class="hljs-title">AxisValue</span>.<span class="hljs-title">RowHeight</span> <span class="hljs-title">RowHeight</span>.<span class="hljs-title">Roomy</span> ])
+<a id="L457"></a><span class="ln"> 457</span>        count <span class="hljs-string">&quot;live-view-reset\&quot;&quot;</span> saved <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;one reset, for the saved axis&quot;</span> <span class="hljs-number">1</span>
+<a id="L458"></a><span class="ln"> 458</span>        saved <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the source is named&quot;</span> <span class="hljs-string">&quot;saved for this project&quot;</span>
+<a id="L459"></a><span class="ln"> 459</span>  
+<a id="L460"></a><span class="ln"> 460</span>      testCase <span class="hljs-string">&quot;WHY — the panel is closed until the button opens it, the scope starts at this app, and a page with no session has neither button nor panel&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L461"></a><span class="ln"> 461</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> panelHtml <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> (untouched <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span>)
+<a id="L462"></a><span class="ln"> 462</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;closed by default&quot;</span> <span class="hljs-string">&quot;live-view-panel live-hidden&quot;</span>
+<a id="L463"></a><span class="ln"> 463</span>        (<span class="hljs-title">LiveBindingsViewPanel</span>.<span class="hljs-title">ViewSignals</span>.initial <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length) <span class="hljs-symbol">&gt;</span> <span class="hljs-number">3</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;the signals are declared&quot;</span>
+<a id="L464"></a><span class="ln"> 464</span>        <span class="hljs-keyword">let</span> page <span class="hljs-symbol">=</span> renderDock <span class="hljs-title">NoSessionInView</span> <span class="hljs-string">&quot;&quot;</span> <span class="hljs-title">NothingBound</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L465"></a><span class="ln"> 465</span>        page.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-view-btn&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no button without a session&quot;</span>
+<a id="L466"></a><span class="ln"> 466</span>  
+<a id="L467"></a><span class="ln"> 467</span>      testCase <span class="hljs-string">&quot;WHY — the chosen button is marked with the focus colour and the panel heading with the heading colour, never the warning yellow or failure red&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L468"></a><span class="ln"> 468</span>        <span class="hljs-keyword">let</span> pressed <span class="hljs-symbol">=</span> ruleBody <span class="hljs-string">&quot;.live-view-opt[aria-pressed=\&quot;true\&quot;]&quot;</span>
+<a id="L469"></a><span class="ln"> 469</span>        pressed <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the focus colour&quot;</span> <span class="hljs-string">&quot;--border-focus&quot;</span>
+<a id="L470"></a><span class="ln"> 470</span>        <span class="hljs-keyword">for</span> selector <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;.live-view-opt[aria-pressed=\&quot;true\&quot;]&quot;</span>; <span class="hljs-string">&quot;.live-view-head&quot;</span>; <span class="hljs-string">&quot;.live-view-source&quot;</span> ] <span class="hljs-keyword">do</span>
+<a id="L471"></a><span class="ln"> 471</span>          <span class="hljs-keyword">let</span> body <span class="hljs-symbol">=</span> ruleBody selector
+<a id="L472"></a><span class="ln"> 472</span>          body.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;--fg-yellow&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse (sprintf <span class="hljs-string">&quot;%s is not the warning colour&quot;</span> selector)
+<a id="L473"></a><span class="ln"> 473</span>          body.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;--fg-red&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse (sprintf <span class="hljs-string">&quot;%s is not the failure colour&quot;</span> selector)
+<a id="L474"></a><span class="ln"> 474</span>        ruleBody <span class="hljs-string">&quot;.live-view-head&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the heading colour&quot;</span> <span class="hljs-string">&quot;var(--fg-blue)&quot;</span>
+<a id="L475"></a><span class="ln"> 475</span>  
+<a id="L476"></a><span class="ln"> 476</span>      testCase <span class="hljs-string">&quot;WHY — the view panel is a popover under the View button, and its position rule outranks the tooltip rule that makes every aria-label element relative&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L477"></a><span class="ln"> 477</span>        <span class="hljs-comment">// `[aria-label]:not(input):not(textarea) { position: relative }` (specificity 0,1,2) sets position on the panel, which has an</span>
+<a id="L478"></a><span class="ln"> 478</span>        <span class="hljs-comment">// aria-label. `.live-view-panel` alone (0,1,0) lost to it and the panel sat inside the dock, hiding the bindings. The rule</span>
+<a id="L479"></a><span class="ln"> 479</span>        <span class="hljs-comment">// with the dock in its selector (0,2,0) wins.</span>
+<a id="L480"></a><span class="ln"> 480</span>        ruleBody <span class="hljs-string">&quot;.live-dock .live-view-panel&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;absolute, so it leaves the dock&#39;s flow&quot;</span> <span class="hljs-string">&quot;position: absolute&quot;</span>
+<a id="L481"></a><span class="ln"> 481</span>        <span class="hljs-comment">// It sits under the pane&#39;s bar, beside the button that opened it, and no longer above the dock over Output, where it left Output</span>
+<a id="L482"></a><span class="ln"> 482</span>        <span class="hljs-comment">// one line tall and far from its button.</span>
+<a id="L483"></a><span class="ln"> 483</span>        ruleBody <span class="hljs-string">&quot;.live-view-panel&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;anchored under the bar, at the button&quot;</span> <span class="hljs-string">&quot;top: 2.9rem&quot;</span>
+<a id="L484"></a><span class="ln"> 484</span>        (ruleBody <span class="hljs-string">&quot;.live-view-panel&quot;</span>).<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;translateY(-100%)&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;and not lifted above the dock over Output&quot;</span>
+<a id="L485"></a><span class="ln"> 485</span>  
+<a id="L486"></a><span class="ln"> 486</span>      testCase <span class="hljs-string">&quot;WHY — every control in the dock shows where keyboard focus is, because the step buttons and the slider drew no ring at all&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L487"></a><span class="ln"> 487</span>        <span class="hljs-comment">// Measured in a real browser: `outline-style` was none on `.live-step` and `.live-slider` when focused by keyboard, so a person</span>
+<a id="L488"></a><span class="ln"> 488</span>        <span class="hljs-comment">// tabbing through a row could not see which control they were on. One rule covers the dock, in the focus colour every chosen</span>
+<a id="L489"></a><span class="ln"> 489</span>        <span class="hljs-comment">// control in the pane already uses.</span>
+<a id="L490"></a><span class="ln"> 490</span>        <span class="hljs-keyword">let</span> body <span class="hljs-symbol">=</span> ruleBody <span class="hljs-string">&quot;.live-dock :is(button, input, select, summary):focus-visible&quot;</span>
+<a id="L491"></a><span class="ln"> 491</span>        body <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;a solid outline&quot;</span> <span class="hljs-string">&quot;outline: 2px solid var(--border-focus)&quot;</span>
+<a id="L492"></a><span class="ln"> 492</span>        body <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;that stands off the control&quot;</span> <span class="hljs-string">&quot;outline-offset&quot;</span>
+<a id="L493"></a><span class="ln"> 493</span>  
+<a id="L494"></a><span class="ln"> 494</span>      testCase <span class="hljs-string">&quot;WHY — the dock&#39;s default ceiling has one home: the stylesheet starts at the same length the page&#39;s signal and the double-click reset use&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L495"></a><span class="ln"> 495</span>        <span class="hljs-comment">// The body&#39;s style attribute writes `--dock-max-height` from the DockHeight signal, so a stylesheet default that differs</span>
+<a id="L496"></a><span class="ln"> 496</span>        <span class="hljs-comment">// from the signal&#39;s initial value is never seen: the first change to the CSS did nothing until this was held.</span>
+<a id="L497"></a><span class="ln"> 497</span>        <span class="hljs-title">Dashboard</span>.dashboardCss
+<a id="L498"></a><span class="ln"> 498</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the stylesheet&#39;s default is the signal&#39;s default&quot;</span> (sprintf <span class="hljs-string">&quot;--dock-max-height: %s;&quot;</span> <span class="hljs-title">Signals</span>.<span class="hljs-title">DockHeightDefault</span>)
+<a id="L499"></a><span class="ln"> 499</span>  
+<a id="L500"></a><span class="ln"> 500</span>      testCase <span class="hljs-string">&quot;WHY — no text in the live bindings pane is set below 11px, because the state chip at 0.6rem was 8.4px and three reviewers could not read it&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L501"></a><span class="ln"> 501</span>        <span class="hljs-comment">// The root font size is 14px, so a `rem` size is 14 times its number. 11px is the smallest size the pane&#39;s chips and</span>
+<a id="L502"></a><span class="ln"> 502</span>        <span class="hljs-comment">// captions use; anything under it is the unreadable text the reviewers named.</span>
+<a id="L503"></a><span class="ln"> 503</span>        <span class="hljs-keyword">let</span> floorPx <span class="hljs-symbol">=</span> <span class="hljs-number">11.0</span>
+<a id="L504"></a><span class="ln"> 504</span>        <span class="hljs-keyword">let</span> rootPx <span class="hljs-symbol">=</span> <span class="hljs-number">14.0</span>
+<a id="L505"></a><span class="ln"> 505</span>        <span class="hljs-keyword">let</span> rules <span class="hljs-symbol">=</span>
+<a id="L506"></a><span class="ln"> 506</span>          <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Matches</span>(<span class="hljs-title">Dashboard</span>.dashboardCss, <span class="hljs-string">@&quot;(?m)^\s*(\.live-[^{}]*)\{([^}]*)\}&quot;</span>)
+<a id="L507"></a><span class="ln"> 507</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>.<span class="hljs-title">Trim</span>(), m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">2</span>].<span class="hljs-title">Value</span>)
+<a id="L508"></a><span class="ln"> 508</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq
+<a id="L509"></a><span class="ln"> 509</span>        (rules.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">20</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;the stylesheet&#39;s live-* rules were found (the pattern did not silently match nothing)&quot;</span>
+<a id="L510"></a><span class="ln"> 510</span>        <span class="hljs-keyword">let</span> tooSmall <span class="hljs-symbol">=</span>
+<a id="L511"></a><span class="ln"> 511</span>          rules
+<a id="L512"></a><span class="ln"> 512</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.collect (<span class="hljs-keyword">fun</span> (selector, body) <span class="hljs-symbol">-&gt;</span>
+<a id="L513"></a><span class="ln"> 513</span>            <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Matches</span>(body, <span class="hljs-string">@&quot;font-size:\s*([0-9.]+)(px|rem)&quot;</span>)
+<a id="L514"></a><span class="ln"> 514</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span>
+<a id="L515"></a><span class="ln"> 515</span>              <span class="hljs-keyword">let</span> n <span class="hljs-symbol">=</span> float m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>
+<a id="L516"></a><span class="ln"> 516</span>              <span class="hljs-keyword">let</span> px <span class="hljs-symbol">=</span> <span class="hljs-keyword">match</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">2</span>].<span class="hljs-title">Value</span> <span class="hljs-keyword">with</span> <span class="hljs-symbol">|</span> <span class="hljs-string">&quot;rem&quot;</span> <span class="hljs-symbol">-&gt;</span> n <span class="hljs-symbol">*</span> rootPx <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> n
+<a id="L517"></a><span class="ln"> 517</span>              selector, px)
+<a id="L518"></a><span class="ln"> 518</span>            <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq)
+<a id="L519"></a><span class="ln"> 519</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> (_, px) <span class="hljs-symbol">-&gt;</span> px <span class="hljs-symbol">&lt;</span> floorPx)
+<a id="L520"></a><span class="ln"> 520</span>        tooSmall <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty (sprintf <span class="hljs-string">&quot;every live-* font size is at least %gpx, but these are smaller: %A&quot;</span> floorPx tooSmall)
+<a id="L521"></a><span class="ln"> 521</span>  
+<a id="L522"></a><span class="ln"> 522</span>      testCase <span class="hljs-string">&quot;WHY — the page has one corner language, square, so no label, chip or button is a pill beside square controls&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L523"></a><span class="ln"> 523</span>        <span class="hljs-comment">// A filled state label and the agent chips were first drawn with `border-radius: 999px` beside buttons with none, and it looked</span>
+<a id="L524"></a><span class="ln"> 524</span>        <span class="hljs-comment">// wrong at once. Nothing is rounded: the switch&#39;s track and thumb, the settings chips and the select boxes are square too.</span>
+<a id="L525"></a><span class="ln"> 525</span>        <span class="hljs-keyword">let</span> allowed <span class="hljs-symbol">:</span> <span class="hljs-title">Set</span><span class="hljs-symbol">&lt;</span>string<span class="hljs-symbol">&gt;</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Set</span>.empty
+<a id="L526"></a><span class="ln"> 526</span>        <span class="hljs-keyword">let</span> rules <span class="hljs-symbol">=</span>
+<a id="L527"></a><span class="ln"> 527</span>          <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Matches</span>(<span class="hljs-title">Dashboard</span>.dashboardCss, <span class="hljs-string">@&quot;(?m)^([^\s{}/*@][^{}]*)\{([^}]*)\}&quot;</span>)
+<a id="L528"></a><span class="ln"> 528</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>.<span class="hljs-title">Trim</span>(), m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">2</span>].<span class="hljs-title">Value</span>)
+<a id="L529"></a><span class="ln"> 529</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq
+<a id="L530"></a><span class="ln"> 530</span>        (rules.<span class="hljs-title">Length</span> <span class="hljs-symbol">&gt;</span> <span class="hljs-number">100</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;the stylesheet&#39;s rules were found (the pattern did not silently match nothing)&quot;</span>
+<a id="L531"></a><span class="ln"> 531</span>        <span class="hljs-keyword">let</span> rounded <span class="hljs-symbol">=</span>
+<a id="L532"></a><span class="ln"> 532</span>          rules
+<a id="L533"></a><span class="ln"> 533</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> (selector, body) <span class="hljs-symbol">-&gt;</span>
+<a id="L534"></a><span class="ln"> 534</span>            <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">IsMatch</span>(body, <span class="hljs-string">@&quot;border-radius:(?&gt;[ \t]*)(?!0[ \t]*[;}])[^;]+;&quot;</span>) <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (allowed.<span class="hljs-title">Contains</span> selector))
+<a id="L535"></a><span class="ln"> 535</span>          <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map fst
+<a id="L536"></a><span class="ln"> 536</span>        rounded <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty (sprintf <span class="hljs-string">&quot;no rule rounds a corner, but these do: %A&quot;</span> rounded)
+<a id="L537"></a><span class="ln"> 537</span>    ]
+<a id="L538"></a><span class="ln"> 538</span>  
+<a id="L539"></a><span class="ln"> 539</span>  <span class="hljs-comment">/// What the pane says about itself and its rows in words a person can read cold (three reviewers who saw only screenshots scored the</span>
+<a id="L540"></a><span class="ln"> 540</span>  <span class="hljs-comment">/// wording 4 of 10). The sentences are chosen by DU cases, so these tests check the data and the property that no sentence leaks a raw</span>
+<a id="L541"></a><span class="ln"> 541</span>  <span class="hljs-comment">/// case name, not the exact words.</span>
+<a id="L542"></a><span class="ln"> 542</span>  [<span class="hljs-symbol">&lt;</span><span class="hljs-title">Tests</span><span class="hljs-symbol">&gt;</span>]
+<a id="L543"></a><span class="ln"> 543</span>  <span class="hljs-keyword">let</span> dockWordingTests <span class="hljs-symbol">=</span>
+<a id="L544"></a><span class="ln"> 544</span>    <span class="hljs-keyword">let</span> withKnob <span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span> <span class="hljs-symbol">=</span>
+<a id="L545"></a><span class="ln"> 545</span>      <span class="hljs-keyword">let</span> place <span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span> <span class="hljs-symbol">=</span>
+<a id="L546"></a><span class="ln"> 546</span>        { <span class="hljs-title">File</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/work/Tuning.fs&quot;</span>
+<a id="L547"></a><span class="ln"> 547</span>          <span class="hljs-title">Address</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">ModulePath</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">BindingName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;person&quot;</span>; <span class="hljs-title">Path</span> <span class="hljs-symbol">=</span> [] }
+<a id="L548"></a><span class="ln"> 548</span>          <span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;36&quot;</span>
+<a id="L549"></a><span class="ln"> 549</span>          <span class="hljs-title">Hash</span> <span class="hljs-symbol">=</span> <span class="hljs-title">String</span>(&#39;a&#39;, <span class="hljs-number">64</span>)
+<a id="L550"></a><span class="ln"> 550</span>          <span class="hljs-title">Span</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Line</span> <span class="hljs-symbol">=</span> <span class="hljs-number">3</span>; <span class="hljs-title">Column</span> <span class="hljs-symbol">=</span> <span class="hljs-number">1</span>; <span class="hljs-title">EndLine</span> <span class="hljs-symbol">=</span> <span class="hljs-number">3</span>; <span class="hljs-title">EndColumn</span> <span class="hljs-symbol">=</span> <span class="hljs-number">3</span> }
+<a id="L551"></a><span class="ln"> 551</span>          <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ItemKind</span>.<span class="hljs-title">Knob</span>(<span class="hljs-title">LiteralValue</span>.<span class="hljs-title">Integer</span> <span class="hljs-number">36L</span>) }
+<a id="L552"></a><span class="ln"> 552</span>      { <span class="hljs-title">Rows</span> <span class="hljs-symbol">=</span>
+<a id="L553"></a><span class="ln"> 553</span>          <span class="hljs-title">Map</span>.ofList
+<a id="L554"></a><span class="ln"> 554</span>            [ <span class="hljs-title">RowKey</span>.top <span class="hljs-string">&quot;person&quot;</span>,
+<a id="L555"></a><span class="ln"> 555</span>              { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> place
+<a id="L556"></a><span class="ln"> 556</span>                <span class="hljs-title">Control</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Control</span>.<span class="hljs-title">IntegerStepper</span> <span class="hljs-number">36L</span>
+<a id="L557"></a><span class="ln"> 557</span>                <span class="hljs-title">Place</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> place
+<a id="L558"></a><span class="ln"> 558</span>                <span class="hljs-title">Watching</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">Watched</span>
+<a id="L559"></a><span class="ln"> 559</span>                <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">NoWriteYet</span>
+<a id="L560"></a><span class="ln"> 560</span>                <span class="hljs-title">Undo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L561"></a><span class="ln"> 561</span>                <span class="hljs-title">Redo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L562"></a><span class="ln"> 562</span>                <span class="hljs-title">Through</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">NoCall</span>; <span class="hljs-title">Limits</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">NumberLimits</span>.unlimited; <span class="hljs-title">Storage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Storage</span>.<span class="hljs-title">NotKnown</span>; <span class="hljs-title">Push</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushOffer</span>.<span class="hljs-title">NotOffered</span>; <span class="hljs-title">Via</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushVia</span>.<span class="hljs-title">RebindBinding</span> } ] }
+<a id="L563"></a><span class="ln"> 563</span>    <span class="hljs-keyword">let</span> allNotes <span class="hljs-symbol">:</span> <span class="hljs-title">PaneNote</span> list <span class="hljs-symbol">=</span>
+<a id="L564"></a><span class="ln"> 564</span>      [ <span class="hljs-title">PaneNote</span>.<span class="hljs-title">NoNameMatchesFilter</span>
+<a id="L565"></a><span class="ln"> 565</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ValuesCutShort</span>
+<a id="L566"></a><span class="ln"> 566</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ValuesAsOf</span> <span class="hljs-string">&quot;14:03:22 UTC&quot;</span>
+<a id="L567"></a><span class="ln"> 567</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">LegendSummary</span>
+<a id="L568"></a><span class="ln"> 568</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ReadFromPrinted</span>
+<a id="L569"></a><span class="ln"> 569</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ChangesGoToTheFile</span>
+<a id="L570"></a><span class="ln"> 570</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ChangesGoToAnUnwatchedFile</span>
+<a id="L571"></a><span class="ln"> 571</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">PendingChange</span> [ <span class="hljs-string">&quot;gravity&quot;</span> ]
+<a id="L572"></a><span class="ln"> 572</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">PendingChange</span> [ <span class="hljs-string">&quot;gravity&quot;</span>; <span class="hljs-string">&quot;maxHealth&quot;</span> ]
+<a id="L573"></a><span class="ln"> 573</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ModeGoverns</span>
+<a id="L574"></a><span class="ln"> 574</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ModeMeans</span> <span class="hljs-title">WalkSafe</span>
+<a id="L575"></a><span class="ln"> 575</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ModeMeans</span> <span class="hljs-title">WalkEverything</span>
+<a id="L576"></a><span class="ln"> 576</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ModeMeans</span> <span class="hljs-title">WalkOff</span>
+<a id="L577"></a><span class="ln"> 577</span>        <span class="hljs-title">PaneNote</span>.<span class="hljs-title">NotInAnyFile</span> <span class="hljs-number">3</span> ]
+<a id="L578"></a><span class="ln"> 578</span>    <span class="hljs-keyword">let</span> dockWith (tweaks<span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span>) (mode<span class="hljs-symbol">:</span> <span class="hljs-title">ValueWalk</span>) (typeColumn<span class="hljs-symbol">:</span> <span class="hljs-title">Toggle</span>) (bindings<span class="hljs-symbol">:</span> <span class="hljs-title">LiveBindingValue</span> list) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L579"></a><span class="ln"> 579</span>      <span class="hljs-keyword">let</span> recommended <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">View</span>.recommended <span class="hljs-title">SageFs</span>.<span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span>
+<a id="L580"></a><span class="ln"> 580</span>      <span class="hljs-keyword">let</span> look <span class="hljs-symbol">=</span> { recommended <span class="hljs-keyword">with</span> <span class="hljs-title">Layout</span> <span class="hljs-symbol">=</span> { recommended.<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Type</span> <span class="hljs-symbol">=</span> typeColumn } }
+<a id="L581"></a><span class="ln"> 581</span>      <span class="hljs-keyword">let</span> v <span class="hljs-symbol">=</span> view bindings
+<a id="L582"></a><span class="ln"> 582</span>      renderDockWith look <span class="hljs-title">None</span> tweaks <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> (<span class="hljs-title">WalkedBindings</span> { v <span class="hljs-keyword">with</span> <span class="hljs-title">Notes</span> <span class="hljs-symbol">=</span> { v.<span class="hljs-title">Notes</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Mode</span> <span class="hljs-symbol">=</span> mode } }) <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L583"></a><span class="ln"> 583</span>    <span class="hljs-comment">/// The same dock drawn with the Display panel, which holds the mode buttons and the legend (`LiveBindingsDock.modeRows`).</span>
+<a id="L584"></a><span class="ln"> 584</span>    <span class="hljs-keyword">let</span> dockWithPanel (tweaks<span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span>) (mode<span class="hljs-symbol">:</span> <span class="hljs-title">ValueWalk</span>) (bindings<span class="hljs-symbol">:</span> <span class="hljs-title">LiveBindingValue</span> list) <span class="hljs-symbol">:</span> string <span class="hljs-symbol">=</span>
+<a id="L585"></a><span class="ln"> 585</span>      <span class="hljs-keyword">let</span> recommended <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">View</span>.recommended <span class="hljs-title">SageFs</span>.<span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span>
+<a id="L586"></a><span class="ln"> 586</span>      <span class="hljs-keyword">let</span> controls <span class="hljs-symbol">=</span> <span class="hljs-title">LiveBindingsViewPanel</span>.render <span class="hljs-string">&quot;abcd1234&quot;</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> { <span class="hljs-title">View</span> <span class="hljs-symbol">=</span> recommended; <span class="hljs-title">Sources</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.empty }
+<a id="L587"></a><span class="ln"> 587</span>      <span class="hljs-keyword">let</span> v <span class="hljs-symbol">=</span> view bindings
+<a id="L588"></a><span class="ln"> 588</span>      renderDockWith recommended (<span class="hljs-title">Some</span> controls) tweaks <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> (<span class="hljs-title">WalkedBindings</span> { v <span class="hljs-keyword">with</span> <span class="hljs-title">Notes</span> <span class="hljs-symbol">=</span> { v.<span class="hljs-title">Notes</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Mode</span> <span class="hljs-symbol">=</span> mode } }) <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L589"></a><span class="ln"> 589</span>  
+<a id="L590"></a><span class="ln"> 590</span>    testList <span class="hljs-string">&quot;the pane says what its controls govern and where a change goes, before anyone has to find out&quot;</span> [
+<a id="L591"></a><span class="ln"> 591</span>  
+<a id="L592"></a><span class="ln"> 592</span>      testCase <span class="hljs-string">&quot;WHY — the pane&#39;s one line under its title says where an edit goes, and a list with an editable row adds no standing caption of its own to the header&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L593"></a><span class="ln"> 593</span>        <span class="hljs-keyword">let</span> editable <span class="hljs-symbol">=</span> dockWith withKnob <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ person ]
+<a id="L594"></a><span class="ln"> 594</span>        editable <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the line under the title is there, under its own test id&quot;</span> <span class="hljs-string">&quot;data-testid=\&quot;live-pane-sub\&quot;&quot;</span>
+<a id="L595"></a><span class="ln"> 595</span>        editable <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;it says the file changes now&quot;</span> <span class="hljs-string">&quot;Edit one: the file changes now&quot;</span>
+<a id="L596"></a><span class="ln"> 596</span>        editable <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;and that the row says how the session catches up&quot;</span> <span class="hljs-string">&quot;the row says how the session catches up&quot;</span>
+<a id="L597"></a><span class="ln"> 597</span>        editable.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-writes-caption&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no change is pending, so the header has no caption&quot;</span>
+<a id="L598"></a><span class="ln"> 598</span>        editable.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-writes-banner&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;and no banner&quot;</span>
+<a id="L599"></a><span class="ln"> 599</span>        editable.<span class="hljs-title">Contains</span> (<span class="hljs-title">PaneNote</span>.text <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ChangesGoToTheFile</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the standing sentence is not drawn&quot;</span>
+<a id="L600"></a><span class="ln"> 600</span>        (dockWith <span class="hljs-title">TweakView</span>.none <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ person ]) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the line under the title is there with no editable row too&quot;</span> <span class="hljs-string">&quot;data-testid=\&quot;live-pane-sub\&quot;&quot;</span>
+<a id="L601"></a><span class="ln"> 601</span>        <span class="hljs-title">TweakView</span>.hasKnob withKnob <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;the pure fact: this list has an editable row&quot;</span>
+<a id="L602"></a><span class="ln"> 602</span>        <span class="hljs-title">TweakView</span>.hasKnob <span class="hljs-title">TweakView</span>.none <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no rows, no knob&quot;</span>
+<a id="L603"></a><span class="ln"> 603</span>  
+<a id="L604"></a><span class="ln"> 604</span>      testCase <span class="hljs-string">&quot;WHY — the line under the title has a one-line form for a phone, because at 400px the full sentence took three lines of the first screen before the first binding&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L605"></a><span class="ln"> 605</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dockWith withKnob <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ person ]
+<a id="L606"></a><span class="ln"> 606</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the short form says where an edit goes&quot;</span> <span class="hljs-string">&quot;class=\&quot;pane-sub-short\&quot;&gt;Edit a value: the file changes now.&quot;</span>
+<a id="L607"></a><span class="ln"> 607</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the long form is still there for a wide pane&quot;</span> <span class="hljs-string">&quot;class=\&quot;pane-sub-long\&quot;&gt;The values in this session.&quot;</span>
+<a id="L608"></a><span class="ln"> 608</span>  
+<a id="L609"></a><span class="ln"> 609</span>      testCase <span class="hljs-string">&quot;WHY — when nothing watches the files the rows are in and nothing is pending, the header says nothing about it, and a row nobody has written says nothing: the sentence under every row was noise&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L610"></a><span class="ln"> 610</span>        <span class="hljs-comment">// Seen in a real browser once hot reload was left off (the usual state in a REPL session): after one nudge every row in the file</span>
+<a id="L611"></a><span class="ln"> 611</span>        <span class="hljs-comment">// said &quot;Nothing is watching Tuning.fs, so a change saved to it will not reach the running session&quot;, ten rows of the same sentence.</span>
+<a id="L612"></a><span class="ln"> 612</span>        <span class="hljs-comment">// The line under the pane&#39;s title carries the one general rule, and a change that is saved and not live gets the banner.</span>
+<a id="L613"></a><span class="ln"> 613</span>        <span class="hljs-keyword">let</span> unwatched <span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Rows</span> <span class="hljs-symbol">=</span> withKnob.<span class="hljs-title">Rows</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.map (<span class="hljs-keyword">fun</span> _ row <span class="hljs-symbol">-&gt;</span> { row <span class="hljs-keyword">with</span> <span class="hljs-title">Watching</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">NotWatched</span> }) }
+<a id="L614"></a><span class="ln"> 614</span>        <span class="hljs-keyword">let</span> said <span class="hljs-symbol">=</span> <span class="hljs-title">PaneNote</span>.text <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ChangesGoToAnUnwatchedFile</span>
+<a id="L615"></a><span class="ln"> 615</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dockWith unwatched <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ person ]
+<a id="L616"></a><span class="ln"> 616</span>        html.<span class="hljs-title">Contains</span> said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no standing caption names the consequence&quot;</span>
+<a id="L617"></a><span class="ln"> 617</span>        html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-writes-caption&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the header draws no caption while nothing is pending&quot;</span>
+<a id="L618"></a><span class="ln"> 618</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the line under the title is still there&quot;</span> <span class="hljs-string">&quot;data-testid=\&quot;live-pane-sub\&quot;&quot;</span>
+<a id="L619"></a><span class="ln"> 619</span>        html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;tweak-watching&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;and no unwritten row repeats the sentence&quot;</span>
+<a id="L620"></a><span class="ln"> 620</span>        <span class="hljs-title">TweakView</span>.anyUnwatched unwatched <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;the pure fact: nothing watches these files&quot;</span>
+<a id="L621"></a><span class="ln"> 621</span>        <span class="hljs-title">TweakView</span>.anyUnwatched withKnob <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;a watched one has none&quot;</span>
+<a id="L622"></a><span class="ln"> 622</span>  
+<a id="L623"></a><span class="ln"> 623</span>      testCase <span class="hljs-string">&quot;WHY — while a change is saved and not live, the banner is the one place that names it and both remedies, with the buttons beside the sentence: the same fact was said four times&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L624"></a><span class="ln"> 624</span>        <span class="hljs-keyword">let</span> pending <span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span> <span class="hljs-symbol">=</span>
+<a id="L625"></a><span class="ln"> 625</span>          { <span class="hljs-title">Rows</span> <span class="hljs-symbol">=</span>
+<a id="L626"></a><span class="ln"> 626</span>              withKnob.<span class="hljs-title">Rows</span>
+<a id="L627"></a><span class="ln"> 627</span>              <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Map</span>.map (<span class="hljs-keyword">fun</span> _ row <span class="hljs-symbol">-&gt;</span>
+<a id="L628"></a><span class="ln"> 628</span>                <span class="hljs-keyword">match</span> row.<span class="hljs-title">Place</span> <span class="hljs-keyword">with</span>
+<a id="L629"></a><span class="ln"> 629</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> place <span class="hljs-symbol">-&gt;</span> { row <span class="hljs-keyword">with</span> <span class="hljs-title">Watching</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">NotWatched</span>; <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">DiffersFromFile</span>(<span class="hljs-string">&quot;35&quot;</span>, place) }
+<a id="L630"></a><span class="ln"> 630</span>                <span class="hljs-symbol">|</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span> <span class="hljs-symbol">-&gt;</span> row) }
+<a id="L631"></a><span class="ln"> 631</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dockWith pending <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ person ]
+<a id="L632"></a><span class="ln"> 632</span>        <span class="hljs-keyword">let</span> said <span class="hljs-symbol">=</span> <span class="hljs-title">PaneNote</span>.text (<span class="hljs-title">PaneNote</span>.<span class="hljs-title">PendingChange</span> [ <span class="hljs-string">&quot;person&quot;</span> ])
+<a id="L633"></a><span class="ln"> 633</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the banner is drawn, under its own test id&quot;</span> <span class="hljs-string">&quot;data-testid=\&quot;live-writes-banner\&quot;&quot;</span>
+<a id="L634"></a><span class="ln"> 634</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;its caption names the changed binding and what to do&quot;</span> said
+<a id="L635"></a><span class="ln"> 635</span>        said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;it says the change is saved but not live&quot;</span> <span class="hljs-string">&quot;saved but not live&quot;</span>
+<a id="L636"></a><span class="ln"> 636</span>        said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;it names the first remedy&quot;</span> <span class="hljs-string">&quot;Apply to this session&quot;</span>
+<a id="L637"></a><span class="ln"> 637</span>        said <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;and the second, with what it covers&quot;</span> <span class="hljs-string">&quot;Rebuild and reload makes every changed file live&quot;</span>
+<a id="L638"></a><span class="ln"> 638</span>        html.<span class="hljs-title">Contains</span> (<span class="hljs-title">PaneNote</span>.text <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ChangesGoToAnUnwatchedFile</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the standing rule is not said beside it&quot;</span>
+<a id="L639"></a><span class="ln"> 639</span>        <span class="hljs-title">LiveBindingsTweakView</span>.pendingChanges pending <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the names the caption follows&quot;</span> [ <span class="hljs-string">&quot;person&quot;</span> ]
+<a id="L640"></a><span class="ln"> 640</span>        <span class="hljs-title">LiveBindingsTweakView</span>.pendingChanges withKnob <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isEmpty <span class="hljs-string">&quot;nothing pending, nothing named&quot;</span>
+<a id="L641"></a><span class="ln"> 641</span>  
+<a id="L642"></a><span class="ln"> 642</span>      testCase <span class="hljs-string">&quot;WHY — values come first: the mode buttons live in the Display panel, the standard mode spends no line on its meaning, and a mode that is not the standard says what it does on one line&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L643"></a><span class="ln"> 643</span>        <span class="hljs-keyword">for</span> mode <span class="hljs-keyword">in</span> <span class="hljs-title">ValueWalk</span>.all <span class="hljs-keyword">do</span>
+<a id="L644"></a><span class="ln"> 644</span>          <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dockWithPanel <span class="hljs-title">TweakView</span>.none mode [ person ]
+<a id="L645"></a><span class="ln"> 645</span>          (dockWith <span class="hljs-title">TweakView</span>.none mode <span class="hljs-title">On</span> [ person ]).<span class="hljs-title">Contains</span> <span class="hljs-title">DockIds</span>.<span class="hljs-title">ModeLabel</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the pane&#39;s own header holds no mode buttons&quot;</span>
+<a id="L646"></a><span class="ln"> 646</span>          html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the group&#39;s label&quot;</span> (<span class="hljs-title">PaneNote</span>.text <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ModeGoverns</span>)
+<a id="L647"></a><span class="ln"> 647</span>          html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the group is named by that label&quot;</span> (sprintf <span class="hljs-string">&quot;aria-labelledby=\&quot;%s\&quot;&quot;</span> <span class="hljs-title">DockIds</span>.<span class="hljs-title">ModeLabel</span>)
+<a id="L648"></a><span class="ln"> 648</span>          html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the label has the id the group names&quot;</span> (sprintf <span class="hljs-string">&quot;id=\&quot;%s\&quot;&quot;</span> <span class="hljs-title">DockIds</span>.<span class="hljs-title">ModeLabel</span>)
+<a id="L649"></a><span class="ln"> 649</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">ModeCaption</span>.ofMode mode <span class="hljs-keyword">with</span>
+<a id="L650"></a><span class="ln"> 650</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">ModeCaption</span>.<span class="hljs-title">NotShown</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L651"></a><span class="ln"> 651</span>            mode <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;only the standard mode is quiet&quot;</span> <span class="hljs-title">ValueWalk</span>.standard
+<a id="L652"></a><span class="ln"> 652</span>            html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-mode-caption&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no line for the standard mode&quot;</span>
+<a id="L653"></a><span class="ln"> 653</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">ModeCaption</span>.<span class="hljs-title">Shown</span> chosen <span class="hljs-symbol">-&gt;</span>
+<a id="L654"></a><span class="ln"> 654</span>            chosen <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the caption is for the chosen mode&quot;</span> mode
+<a id="L655"></a><span class="ln"> 655</span>            html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains (sprintf <span class="hljs-string">&quot;the meaning of %s, as text&quot;</span> (<span class="hljs-title">ValueWalk</span>.name mode)) (<span class="hljs-title">PaneNote</span>.text (<span class="hljs-title">PaneNote</span>.<span class="hljs-title">ModeMeans</span> mode))
+<a id="L656"></a><span class="ln"> 656</span>            count <span class="hljs-string">&quot;data-testid=\&quot;live-mode-caption\&quot;&quot;</span> html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;exactly one caption&quot;</span> <span class="hljs-number">1</span>
+<a id="L657"></a><span class="ln"> 657</span>        <span class="hljs-title">ValueWalk</span>.all <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.filter (<span class="hljs-keyword">fun</span> mode <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">ModeCaption</span>.ofMode mode <span class="hljs-symbol">=</span> <span class="hljs-title">ModeCaption</span>.<span class="hljs-title">NotShown</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;exactly one mode is the standard&quot;</span> [ <span class="hljs-title">ValueWalk</span>.standard ]
+<a id="L658"></a><span class="ln"> 658</span>        <span class="hljs-title">ValueWalk</span>.all <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> mode <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">PaneNote</span>.text (<span class="hljs-title">PaneNote</span>.<span class="hljs-title">ModeMeans</span> mode)) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinct <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.length <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;each mode says its own thing&quot;</span> <span class="hljs-number">3</span>
+<a id="L659"></a><span class="ln"> 659</span>        <span class="hljs-title">PaneNote</span>.text (<span class="hljs-title">PaneNote</span>.<span class="hljs-title">ModeMeans</span> <span class="hljs-title">WalkEverything</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;Everything says it runs getters&quot;</span> <span class="hljs-string">&quot;runs your property getters&quot;</span>
+<a id="L660"></a><span class="ln"> 660</span>  
+<a id="L661"></a><span class="ln"> 661</span>      testCase <span class="hljs-string">&quot;WHY — the Type column shows F# names and keeps the full .NET name in the tooltip&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L662"></a><span class="ln"> 662</span>        <span class="hljs-keyword">let</span> typed <span class="hljs-symbol">=</span> { node <span class="hljs-string">&quot;xs&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;[1; 2]&quot;</span> [] <span class="hljs-keyword">with</span> <span class="hljs-title">TypeName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;FSharpList`1[Int32]&quot;</span> }
+<a id="L663"></a><span class="ln"> 663</span>        <span class="hljs-keyword">let</span> root <span class="hljs-symbol">=</span> { <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;xs&quot;</span>; <span class="hljs-title">TypeSignature</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;T&quot;</span>; <span class="hljs-title">Root</span> <span class="hljs-symbol">=</span> typed }
+<a id="L664"></a><span class="ln"> 664</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dockWith <span class="hljs-title">TweakView</span>.none <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ root ]
+<a id="L665"></a><span class="ln"> 665</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the F# spelling is the text&quot;</span> <span class="hljs-string">&quot;&gt;int list&lt;&quot;</span>
+<a id="L666"></a><span class="ln"> 666</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the full .NET name is the tooltip&quot;</span> <span class="hljs-string">&quot;title=\&quot;FSharpList`1[Int32]\&quot;&quot;</span>
+<a id="L667"></a><span class="ln"> 667</span>        <span class="hljs-keyword">let</span> visible <span class="hljs-symbol">=</span> <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Matches</span>(html, <span class="hljs-string">&quot;class=\&quot;live-type\&quot;[^&gt;]*&gt;([^&lt;]*)&lt;&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq
+<a id="L668"></a><span class="ln"> 668</span>        visible <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isNonEmpty <span class="hljs-string">&quot;a type cell was drawn&quot;</span>
+<a id="L669"></a><span class="ln"> 669</span>        <span class="hljs-keyword">for</span> text <span class="hljs-keyword">in</span> visible <span class="hljs-keyword">do</span> text.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;`&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no backtick in the visible type&quot;</span>
+<a id="L670"></a><span class="ln"> 670</span>  
+<a id="L671"></a><span class="ln"> 671</span>      testCase <span class="hljs-string">&quot;the stamp says what it is, with no generation number and no eval jargon: the values as of a time&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L672"></a><span class="ln"> 672</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dockWith <span class="hljs-title">TweakView</span>.none <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ person ]
+<a id="L673"></a><span class="ln"> 673</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the stamp&quot;</span> (<span class="hljs-title">PaneNote</span>.text (<span class="hljs-title">PaneNote</span>.<span class="hljs-title">ValuesAsOf</span> <span class="hljs-string">&quot;&quot;</span>))
+<a id="L674"></a><span class="ln"> 674</span>        html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;gen 7&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no bare generation number&quot;</span>
+<a id="L675"></a><span class="ln"> 675</span>        html.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;after eval&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no eval jargon&quot;</span>
+<a id="L676"></a><span class="ln"> 676</span>  
+<a id="L677"></a><span class="ln"> 677</span>      testCase <span class="hljs-string">&quot;WHY — the stamp is on the output panel&#39;s clock, UTC, and says so, because two times on one screen that differ by the machine&#39;s offset read as a bug&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L678"></a><span class="ln"> 678</span>        <span class="hljs-comment">// The output lines beside the pane print the daemon&#39;s UTC clock. The stamp used the machine&#39;s local time, so a machine at</span>
+<a id="L679"></a><span class="ln"> 679</span>        <span class="hljs-comment">// UTC-6 showed 11:17:31 under output lines stamped 17:17:31: the same moment, written two ways.</span>
+<a id="L680"></a><span class="ln"> 680</span>        <span class="hljs-keyword">let</span> walked <span class="hljs-symbol">=</span> view [ person ]
+<a id="L681"></a><span class="ln"> 681</span>        <span class="hljs-keyword">let</span> at <span class="hljs-symbol">=</span> <span class="hljs-title">DateTimeOffset</span>(<span class="hljs-number">2026</span>, <span class="hljs-number">11</span>, <span class="hljs-number">5</span>, <span class="hljs-number">17</span>, <span class="hljs-number">17</span>, <span class="hljs-number">31</span>, <span class="hljs-title">TimeSpan</span>.<span class="hljs-title">Zero</span>)
+<a id="L682"></a><span class="ln"> 682</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span> { walked <span class="hljs-keyword">with</span> <span class="hljs-title">Snapshot</span> <span class="hljs-symbol">=</span> { walked.<span class="hljs-title">Snapshot</span> <span class="hljs-keyword">with</span> <span class="hljs-title">CapturedAt</span> <span class="hljs-symbol">=</span> at } })
+<a id="L683"></a><span class="ln"> 683</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the stamp is the UTC time, labelled&quot;</span> (<span class="hljs-title">PaneNote</span>.text (<span class="hljs-title">PaneNote</span>.<span class="hljs-title">ValuesAsOf</span> <span class="hljs-string">&quot;17:17:31 UTC&quot;</span>))
+<a id="L684"></a><span class="ln"> 684</span>  
+<a id="L685"></a><span class="ln"> 685</span>      testCase <span class="hljs-string">&quot;WHY — the legend sits in the Display panel, closed until opened, and has one line for every badge and every glyph, generated from the sets they come from&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L686"></a><span class="ln"> 686</span>        (dockWith withKnob <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ person ]).<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-legend&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the pane&#39;s own header holds no legend&quot;</span>
+<a id="L687"></a><span class="ln"> 687</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dockWithPanel withKnob <span class="hljs-title">ValueWalk</span>.standard [ person ]
+<a id="L688"></a><span class="ln"> 688</span>        <span class="hljs-keyword">let</span> opening <span class="hljs-symbol">=</span> <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Match</span>(html, <span class="hljs-string">&quot;&lt;details[^&gt;]*id=\&quot;live-legend\&quot;[^&gt;]*&gt;&quot;</span>)
+<a id="L689"></a><span class="ln"> 689</span>        opening.<span class="hljs-title">Success</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue <span class="hljs-string">&quot;the legend is a details element&quot;</span>
+<a id="L690"></a><span class="ln"> 690</span>        opening.<span class="hljs-title">Value</span>.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot; open&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;and it starts closed&quot;</span>
+<a id="L691"></a><span class="ln"> 691</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;its summary says what it is for&quot;</span> (<span class="hljs-title">PaneNote</span>.text <span class="hljs-title">PaneNote</span>.<span class="hljs-title">LegendSummary</span>)
+<a id="L692"></a><span class="ln"> 692</span>        count <span class="hljs-string">&quot;data-testid=\&quot;live-legend-tag\&quot;&quot;</span> html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a line per badge&quot;</span> <span class="hljs-title">StateTag</span>.all.<span class="hljs-title">Length</span>
+<a id="L693"></a><span class="ln"> 693</span>        count <span class="hljs-string">&quot;data-testid=\&quot;live-legend-glyph\&quot;&quot;</span> html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a line per glyph&quot;</span> <span class="hljs-title">GlyphKind</span>.all.<span class="hljs-title">Length</span>
+<a id="L694"></a><span class="ln"> 694</span>        <span class="hljs-keyword">for</span> tag <span class="hljs-keyword">in</span> <span class="hljs-title">StateTag</span>.all <span class="hljs-keyword">do</span>
+<a id="L695"></a><span class="ln"> 695</span>          html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains (sprintf <span class="hljs-string">&quot;the badge %A is named&quot;</span> tag) (tagLabel tag)
+<a id="L696"></a><span class="ln"> 696</span>          html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains (sprintf <span class="hljs-string">&quot;and explained&quot;</span> ) (tagMeaning tag)
+<a id="L697"></a><span class="ln"> 697</span>        <span class="hljs-keyword">for</span> glyph <span class="hljs-keyword">in</span> <span class="hljs-title">GlyphKind</span>.all <span class="hljs-keyword">do</span>
+<a id="L698"></a><span class="ln"> 698</span>          html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains (sprintf <span class="hljs-string">&quot;the glyph %A is explained&quot;</span> glyph) (<span class="hljs-title">GlyphKind</span>.meaning glyph)
+<a id="L699"></a><span class="ln"> 699</span>  
+<a id="L700"></a><span class="ln"> 700</span>      testCase <span class="hljs-string">&quot;WHY — information reads as information: the reach hint is in the dim text colour and not a link&#39;s blue, and the count of bindings no file holds is plain text and not a bordered box&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L701"></a><span class="ln"> 701</span>        <span class="hljs-keyword">let</span> hint <span class="hljs-symbol">=</span> ruleBody <span class="hljs-string">&quot;.live-detail.live-tone-info&quot;</span>
+<a id="L702"></a><span class="ln"> 702</span>        hint <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the dim text colour&quot;</span> <span class="hljs-string">&quot;var(--fg-dim)&quot;</span>
+<a id="L703"></a><span class="ln"> 703</span>        hint.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;--fg-blue&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;not the colour of a link&quot;</span>
+<a id="L704"></a><span class="ln"> 704</span>        hint.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;--fg-yellow&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;not the warning colour&quot;</span>
+<a id="L705"></a><span class="ln"> 705</span>        ruleBody <span class="hljs-string">&quot;.live-binding-node &gt; .live-preview:has(+ .live-number-tag)&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;a value with its word keeps to its own width, so the word sits beside it&quot;</span> <span class="hljs-string">&quot;flex: 0 1 auto&quot;</span>
+<a id="L706"></a><span class="ln"> 706</span>        <span class="hljs-keyword">let</span> chip <span class="hljs-symbol">=</span> ruleBody <span class="hljs-string">&quot;.live-repl-chip&quot;</span>
+<a id="L707"></a><span class="ln"> 707</span>        chip.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;border&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no box around the count&quot;</span>
+<a id="L708"></a><span class="ln"> 708</span>        chip.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;padding&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;and no padding that makes it a button&#39;s shape&quot;</span>
+<a id="L709"></a><span class="ln"> 709</span>  
+<a id="L710"></a><span class="ln"> 710</span>      testCase <span class="hljs-string">&quot;every glyph a row can wear is one the legend lists, and the closed set names every case of the glyph&#39;s own kinds&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L711"></a><span class="ln"> 711</span>        <span class="hljs-title">GlyphKind</span>.all.<span class="hljs-title">Length</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the list names every case&quot;</span> (<span class="hljs-title">Microsoft</span>.<span class="hljs-title">FSharp</span>.<span class="hljs-title">Reflection</span>.<span class="hljs-title">FSharpType</span>.<span class="hljs-title">GetUnionCases</span>(typeof<span class="hljs-symbol">&lt;</span><span class="hljs-title">GlyphKind</span><span class="hljs-symbol">&gt;</span>).<span class="hljs-title">Length</span>)
+<a id="L712"></a><span class="ln"> 712</span>        <span class="hljs-keyword">let</span> kinds <span class="hljs-symbol">=</span>
+<a id="L713"></a><span class="ln"> 713</span>          [ <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span>, <span class="hljs-string">&quot;String&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span>, <span class="hljs-string">&quot;Int32&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span>, <span class="hljs-string">&quot;Boolean&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">NotEvaluated</span> <span class="hljs-title">NotEvaluatedReason</span>.<span class="hljs-title">GetterRunsCode</span>, <span class="hljs-string">&quot;T&quot;</span>
+<a id="L714"></a><span class="ln"> 714</span>            <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Record</span>, <span class="hljs-string">&quot;T&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">List</span>, <span class="hljs-string">&quot;T&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Map</span>, <span class="hljs-string">&quot;T&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Option</span>, <span class="hljs-string">&quot;T&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Union</span>, <span class="hljs-string">&quot;T&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Tuple</span>, <span class="hljs-string">&quot;T&quot;</span>
+<a id="L715"></a><span class="ln"> 715</span>            <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Array</span>, <span class="hljs-string">&quot;T&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Class</span>, <span class="hljs-string">&quot;T&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Closure</span>, <span class="hljs-string">&quot;T&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Cycle</span>, <span class="hljs-string">&quot;T&quot;</span>; <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Truncated</span>, <span class="hljs-string">&quot;T&quot;</span> ]
+<a id="L716"></a><span class="ln"> 716</span>        <span class="hljs-keyword">for</span> kind, typeName <span class="hljs-keyword">in</span> kinds <span class="hljs-keyword">do</span>
+<a id="L717"></a><span class="ln"> 717</span>          <span class="hljs-keyword">let</span> glyph <span class="hljs-symbol">=</span> <span class="hljs-title">GlyphKind</span>.ofNode kind typeName
+<a id="L718"></a><span class="ln"> 718</span>          <span class="hljs-title">List</span>.contains glyph <span class="hljs-title">GlyphKind</span>.all <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isTrue (sprintf <span class="hljs-string">&quot;%A is in the legend&quot;</span> kind)
+<a id="L719"></a><span class="ln"> 719</span>          kindGlyph kind typeName <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the drawn glyph is the kind&#39;s glyph&quot;</span> (<span class="hljs-title">GlyphKind</span>.glyph glyph)
+<a id="L720"></a><span class="ln"> 720</span>        (kinds <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.map (<span class="hljs-keyword">fun</span> (kind, typeName) <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">GlyphKind</span>.ofNode kind typeName) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.distinct).<span class="hljs-title">Length</span>
+<a id="L721"></a><span class="ln"> 721</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the kinds reach every glyph&quot;</span> <span class="hljs-title">GlyphKind</span>.all.<span class="hljs-title">Length</span>
+<a id="L722"></a><span class="ln"> 722</span>  
+<a id="L723"></a><span class="ln"> 723</span>      testCase <span class="hljs-string">&quot;WHY — while a row differs from its file the heading&#39;s value says running and the knob&#39;s number says file, so no number is unlabelled&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L724"></a><span class="ln"> 724</span>        <span class="hljs-keyword">let</span> place <span class="hljs-symbol">:</span> <span class="hljs-title">SourceRef</span> <span class="hljs-symbol">=</span>
+<a id="L725"></a><span class="ln"> 725</span>          { <span class="hljs-title">File</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;/work/Tuning.fs&quot;</span>
+<a id="L726"></a><span class="ln"> 726</span>            <span class="hljs-title">Address</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">ModulePath</span> <span class="hljs-symbol">=</span> []; <span class="hljs-title">BindingName</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;gravity&quot;</span>; <span class="hljs-title">Path</span> <span class="hljs-symbol">=</span> [] }
+<a id="L727"></a><span class="ln"> 727</span>            <span class="hljs-title">Text</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;9.9&quot;</span>
+<a id="L728"></a><span class="ln"> 728</span>            <span class="hljs-title">Hash</span> <span class="hljs-symbol">=</span> <span class="hljs-title">String</span>(&#39;a&#39;, <span class="hljs-number">64</span>)
+<a id="L729"></a><span class="ln"> 729</span>            <span class="hljs-title">Span</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Line</span> <span class="hljs-symbol">=</span> <span class="hljs-number">3</span>; <span class="hljs-title">Column</span> <span class="hljs-symbol">=</span> <span class="hljs-number">1</span>; <span class="hljs-title">EndLine</span> <span class="hljs-symbol">=</span> <span class="hljs-number">3</span>; <span class="hljs-title">EndColumn</span> <span class="hljs-symbol">=</span> <span class="hljs-number">3</span> }
+<a id="L730"></a><span class="ln"> 730</span>            <span class="hljs-title">Kind</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ItemKind</span>.<span class="hljs-title">Knob</span>(<span class="hljs-title">LiteralValue</span>.<span class="hljs-title">Real</span> <span class="hljs-number">9.9</span>) }
+<a id="L731"></a><span class="ln"> 731</span>        <span class="hljs-keyword">let</span> rowOf state <span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span> <span class="hljs-symbol">=</span>
+<a id="L732"></a><span class="ln"> 732</span>          { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> state
+<a id="L733"></a><span class="ln"> 733</span>            <span class="hljs-title">Control</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Control</span>.<span class="hljs-title">RealStepper</span>(<span class="hljs-number">9.9</span>, <span class="hljs-title">Step</span>.<span class="hljs-title">Fraction</span> <span class="hljs-number">1</span>)
+<a id="L734"></a><span class="ln"> 734</span>            <span class="hljs-title">Place</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">Placed</span> place
+<a id="L735"></a><span class="ln"> 735</span>            <span class="hljs-title">Watching</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">Watched</span>
+<a id="L736"></a><span class="ln"> 736</span>            <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">NoWriteYet</span>
+<a id="L737"></a><span class="ln"> 737</span>            <span class="hljs-title">Undo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L738"></a><span class="ln"> 738</span>            <span class="hljs-title">Redo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L739"></a><span class="ln"> 739</span>            <span class="hljs-title">Through</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">NoCall</span>; <span class="hljs-title">Limits</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">NumberLimits</span>.unlimited; <span class="hljs-title">Storage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Storage</span>.<span class="hljs-title">NotKnown</span>; <span class="hljs-title">Push</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushOffer</span>.<span class="hljs-title">NotOffered</span>; <span class="hljs-title">Via</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushVia</span>.<span class="hljs-title">RebindBinding</span> }
+<a id="L740"></a><span class="ln"> 740</span>        <span class="hljs-keyword">let</span> gravity <span class="hljs-symbol">=</span> binding <span class="hljs-string">&quot;gravity&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> []
+<a id="L741"></a><span class="ln"> 741</span>        <span class="hljs-keyword">let</span> differing <span class="hljs-symbol">=</span> dockWith { <span class="hljs-title">Rows</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-title">RowKey</span>.top <span class="hljs-string">&quot;gravity&quot;</span>, rowOf (<span class="hljs-title">PersistenceState</span>.<span class="hljs-title">DiffersFromFile</span>(<span class="hljs-string">&quot;9.8&quot;</span>, place)) ] } <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ gravity ]
+<a id="L742"></a><span class="ln"> 742</span>        differing <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the heading&#39;s value says running&quot;</span> <span class="hljs-string">&quot;data-testid=\&quot;tweak-running-tag\&quot;&quot;</span>
+<a id="L743"></a><span class="ln"> 743</span>        differing <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the knob&#39;s number says file&quot;</span> <span class="hljs-string">&quot;data-testid=\&quot;tweak-file-tag\&quot;&quot;</span>
+<a id="L744"></a><span class="ln"> 744</span>        <span class="hljs-keyword">let</span> inStep <span class="hljs-symbol">=</span> dockWith { <span class="hljs-title">Rows</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-title">RowKey</span>.top <span class="hljs-string">&quot;gravity&quot;</span>, rowOf (<span class="hljs-title">PersistenceState</span>.<span class="hljs-title">InSource</span> place) ] } <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ gravity ]
+<a id="L745"></a><span class="ln"> 745</span>        inStep.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;tweak-running-tag&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;a row in step has one number&quot;</span>
+<a id="L746"></a><span class="ln"> 746</span>        inStep.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;tweak-file-tag&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;and needs no word for it&quot;</span>
+<a id="L747"></a><span class="ln"> 747</span>  
+<a id="L748"></a><span class="ln"> 748</span>      testCase <span class="hljs-string">&quot;WHY — every binding the title bar counts as not in a file wears its badge on its row, so the number and the rows agree&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L749"></a><span class="ln"> 749</span>        <span class="hljs-keyword">let</span> replOnly <span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span> <span class="hljs-symbol">=</span>
+<a id="L750"></a><span class="ln"> 750</span>          { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">NotInAFile</span> <span class="hljs-title">NotInFileWhy</span>.<span class="hljs-title">NoOwnedFileBindsIt</span>
+<a id="L751"></a><span class="ln"> 751</span>            <span class="hljs-title">Control</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Control</span>.<span class="hljs-title">NoControl</span>
+<a id="L752"></a><span class="ln"> 752</span>            <span class="hljs-title">Place</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span>
+<a id="L753"></a><span class="ln"> 753</span>            <span class="hljs-title">Watching</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">Watched</span>
+<a id="L754"></a><span class="ln"> 754</span>            <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">NoWriteYet</span>
+<a id="L755"></a><span class="ln"> 755</span>            <span class="hljs-title">Undo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L756"></a><span class="ln"> 756</span>            <span class="hljs-title">Redo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L757"></a><span class="ln"> 757</span>            <span class="hljs-title">Through</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">NoCall</span>; <span class="hljs-title">Limits</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">NumberLimits</span>.unlimited; <span class="hljs-title">Storage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Storage</span>.<span class="hljs-title">NotKnown</span>; <span class="hljs-title">Push</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushOffer</span>.<span class="hljs-title">NotOffered</span>; <span class="hljs-title">Via</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushVia</span>.<span class="hljs-title">RebindBinding</span> }
+<a id="L758"></a><span class="ln"> 758</span>        <span class="hljs-keyword">let</span> tweaks <span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Rows</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ <span class="hljs-title">RowKey</span>.top <span class="hljs-string">&quot;person&quot;</span>, replOnly; <span class="hljs-title">RowKey</span>.top <span class="hljs-string">&quot;scores&quot;</span>, replOnly ] }
+<a id="L759"></a><span class="ln"> 759</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dockWith tweaks <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ person; scores ]
+<a id="L760"></a><span class="ln"> 760</span>        <span class="hljs-keyword">let</span> counted <span class="hljs-symbol">=</span> <span class="hljs-title">TweakView</span>.replOnlyCount tweaks [ <span class="hljs-string">&quot;person&quot;</span>; <span class="hljs-string">&quot;scores&quot;</span> ]
+<a id="L761"></a><span class="ln"> 761</span>        count <span class="hljs-string">&quot;data-testid=\&quot;tweak-row-badge\&quot;&quot;</span> html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a badge per counted binding&quot;</span> counted
+<a id="L762"></a><span class="ln"> 762</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the chip&#39;s number is that count&quot;</span> (<span class="hljs-title">PaneNote</span>.text (<span class="hljs-title">PaneNote</span>.<span class="hljs-title">NotInAnyFile</span> counted))
+<a id="L763"></a><span class="ln"> 763</span>        html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the badge says what it is&quot;</span> (tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">NotInAFile</span>)
+<a id="L764"></a><span class="ln"> 764</span>  
+<a id="L765"></a><span class="ln"> 765</span>      testCase <span class="hljs-string">&quot;WHY — a sentence about a call is said once for the rows it covers, because &#39;makeRig builds this value&#39; under each of a record&#39;s fields was the same line twice&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L766"></a><span class="ln"> 766</span>        <span class="hljs-comment">// Reviewers read the repeat as clutter that &quot;reads as a separate item&quot;. Consecutive rows that owe the same sentence say it on the</span>
+<a id="L767"></a><span class="ln"> 767</span>        <span class="hljs-comment">// first, and the others are silent; a row with a different sentence says its own.</span>
+<a id="L768"></a><span class="ln"> 768</span>        <span class="hljs-keyword">let</span> viaCall (callee<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">RowView</span> <span class="hljs-symbol">=</span>
+<a id="L769"></a><span class="ln"> 769</span>          { <span class="hljs-title">State</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PersistenceState</span>.<span class="hljs-title">Held</span>
+<a id="L770"></a><span class="ln"> 770</span>            <span class="hljs-title">Control</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Control</span>.<span class="hljs-title">NoControl</span>
+<a id="L771"></a><span class="ln"> 771</span>            <span class="hljs-title">Place</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PlaceOf</span>.<span class="hljs-title">NotPlaced</span>
+<a id="L772"></a><span class="ln"> 772</span>            <span class="hljs-title">Watching</span> <span class="hljs-symbol">=</span> <span class="hljs-title">WatchStatus</span>.<span class="hljs-title">Watched</span>
+<a id="L773"></a><span class="ln"> 773</span>            <span class="hljs-title">Reload</span> <span class="hljs-symbol">=</span> <span class="hljs-title">RowReload</span>.<span class="hljs-title">NoWriteYet</span>
+<a id="L774"></a><span class="ln"> 774</span>            <span class="hljs-title">Undo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L775"></a><span class="ln"> 775</span>            <span class="hljs-title">Redo</span> <span class="hljs-symbol">=</span> <span class="hljs-title">HistoryStep</span>.<span class="hljs-title">NothingToStep</span>
+<a id="L776"></a><span class="ln"> 776</span>            <span class="hljs-title">Through</span> <span class="hljs-symbol">=</span> <span class="hljs-title">ThroughCall</span>.<span class="hljs-title">CouldNotFollow</span>(<span class="hljs-title">Refusal</span>.<span class="hljs-title">NoCalleeInFiles</span> callee); <span class="hljs-title">Limits</span> <span class="hljs-symbol">=</span> <span class="hljs-title">SageFs</span>.<span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">NumberLimits</span>.unlimited; <span class="hljs-title">Storage</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Storage</span>.<span class="hljs-title">NotKnown</span>; <span class="hljs-title">Push</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushOffer</span>.<span class="hljs-title">NotOffered</span>; <span class="hljs-title">Via</span> <span class="hljs-symbol">=</span> <span class="hljs-title">PushVia</span>.<span class="hljs-title">RebindBinding</span> }
+<a id="L777"></a><span class="ln"> 777</span>        <span class="hljs-keyword">let</span> fieldKey (label<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">:</span> <span class="hljs-title">RowKey</span> <span class="hljs-symbol">=</span> { <span class="hljs-title">Binding</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;rig&quot;</span>; <span class="hljs-title">Labels</span> <span class="hljs-symbol">=</span> [ label ] }
+<a id="L778"></a><span class="ln"> 778</span>        <span class="hljs-keyword">let</span> tweaks <span class="hljs-symbol">:</span> <span class="hljs-title">TweakView</span> <span class="hljs-symbol">=</span>
+<a id="L779"></a><span class="ln"> 779</span>          { <span class="hljs-title">Rows</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Map</span>.ofList [ fieldKey <span class="hljs-string">&quot;Mass&quot;</span>, viaCall <span class="hljs-string">&quot;makeRig&quot;</span>; fieldKey <span class="hljs-string">&quot;Drag&quot;</span>, viaCall <span class="hljs-string">&quot;makeRig&quot;</span>; fieldKey <span class="hljs-string">&quot;Spin&quot;</span>, viaCall <span class="hljs-string">&quot;makeSpin&quot;</span> ] }
+<a id="L780"></a><span class="ln"> 780</span>        <span class="hljs-keyword">let</span> rig <span class="hljs-symbol">=</span> binding <span class="hljs-string">&quot;rig&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Record</span> [ node <span class="hljs-string">&quot;Mass&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;80.0&quot;</span> []; node <span class="hljs-string">&quot;Drag&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;0.25&quot;</span> []; node <span class="hljs-string">&quot;Spin&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> <span class="hljs-string">&quot;1.0&quot;</span> [] ]
+<a id="L781"></a><span class="ln"> 781</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dockWith tweaks <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ rig ]
+<a id="L782"></a><span class="ln"> 782</span>        count <span class="hljs-string">&quot;Built by makeRig,&quot;</span> html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the shared sentence is said once&quot;</span> <span class="hljs-number">1</span>
+<a id="L783"></a><span class="ln"> 783</span>        count <span class="hljs-string">&quot;Built by makeSpin,&quot;</span> html <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a different sentence is still said&quot;</span> <span class="hljs-number">1</span>
+<a id="L784"></a><span class="ln"> 784</span>  
+<a id="L785"></a><span class="ln"> 785</span>      testCase <span class="hljs-string">&quot;WHY — at the standard mode the header spends no line at all: no line of its own for the mode, no standing edit caption, and no mode buttons or legend, which are in the Display panel&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L786"></a><span class="ln"> 786</span>        <span class="hljs-keyword">let</span> head (html<span class="hljs-symbol">:</span> string) <span class="hljs-symbol">=</span>
+<a id="L787"></a><span class="ln"> 787</span>          <span class="hljs-keyword">let</span> start <span class="hljs-symbol">=</span> html.<span class="hljs-title">IndexOf</span> <span class="hljs-string">&quot;class=\&quot;live-pane-head\&quot;&quot;</span>
+<a id="L788"></a><span class="ln"> 788</span>          html.<span class="hljs-title">Substring</span>(start, html.<span class="hljs-title">IndexOf</span>(<span class="hljs-string">&quot;id=\&quot;live-tree\&quot;&quot;</span>, start) <span class="hljs-symbol">-</span> start)
+<a id="L789"></a><span class="ln"> 789</span>        <span class="hljs-keyword">let</span> standardHead <span class="hljs-symbol">=</span> head (dockWith withKnob <span class="hljs-title">ValueWalk</span>.standard <span class="hljs-title">On</span> [ person ])
+<a id="L790"></a><span class="ln"> 790</span>        standardHead.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-containment&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;nothing in the head takes a full line at the standard mode&quot;</span>
+<a id="L791"></a><span class="ln"> 791</span>        standardHead.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-writes-caption&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;no change is pending, so no edit caption&quot;</span>
+<a id="L792"></a><span class="ln"> 792</span>        standardHead.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-mode-btn&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;the mode buttons are not in the head&quot;</span>
+<a id="L793"></a><span class="ln"> 793</span>        standardHead.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;live-legend&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;and neither is the legend&quot;</span>
+<a id="L794"></a><span class="ln"> 794</span>        <span class="hljs-keyword">let</span> otherHead <span class="hljs-symbol">=</span> head (dockWith withKnob <span class="hljs-title">WalkEverything</span> <span class="hljs-title">On</span> [ person ])
+<a id="L795"></a><span class="ln"> 795</span>        count <span class="hljs-string">&quot;live-containment&quot;</span> otherHead <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;a mode that is not the standard takes exactly one more line&quot;</span> <span class="hljs-number">1</span>
+<a id="L796"></a><span class="ln"> 796</span>  
+<a id="L797"></a><span class="ln"> 797</span>      testCase <span class="hljs-string">&quot;WHY — a state tag says what is true, in words a person uses: &#39;in the file&#39;, &#39;expandable&#39;, and &#39;saved but not live&#39; for a file that is ahead of the app&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L798"></a><span class="ln"> 798</span>        <span class="hljs-comment">// Reviewers read &quot;DIFFERS FROM THE FILE&quot; over a sentence that said &quot;Saved to the file&quot; as a contradiction (is the file the same</span>
+<a id="L799"></a><span class="ln"> 799</span>        <span class="hljs-comment">// or not?), &quot;IN SOURCE&quot; as unrelated to &quot;NOT IN A FILE&quot;, and &quot;MADE OF PARTS&quot; as vague. The pairs now read as pairs.</span>
+<a id="L800"></a><span class="ln"> 800</span>        <span class="hljs-title">LiveBindingsTweakView</span>.tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">InSource</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the pair of &#39;not in a file&#39;&quot;</span> <span class="hljs-string">&quot;in the file&quot;</span>
+<a id="L801"></a><span class="ln"> 801</span>        <span class="hljs-title">LiveBindingsTweakView</span>.tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">MadeOfParts</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;what a record or list is&quot;</span> <span class="hljs-string">&quot;expandable&quot;</span>
+<a id="L802"></a><span class="ln"> 802</span>        <span class="hljs-title">LiveBindingsTweakView</span>.tagLabel <span class="hljs-title">StateTag</span>.<span class="hljs-title">DiffersFromFile</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;what the row says about the app: the file&#39;s value has not been applied, and the program is not stopped&quot;</span> <span class="hljs-string">&quot;saved but not live&quot;</span>
+<a id="L803"></a><span class="ln"> 803</span>  
+<a id="L804"></a><span class="ln"> 804</span>      testCase <span class="hljs-string">&quot;WHY — the label on the mode buttons is plain: it says they govern what is looked at inside an object, not &#39;class values&#39;&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L805"></a><span class="ln"> 805</span>        <span class="hljs-comment">// Three reviewers: &quot;Class values is not explained, what is a class, what does Safe do&quot;. The label names the act.</span>
+<a id="L806"></a><span class="ln"> 806</span>        <span class="hljs-title">PaneNote</span>.text <span class="hljs-title">PaneNote</span>.<span class="hljs-title">ModeGoverns</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;the label&quot;</span> <span class="hljs-string">&quot;Show inside objects (Safe skips properties that could run your code):&quot;</span>
+<a id="L807"></a><span class="ln"> 807</span>  
+<a id="L808"></a><span class="ln"> 808</span>      testCase <span class="hljs-string">&quot;WHY — the view panel offers only the settings the list still obeys: state and source always have their own columns above 900px, so a Show state switch set to Off beside a State column on screen read as a bug&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L809"></a><span class="ln"> 809</span>        <span class="hljs-title">ViewAxis</span>.drawn <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.equal <span class="hljs-string">&quot;type, the changes strip, long values and row height&quot;</span> [ <span class="hljs-title">ViewAxis</span>.<span class="hljs-title">TypeColumn</span>; <span class="hljs-title">ViewAxis</span>.<span class="hljs-title">ChangesStrip</span>; <span class="hljs-title">ViewAxis</span>.<span class="hljs-title">ValueMode</span>; <span class="hljs-title">ViewAxis</span>.<span class="hljs-title">RowHeight</span> ]
+<a id="L810"></a><span class="ln"> 810</span>  
+<a id="L811"></a><span class="ln"> 811</span>      testCase <span class="hljs-string">&quot;WHY — a value carries its full text as a title, because the cell clips a long one with an ellipsis and the rest was out of reach&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L812"></a><span class="ln"> 812</span>        <span class="hljs-keyword">let</span> long <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;{ JumpVelocity = 13.2; CoyoteTime = 0.12; Buffer = 0.08; Apex = 0.4 }&quot;</span>
+<a id="L813"></a><span class="ln"> 813</span>        <span class="hljs-keyword">let</span> b <span class="hljs-symbol">=</span> { <span class="hljs-title">Name</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;feel&quot;</span>; <span class="hljs-title">TypeSignature</span> <span class="hljs-symbol">=</span> <span class="hljs-string">&quot;Feel&quot;</span>; <span class="hljs-title">Root</span> <span class="hljs-symbol">=</span> node <span class="hljs-string">&quot;feel&quot;</span> <span class="hljs-title">NodeKind</span>.<span class="hljs-title">Leaf</span> long [] }
+<a id="L814"></a><span class="ln"> 814</span>        <span class="hljs-keyword">let</span> html <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span>(view [ b ]))
+<a id="L815"></a><span class="ln"> 815</span>        <span class="hljs-keyword">let</span> titles <span class="hljs-symbol">=</span> <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Matches</span>(html, <span class="hljs-string">&quot;class=\&quot;live-preview[^\&quot;]*\&quot; title=\&quot;([^\&quot;]*)\&quot;&quot;</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Seq</span>.map (<span class="hljs-keyword">fun</span> m <span class="hljs-symbol">-&gt;</span> m.<span class="hljs-title">Groups</span>.[<span class="hljs-number">1</span>].<span class="hljs-title">Value</span>) <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.ofSeq
+<a id="L816"></a><span class="ln"> 816</span>        titles <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.contains <span class="hljs-string">&quot;the preview&#39;s title is the whole value&quot;</span> long
+<a id="L817"></a><span class="ln"> 817</span>  
+<a id="L818"></a><span class="ln"> 818</span>      testCase <span class="hljs-string">&quot;WHY — the walked tree is headed by the names of its columns, so a chip or a knob in a column has a label, and the type label follows the Type setting&quot;</span> <span class="hljs-symbol">&lt;|</span> <span class="hljs-keyword">fun</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L819"></a><span class="ln"> 819</span>        <span class="hljs-comment">// Above 900px the rows share columns (the CSS lays them out), and a column nobody names is a column a reader has to guess.</span>
+<a id="L820"></a><span class="ln"> 820</span>        <span class="hljs-comment">// The header is decoration for the eye: the rows carry their own accessible names.</span>
+<a id="L821"></a><span class="ln"> 821</span>        <span class="hljs-keyword">let</span> on <span class="hljs-symbol">=</span> dock (<span class="hljs-title">WalkedBindings</span>(view [ person ]))
+<a id="L822"></a><span class="ln"> 822</span>        on <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the header is drawn&quot;</span> <span class="hljs-string">&quot;live-cols&quot;</span>
+<a id="L823"></a><span class="ln"> 823</span>        <span class="hljs-keyword">for</span> name <span class="hljs-keyword">in</span> [ <span class="hljs-string">&quot;Name &#183; running value&quot;</span>; <span class="hljs-string">&quot;State&quot;</span>; <span class="hljs-string">&quot;Source&quot;</span>; <span class="hljs-string">&quot;Edit (saves to file)&quot;</span> ] <span class="hljs-keyword">do</span> on <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains (sprintf <span class="hljs-string">&quot;the %s column is named&quot;</span> name) name
+<a id="L824"></a><span class="ln"> 824</span>        on <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;the type column is named while it is shown&quot;</span> <span class="hljs-string">&quot;&gt;Type&lt;&quot;</span>
+<a id="L825"></a><span class="ln"> 825</span>        <span class="hljs-keyword">let</span> off <span class="hljs-symbol">=</span> renderDockWith { <span class="hljs-title">View</span>.recommended <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Layout</span> <span class="hljs-symbol">=</span> { (<span class="hljs-title">View</span>.recommended <span class="hljs-title">ViewWorkflow</span>.<span class="hljs-title">Repl</span>).<span class="hljs-title">Layout</span> <span class="hljs-keyword">with</span> <span class="hljs-title">Type</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Off</span> } } <span class="hljs-title">None</span> <span class="hljs-title">TweakView</span>.none <span class="hljs-title">SessionInView</span> <span class="hljs-string">&quot;abcd1234&quot;</span> (<span class="hljs-title">WalkedBindings</span>(view [ person ])) <span class="hljs-title">None</span> <span class="hljs-symbol">|&gt;</span> decoded
+<a id="L826"></a><span class="ln"> 826</span>        off.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;&gt;Type&lt;&quot;</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.isFalse <span class="hljs-string">&quot;and the label goes when the column is off&quot;</span>
+<a id="L827"></a><span class="ln"> 827</span>        <span class="hljs-keyword">let</span> header <span class="hljs-symbol">=</span> <span class="hljs-title">Text</span>.<span class="hljs-title">RegularExpressions</span>.<span class="hljs-title">Regex</span>.<span class="hljs-title">Match</span>(on, <span class="hljs-string">&quot;&lt;div[^&gt;]*class=\&quot;live-cols\&quot;[^&gt;]*&gt;&quot;</span>).<span class="hljs-title">Value</span>
+<a id="L828"></a><span class="ln"> 828</span>        header <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Expect</span>.stringContains <span class="hljs-string">&quot;it is hidden from assistive technology, the rows speak for themselves&quot;</span> <span class="hljs-string">&quot;aria-hidden=\&quot;true\&quot;&quot;</span>
+<a id="L829"></a><span class="ln"> 829</span>  
+<a id="L830"></a><span class="ln"> 830</span>      testPropertyWithConfig propConfig <span class="hljs-string">&quot;WHY — no sentence the pane says about itself carries a raw case name, a backtick or a format hole&quot;</span>
+<a id="L831"></a><span class="ln"> 831</span>        (<span class="hljs-title">Prop</span>.forAll (<span class="hljs-title">Arb</span>.fromGen (<span class="hljs-title">Gen</span>.elements allNotes)) (<span class="hljs-keyword">fun</span> note <span class="hljs-symbol">-&gt;</span>
+<a id="L832"></a><span class="ln"> 832</span>          <span class="hljs-keyword">let</span> said <span class="hljs-symbol">=</span> <span class="hljs-title">PaneNote</span>.text note
+<a id="L833"></a><span class="ln"> 833</span>          <span class="hljs-keyword">not</span> (<span class="hljs-title">String</span>.<span class="hljs-title">IsNullOrWhiteSpace</span> said) <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (said.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;`&quot;</span>) <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (said.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;%&quot;</span>) <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (said.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;WalkSafe&quot;</span>) <span class="hljs-symbol">&amp;&amp;</span> <span class="hljs-keyword">not</span> (said.<span class="hljs-title">Contains</span> <span class="hljs-string">&quot;NoNameMatches&quot;</span>)))
+<a id="L834"></a><span class="ln"> 834</span>    ]
+<a id="L835"></a><span class="ln"> 835</span>  
+</pre></body></html>
