@@ -1,0 +1,4 @@
+id	command	digest
+host-id-routing-drill	grep -n 'let id = Interlocked.Increment' SageFs.Core/FsiHostClient.fs	c77c54d520a14efbb6ad11aad528054bc5710cd4bf0f3b2bd3aa51f0c041431e
+mcp-tool-gate-drill	grep -n 'let private requireToolFor' SageFs/Mcp.fs	1c4dde68e41ea04d297fbde3b082299151046aa9490b2bb88236b735b22d62f0
+core-rewrite-shape-drill	grep -n 'let rec allTypes' SageFs.Core/IsolatedFsiSession.fs	cd15513974170c049b3ca457a911587e8a24f785769d1459947bea35c72380df

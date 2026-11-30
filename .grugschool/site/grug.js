@@ -294,8 +294,8 @@
   }
   $('#reset')?.addEventListener('click', () => {
     if (confirm('forget every answer and every tick? grug keeps your theme and where you walked.')) {
-      // Only the answer record, the ticks and the rung they build. Theme and walk position belong to the reader.
-      ['grug.q', 'grug.done', 'grug.rung'].forEach(k => localStorage.removeItem(k));
+      // Only the answer record and the ticks. Theme and walk position belong to the reader.
+      ['grug.q', 'grug.done'].forEach(k => localStorage.removeItem(k));
       location.reload();
     }
   });
@@ -361,110 +361,6 @@
   };
   const keyed = (candidate, hash) => !!hash && digest(candidate) === hash;
 
-  // Where the learner stands. One right answer at a high difficulty is only a hint. Two distinct questions right
-  // at a rung and every rung below it prove the rung, and the top rung needs one transfer answer among the two.
-  // An answer given after the key was shown is stored as a retry and cannot stand as proof. Until the rung is
-  // proved the badge names what was demonstrated.
-  const evidence = () => {
-    const m = mem(), counts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
-    const transfer = { 5: 0, 6: 0 };
-    let highest = 0;
-    for (const k in m) {
-      const e = m[k];
-      if (e && e.last === 'got' && e.level >= 1 && e.level <= 6) {
-        counts[e.level] += 1;
-        highest = Math.max(highest, e.level);
-        if ((e.level === 5 || e.level === 6) && e.transfer) transfer[e.level] += 1;
-      }
-    }
-    const at = counts[6] >= 2 ? 6 : counts[5] >= 2 ? 5 : 0;
-    let rung = 0;
-    for (let lvl = 1; lvl <= 6; lvl++) {
-      if (counts[lvl] < 2) break;
-      if (lvl === at && at >= 5 && transfer[at] < 1) break;
-      rung = lvl;
-    }
-    // A miss after a rung was proved drops the count, but the rung was earned and stays on record. Keep the highest
-    // rung ever proved in localStorage and name a key to re-answer, so the badge says what happened. The rung broke
-    // at the first level whose count fell below two; point at a missed question on that level. Re-answering a missed
-    // question on a higher rung would leave the broken level short and never earn the rung back.
-    const held = store.get('grug.rung', 0) || 0;
-    const proved = Math.max(held, rung);
-    if (proved > held) store.set('grug.rung', proved);
-    let reanswer = '';
-    const missed = Object.keys(m).filter(k => {
-      const e = m[k];
-      return e && e.level >= 1 && e.level <= 6 && e.last !== 'got';
-    });
-    if (proved > rung) {
-      let broken = 0;
-      for (let lvl = 1; lvl <= proved; lvl++) if (counts[lvl] < 2) { broken = lvl; break; }
-      const atBroken = missed.filter(k => m[k].level === broken);
-      const ordered = (atBroken.length ? atBroken : missed)
-        .sort((a, b) => (m[b].level - m[a].level) || a.localeCompare(b));
-      reanswer = ordered[0] || '';
-    }
-    return { rung, highest, counts, transfer, at, proved, reanswer, missed };
-  };
-  // The title map ships once as quiz-titles.js, loaded from the page head. Read that first and fall back to the
-  // quiz bank, which the pop quiz page does load. A badge used to repeat the whole map on every page.
-  const titleMap = () => window.GRUG_TITLES || {};
-  const quizTitleOf = id => {
-    if (!id) return null;
-    const found = titleMap()[id];
-    if (found && found.title) return { title: found.title, level: found.level, transfer: !!found.transfer, id };
-    const bank = window.GRUG_QUIZ;
-    if (!bank) return null;
-    const b = bank.find(q => q && q.id === id);
-    return b ? { title: b.qtitle || b.title, level: b.level, transfer: !!b.transfer, id: b.id } : null;
-  };
-  // The first transfer question at a level that can still restore a held rung: a missed one first, then any
-  // unanswered one from the build-time map or the pop-quiz bank. Never name a recall question as a transfer one.
-  // Every answer carries the question's key, so the hint can link straight to it rather than make a reader hunt.
-  const transferQuestionAt = (level, missed) => {
-    const missedTransfer = (missed || []).find(k => {
-      const b = quizTitleOf(k);
-      return b && b.level === level && b.transfer;
-    });
-    if (missedTransfer) return quizTitleOf(missedTransfer);
-    const titles = titleMap();
-    const found = Object.keys(titles).find(k => titles[k].transfer && titles[k].level === level);
-    if (found) return { title: titles[found].title, level, id: found };
-    const bank = window.GRUG_QUIZ;
-    if (bank) {
-      const b = bank.find(q => q && q.transfer && q.level === level);
-      if (b) return { title: b.qtitle || b.title, level, id: b.id };
-    }
-    return null;
-  };
-  // A key is "slug/questionId", and the renderer names each question's anchor by its id on the slug's page. A hint
-  // with such a key becomes a link; a hint the renderer could not key stays plain text.
-  const keyOfHref = key => {
-    if (!key) return null;
-    const at = key.indexOf('/');
-    return at < 0 ? null : key.slice(0, at) + '.html#' + key.slice(at + 1);
-  };
-  // The keyed question behind the hint the badge is about to show, using the same branches as rungLabel.
-  const rungHintLink = ev => {
-    const { rung, counts, transfer, proved, reanswer, missed } = ev;
-    if (proved <= rung) {
-      // The non-held transfer nudge still needs a target: a learner with two right answers at a top rung but no
-      // transfer answer is told to find one, so name the question and link to it.
-      const at = ev.at;
-      if (at >= 5 && transfer[at] < 1 && counts[at] >= 2) {
-        const q = transferQuestionAt(at, missed);
-        const href = q && q.id ? keyOfHref(q.id) : null;
-        return href ? { href, title: q.title } : null;
-      }
-      return null;
-    }
-    let q = null;
-    if (proved >= 5 && transfer[proved] < 1 && counts[proved] >= 2) q = transferQuestionAt(proved, missed);
-    else if (reanswer) q = quizTitleOf(reanswer);
-    if (!q || !q.id) return null;
-    const href = keyOfHref(q.id);
-    return href ? { href, title: q.title } : null;
-  };
   // The badge reports what this browser recorded: a count of quiz answers. A rung, a standing or an understanding is
   // a server fact, established by a proof or a comprehension event, so no answer in localStorage can establish one
   // here. The count says what happened; it never says what the reader can do.
@@ -476,7 +372,6 @@
     }).length;
     return recorded === 1 ? '1 quiz answer recorded' : `${recorded} quiz answers recorded`;
   };
-  const rungOf = () => evidence().rung;
   const paintRung = () => {
     const text = rungLabel();
     $$('[data-rung]').forEach(el => { el.textContent = text; });
@@ -853,16 +748,16 @@
     document.addEventListener('click', e => { if (!e.target.closest('.search')) closeSearch(); });
   }
 
-  // The pop quiz writes its card after the script starts, so paint the rung once more when the page is built.
+  // The pop quiz writes its card after the script starts, so paint the badge once more when the page is built.
   paintRung();
 
   // The engine's JS harness sets this flag before loading the script. It opens the same functions the page calls so
   // a test can read what they compute; a page never sets it, so the browser gets no extra global.
   if (window.GRUG_TEST_HOOK) {
     window.GRUG_ENGINE = {
-      same, normalized, digest, keyed, evidence, rungLabel, remember, recordRetry, transferOf, cueWideDiagrams, boxDays,
+      same, normalized, digest, keyed, rungLabel, remember, recordRetry, transferOf, cueWideDiagrams, boxDays,
       wrongSay, reasonOf,
-      transferQuestionAt, quizTitleOf, keyOfHref, rungHintLink, paintRung, walkStateKey, savedWalkOf,
+      paintRung, walkStateKey, savedWalkOf,
       themeOf: () => root.dataset.theme, markCurrentNav, tocLabelOf, quizFns,
       searchNorm, searchTerms, searchTierOf, searchTierName, filterResources,
     };
