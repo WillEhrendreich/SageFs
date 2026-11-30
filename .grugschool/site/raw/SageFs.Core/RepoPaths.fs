@@ -121,7 +121,7 @@ let findRepoRootUpward (start: string) : string option =
 ///
 /// ```
 /// AppContext.BaseDirectory      = ~/.dotnet/sdk/11.0.100-rc.1.26425.128/FSharp/
-/// SageFs.Core assembly Location = ~/Work/SageFs/SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll
+/// SageFs.Core assembly Location = SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll
 /// ```
 ///
 /// So walking up from `BaseDirectory` walks up from the F# COMPILER's install directory,

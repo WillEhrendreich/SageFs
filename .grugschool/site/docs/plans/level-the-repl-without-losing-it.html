@@ -59,7 +59,7 @@
 </table>
 <h3 id="self-hosting-skew-for-the-orchestrator">Self-hosting skew (for the orchestrator)</h3>
 <p>A project session on this worktree faulted against the 0.6.939 daemon (tree 0.6.940), 2026-11-07, session <code>8ec59e5f</code>, created with
-<code>create_project_session ~/Work/SageFs/.claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/SageFs.Tests.fsproj</code>. The daemon's
+<code>create_project_session .claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/SageFs.Tests.fsproj</code>. The daemon's
 status said:</p>
 <pre><code>Cannot reach session '8ec59e5f': Session transport closed - Response status code does not indicate success: 500 (Internal Server Error).. The worker may have crashed - try hard_reset_fsi_session. -&gt; Next: Run hard_reset_fsi_session
 </code></pre>
@@ -79,7 +79,7 @@ wire (a 0.6.939 daemon talking to a 0.6.940 worker) or the shadow copy, and this
 worktree and read <code>get_session_status</code>; Ready means the skew was the daemon's.</p>
 <p>Retried 2026-11-07 after the daemon was restarted on master 0.6.940-local (from 4827ab9a). The project session now fails at once, with a
 different and plain cause (<code>create_project_session</code> on <code>SageFs.Tests.fsproj</code> in this worktree):</p>
-<pre><code>Failed to start worker: The running SageFs daemon (SageFs.Core 0.6.940.0) and the session project's own build (SageFs.Core 0.6.939.0, read from ~/Work/SageFs/.claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/bin/Debug/net11.0/SageFs.Core.dll) come from different builds - rebuild SageFs so both come from one build, then retry.
+<pre><code>Failed to start worker: The running SageFs daemon (SageFs.Core 0.6.940.0) and the session project's own build (SageFs.Core 0.6.939.0, read from .claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/bin/Debug/net11.0/SageFs.Core.dll) come from different builds - rebuild SageFs so both come from one build, then retry.
 </code></pre>
 <p>The cause is this branch's base, not a stale build: <code>Directory.Build.props</code> here says <code>&lt;Version&gt;0.6.939&lt;/Version&gt;</code> (branch base <code>24ec1101</code>),
 and master moved to 0.6.940 (<code>dbfc472a chore: release v0.6.940</code>). A fresh <code>dotnet build SageFs.Tests</code> (Debug) leaves it at 0.6.939.0.

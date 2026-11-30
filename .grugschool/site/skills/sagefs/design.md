@@ -209,7 +209,7 @@ assembly that called it. Measured under `dotnet fsi`:
 
 ```
 AppContext.BaseDirectory      = ~/.dotnet/sdk/11.0.100-rc.1.26425.128/FSharp/
-SageFs.Core assembly Location = ~/Work/SageFs/SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll
+SageFs.Core assembly Location = SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll
 ```
 
 Walking up from `BaseDirectory` in a script walks up from the F# COMPILER's
