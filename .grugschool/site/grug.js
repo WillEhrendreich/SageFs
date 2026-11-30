@@ -465,66 +465,21 @@
     const href = keyOfHref(q.id);
     return href ? { href, title: q.title } : null;
   };
-  const rungLabel = (rung, highest, counts, at, transfer, proved = rung, reanswer = '', missed = []) => {
-    if (proved > rung) {
-      // A held top rung can break on transfer alone: two right answers still stand at the proved level, with no
-      // predict-the-effect answer among them. Name that gap first, before a message that sends the reader back to
-      // lower rungs which are still proved.
-      if (proved >= 5 && transfer[proved] < 1 && counts[proved] >= 2) {
-        const question = transferQuestionAt(proved, missed);
-        return question
-          ? `you reached rung ${proved}; answer "${question.title}" (level ${proved}), a predict-the-effect question, to hold it.`
-          : `you reached rung ${proved}; answer one of the predict-the-effect questions to hold it.`;
-      }
-      if (!reanswer) return `you reached rung ${proved}; get two right at each rung below to hold it`;
-      const b = quizTitleOf(reanswer);
-      return b
-        ? `you reached rung ${proved}; re-answer "${b.title}" (level ${b.level}) to hold it`
-        : `you reached rung ${proved}; re-answer ${reanswer} to hold it`;
-    }
-    if (rung > 0 && rung === at) {
-      const rungs = rung === 1 ? '1' : `1-${rung}`;
-      const proof = transfer[at] > 0
-        ? `, including ${transfer[at] === 1 ? 'a' : transfer[at]} predict-the-effect answer${transfer[at] === 1 ? '' : 's'} at ${at}`
-        : '';
-      return `rung ${rung} earned: two right at rungs ${rungs}${proof}`;
-    }
-    // The transfer nudge only holds when every lower rung already has two right. The award loop stops at a lower
-    // gap, where no transfer answer can claim this rung.
-    let lowerProved = true;
-    for (let lvl = 1; lvl < at; lvl++) if (counts[lvl] < 2) { lowerProved = false; break; }
-    if (at >= 5 && transfer[at] < 1 && rung >= at - 1 && lowerProved) {
-      const question = transferQuestionAt(at, missed);
-      return question
-        ? `two level-${at} answers right. answer "${question.title}" (level ${at}), a predict-the-effect question, to claim rung ${at}.`
-        : `two level-${at} answers right. answer one of the predict-the-effect questions to claim rung ${at}.`;
-    }
-    if (rung > 0 && rung < at)
-      return `you stand on rung ${rung} of 6. two level-${at} answers right; get two right at each rung below to claim ${at}.`;
-    return highest > 0
-      ? `highest level answered correctly: ${highest}. get two right at that level and the ones below to claim a rung.`
-      : 'no rung proved yet. answer a question and grug will place you on the ladder.';
+  // The badge reports what this browser recorded: a count of quiz answers. A rung, a standing or an understanding is
+  // a server fact, established by a proof or a comprehension event, so no answer in localStorage can establish one
+  // here. The count says what happened; it never says what the reader can do.
+  const rungLabel = () => {
+    const m = mem();
+    const recorded = Object.keys(m).filter(k => {
+      const e = m[k];
+      return e && (e.last === 'got' || e.last === 'missed' || e.last === 'retry');
+    }).length;
+    return recorded === 1 ? '1 quiz answer recorded' : `${recorded} quiz answers recorded`;
   };
   const rungOf = () => evidence().rung;
   const paintRung = () => {
-    const ev = evidence();
-    const { rung, highest, counts, at, transfer, proved, reanswer, missed } = ev;
-    const text = rungLabel(rung, highest, counts, at, transfer, proved, reanswer, missed);
-    const link = rungHintLink(ev);
-    $$('[data-rung]').forEach(el => {
-      el.dataset.level = String(rung);
-      if (link) {
-        // Wrap the name the hint already prints, so the words stay and only the link is new. Escape the plain
-        // stretches because they reach the page as markup; a hint with no key stays text and needs no escaping.
-        const needle = '"' + link.title + '"';
-        const where = text.indexOf(needle);
-        if (where >= 0) {
-          el.innerHTML = esc(text.slice(0, where)) + '"<a href="' + esc(link.href) + '">' + esc(link.title) + '</a>"' + esc(text.slice(where + needle.length));
-          return;
-        }
-      }
-      el.textContent = text;
-    });
+    const text = rungLabel();
+    $$('[data-rung]').forEach(el => { el.textContent = text; });
   };
   paintRung();
   window.addEventListener('grug-answered', paintRung);

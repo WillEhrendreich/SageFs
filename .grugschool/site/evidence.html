@@ -12,7 +12,7 @@
   </head>
   <body data-page="evidence">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="evidence.html" data-page="evidence" aria-current="page">evidence: what this school checked</a></li></ol></nav></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a><nav class="here" aria-label="where you are"><ol><li><a href="evidence.html" data-page="evidence" aria-current="page">evidence: what this school checked</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <h1>evidence: what this school checked</h1>
@@ -21,7 +21,7 @@
         <h2>the evidence report</h2>
         <p>This school's report ships as <a href="evidence-report.tsv">evidence-report.tsv</a>, written by the build and held by the gate.</p>
         <h2>what the proofs did</h2>
-        <p>One row per proof block the last recorded check actually ran. A block held when the command printed the lines the page expects; refused means the run never finished. Nothing here is invented: a proof that has never run has no row.</p>
+        <p>One row per proof block the last recorded run actually ran. A block held when the command printed the lines the page expects; refused means the run never finished. Nothing here is invented: a proof that has never run has no row.</p>
         <table id="evidence-proofs"><thead><tr><th>block</th><th>page</th><th>command</th><th>outcome</th></tr></thead><tbody>
           <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;24,34p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;36,46p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></td><td>held</td></tr>
