@@ -12,21 +12,43 @@
   </head>
   <body data-page="reference">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six depths</a><nav class="here" aria-label="where you are"><ol><li><a href="reference.html" data-page="reference" aria-current="page">reference: the full school</a></li></ol></nav></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a><nav class="here" aria-label="where you are"><ol><li><a href="reference.html" data-page="reference" aria-current="page">reference: the full school</a></li></ol></nav></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <h1>reference: the full school</h1>
         <details class="deep reference">
           <summary>reference: the story, the full path, the measured repository and the chapter list</summary>
 <h2 id="what-this-repo-does">what this repo does</h2>
+<h2 id="the-ladder">the ladder</h2>
+<ul>
+<li>junior grug explains what happens in one path through the code.</li>
+<li>mid grug safely modifies one part and checks the result.</li>
+<li>senior grug predicts effects across parts before a change lands.</li>
+<li>staff grug owns one subsystem boundary and says who may cross it.</li>
+<li>principal grug weighs alternatives across subsystems and names what each one costs.</li>
+<li>distinguished grug asks whether an architectural choice should exist at all.</li>
+</ul>
+<p>The level badge comes from quiz answers at a difficulty from 1 to 6. At the top rungs one of those answers must be a declared transfer question, asking for a change, an effect or a judgment. The badge records what a reader answered. It does not by itself prove independence or responsibility.</p>
+<p>A team needs the right level at each responsibility. Most seats do not need distinguished understanding. An organisation that staffs every seat with distinguished reasoning pays for a level its work may never use.</p>
+<p>The curriculum walks the six rungs in order. Each stage names its grug level. The first pages trace processes and values. The later pages give one reader a boundary to own, then alternatives to weigh, then a premise to question.</p>
 <h2 id="why">why</h2>
+<p>SageFs routes Elm model changes through one message type. That message unifies the Elm loop (<a href="SageFs/SageFsApp.fs.html#L155"><code>SageFs/SageFsApp.fs:155#unified</code></a>). The model stays pure, and the effect handler is the seam where pure Elm meets files, workers and the network (<a href="SageFs/SageFsEffectHandler.fs.html#L95"><code>SageFs/SageFsEffectHandler.fs:95#between</code></a>). grug follows that one message. Every other part of the code hangs off it.</p>
 <h2 id="what-breaks">what breaks</h2>
 <p>A route that mutates a session must name which session. Reading the active pointer and guessing caused a bug (<a href="SageFs/DashboardTypes.fs.html#L38"><code>SageFs/DashboardTypes.fs:38#caused</code></a>). grug calls that a strong opinion from a weak signal.</p>
 <p>The old result list grew without bound when completion never drained it (<a href="SageFs/SageFsApp.fs.html#L67"><code>SageFs/SageFsApp.fs:67#whenever</code></a>). The summary now keeps counts instead of retaining every result (<a href="SageFs/SageFsApp.fs.html#L63"><code>SageFs/SageFsApp.fs:63#retaining</code></a>). The old result list could grow to about 16 GB, while <code>PendingRunSummary</code> keeps constant-size counts.</p>
 <h2 id="where-it-fits">where it fits</h2>
-<p>This page is the door. The chapter list, the path through the cave and the risk list sit on <a href="index.html">the index</a>. grug goes there for the whole map. The seam itself is <a href="SageFs/SageFsEffectHandler.fs">the effect handler</a>.</p>
+<p>This page is the door. The chapter list, the path through the cave and the risk list sit on <a href="index.html">the index</a>. grug goes there for the whole map. The seam itself is <a href="SageFs/SageFsEffectHandler.fs">the effect handler</a>. The repository's own <a href="doc.md">documents</a> sit beside the lessons.</p>
 <h2 id="try-it">try it</h2>
 <p>Open the index. Take the first page in the route and run the proof block on it. Then change line 95 of SageFs/SageFsEffectHandler.fs, the word <code>between</code> in <code>/// This is the seam between pure Elm and impure infrastructure.</code>. Run <code>grugschool check .</code> from the repository root. The gate refuses the citation because the token no longer sits on that line. Put the word back. The gate is quiet again.</p>
+<h2 id="claim-standings">claim standings</h2>
+<p>The claim ledger (<code>claim-ledger.tsv</code>) holds one row per claim: its class, its assertion, and the evidence locators behind it. The engine computes each standing from those locators alone and appends each move to <code>claim-history.tsv</code>.</p>
+<ul>
+<li>verified: every locator landed, and the class allows the word.</li>
+<li>partially-verified: every locator landed, and the class caps the word. An architectural interpretation or a historical rationale stands here until an ADR locator resolves.</li>
+<li>conflicted: a locator failed, or a verified claim contradicts this one. <code>grugschool check .</code> goes red on a conflicted claim.</li>
+<li>unknown: the claim carries no evidence, or its class is a recommendation, which nothing verifies yet.</li>
+</ul>
+<p>The engine derives the standing from the evidence the school writes.</p>
         <h2 id="path">the path through the cave</h2>
         <p>this is the order a reader needs. a page that says learn first must be read before the page that names it.</p>
         <details class="path-band" open>
@@ -84,34 +106,46 @@ flowchart TB
         </details>
 <p class="path-band-link">after <a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a> comes <a href="worktree-session-roots.html">a worktree is a session boundary</a></p>
         <details class="path-band" open>
-          <summary>staff grug (level 4 of 6) (23 topics)</summary>
+          <summary>staff grug (level 4 of 6) (35 topics)</summary>
         <pre class="mermaid">
 flowchart TB
   subgraph L4["staff grug (level 4 of 6)"]
   direction TB
   T1["10 a worktree is a session boundary"]
-  T2["11 a daemon needs one address and a bounded life"]
-  T3["12 a package version is not a wire contract"]
-  T4["13 two binary files, checked writes, explicit readers"]
-  T5["14 mcp must answer once and mean what it says"]
-  T6["15 cache the host by SDK and source, then record its last use"]
-  T7["16 one mailbox owns every live-test file watch"]
-  T8["17 buffer text and disk freshness answer different questions"]
-  T9["18 find the checkout from the run, then follow a worktree home"]
-  T10["19 hygiene decides before it touches a disk"]
-  T11["20 the cohort gate proves what never landed"]
-  T12["21 give a newer project core its own host folder"]
-  T13["22 one wire shape, one plan per type, one first error"]
-  T14["23 the worker asks a session port, not a compiler service"]
-  T15["24 one message changes state, and effects cross one edge"]
-  T16["25 the dock keeps user state in signals and stable ids"]
-  T17["26 the sandbox walls processes while the daemon keeps owner access"]
-  T18["27 the server renders one main region, and the shell keeps the browser's state"]
-  T19["28 outside text crosses one named sink for the context it reaches"]
-  T20["29 one connection names the session it is watching"]
-  T21["30 a mutating route names its session, or it refuses with the candidates"]
-  T22["31 one theme becomes root variables, and an unknown name is refused"]
-  T23["32 the keyboard leaves typing alone, and the workflow rides the signal payload"]
+  T2["11 cohort authority lives in state that can tell the truth"]
+  T3["12 a daemon needs one address and a bounded life"]
+  T4["13 a package version is not a wire contract"]
+  T5["14 two binary files, checked writes, explicit readers"]
+  T6["15 mcp must answer once and mean what it says"]
+  T7["16 cache the host by SDK and source, then record its last use"]
+  T8["17 a request owns its id, its cancel, and its ending"]
+  T9["18 core adoption happens before the worker exists"]
+  T10["19 a debug ticket belongs to one living host"]
+  T11["20 one mailbox owns every live-test file watch"]
+  T12["21 buffer text and disk freshness answer different questions"]
+  T13["22 find the checkout from the run, then follow a worktree home"]
+  T14["23 hygiene decides before it touches a disk"]
+  T15["24 the cohort gate proves what never landed"]
+  T16["25 a new FSI host needs empty host-bound state"]
+  T17["26 a run_app save continues one serialized delta chain"]
+  T18["27 give a newer project core its own host folder"]
+  T19["28 one wire shape, one plan per type, one first error"]
+  T20["29 the worker asks a session port, not a compiler service"]
+  T21["30 one message changes state, and effects cross one edge"]
+  T22["31 the dock keeps user state in signals and stable ids"]
+  T23["32 the sandbox walls processes while the daemon keeps owner access"]
+  T24["33 the server renders one main region, and the shell keeps the browser's state"]
+  T25["34 panels say what they know, and live controls keep their state"]
+  T26["35 coverage packs a hierarchy, and one per-session signal picks the drill level"]
+  T27["36 the panel counts present seats, and the ledger keeps history"]
+  T28["37 lists keep the true total and draw a bounded ten"]
+  T29["38 the owner seeded before the hook gets its subscription by hand"]
+  T30["39 outside text crosses one named sink for the context it reaches"]
+  T31["40 one connection names the session it is watching"]
+  T32["41 the stream proves life, and the snapshot cache keeps its guard"]
+  T33["42 a mutating route names its session, or it refuses with the candidates"]
+  T34["43 one theme becomes root variables, and an unknown name is refused"]
+  T35["44 the keyboard leaves typing alone, and the workflow rides the signal payload"]
   end
   T1 --> T2
   T2 --> T3
@@ -135,80 +169,68 @@ flowchart TB
   T20 --> T21
   T21 --> T22
   T22 --> T23
+  T23 --> T24
+  T24 --> T25
+  T25 --> T26
+  T26 --> T27
+  T27 --> T28
+  T28 --> T29
+  T29 --> T30
+  T30 --> T31
+  T31 --> T32
+  T32 --> T33
+  T33 --> T34
+  T34 --> T35
   click T1 href "worktree-session-roots.html" "a worktree is a session boundary"
-  click T2 href "daemon-port-ownership-ttl.html" "a daemon needs one address and a bounded life"
-  click T3 href "http-api-version-gate.html" "a package version is not a wire contract"
-  click T4 href "binary-persistence-contract.html" "two binary files, checked writes, explicit readers"
-  click T5 href "mcp-bridge-and-test-contracts.html" "mcp must answer once and mean what it says"
-  click T6 href "host-build-cache.html" "cache the host by SDK and source, then record its last use"
-  click T7 href "watcher-mailbox.html" "one mailbox owns every live-test file watch"
-  click T8 href "buffer-vs-disk-freshness.html" "buffer text and disk freshness answer different questions"
-  click T9 href "repo-root-resolution.html" "find the checkout from the run, then follow a worktree home"
-  click T10 href "hygiene-decisions.html" "hygiene decides before it touches a disk"
-  click T11 href "cohort-gate-proves-a-negative.html" "the cohort gate proves what never landed"
-  click T12 href "fsharp-core-variant.html" "give a newer project core its own host folder"
-  click T13 href "wire-contract.html" "one wire shape, one plan per type, one first error"
-  click T14 href "session-seam.html" "the worker asks a session port, not a compiler service"
-  click T15 href "sagefs-loop.html" "one message changes state, and effects cross one edge"
-  click T16 href "dock-view-state.html" "the dock keeps user state in signals and stable ids"
-  click T17 href "sandbox-tripwire-and-version-skew.html" "the sandbox walls processes while the daemon keeps owner access"
-  click T18 href "sagefs-dashboard-shell.html" "the server renders one main region, and the shell keeps the browser's state"
-  click T19 href "sagefs-encoding-sinks.html" "outside text crosses one named sink for the context it reaches"
-  click T20 href "sagefs-session-target.html" "one connection names the session it is watching"
-  click T21 href "sagefs-route-refusal.html" "a mutating route names its session, or it refuses with the candidates"
-  click T22 href "sagefs-theme-vars.html" "one theme becomes root variables, and an unknown name is refused"
-  click T23 href "sagefs-workflow-payload.html" "the keyboard leaves typing alone, and the workflow rides the signal payload"
+  click T2 href "cohort-state-and-veto-proofs.html" "cohort authority lives in state that can tell the truth"
+  click T3 href "daemon-port-ownership-ttl.html" "a daemon needs one address and a bounded life"
+  click T4 href "http-api-version-gate.html" "a package version is not a wire contract"
+  click T5 href "binary-persistence-contract.html" "two binary files, checked writes, explicit readers"
+  click T6 href "mcp-bridge-and-test-contracts.html" "mcp must answer once and mean what it says"
+  click T7 href "host-build-cache.html" "cache the host by SDK and source, then record its last use"
+  click T8 href "host-lifecycle.html" "a request owns its id, its cancel, and its ending"
+  click T9 href "core-adoption-version-gate.html" "core adoption happens before the worker exists"
+  click T10 href "debug-hold-lifetime.html" "a debug ticket belongs to one living host"
+  click T11 href "watcher-mailbox.html" "one mailbox owns every live-test file watch"
+  click T12 href "buffer-vs-disk-freshness.html" "buffer text and disk freshness answer different questions"
+  click T13 href "repo-root-resolution.html" "find the checkout from the run, then follow a worktree home"
+  click T14 href "hygiene-decisions.html" "hygiene decides before it touches a disk"
+  click T15 href "cohort-gate-proves-a-negative.html" "the cohort gate proves what never landed"
+  click T16 href "host-bound-reset.html" "a new FSI host needs empty host-bound state"
+  click T17 href "run-app-delta-serialization.html" "a run_app save continues one serialized delta chain"
+  click T18 href "fsharp-core-variant.html" "give a newer project core its own host folder"
+  click T19 href "wire-contract.html" "one wire shape, one plan per type, one first error"
+  click T20 href "session-seam.html" "the worker asks a session port, not a compiler service"
+  click T21 href "sagefs-loop.html" "one message changes state, and effects cross one edge"
+  click T22 href "dock-view-state.html" "the dock keeps user state in signals and stable ids"
+  click T23 href "sandbox-tripwire-and-version-skew.html" "the sandbox walls processes while the daemon keeps owner access"
+  click T24 href "sagefs-dashboard-shell.html" "the server renders one main region, and the shell keeps the browser's state"
+  click T25 href "sagefs-live-tweaks.html" "panels say what they know, and live controls keep their state"
+  click T26 href "coverage-drill-state.html" "coverage packs a hierarchy, and one per-session signal picks the drill level"
+  click T27 href "sagefs-cohort-seats.html" "the panel counts present seats, and the ledger keeps history"
+  click T28 href "sagefs-cohort-rows.html" "lists keep the true total and draw a bounded ten"
+  click T29 href "sagefs-cohort-owner.html" "the owner seeded before the hook gets its subscription by hand"
+  click T30 href "sagefs-encoding-sinks.html" "outside text crosses one named sink for the context it reaches"
+  click T31 href "sagefs-session-target.html" "one connection names the session it is watching"
+  click T32 href "sagefs-dashboard-stream.html" "the stream proves life, and the snapshot cache keeps its guard"
+  click T33 href "sagefs-route-refusal.html" "a mutating route names its session, or it refuses with the candidates"
+  click T34 href "sagefs-theme-vars.html" "one theme becomes root variables, and an unknown name is refused"
+  click T35 href "sagefs-workflow-payload.html" "the keyboard leaves typing alone, and the workflow rides the signal payload"
         </pre>
         </details>
-<p class="path-band-link">after <a href="sagefs-workflow-payload.html">the keyboard leaves typing alone, and the workflow rides the signal payload</a> comes <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></p>
+<p class="path-band-link">after <a href="sagefs-workflow-payload.html">the keyboard leaves typing alone, and the workflow rides the signal payload</a> comes <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a></p>
         <details class="path-band" open>
-          <summary>principal grug (level 5 of 6) (13 topics)</summary>
+          <summary>principal grug (level 5 of 6) (1 topic)</summary>
         <pre class="mermaid">
 flowchart TB
   subgraph L5["principal grug (level 5 of 6)"]
   direction TB
-  T1["33 cohort authority lives in state that can tell the truth"]
-  T2["34 a request owns its id, its cancel, and its ending"]
-  T3["35 core adoption happens before the worker exists"]
-  T4["36 a debug ticket belongs to one living host"]
-  T5["37 tool calls route to workers with typed refusals"]
-  T6["38 a new FSI host needs empty host-bound state"]
-  T7["39 a run_app save continues one serialized delta chain"]
-  T8["40 panels say what they know, and live controls keep their state"]
-  T9["41 coverage packs a hierarchy, and one per-session signal picks the drill level"]
-  T10["42 the stream proves life, and the snapshot cache keeps its guard"]
-  T11["43 the panel counts present seats, and the ledger keeps history"]
-  T12["44 lists keep the true total and draw a bounded ten"]
-  T13["45 the owner seeded before the hook gets its subscription by hand"]
+  T1["45 tool calls route to workers with typed refusals"]
   end
-  T1 --> T2
-  T2 --> T3
-  T3 --> T4
-  T4 --> T5
-  T5 --> T6
-  T6 --> T7
-  T7 --> T8
-  T8 --> T9
-  T9 --> T10
-  T10 --> T11
-  T11 --> T12
-  T12 --> T13
-  click T1 href "cohort-state-and-veto-proofs.html" "cohort authority lives in state that can tell the truth"
-  click T2 href "host-lifecycle.html" "a request owns its id, its cancel, and its ending"
-  click T3 href "core-adoption-version-gate.html" "core adoption happens before the worker exists"
-  click T4 href "debug-hold-lifetime.html" "a debug ticket belongs to one living host"
-  click T5 href "sagefs-mcp.html" "tool calls route to workers with typed refusals"
-  click T6 href "host-bound-reset.html" "a new FSI host needs empty host-bound state"
-  click T7 href "run-app-delta-serialization.html" "a run_app save continues one serialized delta chain"
-  click T8 href "sagefs-live-tweaks.html" "panels say what they know, and live controls keep their state"
-  click T9 href "coverage-drill-state.html" "coverage packs a hierarchy, and one per-session signal picks the drill level"
-  click T10 href "sagefs-dashboard-stream.html" "the stream proves life, and the snapshot cache keeps its guard"
-  click T11 href "sagefs-cohort-seats.html" "the panel counts present seats, and the ledger keeps history"
-  click T12 href "sagefs-cohort-rows.html" "lists keep the true total and draw a bounded ten"
-  click T13 href "sagefs-cohort-owner.html" "the owner seeded before the hook gets its subscription by hand"
+  click T1 href "sagefs-mcp.html" "tool calls route to workers with typed refusals"
         </pre>
         </details>
-<p class="path-band-link">after <a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a> comes <a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a></p>
+<p class="path-band-link">after <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> comes <a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a></p>
         <details class="path-band" open>
           <summary>distinguished grug (level 6 of 6) (1 topic)</summary>
         <pre class="mermaid">
@@ -233,16 +255,22 @@ flowchart TB
           <li><a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a> <small>senior grug (level 3 of 6)</small><small>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></small></li>
           <li><a href="suite-proof-needs-a-summary.html">a green suite needs a real summary</a> <small>senior grug (level 3 of 6)</small><small>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></small></li>
           <li><a href="worktree-session-roots.html">a worktree is a session boundary</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-boot.html">boot fixes settings and ownership before work starts</a></small></li>
+          <li><a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
           <li><a href="daemon-port-ownership-ttl.html">a daemon needs one address and a bounded life</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
           <li><a href="http-api-version-gate.html">a package version is not a wire contract</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></small></li>
           <li><a href="binary-persistence-contract.html">two binary files, checked writes, explicit readers</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
           <li><a href="mcp-bridge-and-test-contracts.html">mcp must answer once and mean what it says</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
           <li><a href="host-build-cache.html">cache the host by SDK and source, then record its last use</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
+          <li><a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
+          <li><a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></small></li>
+          <li><a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></small></li>
           <li><a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></small></li>
           <li><a href="buffer-vs-disk-freshness.html">buffer text and disk freshness answer different questions</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a>, <a href="watcher-mailbox.html">one mailbox owns every live-test file watch</a></small></li>
           <li><a href="repo-root-resolution.html">find the checkout from the run, then follow a worktree home</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
           <li><a href="hygiene-decisions.html">hygiene decides before it touches a disk</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
           <li><a href="cohort-gate-proves-a-negative.html">the cohort gate proves what never landed</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a></small></li>
+          <li><a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></small></li>
+          <li><a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></small></li>
           <li><a href="fsharp-core-variant.html">give a newer project core its own host folder</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
           <li><a href="wire-contract.html">one wire shape, one plan per type, one first error</a> <small>staff grug (level 4 of 6)</small></li>
           <li><a href="session-seam.html">the worker asks a session port, not a compiler service</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="wire-contract.html">one wire shape, one plan per type, one first error</a></small></li>
@@ -250,25 +278,19 @@ flowchart TB
           <li><a href="dock-view-state.html">the dock keeps user state in signals and stable ids</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
           <li><a href="sandbox-tripwire-and-version-skew.html">the sandbox walls processes while the daemon keeps owner access</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a>, <a href="pure-outcome-scoring.html">scoring stays pure so failure and recovery stay separate</a></small></li>
           <li><a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></small></li>
+          <li><a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a></small></li>
+          <li><a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></small></li>
+          <li><a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a>, <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></small></li>
+          <li><a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></small></li>
+          <li><a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a>, <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></small></li>
           <li><a href="sagefs-encoding-sinks.html">outside text crosses one named sink for the context it reaches</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a></small></li>
           <li><a href="sagefs-session-target.html">one connection names the session it is watching</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a></small></li>
+          <li><a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a>, <a href="sagefs-session-target.html">one connection names the session it is watching</a></small></li>
           <li><a href="sagefs-route-refusal.html">a mutating route names its session, or it refuses with the candidates</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-session-target.html">one connection names the session it is watching</a></small></li>
           <li><a href="sagefs-theme-vars.html">one theme becomes root variables, and an unknown name is refused</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a></small></li>
           <li><a href="sagefs-workflow-payload.html">the keyboard leaves typing alone, and the workflow rides the signal payload</a> <small>staff grug (level 4 of 6)</small><small>learn first: <a href="sagefs-session-target.html">one connection names the session it is watching</a></small></li>
-          <li><a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="worktree-session-roots.html">a worktree is a session boundary</a></small></li>
-          <li><a href="host-lifecycle.html">a request owns its id, its cancel, and its ending</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></small></li>
-          <li><a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="daemon-worker-process-model.html">the daemon owns sessions and workers do the work</a></small></li>
-          <li><a href="debug-hold-lifetime.html">a debug ticket belongs to one living host</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></small></li>
           <li><a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></small></li>
-          <li><a href="host-bound-reset.html">a new FSI host needs empty host-bound state</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></small></li>
-          <li><a href="run-app-delta-serialization.html">a run_app save continues one serialized delta chain</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="core-adoption-version-gate.html">core adoption happens before the worker exists</a></small></li>
-          <li><a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a></small></li>
-          <li><a href="coverage-drill-state.html">coverage packs a hierarchy, and one per-session signal picks the drill level</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></small></li>
-          <li><a href="sagefs-dashboard-stream.html">the stream proves life, and the snapshot cache keeps its guard</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a>, <a href="sagefs-session-target.html">one connection names the session it is watching</a></small></li>
-          <li><a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="sagefs-dashboard-shell.html">the server renders one main region, and the shell keeps the browser's state</a>, <a href="sagefs-live-tweaks.html">panels say what they know, and live controls keep their state</a></small></li>
-          <li><a href="sagefs-cohort-rows.html">lists keep the true total and draw a bounded ten</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a></small></li>
-          <li><a href="sagefs-cohort-owner.html">the owner seeded before the hook gets its subscription by hand</a> <small>principal grug (level 5 of 6)</small><small>learn first: <a href="sagefs-cohort-seats.html">the panel counts present seats, and the ledger keeps history</a>, <a href="sagefs-loop.html">one message changes state, and effects cross one edge</a></small></li>
-          <li><a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a> <small>distinguished grug (level 6 of 6)</small><small>learn first: <a href="cohort-state-and-veto-proofs.html">cohort authority lives in state that can tell the truth</a></small></li>
+          <li><a href="fsharp-core-rewrite.html">issue 141 needs a narrow rewrite on the shadow copy</a> <small>distinguished grug (level 6 of 6)</small><small>learn first: <a href="sagefs-mcp.html">tool calls route to workers with typed refusals</a></small></li>
         </ol>
         </details>
         <h2 id="found">what grug found in the repo</h2>

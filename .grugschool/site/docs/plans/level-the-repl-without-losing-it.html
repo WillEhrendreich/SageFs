@@ -10,9 +10,9 @@
     <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
     <script src="../../quiz-titles.js"></script>
   </head>
-  <body data-page="doc" data-root="../../">
+  <body data-page="">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a><nav class="here" aria-label="where you are"><ol><li><a href="doc.html" data-page="doc" aria-current="page">Level the REPL after a patch without losing it</a></li></ol></nav></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
 <div class="doc-page"><h1 id="level-the-repl-after-a-patch-without-losing-it">Level the REPL after a patch without losing it</h1>
@@ -59,7 +59,7 @@
 </table>
 <h3 id="self-hosting-skew-for-the-orchestrator">Self-hosting skew (for the orchestrator)</h3>
 <p>A project session on this worktree faulted against the 0.6.939 daemon (tree 0.6.940), 2026-11-07, session <code>8ec59e5f</code>, created with
-<code>create_project_session ~/Work/SageFs/.claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/SageFs.Tests.fsproj</code>. The daemon's
+<code>create_project_session .claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/SageFs.Tests.fsproj</code>. The daemon's
 status said:</p>
 <pre><code>Cannot reach session '8ec59e5f': Session transport closed - Response status code does not indicate success: 500 (Internal Server Error).. The worker may have crashed - try hard_reset_fsi_session. -&gt; Next: Run hard_reset_fsi_session
 </code></pre>
@@ -79,7 +79,7 @@ wire (a 0.6.939 daemon talking to a 0.6.940 worker) or the shadow copy, and this
 worktree and read <code>get_session_status</code>; Ready means the skew was the daemon's.</p>
 <p>Retried 2026-11-07 after the daemon was restarted on master 0.6.940-local (from 4827ab9a). The project session now fails at once, with a
 different and plain cause (<code>create_project_session</code> on <code>SageFs.Tests.fsproj</code> in this worktree):</p>
-<pre><code>Failed to start worker: The running SageFs daemon (SageFs.Core 0.6.940.0) and the session project's own build (SageFs.Core 0.6.939.0, read from ~/Work/SageFs/.claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/bin/Debug/net11.0/SageFs.Core.dll) come from different builds - rebuild SageFs so both come from one build, then retry.
+<pre><code>Failed to start worker: The running SageFs daemon (SageFs.Core 0.6.940.0) and the session project's own build (SageFs.Core 0.6.939.0, read from .claude/worktrees/agent-a9111e89c20aeb7f4/SageFs.Tests/bin/Debug/net11.0/SageFs.Core.dll) come from different builds - rebuild SageFs so both come from one build, then retry.
 </code></pre>
 <p>The cause is this branch's base, not a stale build: <code>Directory.Build.props</code> here says <code>&lt;Version&gt;0.6.939&lt;/Version&gt;</code> (branch base <code>24ec1101</code>),
 and master moved to 0.6.940 (<code>dbfc472a chore: release v0.6.940</code>). A fresh <code>dotnet build SageFs.Tests</code> (Debug) leaves it at 0.6.939.0.

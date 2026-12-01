@@ -10,9 +10,9 @@
     <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
     <script src="../../quiz-titles.js"></script>
   </head>
-  <body data-page="doc" data-root="../../">
+  <body data-page="">
     <div class="frame">
-      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a><nav class="here" aria-label="where you are"><ol><li><a href="doc.html" data-page="doc" aria-current="page">How to write the code</a></li></ol></nav></aside>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
         <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
 <div class="doc-page"><h1 id="how-to-write-the-code">How to write the code</h1>
@@ -174,7 +174,7 @@ same-named file elsewhere is found instead.</p>
 <code>AppContext.BaseDirectory</code> is the base directory of the running HOST, not of the
 assembly that called it. Measured under <code>dotnet fsi</code>:</p>
 <pre><code>AppContext.BaseDirectory      = ~/.dotnet/sdk/11.0.100-rc.1.26425.128/FSharp/
-SageFs.Core assembly Location = ~/Work/SageFs/SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll
+SageFs.Core assembly Location = SageFs.Core/bin/Debug/net11.0/SageFs.Core.dll
 </code></pre>
 <p>Walking up from <code>BaseDirectory</code> in a script walks up from the F# COMPILER's
 install directory and finds no repository. That is the same bug as the build-time
