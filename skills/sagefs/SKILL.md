@@ -6,10 +6,7 @@ license: MIT
 
 # Working in F# with SageFs
 
-SageFs gives you a live F# REPL with the project already loaded. An eval takes
-milliseconds, a `dotnet build` minutes. So the REPL is the inner loop, and
-`dotnet build` / `test` / `run` is the final gate, never to probe what an API
-looks like.
+SageFs gives you a live F# REPL. Use it as the inner loop; reserve `dotnet build` / `test` / `run` for the final gate, not API exploration.
 
 ## Before you design anything
 
