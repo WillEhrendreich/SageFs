@@ -45,6 +45,19 @@ loop explicitly:
 
 The easiest way is to tell it to load this skill.
 
+## Multi-agent work: SageFs cohorts are the coordination authority
+
+When more than one agent touches a repository, **read `agents.md` and `docs/mcp-tools.md` ("Cohort and multi-agent coordination") before spawning workers**. Do not mistake multiple processes or Git worktrees for a working cohort.
+
+1. Call `get_cohort_status` for the exact repository `working_directory`; join that repository with `join_cohort`. A vacant conductor seat is **not** permission to appoint yourself: follow the human-approved `seat_conductor` / `sagefs cohort seat` flow. Never replace a live conductor.
+2. Give each real worker a distinct SageFs identity, preferably a least-privilege scoped `mint_member` token. Sub-agents sharing their parent's MCP connection are the **same member** unless separately tokenized. Never print member tokens in prompts, logs, shell arguments or reports.
+3. Before edits, acquire nonoverlapping `file:` or `project:` claims with `acquire_claim`; preserve claim fences. A Git worktree alone is not a claim. Test/build leases are separate from ownership claims. Use a worktree when isolation is needed, not automatically for every tiny edit.
+4. Each worker uses the SageFs live session RED/GREEN loop, freshness checks, `hard_reset_fsi_session(rebuild=true)`, affected tests and the final unfiltered gate. `Incomplete`, stale receipts, or a hung suite are **not** green.
+5. Integrate through `request_landing` into the conductor-configured integration ref. SageFs serializes, rebases and verifies landings; a Verifier can `veto_landing`, and only the conductor can resolve a veto. Never bypass a failed/stale/vetoed landing with a manual merge. Check `get_cohort_status` for actual outcomes.
+6. On completion release owned claims with the correct fence, preserve the ledger, and report actual member IDs (not credentials), claims, test receipts, landing outcomes and blockers. If your client cannot access cohort tools, use `sagefs call` with properly scoped tokens or report the exact blocker; do not pretend a generic agent swarm preserves these guarantees.
+
+**Security limit:** cohort roles and claims govern SageFs operations, not arbitrary shell writes or all local daemon endpoints. Do not treat the cohort as an untrusted-code sandbox.
+
 ## When the agent's client has no SageFs tools
 
 A client configured with an HTTP URL loses its SageFs tools when the daemon restarts, because the restart ends the one

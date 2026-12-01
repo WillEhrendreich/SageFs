@@ -73,10 +73,9 @@ can still be the wrong code.
   you started, by exact PID. The daemon also stops an abandoned agent session
   (connection gone, idle 12 hours); stop yours yourself.
 
-## Orchestrator hygiene
+## Multi-agent cohorts
 
-Tidy up after sub-agents: `get_workspace_hygiene` before you spawn, `tidy_workspace` (`confirm=true` plus its
-plan id) once their work merges. Brief them: remove nothing you do not own, report your worktree path and branch.
+**Read `agents.md` before delegation.** Cohorts—not worktrees—govern identity, fenced claims, test-gated landings, vetoes and recovery. Workers join, claim, prove RED/GREEN and land through SageFs. Never bypass failed gates. Claims do not sandbox shell writes. Use `get_workspace_hygiene` before spawning; `tidy_workspace` after.
 
 ## Read more only when you need it
 

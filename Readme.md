@@ -129,6 +129,14 @@ Agents left alone will happily pile on complexity. Give one a fast, type-checked
 
 > **If you're using an agent, read [docs/agents.md](docs/agents.md) first and install the [SageFs skill](skills/sagefs/SKILL.md).** An agent that doesn't know the rules goes straight back to `dotnet build`, wait, `dotnet test`, wait, and you lose the whole point. The skill makes the REPL its inner loop. The page also shows how to pull an agent back when it drifts: a `back_to_the_repl` prompt, and a Claude Code hook that stops mid-task builds.
 
+### Several agents, one verified integration path
+
+A SageFs **cohort** coordinates agents working in the same repository. Members have identities and roles; workers claim file or project scopes with fencing, and submit changes to a serialized landing queue. The landing gate checks ownership and affected tests against the integration head before accepted work reaches trunk. A verifier can veto a live landing. The conductor controls integration and veto resolution; a vacant conductor seat requires a human-approved seating decision.
+
+This is not an agent scheduler: SageFs does not choose tasks, spawn your workers, or make arbitrary shell writes safe. Your agent harness still handles task planning and process lifetimes. To get the cohort guarantees, workers must actually join the repository cohort, use distinct member identities or scoped tokens, hold claims, and land through SageFs. Separate Git worktrees by themselves do not provide those guarantees. A failed, stale, or vetoed landing does not advance trunk.
+
+Start with [the multi-agent tool and security reference](docs/mcp-tools.md#cohort-and-multi-agent-coordination) and [the agent skill](skills/sagefs/SKILL.md) (`agents.md` covers worker setup and recovery). Cohort simulation and integration tests exercise the rules; they are evidence for the modeled cases, not a claim that arbitrary programs or hostile local processes are sandboxed. The [MCP documentation](docs/mcp-tools.md#member-tokens-one-identity-per-agent-run) also describes current local endpoint authentication limits.
+
 ### 🖥️ One Daemon, Every Client
 
 Start SageFs once, then connect from VS Code, Neovim, the web dashboard, or an MCP client. Open several at once and they share a live session, with each client keeping its own selection. Pair with your agent, watch it work in the dashboard, keep typing in Neovim, all at the same time.
