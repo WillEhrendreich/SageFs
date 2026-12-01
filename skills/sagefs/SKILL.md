@@ -72,7 +72,7 @@ can still be the wrong code.
 
 ## Multi-agent cohorts
 
-**Read `agents.md` before delegation.** Cohorts, not worktrees, govern identity, fenced claims, test-gated landings, vetoes and recovery. Workers join, claim, prove RED/GREEN and land through SageFs. Never bypass failed gates. Claims do not sandbox shell writes. Use `get_workspace_hygiene` before spawning; `tidy_workspace` afterward.
+**Read `agents.md` before delegation, including the Hermes persistent-MCP section when using Hermes.** Cohorts, not worktrees, govern identity, fenced claims, test-gated landings, vetoes and recovery. Workers join, claim, prove RED/GREEN and land through SageFs. Never bypass failed gates. Claims do not sandbox shell writes. Use `get_workspace_hygiene` before spawning; `tidy_workspace` afterward.
 
 ## Read more only when you need it
 

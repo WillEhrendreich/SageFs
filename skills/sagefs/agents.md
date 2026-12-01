@@ -54,9 +54,17 @@ When more than one agent touches a repository, **read `agents.md` and `docs/mcp-
 3. Before edits, acquire nonoverlapping `file:` or `project:` claims with `acquire_claim`; preserve claim fences. A Git worktree alone is not a claim. Test/build leases are separate from ownership claims. Use a worktree when isolation is needed, not automatically for every tiny edit.
 4. Each worker uses the SageFs live session RED/GREEN loop, freshness checks, `hard_reset_fsi_session(rebuild=true)`, affected tests and the final unfiltered gate. `Incomplete`, stale receipts, or a hung suite are **not** green.
 5. Integrate through `request_landing` into the conductor-configured integration ref. SageFs serializes, rebases and verifies landings; a Verifier can `veto_landing`, and only the conductor can resolve a veto. Never bypass a failed/stale/vetoed landing with a manual merge. Check `get_cohort_status` for actual outcomes.
-6. On completion release owned claims with the correct fence, preserve the ledger, and report actual member IDs (not credentials), claims, test receipts, landing outcomes and blockers. If your client cannot access cohort tools, use `sagefs call` with properly scoped tokens or report the exact blocker; do not pretend a generic agent swarm preserves these guarantees.
+6. On completion release owned claims with the correct fence, preserve the ledger, and report actual member IDs (not credentials), claims, test receipts, landing outcomes and blockers. If your client cannot access cohort tools, repair its persistent MCP connection first. A properly scoped member token may support stateless CLI calls as that Implementer/Verifier/Observer member, but it cannot grant conductor authority. Report a blocked conductor operation instead of using repeated `sagefs call` invocations as one persistent conductor identity.
 
 **Security limit:** cohort roles and claims govern SageFs operations, not arbitrary shell writes or all local daemon endpoints. Do not treat the cohort as an untrusted-code sandbox.
+
+## Hermes clients: persistent SageFs MCP connection
+
+Hermes must register `sagefs mcp` as a **persistent stdio MCP server** and invoke the cohort tools through that registered server. A `sagefs call` shell invocation creates a fresh connection identity on every invocation. A `join_cohort` followed by `set_integration_ref` through separate unauthenticated shell invocations will be different members, and the latter must be refused as non-conductor. Member tokens preserve an authorized member across shell calls, but cannot act as the conductor.
+
+If Hermes reports `Connection closed` or has no SageFs tools, run `hermes mcp test sagefs`, inspect the MCP stderr log, and verify the runtime environment passed to the child. Hermes may filter environment variables inherited from the shell; for a .NET installation requiring `DOTNET_ROOT`, set `mcp_servers.sagefs.env.DOTNET_ROOT` in Hermes configuration to the machine's actual .NET root. Confirm `hermes tools list` exposes the SageFs tools before attempting a cohort operation. A `timeout: 300` setting is a per-tool-call timeout, not proof that the bridge is recycled after five minutes. Preserve the live MCP connection and follow the conductor seating/authorization flow below.
+
+Hermes-specific operational diagnosis and machine-local paths belong in the Hermes runbook, not this cross-client skill. Never create a custom Python socket or JSON-RPC bridge to work around a missing tool connection.
 
 ## When the agent's client has no SageFs tools
 
