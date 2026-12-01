@@ -75,7 +75,7 @@ can still be the wrong code.
 
 ## Multi-agent cohorts
 
-**Read `agents.md` before delegation.** Cohorts—not worktrees—govern identity, fenced claims, test-gated landings, vetoes and recovery. Workers join, claim, prove RED/GREEN and land through SageFs. Never bypass failed gates. Claims do not sandbox shell writes. Use `get_workspace_hygiene` before spawning; `tidy_workspace` after.
+**Read `agents.md` before delegation.** Cohorts—not worktrees—govern identity, fenced claims, test-gated landings, vetoes and recovery. Workers join, claim, prove RED/GREEN and land through SageFs. Never bypass failed gates. Claims do not sandbox shell writes. Use `get_workspace_hygiene` before spawning; `tidy_workspace` afterward.
 
 ## Read more only when you need it
 
@@ -91,4 +91,5 @@ can still be the wrong code.
 | leases.md | starting a build/test/app run yourself, or a lease was denied |
 | troubleshooting.md | a tool errors, or SageFs seems broken |
 | claude-code.md | shell commands hit permission prompts |
-| agents.md | writing a brief for a sub-agent |
+| agents.md | briefing sub-agents |
+| doc.md | when adding documents to a generated school |
