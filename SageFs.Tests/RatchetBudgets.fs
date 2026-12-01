@@ -580,13 +580,14 @@ let blockingCalls : (string * int) list =
     "GetAwaiter().GetResult()", 24 ]
 
 /// Every test source file except the two that name the patterns as string literals (which would count themselves)
-/// and generated bin/obj.
+/// and generated bin/obj/.runs trees. Fixture runs must never inflate source budgets.
 let testSourceFiles (repoRoot: string) : string array =
   Directory.GetFiles(Path.Combine(repoRoot, "SageFs.Tests"), "*.fs", SearchOption.AllDirectories)
   |> Array.filter (fun p ->
     let n = p.Replace('\\', '/')
     not (n.Contains "/bin/")
     && not (n.Contains "/obj/")
+    && not (n.Contains "/.runs/")
     && not (n.EndsWith "ArchitectureTests.fs")
     && not (n.EndsWith "RatchetBudgets.fs"))
 

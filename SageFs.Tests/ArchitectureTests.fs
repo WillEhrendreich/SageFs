@@ -1088,6 +1088,10 @@ let blockingCallBudgets =
         Budgets = budgets
         Actual = fun () -> budgets |> List.map (fun (pattern, _) -> pattern, countPattern pattern) }
   testList "Architecture — blocking-call budgets (ratchet down, never raise)" [
+    testCase "fixture-generated .runs sources cannot inflate blocking-call budgets" <| fun _ ->
+      RatchetBudgets.testSourceFiles repoRoot
+      |> Array.forall (fun p -> not (p.Replace('\\', '/').Contains "/.runs/"))
+      |> Expect.isTrue "only checked-in test sources count toward blocking-call budgets"
     for (pattern, budget) in budgets ->
       testCase (sprintf "WHY — test bodies keep '%s' at or below %d, so the thread-pool-starving blocking-call debt can only shrink" pattern budget) <| fun _ ->
         let actual = countPattern pattern
