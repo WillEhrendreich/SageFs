@@ -98,6 +98,21 @@ let tests =
             | Some root ->
               Directory.Exists root
               |> Expect.isTrue "the private launch root exists while its worker is alive"
+
+              // The project itself ships these same dependencies. Startup must
+              // preserve the worker's vetted closure even on a real collision.
+              let hostDir = Path.Combine(root, "host")
+              let manifest =
+                match HostManifest.load hostDir with
+                | Ok manifest -> manifest
+                | Error reason -> failtestf "adopted host manifest: %s" reason
+              for name in [ "Ionide.ProjInfo.dll"; "Ionide.ProjInfo.FCS.dll"; "SageFs.Core.dll" ] do
+                manifest.AllowedFiles |> Expect.contains "dependency belongs to the worker closure" name
+                File.Exists(Path.Combine(hostDir, name))
+                |> Expect.isTrue (sprintf "%s must survive worker startup" name)
+              Directory.Exists(Path.Combine(hostDir, "_sagefs_quarantine"))
+              |> Expect.isFalse "startup must not mutate the vetted host closure"
+
               // The owner marker (this fix) must already be recorded — before
               // the worker ever exits, not just after.
               let markerPath = Path.Combine(root, HostCoreAdoption.adoptedRootOwnerMarkerFileName)

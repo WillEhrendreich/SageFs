@@ -60,23 +60,6 @@ let mergeInitialDiscoveryResults
 
   tests, providers
 
-let workerRuntimeCriticalAssemblyNames =
-  set [
-    "fsharp.core.dll"
-    "fsharp.systemtextjson.dll"
-    "mono.cecil.dll"
-    "mono.cecil.rocks.dll"
-    "mono.cecil.mdb.dll"
-    "mono.cecil.pdb.dll"
-  ]
-
-let isWorkerRuntimeCritical (assemblyName: string) =
-  workerRuntimeCriticalAssemblyNames
-  |> Set.contains (assemblyName.ToLowerInvariant())
-
-let shouldQuarantineAssembly (assemblyName: string) =
-  not (assemblyName.EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase))
-  && not (isWorkerRuntimeCritical assemblyName)
 
 /// How the worker runs its session's executable project (see AppRunner).
 type AppRunHandlers = {
@@ -604,14 +587,8 @@ let run (sessionId: string) (requestedPort: int) = async {
   let workerConfig = Args.WorkerConfig.fromEnvironment sessionId port
   let loadConfig = Args.ProjectLoadConfig.fromWorkerConfig workerConfig
 
-  // The worker process bundles SageFs's OWN dependency versions (e.g. Falco
-  // 5.2.0 for the dashboard). When the user's project uses a DIFFERENT version
-  // of the same library, FSI's runtime probe would load SageFs's copy and #load
-  // of project sources fails with 0x80131040 (assembly manifest mismatch).
-  // Pre-load the project's bin assemblies BEFORE FSI starts so the project's
-  // versions bind first. The worker itself doesn't use Falco/Npgsql/etc. — the
-  // bundled copies exist only because the daemon does — so pre-loading the
-  // project's versions is safe.
+  // Project output directories are search roots for native resolution, not
+  // authority to change the worker's managed dependency closure.
   let projectBinDirs =
     loadConfig.Projects
     |> List.map (fun projPath ->
@@ -654,49 +631,11 @@ let run (sessionId: string) (requestedPort: int) = async {
     (fun m -> Log.info "%s" m)
     (nativeSearchRoots @ projectBinDirs @ [ System.AppContext.BaseDirectory ])
 
-  match projectBinDirs with
-  | [] -> ()
-  | dirs ->
-    // ALC-equivalent isolation: the worker process's own directory bundles
-    // SageFs's dashboard-only dependencies (Falco 5.2.0, Falco.Datastar, ...).
-    // Those assemblies are NEVER used by the worker code path (only the daemon
-    // renders the dashboard), but their presence in the base dir makes FSI's
-    // runtime probe bind them FIRST — so a user project using a DIFFERENT
-    // version (e.g. Falco 6.0.0-beta1) fails with 0x80131040 on #load.
-    // Quarantine: before FSI init, move any worker-bundled DLL that the
-    // project's bin also provides into a subdir. The project's versions then
-    // resolve cleanly — exactly the isolation a separate ALC would give.
-    let projectBinNames =
-      dirs
-      |> List.collect (fun dir ->
-        System.IO.Directory.EnumerateFiles(dir, "*.dll", System.IO.SearchOption.TopDirectoryOnly)
-        |> Seq.map System.IO.Path.GetFileName
-        |> Seq.toList)
-      |> Set.ofList
-    let baseDir = System.AppContext.BaseDirectory
-    let quarantineDir = System.IO.Path.Combine(baseDir, "_sagefs_quarantine")
-    // NEVER quarantine runtime-critical assemblies the worker itself needs to
-    // function (FSharp.Core is the prime example — the FSI session loads it
-    // from the worker's base dir and must get the worker's own version).
-    let quarantined =
-      projectBinNames
-      |> Seq.filter shouldQuarantineAssembly
-      |> Seq.choose (fun name ->
-        let own = System.IO.Path.Combine(baseDir, name)
-        match System.IO.File.Exists own with
-        | false -> None
-        | true ->
-          try
-            System.IO.Directory.CreateDirectory quarantineDir |> ignore
-            let dest = System.IO.Path.Combine(quarantineDir, name)
-            if System.IO.File.Exists dest then System.IO.File.Delete dest
-            System.IO.File.Move(own, dest)
-            Some name
-          with _ -> None)
-      |> Seq.toList
-    if not (List.isEmpty quarantined) then
-      Log.info "Worker %s: quarantined %d worker-bundled assembly(ies) that collide with project deps: %s"
-        sessionId quarantined.Length (String.concat ", " quarantined)
+  // HostManifest.check already vets the worker's dependency closure before
+  // startup. Dashboard-only assemblies are not shipped in this directory.
+  // Never move a worker assembly based on a project's output: the worker
+  // needs its own dependencies (including Ionide.ProjInfo) to load projects,
+  // and the user's FSI runs in a separate process.
 
   let logger =
     { new Utils.ILogger with
