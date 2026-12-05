@@ -1,6 +1,7 @@
 module SageFs.WorkerHealthProbe
 
 open SageFs.WorkerProtocol
+open System.Diagnostics
 
 /// Detects a worker whose OS PROCESS stays alive but stops answering the
 /// daemon's own health checks — the exact gap `proc.Exited` and the warmup
@@ -22,7 +23,7 @@ type ProbeOutcome =
   | Healthy
   /// The worker answered, and this is the status it reported about itself.
   | Reported of SessionStatus
-  | Missed
+  | Missed of reason: string
 
 /// Decision after folding one probe outcome into the current consecutive-miss
 /// streak.
@@ -46,6 +47,34 @@ let defaultProbeIntervalMs = int Timeouts.workerHealthProbeInterval.TotalMillise
 /// to answer before it counts as `Missed`.
 let defaultProbeTimeoutMs = int Timeouts.workerHealthProbeTimeout.TotalMilliseconds
 
+/// Whether the worker this probe owns is still the live worker for its session.
+/// Restarting retains the old pid for display and recovery, but that process no longer owns the session.
+let isCurrentWorker (expected: WorkerHandle) (status: SessionLifecycleStatus option) : bool =
+  match status with
+  | Some (SessionLifecycleStatus.Ready current)
+  | Some (SessionLifecycleStatus.Starting current)
+  | Some (SessionLifecycleStatus.Evaluating current)
+  | Some (SessionLifecycleStatus.Building(_, current))
+  | Some (SessionLifecycleStatus.HostCrashed(current, _)) -> current = expected
+  | Some (SessionLifecycleStatus.Restarting _)
+  | Some (SessionLifecycleStatus.Faulted _)
+  | Some SessionLifecycleStatus.Stopped
+  | None -> false
+
+/// A probe owns a worker incarnation only while both the exact Process object
+/// and its live lifecycle handle still match. SessionManager checks this in its
+/// mailbox immediately before killing the tracked Process.
+let isCurrentIncarnation
+  (expectedProcess: Process)
+  (expectedWorker: WorkerHandle)
+  (currentProcess: Process option)
+  (currentStatus: SessionLifecycleStatus option)
+  : bool =
+  match currentProcess with
+  | Some current when obj.ReferenceEquals(expectedProcess, current) ->
+    isCurrentWorker expectedWorker currentStatus
+  | _ -> false
+
 /// Pure decision: threshold + current miss streak + this probe's outcome ->
 /// what to do next.
 ///   - `Healthy` always resets the streak to zero, however high it was.
@@ -55,7 +84,7 @@ let decide (threshold: int) (missCount: int) (outcome: ProbeOutcome) : Decision 
   match outcome with
   | ProbeOutcome.Healthy
   | ProbeOutcome.Reported _ -> Decision.Continue 0
-  | ProbeOutcome.Missed ->
+  | ProbeOutcome.Missed _ ->
     let next = missCount + 1
     match next >= threshold with
     | true -> Decision.Restart
@@ -110,7 +139,7 @@ let run
   (intervalMs: int)
   (shouldContinue: unit -> bool)
   (onReported: SessionStatus -> unit)
-  (onRestart: unit -> unit)
+  (onRestart: string -> unit)
   : Async<unit> =
   async {
     let mutable missCount = 0
@@ -122,18 +151,21 @@ let run
       | true ->
         let! outcome =
           async {
-            try
-              return! probe ()
-            with _ ->
-              return ProbeOutcome.Missed
+            let! result = probe () |> Async.Catch
+            match result with
+            | Choice1Of2 outcome -> return outcome
+            | Choice2Of2 ex ->
+              return ProbeOutcome.Missed (sprintf "%s: %s" (ex.GetType().Name) ex.Message)
           }
         match outcome with
         | ProbeOutcome.Reported status -> onReported status
         | ProbeOutcome.Healthy
-        | ProbeOutcome.Missed -> ()
+        | ProbeOutcome.Missed _ -> ()
         match decide threshold missCount outcome with
         | Decision.Continue n -> missCount <- n
         | Decision.Restart ->
           stop <- true
-          onRestart ()
+          match outcome with
+          | ProbeOutcome.Missed reason -> onRestart reason
+          | _ -> ()
   }

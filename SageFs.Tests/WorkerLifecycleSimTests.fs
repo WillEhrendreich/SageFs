@@ -167,10 +167,14 @@ let tests =
         WorkerEventGuard.classifyExited (Some 1000) (Some 1000) 1000
         |> Expect.equal "the retiring old worker's exit is ignored" WorkerEventGuard.ExitDecision.IgnoreRetired
 
-      testCase "synthetic / unspawned pids (<= 0) are never judged stale" <| fun _ ->
+      testCase "events without a real worker pid are ignored" <| fun _ ->
         WorkerEventGuard.isRealPid 0 |> Expect.isFalse "pid 0 is not real"
-        WorkerEventGuard.isRealPid -1 |> Expect.isFalse "synthetic NotifyWorkerDied pid is not real"
+        WorkerEventGuard.isRealPid -1 |> Expect.isFalse "negative pid is not real"
         WorkerEventGuard.classifyExited (Some 1000) None -1
-        |> Expect.equal "a synthetic exit is applied (forces a real lookup), not dropped as stale" WorkerEventGuard.ExitDecision.Apply
+        |> Expect.equal "an exit without process identity is ignored" WorkerEventGuard.ExitDecision.IgnoreStale
+
+      testCase "the tracked worker's real process exit still owns recovery" <| fun _ ->
+        WorkerEventGuard.classifyExited (Some 1000) None 1000
+        |> Expect.equal "a real exit from the current worker runs restart policy" WorkerEventGuard.ExitDecision.Apply
     ]
   ]

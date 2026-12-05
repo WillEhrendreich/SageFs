@@ -1,6 +1,7 @@
 namespace SageFs
 
 open System
+open System.Diagnostics
 open System.Threading
 open SageFs.Utils
 open SageFs.WorkerProtocol
@@ -189,42 +190,70 @@ module WorkerPostReady =
         | WorkerResponse.StatusResult(_, snapshot) -> return WorkerHealthProbe.ProbeOutcome.Reported snapshot.Status
         // Any answer at all means the worker is alive; only a status carries anything more.
         | _ -> return WorkerHealthProbe.ProbeOutcome.Healthy
-      with _ ->
-        return WorkerHealthProbe.ProbeOutcome.Missed
+      with
+      | :? TimeoutException ->
+        return WorkerHealthProbe.ProbeOutcome.Missed (sprintf "status probe timed out after %d ms" timeoutMs)
+      | :? System.IO.IOException as ex ->
+        return WorkerHealthProbe.ProbeOutcome.Missed (sprintf "%s: %s" (ex.GetType().Name) ex.Message)
+      | :? ObjectDisposedException as ex ->
+        return WorkerHealthProbe.ProbeOutcome.Missed (sprintf "%s: %s" (ex.GetType().Name) ex.Message)
+      | :? System.Net.Http.HttpRequestException as ex ->
+        return WorkerHealthProbe.ProbeOutcome.Missed (sprintf "%s: %s" (ex.GetType().Name) ex.Message)
+      | :? AggregateException as ex ->
+        return WorkerHealthProbe.ProbeOutcome.Missed (sprintf "%s: %s" (ex.GetType().Name) ex.Message)
+      | _ ->
+        return WorkerHealthProbe.ProbeOutcome.Missed "status probe failed with an unclassified exception"
     }
+
+  /// Called from the SessionManager mailbox with the process and status read
+  /// from its current state. The actor holds ownership through this check and kill.
+  let terminateUnresponsiveWorker
+    (label: string)
+    (expectedProcess: Process)
+    (worker: WorkerHandle)
+    (reason: string)
+    (currentProcess: Process option)
+    (currentStatus: SessionLifecycleStatus option)
+    : unit =
+    let incarnation = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode expectedProcess
+    let logKillFailure (ex: exn) =
+      Log.warn "[SessionManager] Failed to terminate unresponsive worker for session %s (incarnation %d, pid %d, port %A): %s"
+        label incarnation worker.Pid worker.Port ex.Message
+    if WorkerHealthProbe.isCurrentIncarnation expectedProcess worker currentProcess currentStatus then
+      Log.warn "[SessionManager] Worker for session %s (incarnation %d, pid %d, port %A) missed %d consecutive status probes (%s); terminating tracked process"
+        label incarnation worker.Pid worker.Port WorkerHealthProbe.defaultThreshold reason
+      try
+        if not expectedProcess.HasExited then expectedProcess.Kill(entireProcessTree = true)
+      with
+      | :? InvalidOperationException as ex -> logKillFailure ex
+      | :? UnauthorizedAccessException as ex -> logKillFailure ex
+      | :? System.ComponentModel.Win32Exception as ex -> logKillFailure ex
+      | :? NotSupportedException as ex -> logKillFailure ex
+    else
+      Log.info "[SessionManager] Ignoring health report for stale worker session %s (incarnation %d, pid %d, port %A)"
+        label incarnation worker.Pid worker.Port
 
   /// Roast-6 #3: start the per-worker health-probe loop once a worker is confirmed Ready (its proxy is
   /// installed and answering). `currentStatus` reads the wait-free published snapshot, the same CQRS
   /// discipline every other read in the SessionManager uses, never the mailbox, so the loop notices for
   /// itself once this pid stops being the session's current worker (a normal restart, hard reset, or
-  /// stop) and simply exits: it never restarts a worker it no longer owns. `postWorkerDied` is how a
-  /// confirmed-dead worker is reported to the mailbox.
+  /// stop) and simply exits: it never reports a worker it no longer owns.
   let startHealthProbe
     (label: string)
-    (workerPid: int)
+    (workerProcess: Process)
+    (worker: WorkerHandle)
     (proxy: SessionProxy)
     (currentStatus: unit -> SessionLifecycleStatus option)
     (postStatus: SessionLifecycleStatus -> unit)
-    (postWorkerDied: unit -> unit)
+    (postUnresponsive: Process -> WorkerHandle -> string -> unit)
     (ct: CancellationToken)
     : unit =
     let shouldContinue () =
-      match currentStatus () with
-      | Some status -> SessionLifecycleStatus.workerPid status = Some workerPid
-      | None -> false
-    let onHealthRestart () =
+      WorkerHealthProbe.isCurrentWorker worker (currentStatus ())
+    let onHealthRestart reason =
       match shouldContinue () with
       | false -> ()
-      | true ->
-        Log.warn "[SessionManager] Worker pid %d for session %s missed %d consecutive health checks — restarting" workerPid label WorkerHealthProbe.defaultThreshold
-        WorkerSpawn.killWorkerPids [ workerPid ]
-        // Mirrors NotifyWorkerDied (DaemonMode.fs): posting pid=-1 always falls into WorkerExited's
-        // "handle as real exit" branch regardless of the session's CURRENT recorded pid, and poisons
-        // Status to Restarting(Some -1) — so the worker's own genuine Process.Exited event (which the
-        // kill above will trigger, carrying the REAL pid) is then recognized as stale by the
-        // pid-mismatch guard and ignored, closing the same double-restart race NotifyWorkerDied
-        // already closes.
-        postWorkerDied ()
+      | true -> postUnresponsive workerProcess worker reason
     Async.Start(
       WorkerHealthProbe.run
         (fun () -> probeWorkerHealthOnce WorkerHealthProbe.defaultProbeTimeoutMs proxy)

@@ -21,12 +21,8 @@ open OpenTelemetry.Logs
 /// Centralizes error recovery for IO, pipe, and disposed exceptions.
 /// Wrapped in a daemon.proxy_to_worker span for trace propagation to workers.
 ///
-/// onWorkerDied: called synchronously when a pipe break reveals the worker is dead.
-/// Posts SessionCommand to accelerate Faulted transition — closes race window between
-/// pipe failure and process.Exited event firing.
 let proxyToSession
   (getProxy: string -> Threading.Tasks.Task<(WorkerProtocol.WorkerMessage -> Async<WorkerProtocol.WorkerResponse>) option>)
-  (onWorkerDied: string -> unit)
   (sid: string)
   (msg: WorkerProtocol.WorkerMessage)
   : Threading.Tasks.Task<Result<WorkerProtocol.WorkerResponse, SageFsError>> = task {
@@ -64,28 +60,24 @@ let proxyToSession
       Instrumentation.workerRequestErrors.Add(1L)
       Instrumentation.workerRequestDurationMs.Record(sw.Elapsed.TotalMilliseconds)
       Instrumentation.failSpan activity ex.Message
-      onWorkerDied sid
       return Error (SageFsError.WorkerCommunicationFailed(sid, sprintf "Session pipe broken — %s" ex.Message))
     | :? AggregateException as ae when (ae.InnerException :? IO.IOException) ->
       sw.Stop()
       Instrumentation.workerRequestErrors.Add(1L)
       Instrumentation.workerRequestDurationMs.Record(sw.Elapsed.TotalMilliseconds)
       Instrumentation.failSpan activity ae.InnerException.Message
-      onWorkerDied sid
       return Error (SageFsError.WorkerCommunicationFailed(sid, sprintf "Session pipe broken — %s" ae.InnerException.Message))
     | :? AggregateException as ae when (ae.InnerException :? ObjectDisposedException) ->
       sw.Stop()
       Instrumentation.workerRequestErrors.Add(1L)
       Instrumentation.workerRequestDurationMs.Record(sw.Elapsed.TotalMilliseconds)
       Instrumentation.failSpan activity ae.InnerException.Message
-      onWorkerDied sid
       return Error (SageFsError.WorkerCommunicationFailed(sid, sprintf "Session pipe closed — %s" ae.InnerException.Message))
     | :? ObjectDisposedException as ex ->
       sw.Stop()
       Instrumentation.workerRequestErrors.Add(1L)
       Instrumentation.workerRequestDurationMs.Record(sw.Elapsed.TotalMilliseconds)
       Instrumentation.failSpan activity ex.Message
-      onWorkerDied sid
       return Error (SageFsError.WorkerCommunicationFailed(sid, sprintf "Session pipe closed — %s" ex.Message))
 }
 
@@ -719,12 +711,7 @@ let createSessionOpsWithRecovery
         sessionManager.Post(
           SessionManager.SessionCommand.UpdateSessionStatus(sessionId, status))
       }
-    NotifyWorkerDied = fun sessionId ->
-      // Post WorkerExited with pid=-1 to accelerate Faulted transition.
-      // The real proc.Exited event will also fire; the stale-event guard
-      // in WorkerExited handler (checks currentPid <> workerPid) prevents double-restart.
-      sessionManager.Post(
-        SessionManager.SessionCommand.WorkerExited(sessionId, -1, -1))
+    NotifyWorkerDied = fun _ -> ()
     ClaimRun = fun sessionId project ->
       sessionManager.PostAndAsyncReply(fun reply -> SessionManager.SessionCommand.ClaimRun(sessionId, project, reply))
       |> Async.StartAsTask
@@ -2341,9 +2328,8 @@ let run
 
   let sessionOps =
     createSessionOpsWithRecovery sessionManager readSnapshot manifestOwner (Some productionBuildRecovery)
-  // String-to-SessionId adapters for proxyToSession (which takes string callbacks)
+  // String-to-SessionId adapter for proxyToSession.
   let getProxyStr s = sessionOps.GetProxy (toSessionId s)
-  let notifyWorkerDiedStr s = sessionOps.NotifyWorkerDied (toSessionId s)
 
   let noResume = flags.NoResume
 
@@ -2695,7 +2681,7 @@ let run
       let replyId = sprintf "cohort-build-binding-%s" (System.Guid.NewGuid().ToString("N"))
       try
         let! outcome =
-          proxyToSession getProxyStr notifyWorkerDiedStr sessionId
+          proxyToSession getProxyStr sessionId
             (WorkerProtocol.WorkerMessage.EvalLiveTestFile(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "sagefs-cohort-build-probe.fs"), "", replyId))
           |> Async.AwaitTask
         match outcome with
@@ -2821,7 +2807,7 @@ let run
           | Some content ->
             let replyId = sprintf "cohort-rediscover-%s" (System.Guid.NewGuid().ToString("N"))
             let! outcome =
-              proxyToSession getProxyStr notifyWorkerDiedStr sessionId
+              proxyToSession getProxyStr sessionId
                 (WorkerProtocol.WorkerMessage.EvalLiveTestFile(full, content, replyId))
               |> Async.AwaitTask
             match outcome with
@@ -3226,7 +3212,7 @@ let run
           elmRuntime.Dispatch(SageFsMsg.EnableLiveTestingForSession sessionId)
           let replyId = sprintf "cohort-rebuild-discovery-%s" (System.Guid.NewGuid().ToString("N"))
           let! discovery =
-            proxyToSession getProxyStr notifyWorkerDiedStr sessionId (WorkerProtocol.WorkerMessage.GetTestDiscovery replyId)
+            proxyToSession getProxyStr sessionId (WorkerProtocol.WorkerMessage.GetTestDiscovery replyId)
             |> Async.AwaitTask
           match discovery with
           | Ok (WorkerProtocol.WorkerResponse.InitialTestDiscovery (tests, _providers)) ->
@@ -3840,7 +3826,7 @@ let run
         { TrunkPath = fun () -> SageFs.McpCohortIntegration.cohortIntegrationRef.Value |> Option.map (fun binding -> binding.TrunkPath)
           Sessions = fun () -> SessionManager.QuerySnapshot.allSessions (readSnapshot ())
           AwaitSettled = awaitModelCondition Timeouts.cohortIntegrationSettle
-          Ask = fun sid msg -> proxyToSession getProxyStr notifyWorkerDiedStr sid msg |> Async.AwaitTask
+          Ask = fun sid msg -> proxyToSession getProxyStr sid msg |> Async.AwaitTask
           CurrentHead = Features.CohortGit.currentHead
           Diff = Features.CohortGit.diffSavedFiles
           MoveTo = Features.CohortGit.moveCheckoutTo
@@ -5049,14 +5035,14 @@ let run
   let pullLiveBindings (sid: WorkerProtocol.SessionId) : unit =
     let sidStr = WorkerProtocol.SessionId.value sid
     let ask : SageFs.Features.LiveBindingsPane.Feed.Ask =
-      fun message -> proxyToSession getProxyStr notifyWorkerDiedStr sidStr message |> Async.AwaitTask
+      fun message -> proxyToSession getProxyStr sidStr message |> Async.AwaitTask
     Async.Start (
       SageFs.Features.LiveBindingsPane.Feed.pull ask liveBindingsHub.Adaptive liveBindingsHub.Notes sidStr (fun () -> liveBindingsHub.ConfiguredWalk sidStr))
 
   // One statement, as one interaction: the worker runs the first `;;` interaction of the text it is given and answers Ok.
   let evalOneStatement (sid: WorkerProtocol.SessionId) (code: string) : Threading.Tasks.Task<Result<string, string>> = task {
       let sidStr = WorkerProtocol.SessionId.value sid
-      let! result = proxyToSession getProxyStr notifyWorkerDiedStr sidStr (WorkerProtocol.WorkerMessage.EvalCode(code, "dash"))
+      let! result = proxyToSession getProxyStr sidStr (WorkerProtocol.WorkerMessage.EvalCode(code, "dash"))
       match result with
       | Ok (WorkerProtocol.WorkerResponse.EvalResult(_, Ok msg, diags, _metadata)) ->
         let! _ =
@@ -5119,7 +5105,7 @@ let run
     EvalCode = evalSubmission
     CancelEval = fun sid -> task {
       let sidStr = WorkerProtocol.SessionId.value sid
-      let! result = proxyToSession getProxyStr notifyWorkerDiedStr sidStr WorkerProtocol.WorkerMessage.CancelEval
+      let! result = proxyToSession getProxyStr sidStr WorkerProtocol.WorkerMessage.CancelEval
       return
         match result with
         | Ok (WorkerProtocol.WorkerResponse.EvalCancelled true) -> Ok "Cancellation requested — evaluation cancelled."
@@ -5129,7 +5115,7 @@ let run
     }
     ResetSession = fun sid -> task {
       let sidStr = WorkerProtocol.SessionId.value sid
-      let! result = proxyToSession getProxyStr notifyWorkerDiedStr sidStr (WorkerProtocol.WorkerMessage.ResetSession "dash")
+      let! result = proxyToSession getProxyStr sidStr (WorkerProtocol.WorkerMessage.ResetSession "dash")
       match result with
       | Ok (WorkerProtocol.WorkerResponse.ResetResult(_, Ok ())) ->
         // Resolved Ok, so the one post every in-worker reset owes: the fresh host runs a fresh

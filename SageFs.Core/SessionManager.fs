@@ -84,6 +84,8 @@ module SessionManager =
     | ListSessions of
         AsyncReplyChannel<SessionInfo list>
     | TouchSession of SessionId
+    /// A worker missed its health probes; the mailbox validates its Process incarnation before terminating it.
+    | WorkerHealthProbeMissed of SessionId * Process * WorkerHandle * reason: string
     | WorkerExited of SessionId * workerPid: int * exitCode: int
     | WorkerReady of SessionId * workerPid: int * baseUrl: string * SessionProxy
     | WorkerTestDiscovery of SessionId * TestDiscoveryReport
@@ -988,16 +990,10 @@ module SessionManager =
         | SessionCommand.WorkerSpawnFailed(id, workerPid, msg) ->
           match ManagerState.tryGetSession id state with
           | Some session ->
-            // The pid decision is the single source of truth in WorkerEventGuard,
-            // shared with WorkerReady/WorkerExited. RevertSwap: a spawn-first
-            // restart is in progress and the failure is for the NEW (pending)
-            // worker — its pid differs from the registered session's pid (still
-            // the OLD, still-serving worker) — so fail-closed (P3/P4) by reverting
-            // the swap: restore the old session and clear the pending entry.
-            // IgnoreStale: a straggler spawn-failure from a replaced worker (a
-            // hard reset killed the old process while its awaitWorkerPort task was
-            // still reading stdout; on EOF it posts WorkerSpawnFailed, which would
-            // tombstone the FRESH worker). Fault: the current worker failed.
+            // WorkerEventGuard owns the shared pid decision: replacement failures
+            // revert the swap, stragglers are ignored, and current-worker failures
+            // fault the session. A port-wait task can report after hard reset killed
+            // its old worker, so that failure must not tombstone the replacement.
             let currentPid = SessionLifecycleStatus.workerPid session.Info.Status
             let pendingSwapPid =
               ManagerState.tryGetPendingSwap id state
@@ -1076,19 +1072,22 @@ module SessionManager =
               return ManagerState.addSession id (faultedTombstoneWith reason session) state
           | None -> return state
 
+        | SessionCommand.WorkerHealthProbeMissed(id, workerProcess, worker, reason) ->
+          let current = ManagerState.tryGetSession id state
+          WorkerPostReady.terminateUnresponsiveWorker
+            (SessionId.value id) workerProcess worker reason
+            (current |> Option.map (fun session -> session.Process))
+            (current |> Option.map (fun session -> session.Info.Status))
+          return state
+
         | SessionCommand.WorkerExited(id, workerPid, exitCode) ->
           let span = Instrumentation.startSpan Instrumentation.sessionSource "worker.exited"
                        [("session.id", box id); ("worker.pid", box workerPid); ("exit_code", box exitCode)]
           match ManagerState.tryGetSession id state with
           | Some session ->
-            // During a spawn-first restart (pending swap), the OLD worker's exit
-            // is expected — it is being retired once the new worker reports
-            // Ready (or the swap reverts). Treat its exit as inert so it can
-            // never be mistaken for a real crash of the registered session.
-            // Stale exits from an already-replaced worker (e.g. after
-            // RestartSession) and synthetic NotifyWorkerDied events (workerPid
-            // = -1) are inert too. The pid decision is the single source of
-            // truth in WorkerEventGuard, shared with WorkerReady/WorkerSpawnFailed.
+            // During a spawn-first restart the old worker's exit is expected; a
+            // stale exit from a replaced worker is inert too. WorkerEventGuard
+            // owns the shared pid decision with WorkerReady/WorkerSpawnFailed.
             let currentPid = SessionLifecycleStatus.workerPid session.Info.Status
             let pendingSwapPid =
               ManagerState.tryGetPendingSwap id state
@@ -1353,11 +1352,12 @@ module SessionManager =
             onSessionProgressChanged ()
             WorkerPostReady.startHealthProbe
               (SessionId.value id)
-              workerPid
+              session.Process
+              handle
               session.Proxy
               (fun () -> Map.tryFind id snapshotRef.Value.Sessions |> Option.map (fun info -> info.Status))
               (fun status -> inbox.Post(SessionCommand.UpdateSessionStatus(id, status)))
-              (fun () -> inbox.Post(SessionCommand.WorkerExited(id, -1, -1)))
+              (fun workerProcess worker reason -> inbox.Post(SessionCommand.WorkerHealthProbeMissed(id, workerProcess, worker, reason)))
               ct
             return newState
         // The app's single owner: every Run, Stop and run step is decided here,
@@ -1523,6 +1523,7 @@ module SessionManager =
           // Every command below carries no reply channel to guard.
           | SessionCommand.TouchSession _
           | SessionCommand.WorkerReaped _
+          | SessionCommand.WorkerHealthProbeMissed _
           | SessionCommand.WorkerExited _
           | SessionCommand.WorkerReady _
           | SessionCommand.WorkerTestDiscovery _

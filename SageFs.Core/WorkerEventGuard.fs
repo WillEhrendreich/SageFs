@@ -34,11 +34,8 @@ namespace SageFs
 ///   eventPid       = the pid carried on the incoming event.
 module WorkerEventGuard =
 
-  /// A pid marks an event stale only when it is real. Synthetic events post a
-  /// non-positive pid on purpose — NotifyWorkerDied posts -1 to force a real
-  /// exit lookup, and an unspawned session reads pid 0 — and neither may ever
-  /// be judged "stale" (which would drop a genuine event). This single predicate
-  /// replaces the `workerPid > 0` test copied across all three handlers.
+  /// Positive process ids identify workers. A non-positive pid cannot identify
+  /// a process and must never be used to mutate worker lifecycle state.
   let isRealPid (pid: int) : bool = pid > 0
 
   // ── WorkerReady ─────────────────────────────────────────────────────────
@@ -122,21 +119,23 @@ module WorkerEventGuard =
     | Apply
     /// The expected retirement exit of the old worker during a spawn-first swap.
     | IgnoreRetired
-    /// A straggler exit from an already-replaced worker, or a synthetic
-    /// NotifyWorkerDied (pid -1) against a session that has no registered pid.
+    /// A straggler exit from an already-replaced worker, or an event without a
+    /// real process identity.
     | IgnoreStale
 
   /// Classify a WorkerExited. Mirrors SessionManager's WorkerExited handler:
   ///   * swap pending and the exit is the parked old worker's -> retired.
+  ///   * an event without a real process id                    -> stale.
   ///   * no registered pid but a real exit pid                 -> stale.
   ///   * a real exit pid differs from the registered pid       -> stale.
   ///   * otherwise                                             -> apply.
   let classifyExited (currentPid: int option) (pendingSwapPid: int option) (eventPid: int) : ExitDecision =
-    match pendingSwapPid with
-    | Some _ when isRealPid eventPid && pendingSwapPid = Some eventPid ->
-      ExitDecision.IgnoreRetired
-    | _ ->
-      match currentPid with
-      | None when isRealPid eventPid -> ExitDecision.IgnoreStale
-      | Some cur when cur <> eventPid && isRealPid eventPid -> ExitDecision.IgnoreStale
-      | _ -> ExitDecision.Apply
+    if not (isRealPid eventPid) then ExitDecision.IgnoreStale
+    else
+      match pendingSwapPid with
+      | Some _ when pendingSwapPid = Some eventPid -> ExitDecision.IgnoreRetired
+      | _ ->
+        match currentPid with
+        | None -> ExitDecision.IgnoreStale
+        | Some cur when cur <> eventPid -> ExitDecision.IgnoreStale
+        | Some _ -> ExitDecision.Apply

@@ -12,7 +12,10 @@ open System.Threading.Tasks
 open Expecto
 open Expecto.Flip
 open FsCheck
+open System.Diagnostics
 open SageFs.WorkerHealthProbe
+
+let private missed = ProbeOutcome.Missed "status transport failed"
 
 let decideTests =
   testList "WorkerHealthProbe.decide" [
@@ -28,21 +31,54 @@ let decideTests =
           match missCount + 1 >= threshold with
           | true -> Decision.Restart
           | false -> Decision.Continue(missCount + 1)
-        decide threshold missCount ProbeOutcome.Missed
+        decide threshold missCount missed
         |> Expect.equal "Missed increments, restarting at/over threshold" expected
 
     testCase "threshold 1: a single Missed restarts immediately" <| fun () ->
-      decide 1 0 ProbeOutcome.Missed
+      decide 1 0 missed
       |> Expect.equal "one miss is enough at threshold 1" Decision.Restart
 
     testCase "threshold 3: two misses continue, a third restarts" <| fun () ->
-      decide 3 0 ProbeOutcome.Missed |> Expect.equal "miss 1 of 3" (Decision.Continue 1)
-      decide 3 1 ProbeOutcome.Missed |> Expect.equal "miss 2 of 3" (Decision.Continue 2)
-      decide 3 2 ProbeOutcome.Missed |> Expect.equal "miss 3 of 3 restarts" Decision.Restart
+      decide 3 0 missed |> Expect.equal "miss 1 of 3" (Decision.Continue 1)
+      decide 3 1 missed |> Expect.equal "miss 2 of 3" (Decision.Continue 2)
+      decide 3 2 missed |> Expect.equal "miss 3 of 3 restarts" Decision.Restart
+
+    testCase "the previous pid shown during restart no longer owns a health probe" <| fun () ->
+      let oldPid = 1001
+      let restarting =
+        SageFs.WorkerProtocol.SessionLifecycleStatus.Restarting
+          (SageFs.WorkerProtocol.PreviousWorker.ofPid (Some oldPid))
+      let worker : SageFs.WorkerProtocol.WorkerHandle = { Pid = oldPid; Port = Some 4001 }
+      isCurrentWorker worker (Some restarting)
+      |> Expect.isFalse "a retained previous pid must not keep its old health monitor alive"
+
+    testCase "a health probe acts only on its exact worker incarnation" <| fun () ->
+      use expectedProcess = new Process()
+      use replacementProcess = new Process()
+      let expected : SageFs.WorkerProtocol.WorkerHandle = { Pid = 1001; Port = Some 4001 }
+      let current =
+        SageFs.WorkerProtocol.SessionLifecycleStatus.Ready expected
+      isCurrentWorker expected (Some current)
+      |> Expect.isTrue "the current Ready worker remains monitored"
+      let replacedHandle = { expected with Pid = 1002 }
+      isCurrentWorker replacedHandle (Some current)
+      |> Expect.isFalse "a health monitor for another process cannot act on this one"
+      isCurrentIncarnation expectedProcess expected (Some replacementProcess) (Some current)
+      |> Expect.isFalse "a replacement process with the same pid and port is a different incarnation"
+      isCurrentIncarnation expectedProcess expected (Some expectedProcess) (Some current)
+      |> Expect.isTrue "the exact live process and worker handle remain eligible"
+      isCurrentIncarnation expectedProcess expected (Some expectedProcess)
+        (Some (SageFs.WorkerProtocol.SessionLifecycleStatus.Restarting (SageFs.WorkerProtocol.PreviousWorker.ofPid (Some expected.Pid))))
+      |> Expect.isFalse "a retained pid during restart cannot own the old probe"
+      let resettingHost = SageFs.WorkerProtocol.SessionLifecycleStatus.Starting expected
+      isCurrentWorker expected (Some resettingHost)
+      |> Expect.isTrue "an in-place host reset keeps the same worker alive and monitored"
+      isCurrentIncarnation expectedProcess expected (Some expectedProcess) (Some resettingHost)
+      |> Expect.isTrue "the same process remains the owner during an in-place host reset"
 
     testCase "a Healthy probe between misses resets the streak — it never accumulates across gaps" <| fun () ->
       let afterMiss1 =
-        match decide 3 0 ProbeOutcome.Missed with
+        match decide 3 0 missed with
         | Decision.Continue n -> n
         | Decision.Restart -> failtest "should not restart after one miss at threshold 3"
       let afterHealthy =
@@ -50,7 +86,7 @@ let decideTests =
         | Decision.Continue n -> n
         | Decision.Restart -> failtest "Healthy must never restart"
       afterHealthy |> Expect.equal "streak reset to 0" 0
-      decide 3 afterHealthy ProbeOutcome.Missed
+      decide 3 afterHealthy missed
       |> Expect.equal "a fresh miss after the reset is only miss 1 of 3 again" (Decision.Continue 1)
   ]
 
@@ -60,6 +96,7 @@ let runLoopTests =
     testTask "fail-closed: a probe that always throws restarts after exactly `threshold` iterations" {
       let mutable restartCount = 0
       let mutable probeCalls = 0
+      let mutable restartReason = ""
       let throwingProbe () : Async<ProbeOutcome> =
         async {
           probeCalls <- probeCalls + 1
@@ -67,11 +104,13 @@ let runLoopTests =
         }
       let threshold = 3
       let loop =
-        run throwingProbe threshold 5 (fun () -> true) ignore (fun () -> restartCount <- restartCount + 1)
+        run throwingProbe threshold 5 (fun () -> true) ignore (fun reason -> restartCount <- restartCount + 1; restartReason <- reason)
       do! loop |> Async.StartAsTask :> Task
 
       restartCount |> Expect.equal "onRestart fired exactly once" 1
       probeCalls |> Expect.equal "exactly `threshold` probes ran before restarting" threshold
+      restartReason |> Expect.stringContains "the threshold reason retains the exception type" "InvalidOperationException"
+      restartReason |> Expect.stringContains "the threshold reason retains the exception message" "simulated transport failure"
     }
 
     testTask "a consistently Healthy probe never restarts, even after many intervals" {
@@ -88,7 +127,7 @@ let runLoopTests =
       let manyIntervals = 20
       let shouldContinue () = probeCalls < manyIntervals
       do!
-        run healthyProbe 3 10 shouldContinue ignore (fun () -> restartCount <- restartCount + 1)
+        run healthyProbe 3 10 shouldContinue ignore (fun _ -> restartCount <- restartCount + 1)
         |> Async.StartAsTask :> Task
 
       restartCount |> Expect.equal "never restarted" 0
@@ -101,7 +140,7 @@ let runLoopTests =
       let missingProbe () : Async<ProbeOutcome> =
         async {
           probeCalls <- probeCalls + 1
-          return ProbeOutcome.Missed
+          return ProbeOutcome.Missed "missed probe"
         }
       // The worker this loop watches gets replaced after two misses — e.g. a
       // manual hard reset raced the probe. Driven off the probe-call count
@@ -110,7 +149,7 @@ let runLoopTests =
       // stop on its own rather than restart a worker it no longer owns.
       let shouldContinue () = probeCalls < 2
       do!
-        run missingProbe 5 1 shouldContinue ignore (fun () -> restartCount <- restartCount + 1)
+        run missingProbe 5 1 shouldContinue ignore (fun _ -> restartCount <- restartCount + 1)
         |> Async.StartAsTask :> Task
 
       probeCalls |> Expect.equal "stopped after exactly 2 misses" 2
@@ -130,7 +169,7 @@ let runLoopTests =
       // Deterministic stop point: the loop ends after the third probe.
       let shouldContinue () = probeCalls < 3
       do!
-        run crashedProbe 2 1 shouldContinue reported.Add (fun () -> restartCount <- restartCount + 1)
+        run crashedProbe 2 1 shouldContinue reported.Add (fun _ -> restartCount <- restartCount + 1)
         |> Async.StartAsTask :> Task
 
       reported |> Seq.toList
