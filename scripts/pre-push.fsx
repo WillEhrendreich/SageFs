@@ -75,11 +75,59 @@ let releaseCommitsInRange (fromSha: string) (toSha: string) : int =
     | false -> 0
   with _ -> 0
 
+/// The blobs over GitHub's 100 MB limit that the pushed range carries. "git rev-list --objects" names
+/// every object the range adds, including blobs a later commit deleted, and "git cat-file --batch-check"
+/// sizes them, so this finds the file a push would be refused for rather than the one the tip is missing.
+/// An empty list when git cannot answer: the server is the last word, and a broken probe must not block
+/// a push on its own.
+let oversizedBlobsInRange (fromSha: string) (toSha: string) : ReleaseRules.OversizedBlob list =
+  try
+    let psiList = ProcessStartInfo("git")
+    [ "rev-list"; "--objects"; fromSha + ".." + toSha ] |> List.iter psiList.ArgumentList.Add
+    psiList.UseShellExecute <- false
+    psiList.RedirectStandardOutput <- true
+    psiList.RedirectStandardError <- true
+    use listProc = Process.Start psiList
+    let objects = listProc.StandardOutput.ReadToEndAsync()
+    let listErr = listProc.StandardError.ReadToEndAsync()
+    match listProc.WaitForExit gitTimeout && listProc.ExitCode = 0 with
+    | false -> []
+    | true ->
+      let psiCheck = ProcessStartInfo("git")
+      [ "cat-file"; "--batch-check=%(objecttype) %(objectsize) %(rest)" ] |> List.iter psiCheck.ArgumentList.Add
+      psiCheck.UseShellExecute <- false
+      psiCheck.RedirectStandardInput <- true
+      psiCheck.RedirectStandardOutput <- true
+      psiCheck.RedirectStandardError <- true
+      use checkProc = Process.Start psiCheck
+      // Read before writing: the object list is longer than a pipe buffer, so the child fills stdout while
+      // the parent is still writing stdin and both wait forever.
+      let sized = checkProc.StandardOutput.ReadToEndAsync()
+      let checkErr = checkProc.StandardError.ReadToEndAsync()
+      checkProc.StandardInput.Write objects.Result
+      checkProc.StandardInput.Close()
+      match checkProc.WaitForExit gitTimeout && checkProc.ExitCode = 0 with
+      | false -> []
+      | true ->
+        sized.Result.Replace("\r\n", "\n").Split('\n')
+        |> Array.choose (fun line ->
+          match line.Split(' ') with
+          | [| "blob"; bytes; path |] when path <> "" ->
+            match Int64.TryParse bytes with
+            | true, size when size > ReleaseRules.githubBlobLimitBytes ->
+              Some({ ReleaseRules.Path = path; ReleaseRules.Bytes = size })
+            | _ -> None
+          | _ -> None)
+        |> Array.sortByDescending (fun blob -> blob.Bytes)
+        |> List.ofArray
+  with _ -> []
+
 let facts : ReleaseRules.PushFacts =
   { VersionAt = fun sha -> propsAt sha |> Option.bind ReleaseRules.versionIn
     HasPass = fun sha -> File.Exists(Path.Combine(gateHome, "passed", sha, "ok"))
     SkipGate = skipGate
-    ReleaseCountInRange = releaseCommitsInRange }
+    ReleaseCountInRange = releaseCommitsInRange
+    OversizedBlobsInRange = oversizedBlobsInRange }
 
 /// The override is logged, never silent: one line per ungated push, kept next to the gate's own state.
 let recordOverride (sha: string) : unit =

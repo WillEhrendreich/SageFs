@@ -110,6 +110,16 @@ let parsePushLine (line: string) : PushedRef option =
     Some { LocalRef = localRef; LocalSha = localSha; RemoteRef = remoteRef; RemoteSha = remoteSha }
   | _ -> None
 
+/// GitHub's hard limit for one file, applied to every commit a push carries. A blob over it is refused
+/// with GH001, and the refusal covers the whole push, not the one file.
+let githubBlobLimitBytes : int64 = 100L * 1024L * 1024L
+
+/// One file the push would carry that the server will refuse.
+type OversizedBlob =
+  { /// The path the blob had in the commit that carried it.
+    Path: string
+    Bytes: int64 }
+
 /// What the hook knows about the world, handed in so the decision stays pure.
 type PushFacts =
   { /// The `<Version>` a commit carries; None when it cannot be read.
@@ -120,7 +130,11 @@ type PushFacts =
     SkipGate: bool
     /// How many release commits the pushed range adds. One push to master is one release: the pipeline
     /// publishes the version at the tip, so a range carrying two releases loses the first one silently.
-    ReleaseCountInRange: (string -> string -> int) }
+    ReleaseCountInRange: (string -> string -> int)
+    /// Blobs over githubBlobLimitBytes that the pushed range carries but the remote does not have. The
+    /// server rejects the whole push for one of these, and removing the file in a later commit does not
+    /// help: the blob is still in a commit the push carries.
+    OversizedBlobsInRange: (string -> string -> OversizedBlob list) }
 
 /// What the hook says about one pushed ref.
 type PushVerdict =
@@ -128,6 +142,7 @@ type PushVerdict =
   | Deleting
   | RepeatsVersion of sha: string * pushed: string * published: string
   | StackedReleases of sha: string * count: int
+  | OversizedObjects of sha: string * blobs: OversizedBlob list
   | AlreadyGated
   | SkippedGate of sha: string
   | NotGated of sha: string
@@ -160,16 +175,25 @@ let judgePush (facts: PushFacts) (push: PushedRef) : PushVerdict =
       match stacked with
       | Some count -> StackedReleases(push.LocalSha, count)
       | None ->
-        match facts.HasPass push.LocalSha, facts.SkipGate with
-        | true, _ -> AlreadyGated
-        | false, true -> SkippedGate push.LocalSha
-        | false, false -> NotGated push.LocalSha
+        // Before the gate: a push the server will refuse wastes the gate that just passed.
+        let oversized =
+          match push.RemoteSha <> zeroSha with
+          | true -> facts.OversizedBlobsInRange push.RemoteSha push.LocalSha
+          | false -> []
+        match oversized with
+        | _ :: _ -> OversizedObjects(push.LocalSha, oversized)
+        | [] ->
+          match facts.HasPass push.LocalSha, facts.SkipGate with
+          | true, _ -> AlreadyGated
+          | false, true -> SkippedGate push.LocalSha
+          | false, false -> NotGated push.LocalSha
 
 /// A refusal fails the push; everything else lets it through.
 let refuses (verdict: PushVerdict) : bool =
   match verdict with
   | RepeatsVersion _
   | StackedReleases _
+  | OversizedObjects _
   | NotGated _ -> true
   | NotMaster
   | Deleting
@@ -195,6 +219,14 @@ let messagesFor (verdict: PushVerdict) : string list =
       "          a bump a failed ship left behind is one of them. A plain ship now reuses a single bump, and names"
       "          the commands that drop the extra ones when there are several:"
       "          run: dotnet fsi scripts/ship.fsx" ]
+  | OversizedObjects(sha, blobs) ->
+    [ sprintf "pre-push: %s would carry %d file(s) over GitHub's 100 MB limit; the server refuses the whole push." (shortSha sha) blobs.Length
+      for blob in blobs do
+        sprintf "          %8.1f MB  %s" (float blob.Bytes / 1048576.0) blob.Path
+      "          removing the file in a later commit does not help: the blob is in a commit this push carries."
+      "          find the commit that added it: git log --oneline --diff-filter=A -- <path>"
+      "          the fix is to drop it from the unpushed history, which needs the owner's approval and every"
+      "          branch that sits on it rebased onto the new shas." ]
   | SkippedGate sha ->
     [ sprintf "pre-push: WARNING pushing ungated %s (SAGEFS_SKIP_GATE=1); the runner will gate it" (shortSha sha) ]
   | NotGated sha ->

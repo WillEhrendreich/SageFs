@@ -39,10 +39,15 @@ let private factsWithReleases (versions: (string * string) list) (passed: string
   { VersionAt = fun sha -> versions |> List.tryFind (fun (s, _) -> s = sha) |> Option.map snd
     HasPass = fun sha -> List.contains sha passed
     SkipGate = skip
-    ReleaseCountInRange = fun _ _ -> releases }
+    ReleaseCountInRange = fun _ _ -> releases
+    OversizedBlobsInRange = fun _ _ -> [] }
 
 /// The same facts for a push whose range carries one release, which is the normal case.
 let private facts versions passed skip = factsWithReleases versions passed skip 0
+
+/// The same facts, with files over the server's 100 MB limit in the pushed range.
+let private factsWithBlobs (blobs: OversizedBlob list) versions passed skip : PushFacts =
+  { factsWithReleases versions passed skip 0 with OversizedBlobsInRange = fun _ _ -> blobs }
 
 let private master (local: string) (remote: string) : PushedRef =
   { LocalRef = "refs/heads/master"; LocalSha = local; RemoteRef = "refs/heads/master"; RemoteSha = remote }
@@ -160,9 +165,26 @@ let prePushTests =
       judgePush (factsWithReleases [ sha1, "0.1.2"; sha2, "0.1.1" ] [ sha1 ] false 0) (master sha1 sha2)
       |> Expect.equal "nothing to say about the range" AlreadyGated
 
-    testCase "WHY — only a repeat and an ungated commit fail the push; the override and a pass do not" <| fun _ ->
+    testCase "WHY — a file over the server's 100 MB limit refuses the push even when the gate passed, because the server refuses the whole push and the gate would be wasted" <| fun _ ->
+      let blob = { Path = "video/talk-2026-11/voice-ref-narration.wav"; Bytes = 308535510L }
+      judgePush (factsWithBlobs [ blob ] [ sha1, "0.1.2"; sha2, "0.1.1" ] [ sha1 ] false) (master sha1 sha2)
+      |> Expect.equal "oversized blob" (OversizedObjects(sha1, [ blob ]))
+
+    testCase "WHY — the skip-gate override never excuses an oversized blob either, since the refusal comes from the server" <| fun _ ->
+      let blob = { Path = "video/talk-2026-11/build/timeline/narration.wav"; Bytes = 308535510L }
+      judgePush (factsWithBlobs [ blob ] [ sha1, "0.1.2"; sha2, "0.1.1" ] [] true) (master sha1 sha2)
+      |> Expect.equal "still refused" (OversizedObjects(sha1, [ blob ]))
+
+    testCase "WHY — only a repeat, a stack and an ungated commit fail the push; the override and a pass do not" <| fun _ ->
       [ RepeatsVersion(sha1, "1", "1"); NotGated sha1; StackedReleases(sha1, 2) ] |> List.forall refuses |> Expect.isTrue "refusals"
       [ NotMaster; Deleting; AlreadyGated; SkippedGate sha1 ] |> List.exists refuses |> Expect.isFalse "no refusals"
+      [ OversizedObjects(sha1, []) ] |> List.forall refuses |> Expect.isTrue "an oversized blob refuses"
+
+    testCase "WHY — the oversized refusal names the file and its size, so the owner knows what to drop from the unpushed history" <| fun _ ->
+      let blob = { Path = "video/talk-2026-11/build/timeline/narration.wav"; Bytes = 308535510L }
+      let said = OversizedObjects(sha1, [ blob ]) |> messagesFor |> String.concat "\n"
+      said |> Expect.stringContains "names the file" blob.Path
+      said |> Expect.stringContains "sizes it" "294.2 MB"
 
     testCase "WHY — every refusal names the commands that fix it, and they are the F# scripts" <| fun _ ->
       let said = [ RepeatsVersion(sha1, "0.1.1", "0.1.1"); NotGated sha1; SkippedGate sha1; StackedReleases(sha1, 4) ] |> List.collect messagesFor |> String.concat "\n"
