@@ -292,8 +292,6 @@ module SessionManager =
 
   let startWorkerProcess = WorkerSpawn.startWorkerProcess
 
-  let private runOnDedicatedThread = WorkerSpawn.runOnDedicatedThread
-
   /// Watch a starting worker (WorkerStartup.await does the reading and the timing) and post what it
   /// reports back to the agent: progress, a port (WorkerReady), a spawn failure, or a START TIMEOUT, which
   /// the agent retries with more patience instead of the restart policy repeating it identically.
