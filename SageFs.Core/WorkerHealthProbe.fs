@@ -167,5 +167,6 @@ let run
           stop <- true
           match outcome with
           | ProbeOutcome.Missed reason -> onRestart reason
-          | _ -> ()
+          | ProbeOutcome.Healthy
+          | ProbeOutcome.Reported _ -> ()
   }
