@@ -384,6 +384,16 @@ let forwardingTests =
       }
     ]
 
+    // An agent shell or desktop session that runs inside Electron exports ELECTRON_RUN_AS_NODE=1. VS Code started
+    // by a test inherits it, runs as plain Node, reads the workspace folder as the module to execute, and dies
+    // before the extension host loads: host shard 1/5's two VS Code proof cases errored on exactly that.
+    testCase "WHY — a child a test starts never inherits Electron's run-as-node flag, because VS Code launched under it never reaches the extension host" <| fun _ ->
+      let psi = ProcessStartInfo()
+      psi.Environment.["ELECTRON_RUN_AS_NODE"] <- "1"
+      TestInfrastructure.SpawnEnvironment.apply psi
+      psi.Environment.ContainsKey "ELECTRON_RUN_AS_NODE"
+      |> Expect.isFalse "the flag is removed before the child starts"
+
     // The end-to-end claim: a process SageFs SPAWNS receives a tool's variable,
     // even though SageFs knows nothing about that variable. A pure test of
     // `forwarded` is not that claim -- this is, and it calls the same function

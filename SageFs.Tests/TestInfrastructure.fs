@@ -337,6 +337,10 @@ module SpawnEnvironment =
 
   let apply (psi: System.Diagnostics.ProcessStartInfo) : unit =
     SageFs.ProcessEnvironment.applyTo psi [ "DOTNET_ROOT", dotnetRoot ]
+    // An agent shell or editor that itself runs inside Electron exports this. A VS Code started with it runs as
+    // plain Node, reads the workspace folder as the module to execute, and dies before the extension host loads
+    // ("Cannot find module .../samples/from-csharp"). No child a test starts needs Electron's Node mode.
+    psi.Environment.Remove "ELECTRON_RUN_AS_NODE" |> ignore
 
 /// Work that a test puts a deadline on starts on a thread of its own, not on the pool.
 ///
