@@ -1073,7 +1073,7 @@ module SessionManager =
         | SessionCommand.WorkerHealthProbeMissed(id, workerProcess, worker, reason) ->
           let current = ManagerState.tryGetSession id state
           WorkerPostReady.terminateUnresponsiveWorker
-            (SessionId.value id) workerProcess worker reason
+            { Label = SessionId.value id; Reason = reason } workerProcess worker
             (current |> Option.map (fun session -> session.Process))
             (current |> Option.map (fun session -> session.Info.Status))
           return state

@@ -205,16 +205,23 @@ module WorkerPostReady =
         return WorkerHealthProbe.ProbeOutcome.Missed "status probe failed with an unclassified exception"
     }
 
+  /// What a kill for missed probes has to say: which worker, and the reason the
+  /// last probe missed. A record so the two strings cannot be swapped by a caller.
+  type UnresponsiveWorker =
+    { Label: string
+      Reason: string }
+
   /// Called from the SessionManager mailbox with the process and status read
   /// from its current state. The actor holds ownership through this check and kill.
   let terminateUnresponsiveWorker
-    (label: string)
+    (missed: UnresponsiveWorker)
     (expectedProcess: Process)
     (worker: WorkerHandle)
-    (reason: string)
     (currentProcess: Process option)
     (currentStatus: SessionLifecycleStatus option)
     : unit =
+    let label = missed.Label
+    let reason = missed.Reason
     let incarnation = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode expectedProcess
     let logKillFailure (ex: exn) =
       Log.warn "[SessionManager] Failed to terminate unresponsive worker for session %s (incarnation %d, pid %d, port %A): %s"
