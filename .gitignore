@@ -130,3 +130,10 @@ SageFs.Host/host-manifest.json
 # (about 90 MB: self-contained, single file). Built per machine, never committed.
 tools/agent-hooks/sagefs-repl-guard
 tools/agent-hooks/sagefs-repl-guard.exe
+
+# The 2026-11 talk's production tree (1.1 GB of narration wav, camera captures and
+# cut mp4) is media, not source. GitHub rejects any blob over 100 MB, and one
+# 294 MB narration.wav made the commit that held it unpushable; `git lfs` is not
+# installed here. It lives at /home/will/Work/sagefs-video, which holds the same
+# bytes (all 745 files verified against their blob ids) plus the tree record.
+video/
