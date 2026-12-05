@@ -455,7 +455,7 @@ let budgets : (string * int) list =
   [ "SageFs.Core: option fields", 153
     "SageFs.Core: bool fields", 52
     "SageFs.Core: wildcard over owned union", 246
-    "SageFs.Core: with wildcard", 200
+    "SageFs.Core: with wildcard", 198
     "SageFs.Core: named catch-all", 201
     "SageFs: option fields", 83
     "SageFs: bool fields", 21
@@ -465,7 +465,7 @@ let budgets : (string * int) list =
     "SageFs.Host: option fields", 0
     "SageFs.Host: bool fields", 0
     "SageFs.Host: wildcard over owned union", 2
-    "SageFs.Host: with wildcard", 7
+    "SageFs.Host: with wildcard", 6
     "SageFs.Host: named catch-all", 13
     "SageFs.FsiHost: option fields", 0
     "SageFs.FsiHost: bool fields", 1

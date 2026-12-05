@@ -140,7 +140,7 @@ let fileSize : (string * int) list =
     // 3190 -> 3179: the caller's ambient identity (the four AsyncLocals and memberIdFor) moved to McpAmbientCaller.fs, which
     // paid for the one session-access rule's call sites (the tool gate, stop_session) and left the file 8 lines under the
     // 3187 it started at. Exact size.
-    "SageFs/Mcp.fs", 3109 // 3273 -> 3204: the completions routes moved to McpCompletions.fs
+    "SageFs/Mcp.fs", 3107 // 3273 -> 3204: the completions routes moved to McpCompletions.fs
     // 850 -> 830: ratcheted DOWN (never up) after moving the
     // session-path-containment validator (resolveRealSessionPath/
     // isUncPath/validateSessionCreateRequest) out into its own
@@ -306,7 +306,7 @@ let fileSize : (string * int) list =
     // with the Levels field and the three commands. The work that asks the worker and the reads around it are already in
     // LevelingFlow.fs and ReplLeveling.fs. A deliberate, reviewed feature, not silent accretion. Ratchet back DOWN when this
     // file is split; never bump to paper over drift.
-    "SageFs.Core/SessionManager.fs", 1605
+    "SageFs.Core/SessionManager.fs", 1604
     // Added 2026-10-23 with the split of SessionManager.fs: SessionManagerCallbacks is the seam
     // between the loop and its callers, every event the manager tells the outside world, and it
     // does not reach into the loop, so it compiles before it. Set at the file's true size (measured
@@ -338,7 +338,7 @@ let fileSize : (string * int) list =
     // (until then a file not listed here was unbounded, which made "a file not in a budget table has a budget of zero"
     // false for this table). A budget above a file's real count fails, so `--ratchets --tighten` lowers these as the
     // files shrink; a file that grows fails. Never raise one.
-    "SageFs/DaemonMode.fs", 5515
+    "SageFs/DaemonMode.fs", 5501
     // 5056 -> 5120: the plan response (plan=true on /exec) and the extraction of
     // the eval body so /exec can dispatch to either without a second read. The
     // planning half of the core edit tool; applying a chunk still goes through
@@ -357,7 +357,7 @@ let fileSize : (string * int) list =
     // SignatureQuery.fs and the session/IO composition in McpSignatureRoute.fs, so
     // this accretion hub carries only the tool member.
     "SageFs/McpTools.fs", 3225
-    "SageFs.Host/WorkerMain.fs", 2453
+    "SageFs.Host/WorkerMain.fs", 2392
     "SageFs.Core/Cohort.fs", 2466
     "SageFs/DashboardTypes.fs", 2159
     "SageFs.Core/Middleware/HotReloadCore.fs", 1963
