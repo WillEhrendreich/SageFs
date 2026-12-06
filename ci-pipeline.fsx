@@ -284,6 +284,12 @@ if File.Exists staleFailureReport then File.Delete staleFailureReport
 /// (tier, args, did the tier's process exit 0) for every tier this pipeline ran.
 let invokedTiers = Collections.Generic.List<string * string * bool>()
 
+/// Filled in below, once the trust ledger can be read: a tier that comes out green leaves its pass record the moment
+/// its process exits, so a stage cut short by its time cap, a red tier on the other side of the machine, or a
+/// cancelled pipeline keeps every tier that had already passed. On 2026-12-06 the tiers stage was cancelled at its
+/// 90-minute cap with 9 of 18 tiers green and every one of them thrown away, which cost a second 78-minute gate.
+let mutable recordTierPass : TierPlan.Tier -> float -> unit = fun _ _ -> ()
+
 let tierNameOf = TierPlan.nameOfArgs
 
 /// Declare a test tier: one `dotnet SageFs.Tests.dll <args>` invocation.
@@ -739,6 +745,8 @@ let runTier (isolation: TierPlan.Isolation) (slots: int) (slotIndex: int) (t: Ti
     let seconds = sw.Elapsed.TotalSeconds
     let cancelled = cancelledByFailFast.ContainsKey t.Name
     lock invokedTiers (fun () -> invokedTiers.Add((t.Name, t.Args, (code = 0))))
+    // Straight after the row exists, while this tier's process is still the last thing that touched the ledger.
+    if code = 0 && not cancelled then recordTierPass t seconds
     let tail =
       match code with
       | 0 -> ""
@@ -801,6 +809,9 @@ let auditCleanup () =
 /// The tiers that took a record this run, by tier name. Declared before `runTiers` because the host listing there has to
 /// know about reused host shards: they are not run, but the coverage check still has to count them.
 let reusedTiers = Collections.Concurrent.ConcurrentDictionary<string, PassRecord>()
+
+/// Tiers whose record was written while they ran, so the end-of-stage sweep writes it once.
+let keptThisRun = Collections.Concurrent.ConcurrentDictionary<string, bool>()
 
 /// Run every tier, `slots` at a time, longest-expected first, then merge the
 /// per-tier ledger rows into the one ledger the trust report reads.
@@ -1463,27 +1474,43 @@ let ledgerRowOf (tier: string) : string =
     |> Array.tryLast
     |> Option.defaultValue ""
 
-/// After the tiers: every tier that RAN and came out Trusted, on a clean tree, leaves a record for its inputs.
-/// A tier that took a record this run is not recorded again; one that was red, cancelled or errored is never recorded.
-let recordGreenPasses (ran: TierPlan.Tier list) : unit =
+/// Every tier that RAN and came out Trusted, on a clean tree, leaves a record for its inputs — written the moment
+/// the tier's process exits green (see `recordTierPass` above), and again here only for a tier that has no record
+/// yet. A tier that took a record this run is not recorded again; one that was red, cancelled or errored is never
+/// recorded, and `PassRecord.authorize` is the one place that decides, for both callers.
+let recordPassFor (tier: TierPlan.Tier) (seconds: float) : unit =
   match passStore, treeStateNow (), captureOf rootDir [ "git"; "rev-parse"; "HEAD" ] with
-  | Store.At directory, TreeState.Clean, Result.Ok sha ->
-    let lines = trustLines ()
-    let seconds = readDurations ()
-    for tier in ran do
-      match passInputsByTier.TryGetValue tier.Name, lines |> List.tryFind (fun l -> l.Tier = tier.Name) with
-      | (true, inputs), Some line when inputs.Sha = sha && not line.Red && line.Verdict = "Trusted" && not (reusedTiers.ContainsKey tier.Name) ->
-        match ledgerRowOf tier.Name with
-        | "" -> ()
-        | row ->
-          let record =
-            PassRecord.make inputs (isoNow ()) (seconds.TryFind tier.Name |> Option.defaultValue 0.0) line.Verdict
-              (line.Registered, line.Ran, line.Passed, line.Failed, line.Errored, line.Ignored) line.Detail row
-          try PassRecord.write (PassRecord.recordPath directory sha (TierPlan.fileNameOf tier.Name)) record
-          with e -> printfn "pass records: could not record %s (%s)" tier.Name e.Message
-      | _ -> ()
-  | Store.At _, TreeState.Dirty, _ -> printfn "pass records: nothing recorded, the working tree is not clean"
+  | Store.At directory, tree, Result.Ok sha ->
+    match passInputsByTier.TryGetValue tier.Name, tierTrustLines () |> List.tryFind (fun l -> l.Tier = tier.Name) with
+    | (true, inputs), Some line ->
+      let row = ledgerRowOf tier.Name
+      match
+        PassRecord.authorize passStore tree sha inputs (reusedTiers.ContainsKey tier.Name) line.Verdict
+          (cancelledByFailFast.ContainsKey tier.Name) row
+      with
+      | PassRecord.SkipRecord why -> printfn "pass records: %-28s not kept (%s)" tier.Name why
+      | PassRecord.KeepRecord ->
+        let record =
+          PassRecord.make inputs (isoNow ()) seconds line.Verdict
+            (line.Registered, line.Ran, line.Passed, line.Failed, line.Errored, line.Ignored) line.Detail row
+        try
+          PassRecord.write (PassRecord.recordPath directory sha (TierPlan.fileNameOf tier.Name)) record
+          keptThisRun[tier.Name] <- true
+          printfn "pass records: %-28s kept, green in %.0fs: a rerun of %s does not run it again (record %s)"
+            tier.Name seconds (sha.Substring(0, min 8 sha.Length)) (record.Key.Substring(0, 12))
+        with e -> printfn "pass records: could not record %s (%s)" tier.Name e.Message
+    | _ -> ()
+  | Store.At _, TreeState.Dirty, _ -> ()
   | _ -> ()
+
+/// What the end-of-stage sweep still has to do after the per-tier writes, and the hook `runTier` calls.
+let recordGreenPasses (ran: TierPlan.Tier list) : unit =
+  let seconds = readDurations ()
+  for tier in ran do
+    if not (keptThisRun.ContainsKey tier.Name) then
+      recordPassFor tier (seconds.TryFind tier.Name |> Option.defaultValue 0.0)
+
+recordTierPass <- recordPassFor
 
 // ---- work that runs beside the stages ------------------------------------------
 //

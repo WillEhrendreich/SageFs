@@ -188,5 +188,88 @@ let storeTests =
         kept |> Array.contains (sprintf "commit%02d" (PassRecord.keepCommits + 3)) |> Expect.isTrue "the newest stays")
   ]
 
+let keepTests =
+  let sha = inputs.Sha
+  let at = Store.At "/tmp/passes"
+  let authorize reused verdict cancelled row = PassRecord.authorize at TreeState.Clean sha inputs reused verdict cancelled row
+  testList "What a finished tier may keep" [
+    testCase "a tier that ran green on this commit and a clean tree keeps its record" <| fun _ ->
+      authorize false "Trusted" false "{\"Tier\":\"--integration-hr\",\"Verdict\":\"Trusted\"}"
+      |> Expect.equal "kept" PassRecord.KeepRecord
+
+    testCase "a tier whose verdict is not Trusted keeps nothing, whatever its exit code said" <| fun _ ->
+      for verdict in [ "TestsFailed"; "NarrowedRun"; "NothingRan"; "Cancelled"; "NoReport"; "CountMismatch" ] do
+        match authorize false verdict false "{\"Verdict\":\"x\"}" with
+        | PassRecord.SkipRecord why -> why |> Expect.stringContains "the refusal names the verdict" verdict
+        | PassRecord.KeepRecord -> failtestf "a tier whose verdict was %s kept a record" verdict
+
+    testCase "a cancelled tier keeps nothing even though its verdict says Trusted" <| fun _ ->
+      authorize false "Trusted" true "{\"Verdict\":\"Trusted\"}"
+      |> Expect.equal "cancelled" (PassRecord.SkipRecord "it was cancelled")
+
+    testCase "a tier that took a record this run is not recorded again" <| fun _ ->
+      authorize true "Trusted" false "{\"Verdict\":\"Trusted\"}"
+      |> Expect.equal "reused" (PassRecord.SkipRecord "it took a record this run, which is the record to keep")
+
+    testCase "a dirty tree keeps nothing: the bytes a tier proved are not the bytes a record would name" <| fun _ ->
+      PassRecord.authorize at TreeState.Dirty sha inputs false "Trusted" false "{}"
+      |> Expect.equal "dirty" (PassRecord.SkipRecord "the working tree is not clean")
+      PassRecord.authorize Store.Disabled TreeState.Clean sha inputs false "Trusted" false "{}"
+      |> Expect.equal "no store" (PassRecord.SkipRecord "no pass-record store")
+
+    testCase "inputs that name another commit keep nothing, and the refusal says which commit" <| fun _ ->
+      let other = { inputs with Sha = "23af073cd1e81dc74b9386087e7b2ae94539f38a" }
+      match PassRecord.authorize at TreeState.Clean sha other false "Trusted" false "{}" with
+      | PassRecord.SkipRecord why -> why |> Expect.stringContains "names the commit the inputs carry" "23af073c"
+      | PassRecord.KeepRecord -> failtest "a record for another commit was kept"
+
+    testCase "a process that wrote no ledger row keeps nothing: there is no evidence of what it ran" <| fun _ ->
+      authorize false "Trusted" false ""
+      |> Expect.equal "no row" (PassRecord.SkipRecord "its process wrote no ledger row, so nothing says what it ran")
+  ]
+
+let writeTests =
+  testList "Writing a record" [
+    testCase "a record is written whole or not at all, and leaves no temp file behind" <| fun _ ->
+      withTempDirectory (fun dir ->
+        let path = PassRecord.recordPath dir inputs.Sha "tier-2of5"
+        PassRecord.write path record
+        let leftovers = Directory.GetFiles(dir, "*.tmp", SearchOption.AllDirectories)
+        leftovers |> Expect.isEmpty "no temp file survives a write"
+        match PassRecord.read path with
+        | Stored.Present read -> read.Key |> Expect.equal "the record reads back" record.Key
+        | other -> failtestf "expected the record, got %A" other)
+
+    testCase "writers on their own threads never see each other's half-written file" <| fun _ ->
+      withTempDirectory (fun dir ->
+        let path = PassRecord.recordPath dir inputs.Sha "tier-2of5"
+        PassRecord.write path record
+        // Dedicated threads, the way the suite runs blocking work: four writers that collide on one record path.
+        let writers =
+          [ for n in 1 .. 4 do
+              let writer =
+                Threading.Thread(fun () ->
+                  for _ in 1 .. 25 do
+                    PassRecord.write path { record with Verdict = "Trusted"; Seconds = float n })
+              writer.Start()
+              yield writer ]
+        let mutable reads = 0
+        let mutable bad = 0
+        // Read while the writers work, then again after they finish: a rename is the only step a reader can see,
+        // so no read at any point between the first write and the last may find half a record or nothing.
+        for _ in 1 .. 200 do
+          match PassRecord.read path with
+          | Stored.Present _ -> reads <- reads + 1
+          | _ -> bad <- bad + 1
+        writers |> List.iter (fun t -> t.Join())
+        (reads > 0) |> Expect.isTrue "a reader ran while the writers did"
+        bad |> Expect.equal "every read was a whole record" 0
+        match PassRecord.read path with
+        | Stored.Present read -> read.Verdict |> Expect.equal "the last record is whole" "Trusted"
+        | other -> failtestf "expected a whole record at the end, got %A" other
+        Directory.GetFiles(dir, "*.tmp", SearchOption.AllDirectories)
+        |> Expect.isEmpty "no temp file survives the writers")
+  ]
+
 [<Tests>]
-let tests = testList "Pass record suite" [ decisionTests; formatTests; closureTests; storeTests ]
+let tests = testList "Pass record suite" [ decisionTests; formatTests; closureTests; storeTests; keepTests; writeTests ]

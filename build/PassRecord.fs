@@ -319,12 +319,56 @@ module PassRecord =
         | Result.Error reason -> Stored.Unreadable reason
       with e -> Stored.Unreadable e.Message
 
-  /// Written through a temp file and a rename, so a record is either whole or absent, never half of one.
+  /// Written through a temp file of this process's own and a rename, so a record is either whole or absent, never
+  /// half of one, and two gates gating the same commit at once cannot overwrite each other's half-written file: the
+  /// temp name carries the process id and a fresh guid, the bytes are flushed to the disk before the rename (a power
+  /// cut cannot leave a record that says it was written when it was not), and the rename is the only step a reader
+  /// can observe. A temp file whose rename failed is removed rather than left to look like a record.
   let write (path: string) (record: PassRecord) : unit =
     Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
-    let temp = path + ".tmp"
-    File.WriteAllText(temp, serialize record)
-    File.Move(temp, path, true)
+    let tag = (Guid.NewGuid().ToString "N").Substring(0, 8)
+    let temp = sprintf "%s.%d.%s.tmp" path Environment.ProcessId tag
+    let bytes = Encoding.UTF8.GetBytes(serialize record)
+    try
+      (use stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+       stream.Write(bytes, 0, bytes.Length)
+       stream.Flush(true))
+      File.Move(temp, path, true)
+    with _ ->
+      (try File.Delete temp with _ -> ())
+      reraise ()
+
+  /// What to do with a tier that has just finished.
+  type Keep =
+    | KeepRecord
+    | SkipRecord of string
+
+  /// Whether a finished tier may leave a record, asked the same way when the tier ends and when the stage does.
+  /// Everything that could make a record say more than the tier proved is refused here, and each refusal is its own
+  /// sentence: a cancelled tier, a verdict that is not `Trusted` (a narrowed run, a tier that reported nothing, a red
+  /// one), inputs naming another commit, a dirty tree, a tier that was itself reused (so its record is already the
+  /// one being kept), and a process that wrote no ledger row (so there is no evidence of what it ran).
+  let authorize
+    (store: Store)
+    (tree: TreeState)
+    (sha: string)
+    (inputs: PassInputs)
+    (reused: bool)
+    (verdict: string)
+    (cancelled: bool)
+    (ledgerRow: string)
+    : Keep =
+    match store, tree with
+    | Store.Disabled, _ -> SkipRecord "no pass-record store"
+    | _, TreeState.Dirty -> SkipRecord "the working tree is not clean"
+    | Store.At _, TreeState.Clean ->
+      if reused then SkipRecord "it took a record this run, which is the record to keep"
+      elif cancelled then SkipRecord "it was cancelled"
+      elif verdict <> "Trusted" then SkipRecord(sprintf "its verdict was %s" verdict)
+      elif inputs.Sha <> sha then
+        SkipRecord(sprintf "its inputs name %s, not this commit" (inputs.Sha.Substring(0, min 8 inputs.Sha.Length)))
+      elif ledgerRow = "" then SkipRecord "its process wrote no ledger row, so nothing says what it ran"
+      else KeepRecord
 
   /// How many commits' records are kept. Older ones are removed when a run starts.
   let keepCommits = 12
