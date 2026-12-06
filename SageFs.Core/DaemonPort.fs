@@ -17,7 +17,7 @@ module DaemonPort =
   let fromFlag (args: string list) : int option =
     let rec find (rest: string list) =
       match rest with
-      | "--mcp-port" :: value :: _ ->
+      | ("--mcp-port" | "--port") :: value :: _ ->
         match Int32.TryParse value with
         | true, port -> Some port
         | _ -> None
@@ -25,6 +25,14 @@ module DaemonPort =
       | [] -> None
     find args
 
+  /// A verb that takes only a port refuses every other flag, because a flag it silently ignores is a flag the user
+  /// believes it obeyed: `sagefs stop --port 39999` (the spelling `sagefs call` uses) ignored the port and stopped the
+  /// daemon on the default port instead, which was somebody else's.
+  let refuseUnknown (verb: string) (allowed: string list) (args: string list) : string option =
+    match args |> List.filter (fun a -> a.StartsWith "--" && not (List.contains a allowed)) with
+    | [] -> None
+    | unknown :: _ ->
+      Some(sprintf "sagefs %s: %s is not a flag of `sagefs %s`. → The flags are %s." verb unknown verb (String.concat ", " allowed))
   /// The port a run that names no `--mcp-port` uses: the environment, then the port the Settings panel
   /// persisted, then the default. This is the port the user's own daemon is on, whatever set it there,
   /// and it is what "home port" means everywhere below.

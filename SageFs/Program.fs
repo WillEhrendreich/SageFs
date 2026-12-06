@@ -1221,14 +1221,24 @@ let main args =
     0
 
   | Stop ->
-    let mcpPort = resolveMcpPort args
-    stopCommand
-      DaemonState.readOnPort wedgedPidFor DaemonState.requestShutdown stopKillProcess stopWaitForExit
-      (restartersOn mcpPort) mcpPort
+    match DaemonPort.refuseUnknown "stop" [ "--mcp-port"; "--port"; "--help" ] (args |> Array.skip 1 |> Array.toList) with
+    | Some message ->
+      eprintfn "%s" message
+      2
+    | None ->
+      let mcpPort = resolveMcpPort args
+      stopCommand
+        DaemonState.readOnPort wedgedPidFor DaemonState.requestShutdown stopKillProcess stopWaitForExit
+        (restartersOn mcpPort) mcpPort
 
   | Status ->
-    let mcpPort = resolveMcpPort args
-    statusCommand DaemonState.readOnPort wedgedPidFor fetchSessionCountHttp mcpPort
+    match DaemonPort.refuseUnknown "status" [ "--mcp-port"; "--port"; "--help" ] (args |> Array.skip 1 |> Array.toList) with
+    | Some message ->
+      eprintfn "%s" message
+      2
+    | None ->
+      let mcpPort = resolveMcpPort args
+      statusCommand DaemonState.readOnPort wedgedPidFor fetchSessionCountHttp mcpPort
 
   | Check ->
     let mcpPort  = resolveMcpPort args

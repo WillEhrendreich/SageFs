@@ -85,6 +85,49 @@ recovery table below rather than carrying on.
    sagefs stop
    ```
 
+## The rehearsal, timed
+
+Run on 2026-12-06 against 0.6.1021 from nuget.org, in an isolated home (`DOTNET_CLI_HOME`,
+`NUGET_PACKAGES`, `HOME` and `SAGEFS_DATA_DIR` all under `/tmp/rehearsal`), on a daemon of its
+own port pair (39749/39750) so the shared daemon was not the thing under test.
+
+| Step | Measured |
+|---|---|
+| `dotnet tool install --global SageFs --version 0.6.1021`, packages cached | 5 s |
+| `create_project_session` on `SageFs.Samples.DemoEnv.Tests` until it returns an id | 1 s |
+| the same session until `lifecycle` is `Ready` | one `get_session_status --wait_seconds` call, no polling |
+| three evaluations (`1 + 1`, a list pipeline, `List.length [1..1000]`) | 538 ms, 409 ms, 284 ms |
+| `run_tests` | 258 ms, 15 passed, 0 failed |
+| a save on a test file until `get_session_status` reports it | 14 s of one `get_session_status` per half second: the payload said `sourceState.state = Stale` with the file and the edit time |
+
+The save did not rebuild, and the reason was in the payload rather than in a log: `health.status`
+was `Degraded` because the sample was built with optimizations, and the message named the command
+that fixes it (`hard_reset_fsi_session` with `rebuild=true`). `run_tests` on that session answered
+`15 passed` and then `Every requested test passed, but on STALE source: they ran the build, not the
+files. This is not green.` A stale answer cannot be mistaken for a green one.
+
+That reset was then refused, correctly: the session belonged to another member (`mcp:m-95e97ad199983100`),
+and the message named the maker, the conductor and the operator as the three callers allowed, plus the
+next step. A rehearsal run from a shell creates each call on a new anonymous connection, so its own
+sessions are not its own to reset. A member token makes the connection stable, and that is what the
+demo has to use.
+
+One member token was minted for the isolated daemon, and with it the daemon listed exactly one tool,
+`credential_status`. An `Implementer` cannot create a session, evaluate, or run tests. That is an
+open question rather than a demo blocker: either the role allowlist is wrong, or the roles are meant
+to be added to a session somebody else made.
+
+### The stop that took the shared daemon down
+
+`sagefs stop --port 39749` stopped the daemon on 37749: `--port` is the spelling `sagefs call` uses,
+and `stop` read only `--mcp-port`, ignored the flag it did not know, and acted on the default port.
+The message it printed named the PID it killed, so the evidence was there after the fact and not
+before it. The daemon came back by itself when the next bridge asked for it, and a deliberate start
+put it back on `/home/will/Work/SageTech`, but the sessions that were open on it were gone.
+
+`stop` and `status` now read `--port` as a second spelling of `--mcp-port`, and both refuse a flag
+they do not know with exit 2 and the flag list, so a command that names a daemon cannot silently act
+on a different one.
 ## The ten minutes before the talk
 
 - `sagefs --version` is the published version.

@@ -82,6 +82,20 @@ let daemonPortTests =
       DaemonPort.fromFlag [ "--mcp-port"; "nope" ] |> Expect.equal "a value that is not a number" None
       DaemonPort.fromFlag [ "--mcp-port" ] |> Expect.equal "a flag with nothing after it" None
 
+    testCase "WHY — --port is the spelling `sagefs call` uses, so a command that takes a port must read it too" <| fun _ ->
+      DaemonPort.fromFlag [ "--port"; "39999" ] |> Expect.equal "the call spelling names a port" (Some 39999)
+      DaemonPort.fromFlag [ "--port"; "nope" ] |> Expect.equal "and parses it the same way" None
+
+    testCase "WHY — a flag the verb does not know is refused, because ignoring it acts on a daemon the caller did not name" <| fun _ ->
+      DaemonPort.refuseUnknown "stop" [ "--mcp-port"; "--port" ] [ "--port"; "39999" ]
+      |> Expect.equal "a known flag passes" None
+      match DaemonPort.refuseUnknown "stop" [ "--mcp-port"; "--port" ] [ "--session-id"; "abc" ] with
+      | Some message ->
+        message |> Expect.stringContains "names the flag" "--session-id"
+        message |> Expect.stringContains "names the verb" "sagefs stop"
+        message |> Expect.stringContains "names what it takes" "--mcp-port"
+      | None -> failtest "an unknown flag was refused"
+
     testCase "WHY — the command line owns the port only when it names something other than the configured one" <| fun _ ->
       DaemonPort.hasOwnPortWith 37749 [] |> Expect.isFalse "no flag means the daemon everybody shares"
       DaemonPort.hasOwnPortWith 37749 [ "--mcp-port"; "37749" ] |> Expect.isFalse "naming what is configured changes nothing"
