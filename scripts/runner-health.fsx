@@ -9,10 +9,15 @@
 //   dotnet fsi scripts/runner-health.fsx -- --repo o/r   another repository
 //   dotnet fsi scripts/runner-health.fsx -- --queued-minutes 10
 //
+//   dotnet fsi scripts/runner-health.fsx -- --commit <sha>   did a run take this commit yet
+//
 // Exit 0: a runner with the `sagefs-local` label is online and nothing has been queued longer than the threshold.
 // Exit 1: no such runner is online, so nothing pushed now would run.
 // Exit 2: the runner is online but a job has been queued past the threshold, which is what a runner that is
 //         wedged, out of disk, or pointed at another repository looks like from the outside.
+// Exit 3: --commit was given and GitHub has no run for that commit yet, so the push is queued with nothing taking
+//         it. `ship` asks this seconds after its push, when the runner died in the window the pre-push check
+//         could not see.
 
 open System
 open System.Diagnostics
@@ -23,7 +28,14 @@ open System.Text.Json
 /// working directory is.
 let repoRoot = Path.GetFullPath(Path.Combine(__SOURCE_DIRECTORY__, ".."))
 
-let argv = Environment.GetCommandLineArgs() |> Array.skip 1 |> Array.skipWhile (fun a -> a <> "--") |> Array.skipWhile (fun a -> a = "--")
+// FSI drops the `--` that separates its own options from the script's: `dotnet fsi x.fsx -- --repo o/r` reaches the
+// script as ["x.fsx"; "--repo"; "o/r"]. Keep the separator handling for a host that passes it through, and otherwise
+// take everything after the script name, so a documented `-- --flag` invocation is not silently the default.
+let argv =
+  let raw = Environment.GetCommandLineArgs() |> Array.skip 1
+  match raw |> Array.tryFindIndex (fun a -> a = "--") with
+  | Some i -> raw |> Array.skip (i + 1)
+  | None -> raw |> Array.skip 1
 
 let optionOr (name: string) (fallback: string) =
   argv
@@ -57,6 +69,48 @@ let repository =
     | Result.Ok name -> name.Trim()
     | Result.Error e -> eprintfn "runner-health: could not read the repository: %s" e; exit 1
   | name -> name
+
+// The one question a push needs answered seconds later: did a run take this commit? GitHub creates the run almost
+// at once, so an empty list means the runner went away between the pre-push check and the push, and the release
+// sits queued while the push itself succeeded.
+match optionOr "--commit" "" with
+| "" -> ()
+| requested ->
+  // gh's --commit filter compares against head_sha exactly, so a short sha answers "no runs" for a commit that has
+  // them. Resolve first, and fail loudly rather than report a queued release for a sha that is not a commit here.
+  let sha =
+    let psi = ProcessStartInfo "git"
+    psi.RedirectStandardOutput <- true
+    psi.RedirectStandardError <- true
+    psi.UseShellExecute <- false
+    psi.WorkingDirectory <- repoRoot
+    for a in [ "rev-parse"; "--verify"; requested + "^{commit}" ] do psi.ArgumentList.Add a
+    use proc = Process.Start psi
+    let text = proc.StandardOutput.ReadToEnd()
+    proc.WaitForExit()
+    match proc.ExitCode with
+    | 0 -> text.Trim()
+    | _ -> eprintfn "runner-health: --commit %s is not a commit in %s" requested repoRoot; exit 1
+  match gh [ "run"; "list"; "--repo"; repository; "--commit"; sha; "--limit"; "5"; "--json"; "databaseId,workflowName,status,conclusion,url" ] with
+  | Result.Error e -> eprintfn "runner-health: could not list the runs for %s: %s" sha e; exit 1
+  | Result.Ok json ->
+    use doc = JsonDocument.Parse json
+    let rows = [ for r in doc.RootElement.EnumerateArray() -> r ]
+    match rows with
+    | [] ->
+      eprintfn "runner-health: no run has taken commit %s, so the push is queued with nothing running it." sha
+      eprintfn "      the runner:   systemctl --user status github-runner-sagefs.service"
+      eprintfn "      the queue:    gh run list --commit %s" sha
+      eprintfn "      it starts on its own once a runner is back; the version this push carried is bumped again by the next push."
+      exit 3
+    | _ ->
+      for r in rows do
+        let conclusion =
+          match r.TryGetProperty "conclusion" with
+          | true, c when c.ValueKind = JsonValueKind.String -> c.GetString()
+          | _ -> ""
+        printfn "run %d %s: %s%s" (r.GetProperty("databaseId").GetInt64()) (r.GetProperty("workflowName").GetString()) (r.GetProperty("status").GetString()) (match conclusion with "" -> "" | c -> " " + c)
+      exit 0
 
 let queuedMinutes = Int32.TryParse(optionOr "--queued-minutes" "10") |> function
   | true, minutes -> minutes

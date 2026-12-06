@@ -308,6 +308,31 @@ mustRun "the push" repo "git" [ "-C"; repo; "push"; "origin"; sprintf "%s:refs/h
 let pushedAt = DateTimeOffset.UtcNow
 printfn "ship: pushed %s; the self-hosted runner promotes its bundle to publish" (sha.Substring(0, 8))
 
+// The pre-push check saw a runner online. This one asks whether a run actually took the commit, because a runner can
+// die in the seconds between the two checks: on 2026-12-05 its listener exited cleanly and nothing in the release path
+// noticed. GitHub creates the run object within seconds of a push, so an empty answer is worth one more look before it
+// is called queued.
+let runFor (what: string) = start repo "dotnet" (fsiScript "runner-health.fsx" [ "--"; "--commit"; what ]) true
+let commitCheck =
+  match runFor sha with
+  | { Code = 3 } ->
+    System.Threading.Thread.Sleep(TimeSpan.FromSeconds 20.)
+    runFor sha
+  | other -> other
+
+match commitCheck with
+| { Code = 0; Output = runs } -> printfn "%s" (runs.TrimEnd())
+| { Code = 3; Output = report } ->
+  die
+    [ report.TrimEnd()
+      "ship: the push succeeded, but no workflow run has taken it, so nothing is publishing this version."
+      "      start the runner: systemctl --user start github-runner-sagefs.service"
+      "      the queued run starts by itself once a runner is back, and no step below ran because the release is not out."
+      "      the version this push carried stays unpublished; the next push bumps it again." ]
+| { Code = code; Output = report } ->
+  eprintfn "%s" (report.TrimEnd())
+  printfn "ship: could not ask GitHub whether a run took the commit (exit %d); the run list is the source of truth." code
+
 // sagefs.nvim is part of SageFs and its version always matches the release. This bumps, tests and
 // pushes the plugin once the SageFs push has gone through. It never blocks a release: a plugin repo
 // that is dirty, off master or red says so and is left alone (see scripts/sync-nvim-version.fsx).

@@ -578,6 +578,22 @@ let wiringTests =
       Expect.isTrue "the runner is asked before anything is pushed" (check < push)
       ship |> Expect.stringContains "the refusal says nothing was pushed" "so nothing was pushed"
 
+    testCase "WHY — ship asks whether a run took the commit right after the push, and fails loudly when none did" <| fun _ ->
+      // The pre-push check can only see a runner that was already gone. A runner that dies between that check and the
+      // push leaves a pushed commit that nothing builds, and every line above the push reads like a release. The run
+      // object appears within seconds of a push, so asking again is cheap and names the state directly.
+      let ship = read "scripts/ship.fsx"
+      let at (needle: string) =
+        match ship.IndexOf needle with
+        | -1 -> failtestf "scripts/ship.fsx no longer contains %s" needle
+        | index -> index
+      let push = at "\"push\"; \"origin\""
+      let afterPush = at "--commit"
+      Expect.isTrue "the commit is asked about after the push, not before" (push < afterPush)
+      ship |> Expect.stringContains "it reads the run list through the health script" "runner-health.fsx"
+      ship |> Expect.stringContains "a queued release is not reported as a published one" "nothing is publishing this version"
+      ship |> Expect.stringContains "the message says the version stays unpublished" "stays unpublished"
+
     testCase "WHY — the runner unit restarts on any exit, including the clean one, and kills its whole cgroup" <| fun _ ->
       // Restart=on-failure left the runner dead after a clean exit, which is exactly what happened on 2026-12-05.
       // KillMode=process left the old Runner.Listener alive in the new unit's cgroup, so two listeners fought over
