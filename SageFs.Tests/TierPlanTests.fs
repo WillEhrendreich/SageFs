@@ -292,5 +292,35 @@ let private isolationCases : Test list =
 
 let isolationTests = testList "TierPlan isolation" isolationCases
 
+/// The three ceilings of one pass: the workflow's kill, the pipeline's cap, the pass deadline every nested wait
+/// derives from, and the share of it the tiers stage may take. They were four literals in three files and they did
+/// not nest: the deadline sat past the workflow's kill, and a flat 90-minute step cap cancelled a stage that had
+/// half an hour of pipeline left.
+let budgetTests =
+  testList "TierPlan budget" [
+    testCase "WHY — the ceilings nest: the pass deadline, then the pipeline cap, then the workflow's kill" <| fun _ ->
+      Expect.isTrue "the pass deadline fires before the pipeline cap" (passCeilingSeconds < pipelineTimeoutSeconds)
+      Expect.isTrue "the pipeline cap fires before the workflow kills the job" (pipelineTimeoutSeconds < workflowKillSeconds)
+      Expect.isTrue "the pipeline leaves room for the handoff after the gate" (workflowKillSeconds - pipelineTimeoutSeconds >= publishHandoffSeconds)
+
+    testCase "WHY — the workflow really kills at the minutes the model names" <| fun _ ->
+      let workflow = File.ReadAllText(Path.Combine(__SOURCE_DIRECTORY__, "..", ".github", "workflows", "main.yml"))
+      let minutes = int (workflowKillSeconds / 60.)
+      workflow |> Expect.stringContains "the kill the model derives from" (sprintf "timeout-minutes: %d" minutes)
+
+    testCase "WHY — the tiers stage gets what the pipeline has left after the work that must follow it, and never less than ten minutes" <| fun _ ->
+      let cap elapsed = tierStageCapSeconds elapsed
+      cap 0.0 + postTestReserveSeconds <= pipelineTimeoutSeconds |> Expect.isTrue "a pass that starts the tiers at once still fits"
+      cap 1800.0 + 1800.0 + postTestReserveSeconds <= pipelineTimeoutSeconds |> Expect.isTrue "a slow build still leaves the tiers a fitting share"
+      cap 0.0 |> Expect.equal "an idle start leaves the whole remaining pipeline" (pipelineTimeoutSeconds - postTestReserveSeconds)
+      cap 1e9 |> Expect.equal "a pass already past its cap still gets the floor" tierTimeoutFloorSeconds
+      Expect.isTrue "the cap only shrinks as the build runs long" (cap 600.0 > cap 3000.0)
+
+    testProperty "PROPERTY: whatever the elapsed time, the stage cap plus what follows it fits in the pipeline" <|
+      fun (elapsed: NonNegativeInt) ->
+        let cap = tierStageCapSeconds (float elapsed.Get)
+        cap + float elapsed.Get + postTestReserveSeconds <= pipelineTimeoutSeconds || cap = tierTimeoutFloorSeconds
+  ]
+
 [<Tests>]
-let tests = testList "TierPlan suite" [ planTests; isolationTests ]
+let tests = testList "TierPlan suite" [ planTests; isolationTests; budgetTests ]

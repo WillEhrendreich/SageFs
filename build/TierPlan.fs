@@ -277,6 +277,39 @@ let timeoutOf (durations: Map<string, float>) (tier: Tier) : System.TimeSpan =
     | None -> tierTimeoutCeilingSeconds
   System.TimeSpan.FromSeconds seconds
 
+// ---- the gate's clock: the ceilings have to nest -------------------------------------------------------------
+// Three numbers bound one pass, and they were picked in three places at three times: the workflow killed the job
+// at 120 minutes, the pipeline capped itself at 115, the tiers stage at 90, and the pass deadline at 180, which is
+// past the workflow's kill, so on CI the deadline could never be the thing that stopped a runaway pass. On
+// 2026-12-06 a pass took 78 minutes, all of it in the tiers stage, and the 90-minute step cap cancelled it after
+// nine of eighteen tiers had gone green. These are the same facts as named values, so a change to one is a change
+// to a model instead of four constants somebody has to remember to move together.
+
+/// The workflow's own kill (`.github/workflows/main.yml`, `timeout-minutes: 120`). Nothing here can outlive it.
+let workflowKillSeconds = 7200.0
+
+/// What the step after the gate needs: promote the bundle, upload it, hand the release to publish.yml.
+let publishHandoffSeconds = 300.0
+
+/// The pipeline's own cap, under the workflow's kill by the handoff it must leave room for.
+let pipelineTimeoutSeconds = workflowKillSeconds - publishHandoffSeconds
+
+/// What the stages after the tiers need. Measured on a green pass (2026-12-06): classify 9 ms, trust report 15 ms,
+/// package the extension 2.4 s, pack the bundle 6.7 s, packaged tool smoke 32.8 s. A hundred and twenty seconds is
+/// that observed work with room to breathe, and it is reserved before any tier is allowed to run.
+let postTestReserveSeconds = 120.0
+
+/// The deadline every nested wait derives its budget from. It sits under the pipeline cap so that a pass which runs
+/// long fails where its failure can be explained (a tier with no time left says so), not by the workflow's kill,
+/// which leaves no trust report.
+let passCeilingSeconds = pipelineTimeoutSeconds - 60.0
+
+/// How long the tiers stage may take, given the seconds already spent before it. Whatever is left of the pipeline
+/// after the work that must still follow the tiers, never under ten minutes, so a pass that began badly still fails
+/// inside the pipeline instead of being killed by it.
+let tierStageCapSeconds (elapsedBeforeTiers: float) : float =
+  max tierTimeoutFloorSeconds (pipelineTimeoutSeconds - elapsedBeforeTiers - postTestReserveSeconds)
+
 /// Wall-clock seconds for running `ordered` greedily on `slots` slots (each
 /// tier takes the earliest free slot, in order). Pure model of the scheduler,
 /// used to report the expected speed-up and to test the ordering.

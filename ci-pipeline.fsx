@@ -499,10 +499,11 @@ let tierTimings = Collections.Concurrent.ConcurrentDictionary<string, TierSchedu
 /// dead, stop idle) stays on — it genuinely frees memory. A user's daemon keeps the protected default.
 // One absolute deadline for the whole pass, shared by every tier. A nested wait derives its budget from
 // what is LEFT, so a slow tier cannot hand a child a fresh clock that outlives the stage (Molina's Deadline).
-// A safety ceiling, not a per-wait clock: the workflow kills the job at 120 minutes, so the gate's own
-// ceiling sits past that. A late tier or a classification rerun still draws a generous share instead of
-// inheriting the minutes a 90-minute ceiling had already burned.
-let passDeadline = DateTimeOffset.UtcNow.AddMinutes 180.
+// The ceilings nest, and TierPlan is where that is decided: the workflow's kill, the pipeline cap under it, and
+// this deadline under that, so a pass that runs long fails where its failure can be explained instead of at a
+// kill that leaves no trust report. (It was 180 minutes, past the workflow's own 120-minute kill.)
+let pipelineStartedAt = DateTimeOffset.UtcNow
+let passDeadline = pipelineStartedAt.AddSeconds TierPlan.passCeilingSeconds
 
 let tierRuntimeEnvironment : (string * string) list =
   [ "DOTNET_TieredPGO", "0"
@@ -1787,7 +1788,9 @@ let sagefsPipeline = pipeline "sagefs" {
   // 2026-11-25; waiting out external CPU pressure before the Exclusive host shards added ten more, and a
   // 90-minute cap cancelled the pipeline after all five shards had passed. Each tier has its own ceiling
   // (TierPlan.tierTimeoutCeilingSeconds), so this only bounds the pipeline as a whole.
-  timeout 6900
+  // The pipeline's own cap, derived from the workflow's kill minus the handoff it must leave room for
+  // (TierPlan.pipelineTimeoutSeconds), so the two cannot drift apart.
+  timeout (TimeSpan.FromSeconds TierPlan.pipelineTimeoutSeconds)
   timeoutForStep 900
   runBeforeEachStage (fun ctx ->
     if ValueOption.isNone ctx.ParentContext then printfn "::group::%s" ctx.Name
@@ -2041,7 +2044,10 @@ let sagefsPipeline = pipeline "sagefs" {
     //             sessions, real hosts, real daemons, the VS Code command-proof).
     //   `ci`:     the mutation-score gate and every real-browser journey —
     //             CI-gated so the fast local loop never fetches a browser.
-    timeoutForStep 5400
+    // What is left of the pipeline once the work that must still follow the tiers is reserved, instead of a flat
+    // 90 minutes: on 2026-12-06 that flat cap cancelled the stage after nine of eighteen tiers had gone green, with
+    // half an hour of the pipeline unused.
+    timeoutForStep (TimeSpan.FromSeconds(TierPlan.tierStageCapSeconds (DateTimeOffset.UtcNow - pipelineStartedAt).TotalSeconds))
     run (fun ctx ->
       async {
         let ci = fsi.CommandLineArgs |> Array.contains "ci"
