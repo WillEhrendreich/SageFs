@@ -134,6 +134,16 @@ arguments instead of silently checking nothing; a tier's ledger file is cleared 
 of a run, and a tier's own row outranks the merged copy of an older one; the `Client path`
 property now generates a PATH that may lack the tool.
 
+Round two found the check still passing on a run that was cancelled by a later push, and
+`ship` treating a finished-but-failed run as published. Both are closed: only an
+`in_progress` run or a `completed` run whose conclusion is `success` counts as taken, a
+run that finished any other way exits 4 and stops `ship` with the run's URL. A flag in a
+value position (`--repo --commit`) is refused as usage.
+
+One round-two finding is wrong and is recorded as such rather than patched: it read the
+own-file ledger preference as certifying two runs, when a record is kept by the tier process
+that just finished, on a clean tree, with its own ledger row and a `Trusted` verdict, and a
+reused tier is refused a record by the `reused` branch of `authorize`.
 Queued and not fixed here: a ledger row that fails to parse is reported as a missing row
 (`PassRecord.tierOfRow` swallows the reason, so `authorize` says "wrote no ledger row");
 the tier stage keeps a ten-minute floor past the pipeline ceiling, which a stage that

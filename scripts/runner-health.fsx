@@ -65,7 +65,8 @@ if argv |> Array.exists (fun a -> List.contains a helpFlags) then
 let rec checkArguments (index: int) =
   if index < argv.Length then
     let a = argv[index]
-    if List.contains a knownOptions && index + 1 < argv.Length then checkArguments (index + 2)
+    // `--repo --commit` used to read the next flag as the value and then run the default check.
+    if List.contains a knownOptions && index + 1 < argv.Length && not (argv[index + 1].StartsWith "--") then checkArguments (index + 2)
     elif List.contains a knownOptions then
       eprintfn "runner-health: %s takes a value and had none" a
       refuseUsage ()
@@ -136,17 +137,39 @@ match optionOr "--commit" "" with
         | true, c when c.ValueKind = JsonValueKind.String -> c.GetString()
         | _ -> ""
       sprintf "run %d %s: %s%s" (r.GetProperty("databaseId").GetInt64()) (r.GetProperty("workflowName").GetString()) (statusOf r) (if conclusion = "" then "" else " " + conclusion)
-    match rows |> List.tryFind (fun r -> match statusOf r with "in_progress" | "completed" -> true | _ -> false) with
-    | None ->
+    // A cancelled or failed run for this commit is a run nobody will finish: `cancel-in-progress` cancels the older
+    // run when a newer push arrives, and a red build publishes nothing. Only `in_progress`, or a `completed` run that
+    // succeeded, says a runner took this commit and the version is on its way out.
+    let conclusionOf (r: JsonElement) =
+      match r.TryGetProperty "conclusion" with
+      | true, c when c.ValueKind = JsonValueKind.String -> c.GetString()
+      | _ -> ""
+    let outcome (r: JsonElement) =
+      match statusOf r with
+      | "in_progress" -> Some "running"
+      | "completed" when conclusionOf r = "success" -> Some "success"
+      | "completed" -> Some(if conclusionOf r = "" then "finished" else conclusionOf r)
+      | _ -> None
+    let queued (rows: JsonElement list) =
       for r in rows do eprintfn "  %s" (describeRun r)
       eprintfn "runner-health: no runner has started a run for %s, so nothing is publishing this version." sha
       eprintfn "      the runner:   systemctl --user status github-runner-sagefs.service"
       eprintfn "      the queue:    gh run list --commit %s" sha
       eprintfn "      a queued run starts on its own once a runner is back; until it does, the version this push carried is not on any feed."
       exit 3
+    match rows |> List.tryFind (fun r -> outcome r = Some "running" || outcome r = Some "success") with
     | Some _ ->
       for r in rows do printfn "%s" (describeRun r)
       exit 0
+    | None ->
+      match rows |> List.tryFind (fun r -> (outcome r).IsSome) with
+      | None -> queued rows
+      | Some dead ->
+        for r in rows do eprintfn "  %s" (describeRun r)
+        eprintfn "runner-health: the run for %s finished without publishing it (%s)." sha (defaultArg (outcome dead) "unknown")
+        eprintfn "      the run:      %s" (match dead.TryGetProperty "url" with | true, u -> u.GetString() | _ -> "gh run list --commit " + sha)
+        eprintfn "      a cancelled run was superseded by a newer push, and a failed one is a red build. Either way this version is not on a feed."
+        exit 4
 
 let queuedMinutes = Int32.TryParse(optionOr "--queued-minutes" "10") |> function
   | true, minutes -> minutes

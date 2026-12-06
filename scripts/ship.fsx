@@ -327,6 +327,12 @@ let commitCheck =
 
 match commitCheck with
 | { Code = 0; Output = runs } -> printfn "%s" (runs.TrimEnd())
+| { Code = 4; Output = report } ->
+  die
+    [ report.TrimEnd()
+      "ship: the push succeeded, and the run for it finished without publishing the version."
+      sprintf "      the run:      gh run list --commit %s" sha
+      "      nothing below ran; a failed build is a red gate, and a cancelled run was superseded by a newer push." ]
 | { Code = 3; Output = report } ->
   die
     [ report.TrimEnd()
