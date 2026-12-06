@@ -190,7 +190,9 @@ let private bumpAndCommit () : unit =
       | Some v -> v
       | None -> die [ sprintf "ship: bump-version printed no version: %s" (text.Trim()) ]
     | { Output = text } -> die [ sprintf "ship: bump-version failed: %s" (text.Trim()) ]
-  git [ "commit"; "--quiet"; "--no-verify"; "-m"; ReleaseRules.releaseSubject version; "--"; "Directory.Build.props"; "sagefs-vscode/package.json" ] |> ignore
+  // VERSION is the plain mirror that tools outside the build read. bump-version.fsx writes it, so it has to ride
+  // in this commit: left behind it is a dirty tree the gate does not see and the ratchet it must mirror goes red.
+  git [ "commit"; "--quiet"; "--no-verify"; "-m"; ReleaseRules.releaseSubject version; "--"; "Directory.Build.props"; "sagefs-vscode/package.json"; "VERSION" ] |> ignore
   printfn "ship: bumped to %s" version
 
 /// What a plain ship does about the version, from the release commits already waiting in origin/master..HEAD.
@@ -227,11 +229,11 @@ let private sha : string =
     | ReleaseRules.RefuseStacked _
     | ReleaseRules.RefuseNotRaised _
     | ReleaseRules.RefuseUnreadable _ -> die said
-    match git [ "status"; "--porcelain"; "--"; "Directory.Build.props"; "sagefs-vscode/package.json" ] with
+    match git [ "status"; "--porcelain"; "--"; "Directory.Build.props"; "sagefs-vscode/package.json"; "VERSION" ] with
     | "" -> ()
     | _ ->
       die
-        [ "ship: Directory.Build.props or sagefs-vscode/package.json has uncommitted changes."
+        [ "ship: Directory.Build.props, sagefs-vscode/package.json or VERSION has uncommitted changes."
           "      commit or revert them first, so the bump lands on a clean version." ]
     // The roadmap page moves items to Built when their landmark is in the tree, so a ship refreshes it.
     // RoadmapDocTests (a ratchet) fails on a stale page, which is why it is regenerated here and committed
