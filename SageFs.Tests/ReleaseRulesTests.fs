@@ -669,9 +669,13 @@ let wiringTests =
       ship |> Expect.stringContains "the commit message comes from the shared subject" "ReleaseRules.releaseSubject version"
       ship |> Expect.stringContains "ship asks the plan" "ReleaseRules.planBump"
       ship |> Expect.stringContains "ship prints the plan" "ReleaseRules.bumpPlanMessages"
-      (ship.IndexOf "let plan = planTheBump ()", ship.IndexOf "mustRun \"the roadmap refresh\"") |> Expect.isLessThan "the plan is made before the roadmap refresh, the ratchets or any gate"
-      (ship.IndexOf "let plan = planTheBump ()", -1) |> Expect.isGreaterThan "and it is made"
-      (ship.IndexOf "let plan = planTheBump ()", ship.IndexOf "| ReleaseRules.BumpAnew -> bumpAndCommit ()") |> Expect.isLessThan "and before the bump"
+      let planAt =
+        [ "let plan, waiting = planTheBump ()"; "let plan = planTheBump ()" ]
+        |> List.map (fun marker -> ship.IndexOf marker)
+        |> List.max
+      (planAt, ship.IndexOf "mustRun \"the roadmap refresh\"") |> Expect.isLessThan "the plan is made before the roadmap refresh, the ratchets or any gate"
+      (planAt, -1) |> Expect.isGreaterThan "and it is made"
+      (planAt, ship.IndexOf "| ReleaseRules.BumpAnew -> bumpAndCommit ()") |> Expect.isLessThan "and before the bump"
       (ship.IndexOf "| ReleaseRules.BumpAnew -> bumpAndCommit ()", -1) |> Expect.isGreaterThan "a bump happens only on the BumpAnew plan"
       code "scripts/pre-push.fsx" |> Expect.stringContains "the hook counts through the same reader" "ReleaseRules.releaseShasIn"
 
