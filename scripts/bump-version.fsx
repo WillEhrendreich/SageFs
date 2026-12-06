@@ -21,6 +21,7 @@ open System.IO
 
 let propsFileName = "Directory.Build.props"
 let packageJsonPath = Path.Combine("sagefs-vscode", "package.json")
+let versionFileName = "VERSION"
 let gitTimeout = TimeSpan.FromSeconds 30.
 
 /// Why the script stopped. One exit code per kind.
@@ -94,6 +95,10 @@ let bump () : string =
   File.WriteAllText(props, ReleaseRules.withPropsVersion current next propsText)
   let package = Path.Combine(repo, packageJsonPath)
   if File.Exists package then File.WriteAllText(package, ReleaseRules.withPackageVersion next (File.ReadAllText package))
+  // The root VERSION file mirrors the props file for tools outside the build. It drifted to 0.6.1016 while the
+  // release was 0.6.1021 because the bump never wrote it, so the same bump that moves the props file moves it.
+  let versionFile = Path.Combine(repo, versionFileName)
+  if File.Exists versionFile then File.WriteAllText(versionFile, ReleaseRules.versionFileText next)
   next
 
 let code =

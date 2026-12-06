@@ -84,6 +84,19 @@ let private packageVersion = Regex("\"version\": \"[^\"]*\"", RegexOptions.Compi
 let withPackageVersion (next: string) (packageJson: string) : string =
   packageVersion.Replace(packageJson, sprintf "\"version\": \"%s\"" next, 1)
 
+/// The root `VERSION` file: one plain line naming the version this checkout is on, for tools outside the build that
+/// read a file. Directory.Build.props stays the one authority; `bump-version.fsx` rewrites both, and the
+/// "one version everywhere" tests refuse a checkout where they disagree.
+let versionFileText (version: string) : string = sprintf "sagefs %s\n" version
+
+let private versionFileLine = Regex("^sagefs\\s+([^\\s#]+)\\s*$", RegexOptions.Compiled)
+
+/// The version a plain `sagefs <version>` file names. None when its text names none.
+let versionFileIn (text: string) : string option =
+  match versionFileLine.Match(text.Trim()) with
+  | m when m.Success -> Some m.Groups[1].Value
+  | _ -> None
+
 /// The text of sagefs.nvim's `lua/sagefs/version.lua` for a release. `sync-nvim-version.fsx` is the only writer; the
 /// publish workflow only checks (`sync-nvim-version.fsx -- --check`).
 let pluginVersionFile (version: string) : string = sprintf "return \"%s\"\n" version

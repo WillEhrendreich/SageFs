@@ -844,4 +844,38 @@ let packageTests =
           entriesWithDoubledPaths [ path ] = [ path ])
   ]
 
+/// Every artifact that names the version names the same one. The root VERSION file had drifted to 0.6.1016 while
+/// the release was 0.6.1021, and nothing noticed because nothing compared them.
+[<Tests>]
+let versionConsistencyTests =
+  testList "release rules: one version everywhere" [
+    testCase "WHY — Directory.Build.props, the vscode extension and the root VERSION file name the same version" <| fun _ ->
+      let propsVersion =
+        match versionIn (read "Directory.Build.props") with
+        | Some v -> v
+        | None -> failtest "Directory.Build.props carries no <Version>"
+      let packageVersion =
+        let text = read "sagefs-vscode/package.json"
+        match Regex("\"version\":\s*\"([^\"]+)\"").Match text with
+        | m when m.Success -> m.Groups[1].Value
+        | _ -> failtest "sagefs-vscode/package.json carries no version"
+      packageVersion |> Expect.equal "the extension ships the release's version" propsVersion
+      match File.Exists(Path.Combine(repoRoot, "VERSION")) with
+      | false -> ()
+      | true ->
+        (versionFileIn (read "VERSION"))
+        |> Expect.equal "the plain VERSION file mirrors Directory.Build.props" (Some propsVersion)
+
+    testCase "WHY — bump-version writes the root VERSION file too, so the mirror cannot be left behind" <| fun _ ->
+      let bump = read "scripts/bump-version.fsx"
+      bump |> Expect.stringContains "the bump writes it through the one function that formats it" "ReleaseRules.versionFileText"
+      bump |> Expect.stringContains "the file it writes is the root VERSION file" "\"VERSION\""
+
+    testProperty "PROPERTY: the VERSION file text is read back as the version that wrote it" <|
+      prop versionGen (fun (major, minor, patch) ->
+        let version = show (major, minor, patch)
+        versionFileIn (versionFileText version) = Some version)
+  ]
+
+do TestInfrastructure.Ratchet.register TestInfrastructure.Ratchet.Invariant versionConsistencyTests |> ignore
 do TestInfrastructure.Ratchet.register TestInfrastructure.Ratchet.Invariant packageTests |> ignore
