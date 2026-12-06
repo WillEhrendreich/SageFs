@@ -333,6 +333,13 @@ let suiteDurationsFile =
 /// One FSI host cache for every tier, prebuilt once before any tier starts.
 let sharedHostCache = Path.Combine(tierWork, "fsihost-cache")
 
+// A tier's ledger file survives its run and is merged into the trust ledger at the end of the stage, so a run that
+// reused a tier (whose file was never cleared) or re-gated an older commit could show another commit's row. Each run
+// starts with none of them; the tier that runs clears its own, and this clears the ones that will not run.
+if Directory.Exists tierWork then
+  for stale in Directory.EnumerateFiles(tierWork, "*.jsonl") do
+    try File.Delete stale with _ -> ()
+
 let readJsonMap (path: string) : Map<string, float> =
   try JsonSerializer.Deserialize<Map<string, float>>(File.ReadAllText path)
   with _ -> Map.empty

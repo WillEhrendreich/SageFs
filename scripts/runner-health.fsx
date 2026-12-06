@@ -43,6 +43,38 @@ let optionOr (name: string) (fallback: string) =
   |> Option.bind (fun i -> if i + 1 < argv.Length then Some argv[i + 1] else None)
   |> Option.defaultValue fallback
 
+// An argument list this script did not understand used to read as the default check, so a misspelt flag or a
+// `--commit` with no value reported a healthy runner without asking anything. Every token is one of the options
+// below, and each one but the help flag takes a value.
+let knownOptions = [ "--repo"; "--queued-minutes"; "--recent-hours"; "--commit" ]
+let helpFlags = [ "--help"; "-h" ]
+
+let refuseUsage () =
+  eprintfn "runner-health: could not read the arguments: %s" (String.concat " " argv)
+  eprintfn "  usage: dotnet fsi scripts/runner-health.fsx [-- --repo <owner/name>] [--queued-minutes <n>] [--recent-hours <n>] [--commit <sha>]"
+  exit 2
+
+if argv |> Array.exists (fun a -> List.contains a helpFlags) then
+  printfn "runner-health: checks the self-hosted runner, and whether a run took a commit."
+  printfn "  --repo <owner/name>      another repository (default: this checkout's origin)"
+  printfn "  --queued-minutes <n>     how long a queued job may sit before it is red (default 10)"
+  printfn "  --recent-hours <n>       the window for the last-job history (default 6)"
+  printfn "  --commit <sha>           did a run take this commit; exit 3 when none has started"
+  exit 0
+
+let rec checkArguments (index: int) =
+  if index < argv.Length then
+    let a = argv[index]
+    if List.contains a knownOptions && index + 1 < argv.Length then checkArguments (index + 2)
+    elif List.contains a knownOptions then
+      eprintfn "runner-health: %s takes a value and had none" a
+      refuseUsage ()
+    else
+      eprintfn "runner-health: %s is not an option this script knows" a
+      refuseUsage ()
+
+checkArguments 0
+
 /// One `gh` call, captured. Anything gh itself fails at is this script's failure to say so, so it carries gh's text.
 let gh (args: string list) : Result<string, string> =
   let psi = ProcessStartInfo "gh"
@@ -70,9 +102,10 @@ let repository =
     | Result.Error e -> eprintfn "runner-health: could not read the repository: %s" e; exit 1
   | name -> name
 
-// The one question a push needs answered seconds later: did a run take this commit? GitHub creates the run almost
-// at once, so an empty list means the runner went away between the pre-push check and the push, and the release
-// sits queued while the push itself succeeded.
+// The one question a push needs answered seconds later: did a run take this commit? GitHub creates the run object
+// from the moment the push lands, whether or not a runner is listening, and leaves it `queued`; that is exactly
+// the shape of run 36803869097, which sat queued for two months. An existing run therefore proves nothing about
+// publication. Only a run that has started (`in_progress`) or finished (`completed`) says a runner took the commit.
 match optionOr "--commit" "" with
 | "" -> ()
 | requested ->
@@ -96,20 +129,23 @@ match optionOr "--commit" "" with
   | Result.Ok json ->
     use doc = JsonDocument.Parse json
     let rows = [ for r in doc.RootElement.EnumerateArray() -> r ]
-    match rows with
-    | [] ->
-      eprintfn "runner-health: no run has taken commit %s, so the push is queued with nothing running it." sha
+    let statusOf (r: JsonElement) = r.GetProperty("status").GetString()
+    let describeRun (r: JsonElement) =
+      let conclusion =
+        match r.TryGetProperty "conclusion" with
+        | true, c when c.ValueKind = JsonValueKind.String -> c.GetString()
+        | _ -> ""
+      sprintf "run %d %s: %s%s" (r.GetProperty("databaseId").GetInt64()) (r.GetProperty("workflowName").GetString()) (statusOf r) (if conclusion = "" then "" else " " + conclusion)
+    match rows |> List.tryFind (fun r -> match statusOf r with "in_progress" | "completed" -> true | _ -> false) with
+    | None ->
+      for r in rows do eprintfn "  %s" (describeRun r)
+      eprintfn "runner-health: no runner has started a run for %s, so nothing is publishing this version." sha
       eprintfn "      the runner:   systemctl --user status github-runner-sagefs.service"
       eprintfn "      the queue:    gh run list --commit %s" sha
-      eprintfn "      it starts on its own once a runner is back; the version this push carried is bumped again by the next push."
+      eprintfn "      a queued run starts on its own once a runner is back; until it does, the version this push carried is not on any feed."
       exit 3
-    | _ ->
-      for r in rows do
-        let conclusion =
-          match r.TryGetProperty "conclusion" with
-          | true, c when c.ValueKind = JsonValueKind.String -> c.GetString()
-          | _ -> ""
-        printfn "run %d %s: %s%s" (r.GetProperty("databaseId").GetInt64()) (r.GetProperty("workflowName").GetString()) (r.GetProperty("status").GetString()) (match conclusion with "" -> "" | c -> " " + c)
+    | Some _ ->
+      for r in rows do printfn "%s" (describeRun r)
       exit 0
 
 let queuedMinutes = Int32.TryParse(optionOr "--queued-minutes" "10") |> function

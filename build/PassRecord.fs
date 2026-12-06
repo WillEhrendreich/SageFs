@@ -400,10 +400,14 @@ module PassRecord =
       with _ ->
         None
 
-  /// The rows that belong to `tier`, its own file first and then the merged ledger, in the order they were written, so
-  /// the last one is the newest. Rows written earlier for the same tier in the same run are the same row twice.
+  /// The rows that belong to `tier`, from the tier's own file when it has any and from the merged ledger otherwise.
+  /// The own file is this run's tier process; the merged ledger is every tier's rows, and it is the fallback for a
+  /// tier whose own file is gone. Concatenating the two would let an older run's row for the same tier outrank the
+  /// row this run actually wrote, because the merged copy of it comes last.
   let rowsFor (tier: string) (ownRows: string list) (mergedRows: string list) : string list =
-    ownRows @ mergedRows |> List.filter (fun row -> tierOfRow row = Some tier)
+    let mine = ownRows |> List.filter (fun row -> tierOfRow row = Some tier)
+    if not mine.IsEmpty then mine
+    else mergedRows |> List.filter (fun row -> tierOfRow row = Some tier)
 
   /// The newest row for `tier`, or "" when it has none.
   let rowFor (tier: string) (ownRows: string list) (mergedRows: string list) : string =

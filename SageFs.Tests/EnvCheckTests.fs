@@ -683,11 +683,22 @@ let clientPathTests =
       EnvCheck.clientPathResult "/home/will/.dotnet/tools/sagefs" "" |> fun r ->
         r.Status |> Expect.equal "empty PATH means no client can find the bare command" EnvCheck.Status.Warn
 
-    testProperty "PROPERTY: the pass case is exactly membership of the tool's directory in PATH" <| fun (before: string) (after: string) ->
+    testCase "WHY — the check stands aside when the process is the dotnet host, because its directory is not the tool's" <| fun _ ->
+      let r = EnvCheck.clientPathResult "/usr/share/dotnet/dotnet" "/usr/bin:/bin"
+      r.Status |> Expect.equal "a host path is not a client path" EnvCheck.Status.Info
+      r.Detail |> Expect.stringContains "it says why it stood aside" "this process is dotnet"
+      r.Hint |> Option.defaultValue "" |> Expect.stringContains "and which run checks the tool" "installed tool"
+
+    testProperty "PROPERTY: the verdict is exactly membership of the tool's directory in PATH" <| fun (before: string) (after: string) (includeTool: bool) ->
       let exe = "/opt/tools/sagefs"
       let clean (s: string) = s.Replace(":", "").Replace("/", "")
-      let path = sprintf "/usr/bin:/opt/tools:/bin%s%s" (clean before) (clean after)
-      EnvCheck.clientPathResult exe path |> fun r -> r.Status = EnvCheck.Status.Pass
+      let path =
+        [ "/usr/bin"; "/bin"; if includeTool then "/opt/tools"; clean before; clean after ]
+        |> List.filter (fun entry -> entry <> "")
+        |> String.concat ":"
+      let r = EnvCheck.clientPathResult exe path
+      let expected = if includeTool then EnvCheck.Status.Pass else EnvCheck.Status.Warn
+      r.Status |> Expect.equal (sprintf "includeTool=%b path=%s" includeTool path) expected
   ]
 
 [<Tests>]

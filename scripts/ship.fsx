@@ -310,14 +310,19 @@ printfn "ship: pushed %s; the self-hosted runner promotes its bundle to publish"
 
 // The pre-push check saw a runner online. This one asks whether a run actually took the commit, because a runner can
 // die in the seconds between the two checks: on 2026-12-05 its listener exited cleanly and nothing in the release path
-// noticed. GitHub creates the run object within seconds of a push, so an empty answer is worth one more look before it
-// is called queued.
+// noticed. GitHub creates the run object the moment the push lands even when no runner is listening, and leaves it
+// queued, so the question is whether a run has STARTED; that takes a few seconds past the push. Ask, look again after
+// twenty seconds, then once more after forty-five: a runner that is up takes the job well inside that.
 let runFor (what: string) = start repo "dotnet" (fsiScript "runner-health.fsx" [ "--"; "--commit"; what ]) true
 let commitCheck =
   match runFor sha with
   | { Code = 3 } ->
     System.Threading.Thread.Sleep(TimeSpan.FromSeconds 20.)
-    runFor sha
+    match runFor sha with
+    | { Code = 3 } ->
+      System.Threading.Thread.Sleep(TimeSpan.FromSeconds 45.)
+      runFor sha
+    | other -> other
   | other -> other
 
 match commitCheck with
@@ -330,8 +335,12 @@ match commitCheck with
       "      the queued run starts by itself once a runner is back, and no step below ran because the release is not out."
       "      the version this push carried stays unpublished; the next push bumps it again." ]
 | { Code = code; Output = report } ->
-  eprintfn "%s" (report.TrimEnd())
-  printfn "ship: could not ask GitHub whether a run took the commit (exit %d); the run list is the source of truth." code
+  die
+    [ report.TrimEnd()
+      sprintf "ship: the push succeeded, and GitHub could not be asked whether a run took the commit (exit %d), so this" code
+      "      ship cannot say the version is out. The run list is the source of truth:"
+      sprintf "      gh run list --commit %s" sha
+      "      nothing below ran; re-run ship once that command answers, and the next push bumps the version again." ]
 
 // sagefs.nvim is part of SageFs and its version always matches the release. This bumps, tests and
 // pushes the plugin once the SageFs push has gone through. It never blocks a release: a plugin repo

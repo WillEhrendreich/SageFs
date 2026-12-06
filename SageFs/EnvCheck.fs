@@ -711,8 +711,15 @@ let checkAgentSkill () : CheckResult =
 /// when the tool's own directory is on PATH, and otherwise prints the absolute path a user can paste into the client's
 /// config.
 let clientPathResult (exe: string) (path: string) : CheckResult =
+  // The row is about the `sagefs` tool. Run as `dotnet SageFs.dll check`, the process path is the dotnet host, and
+  // naming its directory would tell a user to register "/usr/share/dotnet/dotnet mcp", which starts nothing.
+  let name = if String.IsNullOrWhiteSpace exe then "" else Path.GetFileNameWithoutExtension exe
   if String.IsNullOrWhiteSpace exe then
     info "Client path" "Client path: the running executable's own path is unknown." "Run `sagefs check` from the installed tool to have it checked."
+  elif not (String.Equals(name, "sagefs", StringComparison.OrdinalIgnoreCase)) then
+    info "Client path"
+      (sprintf "Client path: skipped, because this process is %s and the row is about the installed `sagefs` tool." (Path.GetFileName exe))
+      "Run `sagefs check` through the installed tool to have its directory checked."
   else
     let comparer: StringComparer =
       if OperatingSystem.IsWindows() then StringComparer.OrdinalIgnoreCase else StringComparer.Ordinal

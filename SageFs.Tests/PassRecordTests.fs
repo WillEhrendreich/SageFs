@@ -291,10 +291,14 @@ let rowTests =
     testCase "another tier's row is never mistaken for this one" <| fun _ ->
       PassRecord.rowFor "--integration-hr" [ other ] [ other ] |> Expect.equal "no row for a tier that did not report" ""
 
-    testCase "the newest row wins, from whichever place it is in" <| fun _ ->
-      let stale = sprintf "{\"Tier\":\"--integration-hr\",\"Verdict\":\"NoReport\"}"
-      PassRecord.rowFor "--integration-hr" [ stale ] [ own "--integration-hr" ]
-      |> Expect.stringContains "the merged row was written later" "Trusted"
+    testCase "WHY — the tier's own file wins: the merged ledger is written after the last tier exits, so its copy of the same row is the older one" <| fun _ ->
+      let fromAnEarlierRun = sprintf "{\"Tier\":\"--integration-hr\",\"Verdict\":\"NoReport\"}"
+      PassRecord.rowFor "--integration-hr" [ own "--integration-hr" ] [ fromAnEarlierRun ]
+      |> Expect.stringContains "this run's row, not the one the merge carried in" "Trusted"
+
+    testCase "a tier whose own file is gone takes its row from the merged ledger" <| fun _ ->
+      PassRecord.rowFor "--integration-hr" [] [ own "--integration-hr" ]
+      |> Expect.stringContains "the only place left" "Trusted"
 
     testCase "a line that is not a ledger row is not a row for anyone" <| fun _ ->
       let rows = [ ""; "   "; "{oops"; "{\"Verdict\":\"Trusted\"}"; "{\"Tier\":42}" ]

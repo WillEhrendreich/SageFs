@@ -110,6 +110,36 @@ no session id (`list_tests`, `switch_workflow`) cannot reach another process's s
 say so with the token command; `sagefs member mint` cannot be pointed at a daemon on a
 non-default port and answers `HTTP 400 with a body this command cannot read` when tried.
 
+## The independent review, and what it changed
+
+An independent reviewer audited the five commits against the doctrine and returned `Needs
+rework` with two critical findings. Both were real, both are fixed below.
+
+**The post-push check measured the wrong thing.** GitHub creates a workflow run object the
+moment a push lands, even with no runner listening, and leaves it `queued`; run 36803869097
+is that shape, queued since 2026-10-01. The check counted the object, so it reported a
+healthy release during exactly the outage it was written for. `runner-health --commit` now
+exits 3 unless a run has started (`in_progress`) or finished (`completed`), and `ship` asks
+at once, then after 20 s, then after 45 s. Proven against a queued commit
+(5750ac4e, exit 3) and a released one (23af073c, exit 0).
+
+**`sagefs check` could hand a user a command that starts nothing.** Run as `dotnet
+SageFs.dll check`, `Environment.ProcessPath` is the dotnet host, and the row told the user
+to register `/usr/share/dotnet/dotnet mcp`. The row now stands aside unless the process is
+named `sagefs`, with a test for the host case.
+
+Also from the review: `ship` exits non-zero when GitHub cannot be asked (it used to print a
+warning and exit 0, which reads as released); `runner-health` refuses unknown or valueless
+arguments instead of silently checking nothing; a tier's ledger file is cleared at the start
+of a run, and a tier's own row outranks the merged copy of an older one; the `Client path`
+property now generates a PATH that may lack the tool.
+
+Queued and not fixed here: a ledger row that fails to parse is reported as a missing row
+(`PassRecord.tierOfRow` swallows the reason, so `authorize` says "wrote no ledger row");
+the tier stage keeps a ten-minute floor past the pipeline ceiling, which a stage that
+starts after 113 minutes can hand out past the run's own deadline; `postTestReserveSeconds`
+is 120 s while the pass ceiling reserves 60 s, and the two sentences describing the same
+post-test work should be one number.
 ## Still open
 
 - The tip of this work (through eaffc91f) has not had a full 18-tier gate. Each slice was
