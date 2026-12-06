@@ -327,6 +327,58 @@ let gateTests =
       parseGateArgs [ "--force"; "abc123" ] |> Expect.equal "force and a commit" (Gate("abc123", true, StopAtFirstRed))
       parseGateArgs [ "--promote"; "abc123"; "release" ] |> Expect.equal "promote" (Promote("abc123", "release"))
 
+    testCase "WHY — an unknown flag is a usage error that names the flags that exist, never a commit name: --status once ran git against itself and left a junk gate record" <| fun _ ->
+      let refusedCases =
+        [ [ "--status" ], "--status"
+          [ "--force"; "--status" ], "--status"
+          [ "--nonsense"; "abc123" ], "--nonsense"
+          [ "abc123"; "--bogus" ], "--bogus"
+          [ "--promote"; "--bogus"; "release" ], "--bogus"
+          [ "--promote"; "abc123"; "release"; "--bogus" ], "--bogus" ]
+      for argv, refused in refusedCases do
+        match parseGateArgs argv with
+        | Usage message ->
+          message |> Expect.stringContains "names the flag it refused" refused
+          message |> Expect.stringContains "names what is valid" "--force"
+        | other -> failtestf "expected Usage for %A, got %A" argv other
+
+    testCase "WHY — surplus positionals are a usage error that names them, never silently dropped: a second commit or a promote extra used to vanish" <| fun _ ->
+      for argv in [ [ "one"; "two" ]; [ "--promote"; "abc123"; "release"; "extra" ] ] do
+        match parseGateArgs argv with
+        | Usage message -> message |> Expect.stringContains "names the surplus" (argv |> List.last)
+        | other -> failtestf "expected Usage for %A, got %A" argv other
+      parseGateArgs [ "--promote" ] |> Expect.equal "promote alone is not a commit named --promote" (Usage "--promote needs a commit and a directory")
+
+    testCase "WHY — --force after the commit still forces: dropping it silently would reuse the pass the caller asked to re-gate" <| fun _ ->
+      parseGateArgs [ "abc123"; "--force" ] |> Expect.equal "force after a commit" (Gate("abc123", true, StopAtFirstRed))
+
+    testCase "WHY — --supersede reaching the parser is the safe default, because splitSupersede owns the policy and runs first in the caller" <| fun _ ->
+      parseGateArgs [ "--supersede" ] |> Expect.equal "supersede alone gates HEAD" (Gate("HEAD", false, StopAtFirstRed))
+      parseGateArgs [ "abc123"; "--supersede" ] |> Expect.equal "supersede after a commit" (Gate("abc123", false, StopAtFirstRed))
+
+    testCase "WHY — --force or --keep-going beside --promote is refused, never dropped: promote has no pass for force to refresh" <| fun _ ->
+      for argv in [ [ "--promote"; "abc123"; "release"; "--force" ]; [ "--force"; "--promote"; "abc123"; "release" ]; [ "--keep-going"; "--promote"; "abc123"; "release" ] ] do
+        match parseGateArgs argv with
+        | Usage message -> message |> Expect.stringContains "names the misuse" "--promote <commit> <dir>"
+        | other -> failtestf "expected Usage for %A, got %A" argv other
+
+    testCase "WHY — a single-dash or empty commit is refused by name: git branch names and shas cannot start with -, and the gate must not hand one to rev-parse as an option" <| fun _ ->
+      for argv in [ [ "-x" ]; [ "" ]; [ "--promote"; "-x"; "release" ]; [ "--promote"; "abc123"; "" ] ] do
+        match parseGateArgs argv with
+        | Usage _ -> ()
+        | other -> failtestf "expected Usage for %A, got %A" argv other
+
+    testCase "WHY — ship's own arguments refuse a surplus or a flag before any bump: ship one two used to ship one, silently" <| fun _ ->
+      parseShipArgs [] |> Expect.equal "no commit gates HEAD through the bump plan" (ShipGate None)
+      parseShipArgs [ "abc123" ] |> Expect.equal "a commit" (ShipGate(Some "abc123"))
+      for argv, refused in [ [ "one"; "two" ], "two"; [ "--bogus" ], "--bogus"; [ "-x" ], "-x" ] do
+        match parseShipArgs argv with
+        | ShipUsage message -> message |> Expect.stringContains "names what ship refused" refused
+        | other -> failtestf "expected ShipUsage for %A, got %A" argv other
+      match parseShipArgs [ "" ] with
+      | ShipUsage message -> message |> Expect.stringContains "names the empty argument" "empty"
+      | other -> failtestf "expected ShipUsage for an empty commit, got %A" other
+
     testCase "WHY — --keep-going is read from anywhere, so one gate run can list every red tier instead of the first" <| fun _ ->
       parseGateArgs [ "--keep-going" ] |> Expect.equal "alone" (Gate("HEAD", false, KeepGoing))
       parseGateArgs [ "abc123"; "--keep-going" ] |> Expect.equal "after a commit" (Gate("abc123", false, KeepGoing))
@@ -587,6 +639,22 @@ let wiringTests =
       pipeline |> Expect.stringContains "the stale report is deleted at start" "if File.Exists staleFailureReport then File.Delete staleFailureReport"
       let firstStage = Regex.Match(pipeline, "^  stage \"", RegexOptions.Multiline).Index
       (pipeline.IndexOf "File.Delete staleFailureReport", firstStage) |> Expect.isLessThan "before any stage can run"
+
+    testCase "WHY — the package layout rule is enforced where the package is made and where it is checked: deleting either call turns this red, not the packaged-tool smoke stage" <| fun _ ->
+      let pipeline = read "ci-pipeline.fsx"
+      pipeline |> Expect.stringContains "the pipeline loads the shared pure file" "#load \"scripts/ReleaseRules.fs\""
+      pipeline |> Expect.stringContains "verifyToolInstallable asks the rule" "ReleaseRules.entriesWithDoubledPaths"
+      let fsproj = read "SageFs/SageFs.fsproj"
+      fsproj
+      |> Expect.stringContains "PackagePath is the directory only" "PackagePath=\"tools\\%(HostPackFiles.DestTfm)\\any\\host\""
+      fsproj |> Expect.stringContains "Link carries the relative file path" "Link=\"%(RecursiveDir)%(Filename)%(Extension)\""
+      fsproj.Contains "host\\%(RecursiveDir)\"" |> Expect.isFalse "RecursiveDir is not in PackagePath as well as Link: that packed every host file one level too deep"
+
+    testCase "WHY — ship asks the pure parser before it bumps: its own tryHead handed a surplus argument silently to the first positional" <| fun _ ->
+      let ship = read "scripts/ship.fsx"
+      ship |> Expect.stringContains "ship validates through ReleaseRules" "ReleaseRules.parseShipArgs"
+      (ship.IndexOf "ReleaseRules.parseShipArgs", ship.IndexOf "runRatchets (git") |> Expect.isLessThan "the parser runs before the ratchet lane"
+      (ship.IndexOf "ReleaseRules.parseShipArgs", ship.IndexOf "| ReleaseRules.BumpAnew -> bumpAndCommit ()") |> Expect.isLessThan "and before any bump"
   ]
 
 /// Runs git in a directory and answers its exit code and its output.
@@ -709,3 +777,46 @@ let pipelineEnvironmentTests =
   ]
 
 do TestInfrastructure.Ratchet.register TestInfrastructure.Ratchet.Invariant wiringTests |> ignore
+
+[<Tests>]
+let packageTests =
+  testList "release rules: the release package" [
+
+    testCase "WHY — a path that repeats a directory, or has an empty one, is refused: the host shipped 43.2 MB of native libraries one level too deep" <| fun _ ->
+      let bad =
+        [ "tools/net11.0/any/host/runtimes/linux-x64/native/runtimes/linux-x64/native/libtree-sitter.so"
+          "tools/net11.0/any/host/pl/pl/FSharp.Core.resources.dll"
+          "tools/net11.0/any/host//SageFs.Host" ]
+      entriesWithDoubledPaths bad |> Expect.equal "every doubled path" bad
+      let good =
+        [ "tools/net11.0/any/host/runtimes/linux-x64/native/libtree-sitter.so"
+          "tools/net11.0/any/host/pl/FSharp.Core.resources.dll"
+          "tools/net11.0/any/host/SageFs.Host.dll"
+          "tools/net11.0/any/host/host-manifest.json"
+          "tools/net10.0/any/DotnetToolSettings.xml" ]
+      entriesWithDoubledPaths good |> Expect.equal "no false positive" []
+      entriesWithDoubledPaths [ "tools/net11.0/any/host/"; "tools/net11.0/any/host/pl/" ]
+      |> Expect.equal "a directory entry's trailing slash is not a doubled segment" []
+      entriesWithDoubledPaths [ "tools/net11.0/any/host//" ] |> Expect.equal "an empty segment before the trailing slash still refuses" [ "tools/net11.0/any/host//" ]
+      entriesWithDoubledPaths [ "tools/net11.0/any/host/pl/pl/" ] |> Expect.equal "a doubled directory entry refuses" [ "tools/net11.0/any/host/pl/pl/" ]
+      entriesWithDoubledPaths [ "a/a" ] |> Expect.equal "a file whose name repeats its directory is not a doubled directory" []
+      entriesWithDoubledPaths [ "Pl/pl/x.dll" ] |> Expect.equal "the compare is ordinal: Pl/pl is a different directory, not a repeat" []
+      entriesWithDoubledPaths [ "" ] |> Expect.equal "an empty entry refuses" [ "" ]
+
+    testProperty "PROPERTY: only a repeated block (or an empty segment) is refused, never a merely long path" <|
+      prop (Gen.listOf (Gen.choose (0, 5))) (fun numbers ->
+        let distinct = numbers |> List.distinct |> List.map string
+        let path = String.concat "/" (distinct @ [ "file.dll" ])
+        entriesWithDoubledPaths [ path ] |> Expect.equal "a path whose segments are all distinct" [])
+
+    testProperty "PROPERTY: duplicating a contiguous block of directory segments is always refused" <|
+      prop (Gen.listOf (Gen.choose (0, 5))) (fun numbers ->
+        let distinct = numbers |> List.distinct |> List.map string
+        match distinct with
+        | [] -> true
+        | first :: rest ->
+          let path = String.concat "/" (first :: first :: rest @ [ "file.dll" ])
+          entriesWithDoubledPaths [ path ] = [ path ])
+  ]
+
+do TestInfrastructure.Ratchet.register TestInfrastructure.Ratchet.Invariant packageTests |> ignore

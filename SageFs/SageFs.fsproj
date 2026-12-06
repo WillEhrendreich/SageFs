@@ -412,10 +412,17 @@
             </HostPackFiles>
         </ItemGroup>
         <ItemGroup>
+            <!-- PackagePath is the DIRECTORY only, and Link is the file's path under it. Putting
+                 %(RecursiveDir) in both packed every host subdirectory one level too deep: the SDK
+                 already sets Link to %(RecursiveDir)%(Filename)%(Extension) for an item outside
+                 the project cone, so a native library landed at `host/runtimes/linux-x64/native/
+                 runtimes/linux-x64/native/libtree-sitter.so` (43.2 MB of the package), a locale
+                 satellite at `pl/pl/…`, and a root file as `host//SageFs.Host.dll`. Verified by
+                 packing and listing the nupkg before and after. -->
             <None Include="@(HostPackFiles)"
                   Pack="true"
-                  PackagePath="tools\%(HostPackFiles.DestTfm)\any\host\%(RecursiveDir)"
-                  LinkBase="hostout" />
+                  PackagePath="tools\%(HostPackFiles.DestTfm)\any\host"
+                  Link="%(RecursiveDir)%(Filename)%(Extension)" />
         </ItemGroup>
     </Target>
 

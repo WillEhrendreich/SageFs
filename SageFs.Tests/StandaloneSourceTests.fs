@@ -45,6 +45,20 @@ let tests =
           | m when m.Success -> Some (sprintf "%s uses %s" (Path.GetRelativePath(repoRoot, file)) m.Value)
           | _ -> None)
       offenders |> Expect.isEmpty "no loaded file depends on a product-only module (name the constant in the file itself)"
+
+    testCase "WHY — scripts/ReleaseRules.fs is scanned by this guard too: the release scripts load it with no other SageFs file, and this project compiles it with Core referenced, so only this scan sees a product-only reference" <| fun _ ->
+      let releaseRules = Path.Combine(repoRoot, "scripts", "ReleaseRules.fs")
+      File.Exists releaseRules |> Expect.isTrue "the shared release rules file exists to be scanned"
+      // Comment lines may name the forbidden modules to say they are forbidden; only code references break a loading script.
+      let text =
+        File.ReadAllLines releaseRules
+        |> Array.filter (fun line -> not (line.TrimStart().StartsWith "//"))
+        |> String.concat "\n"
+      match productOnly.Match text with
+      | m when m.Success -> failtestf "scripts/ReleaseRules.fs uses %s, which a script loading it cannot resolve" m.Value
+      | _ ->
+        Regex.IsMatch(text, @"(?m)^\s*open\s+SageFs\.")
+        |> Expect.isFalse "ReleaseRules opens no SageFs module: it stands on FSharp.Core and the BCL alone"
   ]
 
 do TestInfrastructure.Ratchet.register TestInfrastructure.Ratchet.Invariant tests |> ignore

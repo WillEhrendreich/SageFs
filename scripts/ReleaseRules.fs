@@ -319,6 +319,40 @@ let bumpPlanMessages (plan: BumpPlan) : string list =
       sprintf "      drop it: %s" (dropCommitCommand sha)
       "      then run dotnet fsi scripts/ship.fsx again." ]
 
+// ── the release package ─────────────────────────────────────────────────────
+
+/// The entries whose DIRECTORY path repeats a block of segments back to back, or has an empty segment:
+/// `host/runtimes/linux-x64/native/runtimes/linux-x64/native/libtree-sitter.so`, `pl/pl/…`,
+/// `host//SageFs.Host.dll`. A repeated directory block is never a deliberate layout. It means a
+/// `PackagePath` and a `Link` each carried the same directory, which is how the FSI host shipped:
+/// 43.2 MB of native libraries and every locale satellite landed one level too deep. ci-pipeline's
+/// verifyToolInstallable refuses a package that has one, so the same mistake cannot ship twice.
+/// Only directory segments are compared (the last segment is the file name, so `a/a` is a file in a
+/// directory, not a repeat), a directory entry's trailing slash is layout rather than an empty
+/// segment, and the compare is ordinal: package paths are case-sensitive, so `Pl/pl/…` is a different
+/// directory than `pl/pl/…`, not a doubled one.
+let entriesWithDoubledPaths (entries: string list) : string list =
+  let isDoubled (entry: string) =
+    if entry = "" then true
+    else
+      let raw = entry.Replace('\\', '/').Split('/')
+      let isDirectoryEntry = raw.Length > 1 && raw[raw.Length - 1] = ""
+      let segments = if isDirectoryEntry then raw[0 .. raw.Length - 2] else raw
+      let hasEmpty = segments |> Array.exists (fun s -> s = "")
+      let dirs =
+        if isDirectoryEntry || segments.Length <= 1 then segments
+        else segments[0 .. segments.Length - 2]
+      // The repeated unit can be one segment (`pl/pl/`) or several
+      // (`runtimes/linux-x64/native/runtimes/linux-x64/native/`), so compare every block with the block
+      // right after it rather than only neighbouring segments.
+      let hasRepeatedBlock =
+        seq { 1 .. dirs.Length / 2 }
+        |> Seq.exists (fun size ->
+          seq { 0 .. dirs.Length - 2 * size }
+          |> Seq.exists (fun start -> dirs[start .. start + size - 1] = dirs[start + size .. start + 2 * size - 1]))
+      hasEmpty || hasRepeatedBlock
+  entries |> List.filter isDoubled |> List.distinct
+
 // ── the local gate ───────────────────────────────────────────────────────────
 
 /// What the gate does when a tier goes red. A release stops at the first red and cancels the rest, which is the quick answer
@@ -334,19 +368,72 @@ type GateRequest =
   | Promote of commit: string * into: string
   | Usage of string
 
-/// The arguments the script was started with, with fsi's own `--` already dropped. A commit defaults to HEAD, and
-/// `--keep-going` is read from anywhere.
+/// What local-gate says about a flag it does not know. It names the flags that exist, because the caller who typed
+/// `--status` wanted something (the running gate's progress is `scripts/gate-tail.fsx -- --status`) and a bare
+/// "unknown option" makes them guess.
+let unknownOption (flag: string) : string =
+  sprintf "unknown option %s (flags: --force, --keep-going, --supersede, --promote <commit> <dir>; a commit is positional)" flag
+
+/// The arguments the script was started with, with fsi's own `--` already dropped. A commit defaults to HEAD.
+/// `--keep-going`, `--force` and `--supersede` are read from anywhere (a flag a caller drops silently is how a
+/// forced re-gate once reused a pass); `splitSupersede` owns the supersede policy and runs first in the one
+/// caller, so filtering `--supersede` here only gives a caller who forgot the safe refuse-other default.
+/// An unknown flag is a usage error, wherever it sits: it used to be read as a commit name, so
+/// `local-gate.fsx -- --status` ran `git rev-parse --status^{commit}` and wrote a junk record the next gate had to
+/// read. A flag is never a commit and never a promote target, `--force`/`--keep-going` beside `--promote`
+/// are refused rather than dropped, and surplus positionals are refused by name, so nothing reaches the
+/// gate's state on a mistyped command.
 let parseGateArgs (argv: string list) : GateRequest =
-  let args = argv |> List.filter (fun a -> a <> "--keep-going")
-  let mode =
-    match args.Length = argv.Length with
-    | true -> StopAtFirstRed
-    | false -> KeepGoing
-  match args with
-  | "--promote" :: commit :: into :: _ -> Promote(commit, into)
-  | "--promote" :: _ -> Usage "--promote needs a commit and a directory"
-  | "--force" :: rest -> Gate((match rest with c :: _ -> c | [] -> "HEAD"), true, mode)
-  | rest -> Gate((match rest with c :: _ -> c | [] -> "HEAD"), false, mode)
+  let keepGoing = List.contains "--keep-going" argv
+  let mode = if keepGoing then KeepGoing else StopAtFirstRed
+  let force = List.contains "--force" argv
+  let args = argv |> List.filter (fun a -> a <> "--keep-going" && a <> "--force" && a <> "--supersede")
+  // A commit a git rev-parse would read as an option, or an empty one: refused here, by name.
+  let commitRefusal (commit: string) : string option =
+    if commit = "" then Some "unexpected empty argument (usage: [<commit>] [--force], or --promote <commit> <dir>)"
+    elif commit.StartsWith "-" then Some(unknownOption commit)
+    else None
+  match args |> List.tryFind (fun a -> a.StartsWith "--" && a <> "--promote") with
+  | Some flag -> Usage(unknownOption flag)
+  | None ->
+    match args with
+    | "--promote" :: commit :: into :: [] ->
+      if force || keepGoing then Usage "--force and --keep-going do not apply to --promote (usage: --promote <commit> <dir>)"
+      else
+        match commitRefusal commit with
+        | Some message -> Usage message
+        | None ->
+          if into = "" then Usage "unexpected empty argument (usage: --promote <commit> <dir>)"
+          else Promote(commit, into)
+    | "--promote" :: commit :: into :: extra -> Usage(sprintf "unexpected arguments %s (usage: --promote <commit> <dir>)" (String.concat " " extra))
+    | "--promote" :: _ -> Usage "--promote needs a commit and a directory"
+    | [] -> Gate("HEAD", force, mode)
+    | [ commit ] ->
+      match commitRefusal commit with
+      | Some message -> Usage message
+      | None -> Gate(commit, force, mode)
+    | extra -> Usage(sprintf "unexpected arguments %s (usage: [<commit>] [--force], or --promote <commit> <dir>)" (String.concat " " extra))
+
+/// What `ship.fsx` was asked to do with the arguments left after `splitFresh` and `splitSupersede` have
+/// taken theirs: gate a named commit, or gate HEAD through the bump plan.
+type ShipRequest =
+  | ShipGate of commit: string option
+  | ShipUsage of string
+
+/// Ship's one usage line, named in every refusal below.
+let shipUsageText = "[<commit>] [--fresh] [--supersede]"
+
+/// The arguments ship still holds once `--fresh` and `--supersede` are split out. Ship used to take the
+/// first token as the commit and ignore the rest, so `ship one two` shipped `one` and `ship --bogus` died
+/// inside git with a raw rev-parse error. Both are usage errors here, refused before any bump or gate,
+/// naming what ship actually accepts. A commit is positional and never starts with `-`.
+let parseShipArgs (argv: string list) : ShipRequest =
+  match argv with
+  | [] -> ShipGate None
+  | [ commit ] when commit <> "" && not (commit.StartsWith "-") -> ShipGate(Some commit)
+  | [ commit ] when commit.StartsWith "-" -> ShipUsage(sprintf "unknown option %s (usage: ship.fsx %s; a commit is positional)" commit shipUsageText)
+  | [ "" ] -> ShipUsage(sprintf "unexpected empty argument (usage: ship.fsx %s)" shipUsageText)
+  | extra -> ShipUsage(sprintf "unexpected arguments %s (usage: ship.fsx %s)" (String.concat " " extra) shipUsageText)
 
 /// What a gate does when another gate, for a DIFFERENT commit, already holds the lock. Several agents ship from one
 /// checkout, and the older gate may be the other agent's disjoint work: its verdict is not worthless just because a

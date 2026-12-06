@@ -47,6 +47,8 @@
 // which works from Linux.)
 
 #r "nuget: Partas.Build, 0.4.0-alpha.3"
+// The release package's layout rule (entriesWithDoubledPaths), defined in the same pure file as the pre-push hook's rules.
+#load "scripts/ReleaseRules.fs"
 
 open System
 open System.IO
@@ -188,6 +190,12 @@ let verifyToolInstallable () =
     match strayGrammars with
     | [] -> ()
     | stray -> failwithf "%s bundles tree-sitter grammars SageFs never loads: %s" (Path.GetFileName nupkg) (String.concat ", " stray)
+    // A repeated or empty path segment means a PackagePath and a Link each carried the same directory.
+    // The host shipped that way once: every native library and locale satellite one level too deep.
+    let doubled = zip.Entries |> Seq.map (fun e -> e.FullName) |> Seq.toList |> ReleaseRules.entriesWithDoubledPaths
+    match doubled with
+    | [] -> ()
+    | paths -> failwithf "%s packs %d file(s) under a repeated directory segment, e.g. %s. Check PackagePath and Link in SageFs.fsproj." (Path.GetFileName nupkg) paths.Length (List.head paths)
     let missing = requiredToolTfms |> List.filter (fun t -> not (List.contains t tfms))
     let unexpected = tfms |> List.filter (fun t -> not (List.contains t requiredToolTfms))
     match missing, unexpected with

@@ -166,7 +166,10 @@ let reuse, withSupersede =
 // and leaves the other gate alone.
 let supersede, shipArguments = ReleaseRules.splitSupersede withSupersede
 
-let private given = shipArguments |> List.tryHead
+let private given =
+  match ReleaseRules.parseShipArgs shipArguments with
+  | ReleaseRules.ShipGate commit -> commit
+  | ReleaseRules.ShipUsage message -> die [ sprintf "ship: %s" message ]
 
 match reuse with
 | ReleaseRules.ForceFresh -> Environment.SetEnvironmentVariable("SAGEFS_FRESH", "1")
