@@ -140,8 +140,9 @@ module ClientSetup =
     | ClaudeDesktop ->
       { Client = client; File = "claude_desktop_config.json (Settings, Developer, Edit Config)"; Key = "mcpServers"; Text = jsonFor "mcpServers" "" registration; Source = "https://modelcontextprotocol.io/quickstart/user" }
 
-  /// The snippet the setup page documents: the shape every install understands, with the bare command a user's own
-  /// shell resolves. `sagefs setup` writes `snippetFor` with the registration this machine needs instead.
+  /// The snippet the setup page documents and the shape a project file gets: the bare command a shell resolves, so the
+  /// file a repository carries is the same file on every machine. The files in a user's own home get `snippetFor` with
+  /// the registration this machine needs, because nothing starts those from a shell.
   let snippet (client: Client) : Snippet =
     snippetFor client { Executable = "sagefs"; Arguments = [ "mcp" ]; Environment = [] }
 
@@ -164,7 +165,7 @@ module ClientSetup =
     | ServersNotAnObject key ->
       sprintf "The file has a '%s' key that is not an object, so it was left alone. → Fix that key, or add the sagefs entry by hand from the snippet." key
     | DifferentSageFsEntry found ->
-      sprintf "The file already has a server called sagefs that is not the stdio bridge: %s. → Replace it by hand with the snippet if you mean to." found
+      sprintf "The file already has a server called sagefs that starts a different program: %s. → Replace it by hand with the entry printed below if you mean to." found
 
   let private strict = JsonDocumentOptions(CommentHandling = JsonCommentHandling.Disallow, AllowTrailingCommas = false)
 
@@ -185,16 +186,25 @@ module ClientSetup =
       | false, _ -> None
     | _ -> None
 
-  /// The bare-name bridge, the shape the docs show and the shape this tool wrote for years. An entry that names a
-  /// directory other than bare `sagefs` is a different program, and merge refuses it below.
-  let private isStdioBridge (entry: JsonNode) : bool =
+  /// Whether an entry starts SageFs, however it spells the path: bare `sagefs`, an absolute apphost, or the dotnet host
+  /// running the SageFs assembly. Two entries that pass this name the same server, so one is the other machine's shape
+  /// of it and is replaced rather than refused.
+  let private startsSageFs (entry: JsonNode) : bool =
+    let argsOf (o: JsonObject) =
+      match o["args"] with
+      | :? JsonArray as a -> a |> Seq.map stringOf |> Seq.toList
+      | _ -> []
+    let named (command: string) (name: string) =
+      String.Equals(IO.Path.GetFileName command, name, StringComparison.OrdinalIgnoreCase)
     match entry with
     | :? JsonObject as o ->
-      let args =
-        match o["args"] with
-        | :? JsonArray as a -> a |> Seq.map stringOf |> Seq.toList
-        | _ -> []
-      stringOf o["command"] = Some "sagefs" && args = [ Some "mcp" ]
+      match stringOf o["command"] with
+      | None -> false
+      | Some command ->
+        let args = argsOf o
+        (named command "sagefs" && args = [ Some "mcp" ])
+        || (named command "dotnet"
+            && args |> List.truncate 1 |> List.exists (fun a -> a |> Option.exists (fun t -> t.EndsWith("SageFs.dll", StringComparison.OrdinalIgnoreCase))))
     | _ -> false
 
   let private field (node: JsonNode) (name: string) =
@@ -209,21 +219,12 @@ module ClientSetup =
     let written = JsonNode.Parse(snippet.Text, documentOptions = strict)
     written[snippet.Key]["sagefs"]
 
-  /// Whether an existing entry is exactly what this snippet would write: command, arguments and environment. A second
-  /// setup then has nothing to do.
+  /// Whether an existing entry is exactly what this snippet would write: command, arguments, type and environment. A
+  /// second setup then has nothing to do.
   let private isSameEntry (present: JsonNode) (snippet: Snippet) : bool =
     try
       let candidate = entryOf snippet
-      [ "command"; "args"; "env" ] |> List.forall (fun name -> field present name = field candidate name)
-    with :? JsonException -> false
-
-  /// Whether an existing entry starts the same program the snippet would, whatever environment it carries. That is the
-  /// registration written before SageFs knew it needed a runtime root, and it is also the one that points at the wrong
-  /// runtime, so it is replaced rather than refused.
-  let private isSameProgram (present: JsonNode) (snippet: Snippet) : bool =
-    try
-      let candidate = entryOf snippet
-      [ "command"; "args" ] |> List.forall (fun name -> field present name = field candidate name)
+      [ "command"; "args"; "type"; "env" ] |> List.forall (fun name -> field present name = field candidate name)
     with :? JsonException -> false
 
   /// Add the sagefs entry to a client's config file, which may hold other servers. Every other key and server is
@@ -240,10 +241,21 @@ module ClientSetup =
       | Error reason -> Refused reason
       | Ok null -> Refused(NotJson "the file holds null")
       | Ok(:? JsonObject as root) ->
+        let candidate = entryOf snippet
         let add (servers: JsonObject) =
-          let whole = JsonNode.Parse(snippet.Text, documentOptions = strict)
-          let entry = whole[snippet.Key]["sagefs"]
-          servers["sagefs"] <- entry.DeepClone()
+          servers["sagefs"] <- candidate.DeepClone()
+          Merged(indented root)
+        // The entry that is there starts SageFs, so only the keys this setup decides are written. Anything the author
+        // added (`disabled`, `timeout`, their own `env`) survives: a setup run is not a reason to lose an edit.
+        let rewrite (servers: JsonObject) (present: JsonObject) =
+          for name in [ "command"; "args"; "type" ] do
+            match candidate[name] with
+            | null -> ()
+            | value -> present[name] <- value.DeepClone()
+          match candidate["env"] with
+          | null -> ()
+          | env -> present["env"] <- env.DeepClone()
+          servers["sagefs"] <- present
           Merged(indented root)
         match root[snippet.Key] with
         | null ->
@@ -254,7 +266,7 @@ module ClientSetup =
           match servers["sagefs"] with
           | null -> add servers
           | present when isSameEntry present snippet -> AlreadyPresent
-          | present when isSameProgram present snippet -> add servers
+          | present when startsSageFs present && startsSageFs candidate -> rewrite servers (present.AsObject())
           | present -> Refused(DifferentSageFsEntry(present.ToJsonString()))
         | _ -> Refused(ServersNotAnObject snippet.Key)
       | Ok _ -> Refused NotAnObject

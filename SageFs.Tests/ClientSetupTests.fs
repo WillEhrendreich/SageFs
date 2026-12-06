@@ -138,13 +138,22 @@ let clientSetupTests =
         | Merged once -> ClientSetup.merge once snippet |> Expect.equal (sprintf "%A second merge" client) AlreadyPresent
         | other -> failtestf "expected Merged, got %A" other
 
-    testCase "WHY - a sagefs entry that points somewhere else is refused and named, not overwritten" <| fun _ ->
+    testCase "WHY - an entry that names a different program is refused and named, not overwritten" <| fun _ ->
       let snippet = ClientSetup.snippet Cursor
-      let existing = """{ "mcpServers": { "sagefs": { "command": "/opt/old/sagefs", "args": ["mcp"] } } }"""
+      let existing = """{ "mcpServers": { "sagefs": { "command": "/opt/old/other", "args": ["mcp"] } } }"""
       match ClientSetup.merge existing snippet with
       | Refused(DifferentSageFsEntry found) ->
-        found |> Expect.stringContains "names what is there" "/opt/old/sagefs"
+        found |> Expect.stringContains "names what is there" "/opt/old/other"
       | other -> failtestf "expected DifferentSageFsEntry, got %A" other
+
+    testCase "WHY - a sagefs at another absolute path is this tool under another install, so it is replaced" <| fun _ ->
+      let existing = """{ "mcpServers": { "sagefs": { "command": "/opt/old/sagefs", "args": ["mcp"] } } }"""
+      match ClientSetup.merge existing (ClientSetup.snippet Cursor) with
+      | Merged text ->
+        let root = parse text
+        let entry = root["mcpServers"]["sagefs"]
+        str entry["command"] |> Expect.equal "the entry names the bare command again" "sagefs"
+      | other -> failtestf "expected the stale path to be replaced, got %A" other
 
     testCase "WHY - the setup page opens with the stdio registration and explains why an HTTP registration loses its tools" <| fun _ ->
       let page = ClientSetup.page
@@ -225,16 +234,70 @@ let setupCommandTests =
       str entry["command"]
       |> Expect.equal "the user-level file names the running host" System.Environment.ProcessPath
 
-    testCase "WHY - an entry that starts the same program with the wrong runtime root is replaced, not reported as present" <| fun _ ->
+    testCase "WHY - an entry with the wrong runtime root is replaced, and one with no runtime root in the snippet keeps its own" <| fun _ ->
       let stale =
         """{ "mcpServers": { "sagefs": { "command": "sagefs", "args": ["mcp"], "env": { "DOTNET_ROOT": "/usr/share/dotnet" } } } }"""
-      let fresh = ClientSetup.snippet ClaudeCode
-      match ClientSetup.merge stale fresh with
+      let machine = { Executable = "/opt/sagefs/bin/sagefs"; Arguments = [ "mcp" ]; Environment = [ "DOTNET_ROOT", "/opt/dotnet" ] }
+      match ClientSetup.merge stale (ClientSetup.snippetFor ClaudeDesktop machine) with
       | Merged text ->
         let root = parse text
         let entry = root["mcpServers"]["sagefs"]
-        entry["env"] |> Expect.isNull "the stale root is gone with the entry it belonged to"
+        let env = entry["env"]
+        str env["DOTNET_ROOT"] |> Expect.equal "the wrong root is replaced by this machine's" "/opt/dotnet"
       | other -> failtestf "expected the stale entry to be replaced, got %A" other
+      // A project file's snippet carries no environment, so an env the author set there is left as it is instead of
+      // being deleted by a routine setup run.
+      let authored =
+        """{ "mcpServers": { "sagefs": { "command": "/opt/sagefs/bin/sagefs", "args": ["mcp"], "env": { "PATH": "/opt/bin" } } } }"""
+      match ClientSetup.merge authored (ClientSetup.snippet ClaudeCode) with
+      | Merged text ->
+        let root = parse text
+        let entry = root["mcpServers"]["sagefs"]
+        let env = entry["env"]
+        str env["PATH"] |> Expect.equal "the author's env survives" "/opt/bin"
+      | other -> failtestf "expected the entry to be rewritten, got %A" other
+
+    testCase "WHY - an entry that starts SageFs is rewritten only where this setup decided, so a hand edit survives" <| fun _ ->
+      let present =
+        """{ "mcpServers": { "sagefs": { "command": "sagefs", "args": ["mcp"], "env": { "DOTNET_ROOT": "/usr/share/dotnet" }, "disabled": true } } }"""
+      let machine = { Executable = "/opt/sagefs/bin/sagefs"; Arguments = [ "mcp" ]; Environment = [ "DOTNET_ROOT", "/opt/dotnet" ] }
+      let candidate = ClientSetup.snippetFor ClaudeDesktop machine
+      match ClientSetup.merge present candidate with
+      | Merged text ->
+        let root = parse text
+        let entry = root["mcpServers"]["sagefs"]
+        entry["disabled"].ToJsonString() |> Expect.equal "the author's key is still there" "true"
+        let env = entry["env"]
+        str env["DOTNET_ROOT"] |> Expect.notEqual "and the runtime root is this machine's" "/usr/share/dotnet"
+        str entry["command"] |> Expect.equal "the program is the snippet's" "/opt/sagefs/bin/sagefs"
+      | other -> failtestf "expected the entry to be rewritten, got %A" other
+
+    testCase "WHY - a project file that this tool polluted with an absolute path is cleaned by the next write" <| fun _ ->
+      let present =
+        """{ "mcpServers": { "sagefs": { "command": "/home/someone/.dotnet/tools/sagefs", "args": ["mcp"], "env": { "DOTNET_ROOT": "/opt/dotnet" } } } }"""
+      match ClientSetup.merge present (ClientSetup.snippet ClaudeCode) with
+      | Merged text ->
+        let root = parse text
+        let entry = root["mcpServers"]["sagefs"]
+        str entry["command"] |> Expect.equal "the shared file names the bare command again" "sagefs"
+      | other -> failtestf "expected the polluted entry to be replaced, got %A" other
+
+    testCase "WHY - the docs' bare snippet in the user-level file is replaced, because a desktop client cannot resolve the name" <| fun _ ->
+      let present = """{ "mcpServers": { "sagefs": { "command": "sagefs", "args": ["mcp"] } } }"""
+      let machine = { Executable = "/opt/sagefs/bin/sagefs"; Arguments = [ "mcp" ]; Environment = [ "DOTNET_ROOT", "/opt/dotnet" ] }
+      match ClientSetup.merge present (ClientSetup.snippetFor ClaudeDesktop machine) with
+      | Merged text ->
+        let root = parse text
+        let entry = root["mcpServers"]["sagefs"]
+        str entry["command"]
+        |> Expect.equal "the entry names the program the snippet carries" "/opt/sagefs/bin/sagefs"
+      | other -> failtestf "expected the bare entry to be replaced, got %A" other
+
+    testCase "WHY - an entry that starts something else is still refused, so a setup never repoints another server" <| fun _ ->
+      let present = """{ "mcpServers": { "sagefs": { "command": "/opt/other/thing", "args": ["mcp"] } } }"""
+      match ClientSetup.merge present (ClientSetup.snippet ClaudeCode) with
+      | Refused(DifferentSageFsEntry _) -> ()
+      | other -> failtestf "expected a refusal, got %A" other
 
     testCase "WHY - a config the merge refuses is left byte-identical and the command exits 1" <| fun _ ->
       withTempDir (fun dir ->
