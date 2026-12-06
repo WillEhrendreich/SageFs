@@ -96,6 +96,20 @@ let daemonPortTests =
         message |> Expect.stringContains "names what it takes" "--mcp-port"
       | None -> failtest "an unknown flag was refused"
 
+    testCase "WHY — a single-dash flag is refused too: `-p` was ignored, so stop acted on the default daemon" <| fun _ ->
+      match DaemonPort.refuseUnknown "stop" [ "--mcp-port"; "--port" ] [ "-p"; "39749" ] with
+      | Some message -> message |> Expect.stringContains "names the flag" "-p"
+      | None -> failtest "a single-dash flag was refused"
+      DaemonPort.refuseUnknown "stop" [ "--mcp-port"; "-h" ] [ "-h" ] |> Expect.equal "a flag the verb does take passes" None
+
+    testCase "WHY — a port flag that names no port is an argument error, because falling back acts on another daemon" <| fun _ ->
+      DaemonPort.invalidPortFlag [ "--port"; "abc" ] |> Expect.isSome "a value that is not a number"
+      DaemonPort.invalidPortFlag [ "--mcp-port" ] |> Expect.isSome "a flag with nothing after it"
+      DaemonPort.invalidPortFlag [ "--port"; "0" ] |> Expect.isSome "port zero"
+      DaemonPort.invalidPortFlag [ "--port"; "39999" ] |> Expect.isNone "a real port"
+      DaemonPort.invalidPortFlag [] |> Expect.isNone "no port flag at all"
+      DaemonPort.argumentProblem "stop" [ "--mcp-port"; "--port" ] [ "-p"; "1" ] |> Expect.isSome "the verb reports it"
+
     testCase "WHY — the command line owns the port only when it names something other than the configured one" <| fun _ ->
       DaemonPort.hasOwnPortWith 37749 [] |> Expect.isFalse "no flag means the daemon everybody shares"
       DaemonPort.hasOwnPortWith 37749 [ "--mcp-port"; "37749" ] |> Expect.isFalse "naming what is configured changes nothing"

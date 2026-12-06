@@ -29,10 +29,33 @@ module DaemonPort =
   /// believes it obeyed: `sagefs stop --port 39999` (the spelling `sagefs call` uses) ignored the port and stopped the
   /// daemon on the default port instead, which was somebody else's.
   let refuseUnknown (verb: string) (allowed: string list) (args: string list) : string option =
-    match args |> List.filter (fun a -> a.StartsWith "--" && not (List.contains a allowed)) with
+    match args |> List.filter (fun a -> a.Length > 1 && a.StartsWith "-" && not (List.contains a allowed)) with
     | [] -> None
     | unknown :: _ ->
       Some(sprintf "sagefs %s: %s is not a flag of `sagefs %s`. → The flags are %s." verb unknown verb (String.concat ", " allowed))
+
+  /// A port flag that is present but names nothing is an argument error, not a reason to fall back to the configured
+  /// port: that fallback is how `sagefs stop -p 47700` stopped the daemon on 37749 instead.
+  let invalidPortFlag (args: string list) : string option =
+    let isPortFlag (a: string) = a = "--mcp-port" || a = "--port"
+    let rec find (rest: string list) =
+      match rest with
+      | [ flag ] when isPortFlag flag -> Some(sprintf "%s has no value" flag)
+      | flag :: value :: _ when isPortFlag flag ->
+        match Int32.TryParse value with
+        | true, port when port > 0 && port < 65536 -> None
+        | _ -> Some(sprintf "%s %s does not name a port" flag value)
+      | _ :: tail -> find tail
+      | [] -> None
+    find args
+
+  /// What is wrong with a verb's arguments, if anything: a flag it does not take, or a port flag that names no port.
+  let argumentProblem (verb: string) (allowed: string list) (args: string list) : string option =
+    match refuseUnknown verb allowed args with
+    | Some message -> Some message
+    | None ->
+      invalidPortFlag args
+      |> Option.map (fun message -> sprintf "sagefs %s: %s." verb message)
   /// The port a run that names no `--mcp-port` uses: the environment, then the port the Settings panel
   /// persisted, then the default. This is the port the user's own daemon is on, whatever set it there,
   /// and it is what "home port" means everywhere below.

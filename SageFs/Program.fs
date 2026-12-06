@@ -1221,9 +1221,9 @@ let main args =
     0
 
   | Stop ->
-    match DaemonPort.refuseUnknown "stop" [ "--mcp-port"; "--port"; "--help" ] (args |> Array.skip 1 |> Array.toList) with
+    match DaemonPort.argumentProblem "stop" [ "--mcp-port"; "--port"; "--help" ] (args |> Array.skip 1 |> Array.toList) with
     | Some message ->
-      eprintfn "%s" message
+      eprintfn "%s Nothing was stopped." message
       2
     | None ->
       let mcpPort = resolveMcpPort args
@@ -1232,7 +1232,7 @@ let main args =
         (restartersOn mcpPort) mcpPort
 
   | Status ->
-    match DaemonPort.refuseUnknown "status" [ "--mcp-port"; "--port"; "--help" ] (args |> Array.skip 1 |> Array.toList) with
+    match DaemonPort.argumentProblem "status" [ "--mcp-port"; "--port"; "--help" ] (args |> Array.skip 1 |> Array.toList) with
     | Some message ->
       eprintfn "%s" message
       2
