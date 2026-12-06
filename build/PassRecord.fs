@@ -381,3 +381,30 @@ module PassRecord =
       |> Array.sortByDescending (fun d -> Directory.GetLastWriteTimeUtc d)
       |> Array.skip (min keepCommits (Directory.GetDirectories directory).Length)
       |> Array.iter (fun d -> try Directory.Delete(d, true) with _ -> ())
+
+  // ---- finding a tier's own row -----------------------------------------------------------------------------
+  // A tier writes its trust row to its own ledger file beside its clone, and the stage merges those files into one
+  // pass ledger when the last tier exits. The hook that keeps a tier's pass record runs between those moments, with
+  // the tier's process gone and the merge still ahead of it, so a lookup that reads only the merged ledger finds
+  // nothing and the record is silently dropped. These two functions are that lookup, with both places named.
+
+  /// The tier a ledger row is about, or None when the row is blank, unreadable or carries no tier name.
+  let tierOfRow (row: string) : string option =
+    if row.Trim() = "" then
+      None
+    else
+      try
+        match System.Text.Json.JsonDocument.Parse(row).RootElement.TryGetProperty "Tier" with
+        | true, e when e.ValueKind = System.Text.Json.JsonValueKind.String -> Some(e.GetString())
+        | _ -> None
+      with _ ->
+        None
+
+  /// The rows that belong to `tier`, its own file first and then the merged ledger, in the order they were written, so
+  /// the last one is the newest. Rows written earlier for the same tier in the same run are the same row twice.
+  let rowsFor (tier: string) (ownRows: string list) (mergedRows: string list) : string list =
+    ownRows @ mergedRows |> List.filter (fun row -> tierOfRow row = Some tier)
+
+  /// The newest row for `tier`, or "" when it has none.
+  let rowFor (tier: string) (ownRows: string list) (mergedRows: string list) : string =
+    rowsFor tier ownRows mergedRows |> List.tryLast |> Option.defaultValue ""

@@ -271,5 +271,39 @@ let writeTests =
         |> Expect.isEmpty "no temp file survives the writers")
   ]
 
+/// Finding a tier's own row. A tier's process writes its trust row to its own file and exits; the stage merges every
+/// tier's file into the pass ledger when the LAST tier exits. The hook that keeps a green tier's record runs in
+/// between, and on 2026-12-06 it read only the merged ledger, found nothing, and kept nothing — every tier still relied
+/// on the end-of-stage sweep, so an interruption still lost the whole stage's work.
+let rowTests =
+  testList "Finding a tier's row" [
+    let own tier = sprintf "{\"Tier\":\"%s\",\"Verdict\":\"Trusted\",\"Ran\":1}" tier
+    let other = own "--integration-browser"
+
+    testCase "WHY — a row in the tier's own file is found before the merge has happened" <| fun _ ->
+      let found = PassRecord.rowFor "--integration-hr" [ own "--integration-hr" ] []
+      found |> Expect.stringContains "the row the tier wrote as its process exited" "\"Ran\":1"
+
+    testCase "the merged ledger is read too, so the sweep after the merge still finds it" <| fun _ ->
+      PassRecord.rowFor "--integration-hr" [] [ own "--integration-hr" ]
+      |> Expect.stringContains "the merged copy" "\"Tier\":\"--integration-hr\""
+
+    testCase "another tier's row is never mistaken for this one" <| fun _ ->
+      PassRecord.rowFor "--integration-hr" [ other ] [ other ] |> Expect.equal "no row for a tier that did not report" ""
+
+    testCase "the newest row wins, from whichever place it is in" <| fun _ ->
+      let stale = sprintf "{\"Tier\":\"--integration-hr\",\"Verdict\":\"NoReport\"}"
+      PassRecord.rowFor "--integration-hr" [ stale ] [ own "--integration-hr" ]
+      |> Expect.stringContains "the merged row was written later" "Trusted"
+
+    testCase "a line that is not a ledger row is not a row for anyone" <| fun _ ->
+      let rows = [ ""; "   "; "{oops"; "{\"Verdict\":\"Trusted\"}"; "{\"Tier\":42}" ]
+      for tier in [ "--integration-hr"; "--ratchets"; "" ] do
+        PassRecord.rowFor tier rows rows |> Expect.equal (sprintf "nothing in that list names %s" tier) ""
+
+    testProperty "PROPERTY: rowFor is the last row of rowsFor" <| fun (own: string list) (merged: string list) ->
+      PassRecord.rowFor "--integration-hr" own merged = (PassRecord.rowsFor "--integration-hr" own merged |> List.tryLast |> Option.defaultValue "")
+  ]
+
 [<Tests>]
-let tests = testList "Pass record suite" [ decisionTests; formatTests; closureTests; storeTests; keepTests; writeTests ]
+let tests = testList "Pass record suite" [ decisionTests; formatTests; closureTests; storeTests; keepTests; writeTests; rowTests ]

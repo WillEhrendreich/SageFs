@@ -675,6 +675,18 @@ let wiringTests =
       fsproj |> Expect.stringContains "Link carries the relative file path" "Link=\"%(RecursiveDir)%(Filename)%(Extension)\""
       fsproj.Contains "host\\%(RecursiveDir)\"" |> Expect.isFalse "RecursiveDir is not in PackagePath as well as Link: that packed every host file one level too deep"
 
+    testCase "WHY — a tier's pass record is kept from its own ledger row, not from a merge that has not happened yet" <| fun _ ->
+      let pipeline = read "ci-pipeline.fsx"
+      pipeline
+      |> Expect.stringContains "the lookup goes through the one function that knows both places" "PassRecord.rowsFor"
+      pipeline
+      |> Expect.stringContains "and it reads the tier's own file beside its clone" "Path.Combine(tierWork, TierPlan.fileNameOf tier + \".jsonl\")"
+      let hook = pipeline.IndexOf "if code = 0 && not cancelled then recordTierPass t seconds"
+      let merge = pipeline.IndexOf "File.AppendAllText(trustLedger, File.ReadAllText ledger)"
+      (hook, merge) |> Expect.isLessThan "the hook runs as each tier exits, before the merge at the end of the stage"
+      pipeline
+      |> Expect.stringContains "a refused record says why on the gate's own output" "not kept (the checkout is dirty)"
+
     testCase "WHY — ship asks the pure parser before it bumps: its own tryHead handed a surplus argument silently to the first positional" <| fun _ ->
       let ship = read "scripts/ship.fsx"
       ship |> Expect.stringContains "ship validates through ReleaseRules" "ReleaseRules.parseShipArgs"

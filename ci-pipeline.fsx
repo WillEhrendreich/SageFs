@@ -1334,21 +1334,30 @@ type TrustLine =
     Red: bool }
 
 /// Join what the pipeline invoked with what each test process reported.
+/// The rows of one ledger file, blank lines dropped. Both ledgers are append-only JSONL.
+let readLedgerRows (path: string) : string list =
+  match File.Exists path with
+  | false -> []
+  | true -> File.ReadAllLines path |> Array.filter (fun l -> l.Trim() <> "") |> Array.toList
+
+/// Every row this run has for `tier`: the tier's own ledger file, which its process writes as it exits, and the merged
+/// pass ledger, which the stage writes when the LAST tier exits. A reader that looks only at the merged ledger sees
+/// nothing while tiers are still finishing — which is exactly when a green tier's pass record has to be kept.
+let tierLedgerRows (tier: string) : string list =
+  PassRecord.rowsFor
+    tier
+    (readLedgerRows (Path.Combine(tierWork, TierPlan.fileNameOf tier + ".jsonl")))
+    (readLedgerRows trustLedger)
+
 let tierTrustLines () =
-  let rows =
-    match File.Exists trustLedger with
-    | false -> []
-    | true ->
-      File.ReadAllLines trustLedger
-      |> Array.filter (fun l -> l.Trim() <> "")
-      |> Array.map (fun l -> JsonDocument.Parse(l).RootElement.Clone())
-      |> Array.toList
+  let rowsOf (tier: string) =
+    tierLedgerRows tier |> List.map (fun l -> JsonDocument.Parse(l).RootElement.Clone())
   let str (e: JsonElement) (name: string) =
     match e.GetProperty(name).ValueKind with
     | JsonValueKind.Number -> string (e.GetProperty(name).GetInt32())
     | _ -> e.GetProperty(name).GetString()
   [ for (tier, _args, stepOk) in List.ofSeq invokedTiers ->
-      match rows |> List.filter (fun r -> str r "Tier" = tier) |> List.tryLast with
+      match rowsOf tier |> List.filter (fun r -> str r "Tier" = tier) |> List.tryLast with
       | None ->
         let cancelled = cancelledByFailFast.TryGetValue tier
         { Tier = tier; Registered = "?"; Ran = "?"; Passed = "?"; Failed = "?"; Errored = "?"; Ignored = "?"
@@ -1465,15 +1474,7 @@ let renderTrustTable (lines: TrustLine list) =
 
 /// The row a tier's process wrote to the trust ledger, verbatim: what a record carries so a reused tier's row is the original.
 let ledgerRowOf (tier: string) : string =
-  match File.Exists trustLedger with
-  | false -> ""
-  | true ->
-    File.ReadAllLines trustLedger
-    |> Array.filter (fun l ->
-      l.Trim() <> ""
-      && (try JsonDocument.Parse(l).RootElement.GetProperty("Tier").GetString() = tier with _ -> false))
-    |> Array.tryLast
-    |> Option.defaultValue ""
+  tierLedgerRows tier |> List.tryLast |> Option.defaultValue ""
 
 /// Every tier that RAN and came out Trusted, on a clean tree, leaves a record for its inputs — written the moment
 /// the tier's process exits green (see `recordTierPass` above), and again here only for a tier that has no record
@@ -1500,9 +1501,11 @@ let recordPassFor (tier: TierPlan.Tier) (seconds: float) : unit =
           printfn "pass records: %-28s kept, green in %.0fs: a rerun of %s does not run it again (record %s)"
             tier.Name seconds (sha.Substring(0, min 8 sha.Length)) (record.Key.Substring(0, 12))
         with e -> printfn "pass records: could not record %s (%s)" tier.Name e.Message
-    | _ -> ()
-  | Store.At _, TreeState.Dirty, _ -> ()
-  | _ -> ()
+    | (false, _), _ -> printfn "pass records: %-28s not kept (no pass inputs for this tier)" tier.Name
+    | (true, _), None -> printfn "pass records: %-28s not kept (no trust row for it yet)" tier.Name
+  | Store.At _, TreeState.Dirty, _ -> printfn "pass records: %-28s not kept (the checkout is dirty)" tier.Name
+  | Store.Disabled, _, _ -> printfn "pass records: %-28s not kept (no gate store on this machine)" tier.Name
+  | Store.At _, _, Result.Error why -> printfn "pass records: %-28s not kept (cannot read HEAD: %s)" tier.Name why
 
 /// What the end-of-stage sweep still has to do after the per-tier writes, and the hook `runTier` calls.
 let recordGreenPasses (ran: TierPlan.Tier list) : unit =
