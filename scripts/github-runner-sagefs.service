@@ -1,0 +1,37 @@
+# The self-hosted GitHub Actions runner that builds and publishes SageFs releases.
+#
+# Install it (as the user who owns ~/.local/share/github-runner/sagefs):
+#   cp scripts/github-runner-sagefs.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now github-runner-sagefs.service
+#
+# Restart=always, not on-failure: on 2026-12-05 the listener exited with a clean status and the unit stayed down
+# for eighteen hours, so every push in that window would have queued forever while each local step of ship.fsx
+# said the release was fine. A clean exit is still an outage here, and systemd only skips the restart for a stop
+# an operator asked for (systemctl --user stop), which is the distinction that matters.
+[Unit]
+Description=GitHub Actions self-hosted runner for WillEhrendreich/SageFs (label sagefs-local)
+After=network-online.target
+# A runner that cannot start must not start forever: six tries in ten minutes, then systemd leaves it failed and
+# `systemctl --user status` and scripts/runner-health.fsx both name it, instead of a restart loop nobody reads.
+StartLimitIntervalSec=600
+StartLimitBurst=6
+
+[Service]
+WorkingDirectory=/home/will/.local/share/github-runner/sagefs
+ExecStart=/home/will/.local/share/github-runner/sagefs/run.sh
+# No DISPLAY / WAYLAND_DISPLAY: Electron and Chromium suites must take their
+# headless xvfb path and can never open windows on the desktop session.
+UnsetEnvironment=DISPLAY WAYLAND_DISPLAY
+Restart=always
+RestartSec=15
+# The whole cgroup, not just run.sh: with KillMode=process a restart left the previous Runner.Listener (and its
+# run-helper) alive in the new unit's cgroup, and the two listeners fought over one runner identity ("A session
+# for this runner already exists. Conflict. Retrying until reconnected"), so a restarted runner took half a minute
+# to be usable and a stale listener could pick up a job the unit believed it had replaced.
+KillMode=control-group
+TimeoutStopSec=5min
+Nice=5
+
+[Install]
+WantedBy=default.target

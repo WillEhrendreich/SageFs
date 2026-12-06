@@ -291,6 +291,19 @@ match (start repo "dotnet" (fsiScript "local-gate.fsx" gateArguments) false).Cod
 // SageFs is always the right call). A version-skewed daemon costs signal, so this is not optional.
 mustRun "the local install" repo "dotnet" (fsiScript "install-local.fsx" [ "--"; sha; "--force" ])
 
+// A push only becomes a release if the self-hosted runner picks it up. On 2026-12-05 the runner's listener exited
+// cleanly and its unit, which restarted only failures, stayed down eighteen hours; a push in that window would
+// have queued forever while every step above this one reported success. Ask first, and refuse rather than push into
+// a queue nothing is draining. The gate and the local install are already done at this point, so the commit is
+// still the one to push once the runner is back.
+match start repo "dotnet" (fsiScript "runner-health.fsx" []) true with
+  | { Code = 0; Output = report } -> printfn "%s" (report.TrimEnd())
+  | { Code = code; Output = report } ->
+    die
+      [ report.TrimEnd()
+        sprintf "ship: the self-hosted runner cannot take a job (exit %d), so nothing was pushed and no release was queued." code
+        "      the commit above is gated and installed on this machine: fix the runner, then run ship again with the same commit." ]
+
 mustRun "the push" repo "git" [ "-C"; repo; "push"; "origin"; sprintf "%s:refs/heads/master" sha ]
 let pushedAt = DateTimeOffset.UtcNow
 printfn "ship: pushed %s; the self-hosted runner promotes its bundle to publish" (sha.Substring(0, 8))

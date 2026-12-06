@@ -564,6 +564,31 @@ let wiringTests =
       ship |> Expect.stringContains "ship runs the gate script" "\"local-gate.fsx\""
       ship |> Expect.stringContains "ship runs the bump script" "\"bump-version.fsx\""
 
+    testCase "WHY — ship asks the runner before it pushes: a push into a queue nothing drains is a release that never happens" <| fun _ ->
+      // On 2026-12-05 the runner's listener exited cleanly and its unit, which restarted only failures, stayed down
+      // eighteen hours. Every local step of a ship in that window said the release was fine, and the push would have
+      // queued forever. The check runs before the push, and a runner that cannot take a job stops the ship.
+      let ship = read "scripts/ship.fsx"
+      let at (needle: string) =
+        match ship.IndexOf needle with
+        | -1 -> failtestf "scripts/ship.fsx no longer contains %s" needle
+        | index -> index
+      let check = at "runner-health.fsx"
+      let push = at "\"push\"; \"origin\""
+      Expect.isTrue "the runner is asked before anything is pushed" (check < push)
+      ship |> Expect.stringContains "the refusal says nothing was pushed" "so nothing was pushed"
+
+    testCase "WHY — the runner unit restarts on any exit, including the clean one, and kills its whole cgroup" <| fun _ ->
+      // Restart=on-failure left the runner dead after a clean exit, which is exactly what happened on 2026-12-05.
+      // KillMode=process left the old Runner.Listener alive in the new unit's cgroup, so two listeners fought over
+      // one runner identity. Both regressions are cheap to reintroduce and invisible until a release sits still.
+      let unit = read "scripts/github-runner-sagefs.service"
+      unit |> Expect.stringContains "any exit restarts it" "Restart=always"
+      Expect.isFalse "a restart that skips a clean exit is a regression" (unit.Contains "Restart=on-failure")
+      unit |> Expect.stringContains "the whole cgroup dies with the unit" "KillMode=control-group"
+      unit |> Expect.stringContains "a start loop stops at six tries in ten minutes" "StartLimitBurst=6"
+      unit |> Expect.stringContains "a start loop stops at six tries in ten minutes" "StartLimitIntervalSec=600"
+
     testCase "WHY - install-local starts the daemon in a directory that outlives the checkout it runs from" <| fun _ ->
       // The ship runs from a throwaway worktree, and the daemon it starts kept that worktree as its working
       // directory. When the worktree was removed, the daemon could no longer start `dotnet build` (a hard reset with
