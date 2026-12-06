@@ -138,6 +138,22 @@ on a different one.
   path, and it has listed the tools once.
 - Nothing of the release machinery is running: no gate, no `ship`, no poller.
 
+## The fallback, when the live one stalls
+
+If the session will not come up or the editor's tools will not answer, the talk continues on a
+terminal against a session that was warmed before the room filled:
+
+```
+sagefs call list_sessions
+sagefs call send_fsharp_code --session_id <id> --agentName demo --code 'let doubled = [1..5] |> List.map (fun x -> x * 2)'
+sagefs call run_tests --session_id <id>
+sagefs call get_recent_fsi_events --session_id <id> --limit 5
+```
+
+Each one answers in under a second on the sample project, so the narrative holds without the
+editor. If there is no session at all, `sagefs --ttl 30m` in one terminal and
+`sagefs call create_project_session` in another gets one in about a minute, and
+`docs/demo-checklist-2026-12-12.md` is the script I read aloud while it warms.
 ## What has failed before, and the command that recovers it
 
 | What I see | What it is | What to run |
