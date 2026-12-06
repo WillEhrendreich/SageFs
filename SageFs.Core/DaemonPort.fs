@@ -25,37 +25,29 @@ module DaemonPort =
       | [] -> None
     find args
 
-  /// A verb that takes only a port refuses every other flag, because a flag it silently ignores is a flag the user
-  /// believes it obeyed: `sagefs stop --port 39999` (the spelling `sagefs call` uses) ignored the port and stopped the
-  /// daemon on the default port instead, which was somebody else's.
-  let refuseUnknown (verb: string) (allowed: string list) (args: string list) : string option =
-    match args |> List.filter (fun a -> a.Length > 1 && a.StartsWith "-" && not (List.contains a allowed)) with
-    | [] -> None
-    | unknown :: _ ->
-      Some(sprintf "sagefs %s: %s is not a flag of `sagefs %s`. → The flags are %s." verb unknown verb (String.concat ", " allowed))
-
-  /// A port flag that is present but names nothing is an argument error, not a reason to fall back to the configured
-  /// port: that fallback is how `sagefs stop -p 47700` stopped the daemon on 37749 instead.
-  let invalidPortFlag (args: string list) : string option =
-    let isPortFlag (a: string) = a = "--mcp-port" || a = "--port"
-    let rec find (rest: string list) =
-      match rest with
-      | [ flag ] when isPortFlag flag -> Some(sprintf "%s has no value" flag)
-      | flag :: value :: _ when isPortFlag flag ->
-        match Int32.TryParse value with
-        | true, port when port > 0 && port < 65536 -> None
-        | _ -> Some(sprintf "%s %s does not name a port" flag value)
-      | _ :: tail -> find tail
-      | [] -> None
-    find args
-
-  /// What is wrong with a verb's arguments, if anything: a flag it does not take, or a port flag that names no port.
+  /// What is wrong with a verb's arguments, if anything: one pass over everything it was given, because two scans left
+  /// a hole. A bare positional port (`sagefs stop 47700`) was neither a flag nor a port flag, so the verb fell back to
+  /// the configured port and acted on a daemon the caller did not name.
   let argumentProblem (verb: string) (allowed: string list) (args: string list) : string option =
-    match refuseUnknown verb allowed args with
-    | Some message -> Some message
-    | None ->
-      invalidPortFlag args
-      |> Option.map (fun message -> sprintf "sagefs %s: %s." verb message)
+    let isPortFlag (a: string) = a = "--mcp-port" || a = "--port"
+    let isPort (value: string) =
+      match Int32.TryParse value with
+      | true, port -> port > 0 && port < 65536
+      | false, _ -> false
+    let flags = String.concat ", " allowed
+    let rec go (rest: string list) =
+      match rest with
+      | [] -> None
+      | flag :: value :: tail when isPortFlag flag && isPort value -> go tail
+      | flag :: _ when isPortFlag flag ->
+        Some(sprintf "sagefs %s: %s does not name a port. → The flags are %s." verb flag flags)
+      | flag :: tail when List.contains flag allowed -> go tail
+      | token :: _ when token.StartsWith "-" ->
+        Some(sprintf "sagefs %s: %s is not a flag of `sagefs %s`. → The flags are %s." verb token verb flags)
+      | token :: _ ->
+        Some(sprintf "sagefs %s: %s is not something `sagefs %s` takes. → The flags are %s." verb token verb flags)
+    go args
+
   /// The port a run that names no `--mcp-port` uses: the environment, then the port the Settings panel
   /// persisted, then the default. This is the port the user's own daemon is on, whatever set it there,
   /// and it is what "home port" means everywhere below.
