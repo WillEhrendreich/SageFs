@@ -77,26 +77,83 @@ type MergeResult =
   | AlreadyPresent
   | Refused of MergeRefusal
 
-module ClientSetup =
-  let private json (key: string) (typeLine: string) : string =
-    sprintf "{\n  \"%s\": {\n    \"sagefs\": {\n%s      \"command\": \"sagefs\",\n      \"args\": [ \"mcp\" ]\n    }\n  }\n}" key typeLine
+/// How a client on this machine has to start SageFs: the program to run, its arguments, and the environment that
+/// makes the same runtime answer. A client launched from a desktop icon inherits no shell variables, which is how
+/// `sagefs mcp` came back "command not found" and how a dotnetup install ran on the system runtime.
+type Registration =
+  { Executable: string; Arguments: string list; Environment: (string * string) list }
 
-  let snippet (client: Client) : Snippet =
+module ClientSetup =
+  let private escape (s: string) = s.Replace("\\", "\\\\").Replace("\"", "\\\"")
+
+  let private jsonFor (key: string) (typeLine: string) (registration: Registration) : string =
+    let args = registration.Arguments |> List.map (fun a -> sprintf "\"%s\"" (escape a)) |> String.concat ", "
+    let env =
+      match registration.Environment with
+      | [] -> ""
+      | pairs ->
+        let entries =
+          pairs
+          |> List.map (fun (k, v) -> sprintf "        \"%s\": \"%s\"" k (escape v))
+          |> String.concat ",\n"
+        sprintf "      \"env\": {\n%s\n      },\n" entries
+    sprintf "{\n  \"%s\": {\n    \"sagefs\": {\n%s      \"command\": \"%s\",\n%s      \"args\": [ %s ]\n    }\n  }\n}" key typeLine (escape registration.Executable) env args
+
+  /// The registration the running process has to hand a client that starts it later: the apphost's own path when this
+  /// is an apphost, the dotnet host plus the assembly when it is dotnet-hosted, and the runtime root the process is
+  /// running on so a private or version-manager install does not resolve to another runtime.
+  let currentRegistration () : Registration =
+    let processPath = Environment.ProcessPath
+    let entry = System.Reflection.Assembly.GetEntryAssembly()
+    let runtimeRoot () =
+      let dir = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory()
+      if String.IsNullOrWhiteSpace dir then None
+      else
+        let rec up n (p: string) = if n = 0 then p else up (n - 1) (IO.Path.GetDirectoryName p)
+        let root = up 3 (dir.TrimEnd(IO.Path.DirectorySeparatorChar, IO.Path.AltDirectorySeparatorChar))
+        if not (String.IsNullOrWhiteSpace root) && IO.Directory.Exists root then Some root else None
+    let environment =
+      match runtimeRoot () with
+      | Some root -> [ "DOTNET_ROOT", root ]
+      | None -> []
+    let isApphost =
+      match processPath with
+      | null -> false
+      | path -> String.Equals(IO.Path.GetFileNameWithoutExtension path, "sagefs", StringComparison.OrdinalIgnoreCase)
+    match processPath, isApphost with
+    | null, _ -> { Executable = "sagefs"; Arguments = [ "mcp" ]; Environment = [] }
+    | path, true -> { Executable = path; Arguments = [ "mcp" ]; Environment = environment }
+    | path, false ->
+      match entry with
+      | null -> { Executable = path; Arguments = [ "mcp" ]; Environment = environment }
+      | asm when String.IsNullOrWhiteSpace asm.Location -> { Executable = path; Arguments = [ "mcp" ]; Environment = environment }
+      | asm -> { Executable = path; Arguments = [ asm.Location; "mcp" ]; Environment = environment }
+
+  let snippetFor (client: Client) (registration: Registration) : Snippet =
     match client with
     | ClaudeCode ->
-      { Client = client; File = ".mcp.json in the project (or ~/.claude.json for every project)"; Key = "mcpServers"; Text = json "mcpServers" ""; Source = "https://code.claude.com/docs/en/mcp" }
+      { Client = client; File = ".mcp.json in the project (or ~/.claude.json for every project)"; Key = "mcpServers"; Text = jsonFor "mcpServers" "" registration; Source = "https://code.claude.com/docs/en/mcp" }
     | VsCode ->
-      { Client = client; File = ".vscode/mcp.json in the workspace (or `MCP: Open User Configuration` for every workspace)"; Key = "servers"; Text = json "servers" "      \"type\": \"stdio\",\n"; Source = "https://code.visualstudio.com/docs/copilot/reference/mcp-configuration" }
+      { Client = client; File = ".vscode/mcp.json in the workspace (or `MCP: Open User Configuration` for every workspace)"; Key = "servers"; Text = jsonFor "servers" "      \"type\": \"stdio\",\n" registration; Source = "https://code.visualstudio.com/docs/copilot/reference/mcp-configuration" }
     | Cursor ->
-      { Client = client; File = ".cursor/mcp.json in the project (or ~/.cursor/mcp.json for every project)"; Key = "mcpServers"; Text = json "mcpServers" "      \"type\": \"stdio\",\n"; Source = "https://cursor.com/docs/context/mcp" }
+      { Client = client; File = ".cursor/mcp.json in the project (or ~/.cursor/mcp.json for every project)"; Key = "mcpServers"; Text = jsonFor "mcpServers" "      \"type\": \"stdio\",\n" registration; Source = "https://cursor.com/docs/context/mcp" }
     | ClaudeDesktop ->
-      { Client = client; File = "claude_desktop_config.json (Settings, Developer, Edit Config)"; Key = "mcpServers"; Text = json "mcpServers" ""; Source = "https://modelcontextprotocol.io/quickstart/user" }
+      { Client = client; File = "claude_desktop_config.json (Settings, Developer, Edit Config)"; Key = "mcpServers"; Text = jsonFor "mcpServers" "" registration; Source = "https://modelcontextprotocol.io/quickstart/user" }
+
+  /// The snippet the setup page documents: the shape every install understands, with the bare command a user's own
+  /// shell resolves. `sagefs setup` writes `snippetFor` with the registration this machine needs instead.
+  let snippet (client: Client) : Snippet =
+    snippetFor client { Executable = "sagefs"; Arguments = [ "mcp" ]; Environment = [] }
+
 
   /// The command a client has for registering a server itself. Only Claude Code has one. User scope, so a second
   /// project does not open without tools.
-  let registrationCommand (client: Client) : string list option =
+  let registrationCommand (registration: Registration) (client: Client) : string list option =
+    let start = registration.Executable :: registration.Arguments
+    let environment =
+      registration.Environment |> List.collect (fun (key, value) -> [ "-e"; sprintf "%s=%s" key value ])
     match client with
-    | ClaudeCode -> Some [ "claude"; "mcp"; "add"; "--scope"; "user"; "sagefs"; "--"; "sagefs"; "mcp" ]
+    | ClaudeCode -> Some([ "claude"; "mcp"; "add"; "--scope"; "user" ] @ environment @ [ "sagefs"; "--" ] @ start)
     | VsCode | Cursor | ClaudeDesktop -> None
 
   let describeRefusal (reason: MergeRefusal) : string =
@@ -128,6 +185,8 @@ module ClientSetup =
       | false, _ -> None
     | _ -> None
 
+  /// The bare-name bridge, the shape the docs show and the shape this tool wrote for years. An entry that names a
+  /// directory other than bare `sagefs` is a different program, and merge refuses it below.
   let private isStdioBridge (entry: JsonNode) : bool =
     match entry with
     | :? JsonObject as o ->
@@ -137,6 +196,23 @@ module ClientSetup =
         | _ -> []
       stringOf o["command"] = Some "sagefs" && args = [ Some "mcp" ]
     | _ -> false
+
+  /// Whether an existing entry is exactly what this snippet would write, so a second setup is a no-op instead of a
+  /// refusal. `env` stays out of the comparison: an entry written before SageFs carried a runtime root is still this
+  /// tool, and the client keeps working with the entry it has.
+  let private isSameRegistration (present: JsonNode) (snippet: Snippet) : bool =
+    let field (node: JsonNode) (name: string) =
+      match node with
+      | :? JsonObject as o ->
+        match o[name] with
+        | null -> None
+        | value -> Some(value.ToJsonString())
+      | _ -> None
+    try
+      let written = JsonNode.Parse(snippet.Text, documentOptions = strict)
+      let candidate = written[snippet.Key]["sagefs"]
+      [ "command"; "args" ] |> List.forall (fun name -> field present name = field candidate name)
+    with :? JsonException -> false
 
   /// Add the sagefs entry to a client's config file, which may hold other servers. Every other key and server is
   /// kept. A file that is not strict JSON, or that already names sagefs as something else, is refused and the
@@ -165,7 +241,7 @@ module ClientSetup =
         | :? JsonObject as servers ->
           match servers["sagefs"] with
           | null -> add servers
-          | present when isStdioBridge present -> AlreadyPresent
+          | present when isStdioBridge present || isSameRegistration present snippet -> AlreadyPresent
           | present -> Refused(DifferentSageFsEntry(present.ToJsonString()))
         | _ -> Refused(ServersNotAnObject snippet.Key)
       | Ok _ -> Refused NotAnObject

@@ -2,6 +2,8 @@
 
 `sagefs setup` prints what is below for the clients it finds, and `sagefs setup --client <name>` prints one client's part (`claude-code`, `vscode`, `cursor`, `claude-desktop`). The part between the markers is generated from [`SageFs.Core/ClientSetup.fs`](../SageFs.Core/ClientSetup.fs) by `dotnet fsi scripts/gen-client-setup-doc.fsx`, and a test fails when it is stale. Each client's section names the documentation page its file location, key and entry shape were read from, and the date. Cursor's page lists `type: "stdio"` as required in its field table while its example leaves it out, so the Cursor snippet carries it.
 
+`sagefs setup --write` registers the program this machine has to run: the absolute path of the apphost, or the dotnet host plus the SageFs assembly when the tool is dotnet-hosted, with `DOTNET_ROOT` naming the runtime that answered. A client started from a desktop icon inherits no shell `PATH` and no `DOTNET_ROOT`, so a bare `sagefs` in that file answers `command not found`, or resolves a different runtime than the one the tool was installed against. The snippet below stays the documented shape because a person runs it from a shell that does resolve the name.
+
 <!-- GENERATED: client-setup (scripts/gen-client-setup-doc.fsx) -->
 ### Register SageFs: stdio, the form that keeps its tools
 

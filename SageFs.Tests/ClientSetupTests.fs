@@ -65,10 +65,41 @@ let clientSetupTests =
       ClientSetup.page |> Expect.stringContains "the date is on the page" ClientSetup.checkedOn
 
     testCase "WHY - only Claude Code registers through its own command, and it registers for the user, not one project" <| fun _ ->
-      ClientSetup.registrationCommand ClaudeCode
+      let plain = { Executable = "sagefs"; Arguments = [ "mcp" ]; Environment = [] }
+      ClientSetup.registrationCommand plain ClaudeCode
       |> Expect.equal "user scope, stdio bridge" (Some [ "claude"; "mcp"; "add"; "--scope"; "user"; "sagefs"; "--"; "sagefs"; "mcp" ])
       for client in [ VsCode; Cursor; ClaudeDesktop ] do
-        ClientSetup.registrationCommand client |> Expect.isNone (sprintf "%A has no command" client)
+        ClientSetup.registrationCommand plain client |> Expect.isNone (sprintf "%A has no command" client)
+
+    testCase "WHY - the command carries the absolute program and the runtime root, because a desktop client inherits no PATH" <| fun _ ->
+      let registration =
+        { Executable = "/home/will/.dotnet/tools/sagefs"; Arguments = [ "mcp" ]; Environment = [ "DOTNET_ROOT", "/home/will/.dotnet" ] }
+      ClientSetup.registrationCommand registration ClaudeCode
+      |> Expect.equal
+        "the program and the root are arguments, and the runtime root is an -e pair"
+        (Some [ "claude"; "mcp"; "add"; "--scope"; "user"; "-e"; "DOTNET_ROOT=/home/will/.dotnet"; "sagefs"; "--"; "/home/will/.dotnet/tools/sagefs"; "mcp" ])
+
+    testCase "WHY - a dotnet-hosted install registers the host and the assembly, and a native apphost registers itself" <| fun _ ->
+      let hosted =
+        { Executable = "/usr/share/dotnet/dotnet"; Arguments = [ "/home/will/.dotnet/tools/.store/sagefs/0.6.1021/sagefs/0.6.1021/tools/net11.0/any/SageFs.dll"; "mcp" ]; Environment = [ "DOTNET_ROOT", "/usr/share/dotnet" ] }
+      let text = (ClientSetup.snippetFor ClaudeCode hosted).Text
+      let root = parse text
+      at [ "mcpServers"; "sagefs"; "command" ] root |> str
+      |> Expect.equal "the host is the command" "/usr/share/dotnet/dotnet"
+      at [ "mcpServers"; "sagefs"; "env"; "DOTNET_ROOT" ] root |> str
+      |> Expect.equal "the runtime root travels with it" "/usr/share/dotnet"
+      let native = { hosted with Executable = "/home/will/.dotnet/tools/sagefs"; Arguments = [ "mcp" ] }
+      let nativeRoot = parse (ClientSetup.snippetFor ClaudeCode native).Text
+      ((at [ "mcpServers"; "sagefs"; "args" ] nativeRoot).AsArray()).Count
+      |> Expect.equal "an apphost needs only mcp" 1
+
+    testCase "WHY - an entry this tool already wrote in either shape reads as present, so a second setup does not refuse it" <| fun _ ->
+      let native = { Executable = "/home/will/.dotnet/tools/sagefs"; Arguments = [ "mcp" ]; Environment = [] }
+      let hosted = { Executable = "/usr/share/dotnet/dotnet"; Arguments = [ "/opt/SageFs.dll"; "mcp" ]; Environment = [] }
+      for registration in [ native; hosted ] do
+        let snippet = ClientSetup.snippetFor ClaudeCode registration
+        ClientSetup.merge snippet.Text snippet
+        |> Expect.equal (sprintf "%s is recognised" registration.Executable) AlreadyPresent
 
     testProperty "WHY - merging into a config that already holds other servers keeps every one of them and every other key"
       (Prop.forAll (Arb.fromGen (Gen.zip (Gen.elements Client.all) genOtherNames)) (fun (client, others) ->
@@ -176,7 +207,13 @@ let setupCommandTests =
         let root = parse (File.ReadAllText file)
         let servers = root["servers"].AsObject()
         servers.ContainsKey "other" |> Expect.isTrue "the other server is still there"
-        str (servers["sagefs"]["command"]) |> Expect.equal "sagefs is registered" "sagefs"
+        // The written command is the program this machine has to run, not the bare name a shell would resolve: this
+        // test process is dotnet-hosted, so the entry is the dotnet host and the assembly.
+        let command = str (servers["sagefs"]["command"])
+        command |> Expect.equal "the running host is the command" System.Environment.ProcessPath
+        let writtenArgs = (servers["sagefs"]["args"]).AsArray() |> Seq.map string |> Seq.toList
+        writtenArgs.Length |> Expect.equal "the assembly and mcp" 2
+        writtenArgs |> List.last |> Expect.equal "and mcp is the last" "mcp"
         let once = File.ReadAllBytes file
         SetupCommand.run args |> Expect.equal "second run" 0
         File.ReadAllBytes file |> Expect.equal "byte-identical" once)

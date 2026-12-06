@@ -100,9 +100,12 @@ module SetupCommand =
 
   /// One client. Returns its exit code (0 done or printed, 1 refused or failed).
   let private setUpOne (args: Args) (file: Client -> string) (client: Client) : int =
-    let snippet = ClientSetup.snippet client
+    // What this machine needs, not the shape a doc shows: the absolute apphost (or the dotnet host and the assembly)
+    // and the runtime root, because a client started from a desktop icon inherits no shell variables.
+    let registration = ClientSetup.currentRegistration ()
+    let snippet = ClientSetup.snippetFor client registration
     printfn "%s" (Client.label client)
-    match args.Mode, ClientSetup.registrationCommand client with
+    match args.Mode, ClientSetup.registrationCommand registration client with
     | Write, Some command ->
       printfn "  running: %s" (String.concat " " command)
       runClaude command
