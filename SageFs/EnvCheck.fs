@@ -705,12 +705,17 @@ let checkAgentSkill () : CheckResult =
     | false -> AgentPresence.NoAgentFound
   agentSkillResult status (SkillInstall.describe shippedVersion status) agent
 
+/// The two strings the client-path row reads, named so a caller cannot pass them in the wrong order.
+type ClientPath = { Exe: string; Path: string }
+
 /// Whether a client that starts `sagefs mcp` from a desktop icon would find this tool. `sagefs setup` registers the bare
 /// command, not a path, and a GUI-launched editor does not read a shell's rc files: on 2026-12-06 the registered entry
 /// was "command": "sagefs" and a process with PATH=/usr/bin:/bin answered "sagefs: command not found". The check passes
 /// when the tool's own directory is on PATH, and otherwise prints the absolute path a user can paste into the client's
 /// config.
-let clientPathResult (exe: string) (path: string) : CheckResult =
+let clientPathResult (client: ClientPath) : CheckResult =
+  let exe = client.Exe
+  let path = client.Path
   // The row is about the `sagefs` tool. Run as `dotnet SageFs.dll check`, the process path is the dotnet host, and
   // naming its directory would tell a user to register "/usr/share/dotnet/dotnet mcp", which starts nothing.
   let name = if String.IsNullOrWhiteSpace exe then "" else Path.GetFileNameWithoutExtension exe
@@ -736,7 +741,9 @@ let clientPathResult (exe: string) (path: string) : CheckResult =
         (sprintf "Register the absolute path in the client instead: %s mcp. An editor started from a terminal works because the shell adds that directory to PATH." exe)
 
 let checkClientPath () : CheckResult =
-  clientPathResult (Environment.ProcessPath) (Environment.GetEnvironmentVariable "PATH" |> Option.ofObj |> Option.defaultValue "")
+  clientPathResult {
+    Exe = Environment.ProcessPath
+    Path = Environment.GetEnvironmentVariable "PATH" |> Option.ofObj |> Option.defaultValue "" }
 
 let runAll (dir: string) (mcpPort: int) (dashPort: int) =
   // One probe, shared by both port checks and the daemon row — a port held

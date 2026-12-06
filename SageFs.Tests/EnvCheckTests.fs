@@ -663,28 +663,28 @@ let clientPathTests =
   testList "EnvCheck client path" [
     testCase "WHY — a client launched from a desktop icon is told to register the absolute path" <| fun _ ->
       let exe = Path.Combine("/home/will/.dotnet/tools", "sagefs")
-      let r = EnvCheck.clientPathResult exe "/usr/local/bin:/usr/bin:/bin"
+      let r = EnvCheck.clientPathResult { Exe = exe; Path = "/usr/local/bin:/usr/bin:/bin" }
       r.Status |> Expect.equal "the tool's directory missing from PATH is a warning, since a terminal-launched client works" EnvCheck.Status.Warn
       r.Hint |> Option.defaultValue "" |> Expect.stringContains "the fix is the absolute path" "/home/will/.dotnet/tools/sagefs mcp"
       r.Detail |> Expect.stringContains "and it names the directory" "/home/will/.dotnet/tools"
 
     testCase "the tool's own directory on PATH is a pass" <| fun _ ->
       let exe = Path.Combine("/home/will/.dotnet/tools", "sagefs")
-      let r = EnvCheck.clientPathResult exe "/usr/bin:/home/will/.dotnet/tools:/bin"
+      let r = EnvCheck.clientPathResult { Exe = exe; Path = "/usr/bin:/home/will/.dotnet/tools:/bin" }
       r.Status |> Expect.equal "found where a client would look" EnvCheck.Status.Pass
       r.Detail |> Expect.stringContains "it says the client will find it" "finds it"
 
     testCase "a trailing slash on either side is the same directory" <| fun _ ->
       let exe = Path.Combine("/home/will/.dotnet/tools/", "sagefs")
-      (EnvCheck.clientPathResult exe "/usr/bin:/home/will/.dotnet/tools/").Status
+      (EnvCheck.clientPathResult { Exe = exe; Path = "/usr/bin:/home/will/.dotnet/tools/" }).Status
       |> Expect.equal "the shell's spelling of a directory decides nothing" EnvCheck.Status.Pass
 
     testCase "an empty PATH is the bad case, not a crash" <| fun _ ->
-      EnvCheck.clientPathResult "/home/will/.dotnet/tools/sagefs" "" |> fun r ->
+      EnvCheck.clientPathResult { Exe = "/home/will/.dotnet/tools/sagefs"; Path = "" } |> fun r ->
         r.Status |> Expect.equal "empty PATH means no client can find the bare command" EnvCheck.Status.Warn
 
     testCase "WHY — the check stands aside when the process is the dotnet host, because its directory is not the tool's" <| fun _ ->
-      let r = EnvCheck.clientPathResult "/usr/share/dotnet/dotnet" "/usr/bin:/bin"
+      let r = EnvCheck.clientPathResult { Exe = "/usr/share/dotnet/dotnet"; Path = "/usr/bin:/bin" }
       r.Status |> Expect.equal "a host path is not a client path" EnvCheck.Status.Info
       r.Detail |> Expect.stringContains "it says why it stood aside" "this process is dotnet"
       r.Hint |> Option.defaultValue "" |> Expect.stringContains "and which run checks the tool" "installed tool"
@@ -696,7 +696,7 @@ let clientPathTests =
         [ "/usr/bin"; "/bin"; if includeTool then "/opt/tools"; clean before; clean after ]
         |> List.filter (fun entry -> entry <> "")
         |> String.concat ":"
-      let r = EnvCheck.clientPathResult exe path
+      let r = EnvCheck.clientPathResult { Exe = exe; Path = path }
       let expected = if includeTool then EnvCheck.Status.Pass else EnvCheck.Status.Warn
       r.Status |> Expect.equal (sprintf "includeTool=%b path=%s" includeTool path) expected
   ]
