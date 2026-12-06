@@ -103,13 +103,15 @@ type HealGate() =
   member _.Note(sessionId: string) : unit = lock sync (fun () -> newest <- Some sessionId)
 
   /// The id to retry a request under that was refused under `stale`: a newer one the bridge already holds, or
-  /// the one `mint` makes. `None` when `mint` made none.
-  member _.Heal(stale: string, mint: unit -> Task<string option>) : Task<string option> =
+  /// the one `mint` makes. `None` when `mint` made none. `stale = None` is a bridge that had no session id at
+  /// all (it lost the daemon before the client's handshake produced one): there is nothing to compare the
+  /// newest id against, so it mints one.
+  member _.Heal(stale: string option, mint: unit -> Task<string option>) : Task<string option> =
     task {
       do! turn.WaitAsync()
       try
-        match lock sync (fun () -> newest) with
-        | Some held when held <> stale -> return Some held
+        match stale, lock sync (fun () -> newest) with
+        | Some refused, Some held when held <> refused -> return Some held
         | _ ->
           let! minted = mint ()
           match minted with
@@ -164,10 +166,11 @@ type Io =
     OpenServerStream: string -> CancellationToken -> Task<Result<unit, string>>
     /// Mint a session on the daemon that is back (`Action.Rehandshake`), calling the capture callback with its
     /// id; the bridge then opens the push stream on it and tells the client its lists may have changed. The first
-    /// argument is the stale id the daemon refused. The mint goes through the same heal gate as a refused
-    /// request's heal, so a request that was already in flight when the daemon came back and the re-handshake
-    /// share ONE session instead of minting one each.
-    Rehandshake: string -> (string -> unit) -> Task<Result<unit, string>>
+    /// argument is `Id stale` for the id the daemon refused, or `Never` when the bridge lost the daemon before
+    /// it captured one. The mint goes through the same heal gate as a refused request's heal, so a request that
+    /// was already in flight when the daemon came back and the re-handshake share ONE session instead of minting
+    /// one each.
+    Rehandshake: HeldSession -> (string -> unit) -> Task<Result<unit, string>>
     TerminateSession: string -> Task<unit>
     /// Read stdin until EOF, calling `post` with each `Event.StdinLine` and
     /// finally `Event.StdinClosed`. Takes the poster as a parameter instead
@@ -298,10 +301,10 @@ let run (policy: Policy) (io: Io) (stdout: StdoutWriter) : Task<int> =
           match succession with
           | StreamSuccession.Replaces _ -> for notice in listChangedNotices do stdout.WriteLine notice
           | StreamSuccession.First -> ()
-        | Action.Rehandshake stale ->
+        | Action.Rehandshake held ->
           // Success is the capture callback, which the mailbox turns into the new session id. A failure is its own
           // event: the requests that waited for the session are answered with the reason.
-          match! io.Rehandshake stale onSessionId with
+          match! io.Rehandshake held onSessionId with
           | Ok() -> ()
           | Error reason ->
             Log.warn "[mcp-stdio] re-handshake after the daemon came back failed: %s" reason
@@ -565,11 +568,15 @@ let rehandshake
   (gate: HealGate)
   (client: HttpClient)
   (port: int)
-  (stale: string)
+  (held: HeldSession)
   (captureSessionId: string -> unit)
   (heldInitializeParams: string option)
   : Task<Result<unit, string>> =
   task {
+    let stale =
+      match held with
+      | HeldSession.Id sid -> Some sid
+      | HeldSession.Never -> None
     match! gate.Heal(stale, fun () -> mintSession client port heldInitializeParams) with
     | Some fresh ->
       captureSessionId fresh
@@ -642,7 +649,7 @@ let forwardWith
           // client's, though, or the new session starts with fewer rights than
           // the client declared and nothing says so.
           Log.warn "[mcp-stdio] daemon no longer knows session %A (it restarted); re-running the handshake and re-sending this request" sessionId
-          let! freshSid = gate.Heal(stale, fun () -> mintSession client port heldInitializeParams)
+          let! freshSid = gate.Heal(Some stale, fun () -> mintSession client port heldInitializeParams)
           match freshSid with
           | Some fresh ->
             // Captured before the re-send below, and before anything that

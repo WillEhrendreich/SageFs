@@ -92,9 +92,11 @@ type FakeDaemon() =
   let stdin = TaskCompletionSource<Event -> unit>(TaskCreationOptions.RunContinuationsAsynchronously)
   let rehandshakeRelease =
     TaskCompletionSource<Result<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously)
+  let rehandshakes = ConcurrentQueue<HeldSession>()
 
   member _.Forwards = forwards.ToArray()
   member _.Streams = streams.ToArray()
+  member _.Rehandshakes = rehandshakes.ToArray()
   member _.ProbeCount = probes.Count
   member _.Signals = signals
   member _.Stdin: Task<Event -> unit> = stdin.Task
@@ -104,6 +106,10 @@ type FakeDaemon() =
 
   /// What the daemon answers a forwarded message with (a session id is captured for an `initialize` regardless).
   member val OnForward: RpcMessage -> Result<unit, ForwardError> = (fun _ -> Ok()) with get, set
+
+  /// Whether forwarding the client's `initialize` captures a session. False models the daemon dying before the
+  /// id came back, which leaves the bridge `Ready None` with nothing to carry a later request.
+  member val CaptureInitialize = true with get, set
 
   /// Let the held re-handshake finish: with the id it minted, or with a failure.
   member _.FinishRehandshake(outcome: Result<string, string>) = rehandshakeRelease.TrySetResult outcome |> ignore
@@ -121,7 +127,7 @@ type FakeDaemon() =
           task {
             forwards.Enqueue(sessionId, msg)
             match msg with
-            | RpcMessage.Request(_, "initialize", _) -> capture "s0"
+            | RpcMessage.Request(_, "initialize", _) when this.CaptureInitialize -> capture "s0"
             | _ -> ()
             let outcome = this.OnForward msg
             signals.Raise("forwarded " + idKey msg)
@@ -139,8 +145,9 @@ type FakeDaemon() =
               return Error "the stream was cancelled"
           }
       Rehandshake =
-        fun _ capture ->
+        fun held capture ->
           task {
+            rehandshakes.Enqueue held
             signals.Raise "rehandshake started"
             match! rehandshakeRelease.Task with
             | Ok sessionId ->
@@ -208,6 +215,42 @@ let tests =
       let oldToken = fake.Streams |> Array.find (fun (sid, _) -> sid = "s0") |> snd
       oldToken.IsCancellationRequested |> Expect.isTrue "the old session's push stream was cancelled, so notifications arrive once"
       listChangedLines stdout |> Array.length |> Expect.equal "the client is told once that its lists may have changed" 1
+      do! finish exit post
+    }
+
+    testTask "WHY — a bridge that lost the daemon before it captured a session mints one before forwarding the queued request" {
+      let fake = FakeDaemon()
+      fake.CaptureInitialize <- false
+      let stdout = new SignalingStream()
+      let exit = run defaultPolicy fake.Io (StdoutWriter stdout)
+      let! post = fake.Stdin
+      post (Event.StdinLine(request 1 "initialize"))
+      let! initialized = fake.Signals.Await "forwarded 1"
+      initialized |> Expect.isTrue "the initialize reached the daemon"
+      // The daemon dies before the id comes back, and a request is in flight with no session id.
+      fake.OnForward <-
+        fun msg ->
+          match idKey msg with
+          | "2" -> Error(ForwardError.Unreachable "the daemon went away")
+          | _ -> Ok()
+      post (Event.StdinLine(request 2 "tools/list"))
+      let! lost = awaitLine stdout (fun line -> line.Contains "\"id\":2" && line.Contains "\"error\"")
+      lost |> Expect.isSome "the in-flight request was answered"
+      // The next probe finds the daemon. The bridge must mint a session BEFORE request 3 goes out.
+      let! started = fake.Signals.Await "rehandshake started"
+      started |> Expect.isTrue "the bridge re-handshakes before forwarding"
+      post (Event.StdinLine(request 3 "tools/list"))
+      fake.FinishRehandshake(Ok "s1")
+      let! forwarded = fake.Signals.Await "forwarded 3"
+      forwarded |> Expect.isTrue "the queued request was released by the capture"
+      fake.Rehandshakes |> Expect.equal "the re-handshake was for a bridge that had never held a session" [| HeldSession.Never |]
+      fake.Forwards
+      |> Array.filter (fun (_, msg) -> idKey msg = "3")
+      |> Array.map fst
+      |> Expect.equal "the queued request went out under the new id" [| Some "s1" |]
+      let! streamed = fake.Signals.Await "stream s1"
+      streamed |> Expect.isTrue "the first push stream opened on the minted session"
+      listChangedLines stdout |> Array.length |> Expect.equal "a first session replaces nothing, so no list-changed notice" 0
       do! finish exit post
     }
 

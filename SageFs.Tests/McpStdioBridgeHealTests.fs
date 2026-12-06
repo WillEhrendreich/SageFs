@@ -140,6 +140,31 @@ let recordingWriter (timeline: ResizeArray<string>) =
 let tests =
   testList "The stdio bridge heals across a daemon restart" [
 
+    testTask "a re-handshake for a bridge that never captured a session mints one without a session header" {
+      do!
+        withStubDaemon
+          (fun _ sid ->
+            match sid with
+            | None -> 200, okBody 1
+            | Some _ -> 400, "a bridge with no session must not invent one")
+          (fun daemon ->
+            task {
+              use client = new HttpClient(Timeout = TestTimeouts.daemonRequest)
+              let captured = ConcurrentQueue<string>()
+              let! result =
+                SageFs.Server.McpStdioBridge.rehandshake
+                  (SageFs.Server.McpStdioBridge.HealGate())
+                  client
+                  daemon.Port
+                  HeldSession.Never
+                  captured.Enqueue
+                  None
+              result |> Expect.equal "the mint succeeded" (Ok())
+              captured |> Seq.toList |> Expect.equal "the bridge captured the minted id" [ mintedSessionId ]
+              daemon.Requests |> Seq.length |> Expect.equal "one handshake was sent" 1
+            })
+    }
+
     testTask "WHY — a stale session id costs the client ONE re-send, not the rest of the process: the bridge clears it, re-mints it, and re-sends the same request under the new one" {
       // The stub forgets every id it is asked about UNTIL the client re-sends
       // under a freshly minted one — the shape of a daemon that restarted and
@@ -410,6 +435,18 @@ let tests =
               |> Seq.length
               |> Expect.equal "the daemon was asked for one session, not one per request" 1
             })
+    }
+
+    testTask "a re-handshake for a bridge that never held a session id mints, even if the gate remembers an older id" {
+      let gate = SageFs.Server.McpStdioBridge.HealGate()
+      gate.Note "a-session-the-old-daemon-knew"
+      let mutable mints = 0
+      let! minted =
+        gate.Heal(None, fun () ->
+          mints <- mints + 1
+          Task.FromResult(Some "fresh"))
+      minted |> Expect.equal "the new session is used" (Some "fresh")
+      mints |> Expect.equal "there was no stale id to compare against, so nothing was reused" 1
     }
 
     testCase "the classifier only fires on the daemon's exact unknown-session answer" <| fun _ ->

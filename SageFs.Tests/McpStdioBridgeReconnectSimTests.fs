@@ -68,6 +68,15 @@ let tests =
         let ungated = run { healRacesRehandshake with Heal = Heal.Ungated }
         idsOf ungated |> Expect.contains "without the shared gate the two mint one each" "one-session-per-daemon-incarnation"
 
+      testCase "a bridge that lost the daemon before it captured a session mints before it forwards" <| fun _ ->
+        let t = runNeverCaptured lostBeforeFirstSession
+        assertHolds t
+        t.Daemon.Minted |> Map.find 1 |> Expect.equal "the bridge minted one session on the new daemon" 1
+        t.Captures |> Expect.equal "the capture came from the bridge's re-handshake" [ "s0" ]
+        t.Forwards
+        |> List.map (fun f -> f.Sid)
+        |> Expect.equal "both lines went out under the minted session" [ Some "s0"; Some "s0" ]
+
       testCase "WHY — a client that outruns a daemon that stays down hits the cap: the queue stops at it and every line past it is answered" <| fun _ ->
         let t = run floodWhileDown
         assertHolds t
@@ -92,6 +101,14 @@ let tests =
       testCase "an ungated heal mints a session per stale request" <| fun _ ->
         let t = run { twoRequestsUnderAStaleId with Heal = Heal.Ungated }
         idsOf t |> Expect.contains "the second mint is caught" "one-session-per-daemon-incarnation"
+
+      testCase "the bridge before the Never fix forwards the queue with no session id, and the daemon's 400 is unhealable" <| fun _ ->
+        let t = runTwinNeverCapturedForwardsWithoutSession lostBeforeFirstSession
+        idsOf t
+        |> Expect.containsAll
+          "the no-session forward and the bridge that never settles are both caught"
+          [ "no-request-under-a-session-the-new-daemon-does-not-know"
+            "settled-on-one-session-and-one-stream" ]
 
       testCase "an unbounded queue grows with the flood" <| fun _ ->
         let t = runTwinUnbounded floodWhileDown

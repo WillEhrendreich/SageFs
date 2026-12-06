@@ -116,7 +116,11 @@ module McpStdioBridgeReconnectSim =
       MostQueued: int
       Notifications: (int * int) list }
 
-  let runWith (decideFn: Policy -> State -> Event -> State * Action list) (scenario: Scenario) : Trace =
+  let runWithStart
+    (decideFn: Policy -> State -> Event -> State * Action list)
+    (scenario: Scenario)
+    (start: World -> World)
+    : Trace =
     let rnd = Random(scenario.Seed)
     let lat (basis: int) : int =
       match scenario.Latencies.Jitter with
@@ -151,13 +155,23 @@ module McpStdioBridgeReconnectSim =
       match w.Daemon.Up, sid with
       | false, _ -> w, [ Event.RequestRejected(msg, "the daemon became unreachable"); Event.HttpFailed "unreachable" ]
       | true, Some s when Set.contains s w.Daemon.Live -> { w with Answered = msg :: w.Answered }, []
-      | true, _ ->
+      | true, Some stale ->
         // The daemon answered 404 for the id the request carried: the heal.
-        match reusable w sid with
+        match reusable w (Some stale) with
         | Some existing -> { w with Answered = msg :: w.Answered }, [ Event.SessionIdCaptured existing ]
         | None ->
           let minted, fresh = mint w
           { minted with GateLatest = Some fresh; Answered = msg :: minted.Answered }, [ Event.SessionIdCaptured fresh ]
+      | true, None when isClientInitialize msg ->
+        // The one request the daemon accepts with no session id. It mints the session for it, and the capture
+        // must reach the bridge before anything the client sends in response.
+        let minted, fresh = mint w
+        { minted with GateLatest = Some fresh; Answered = msg :: minted.Answered }, [ Event.SessionIdCaptured fresh ]
+      | true, None ->
+        // A non-initialize request with no session id is a 400 the bridge cannot heal: there is no id to be
+        // stale, so `forwardWith` reports the rejection and never mints.
+        { w with Answered = msg :: w.Answered },
+        [ Event.RequestRejected(msg, "daemon answered 400: a session id is required") ]
 
     let dispatch (sidNow: string option) (w: World) (action: Action) : World =
       match action with
@@ -170,13 +184,18 @@ module McpStdioBridgeReconnectSim =
             DaemonKnewSession =
               (match sidNow with
                | Some s -> Set.contains s w.Daemon.Live
-               | None -> false) }
+               | None -> isClientInitialize msg) }
         schedule (lat scenario.Latencies.Forward) (completeForward msg sidNow) { w with Forwards = record :: w.Forwards }
-      | Action.Rehandshake stale ->
+      | Action.Rehandshake held ->
         schedule
           (lat scenario.Latencies.Rehandshake)
           (fun w ->
-            match w.Daemon.Up, reusable w (Some stale) with
+            let reusableForRehandshake =
+              match held with
+              | HeldSession.Id stale -> reusable w (Some stale)
+              // A bridge that held no id has nothing stale to compare against: the heal gate mints, never reuses.
+              | HeldSession.Never -> None
+            match w.Daemon.Up, reusableForRehandshake with
             | false, _ -> w, [ Event.RehandshakeFailed "the daemon is down" ]
             | true, Some existing -> w, [ Event.SessionIdCaptured existing ]
             | true, None ->
@@ -276,6 +295,7 @@ module McpStdioBridgeReconnectSim =
     let withScript =
       scenario.Script
       |> List.fold (fun w (at, what) -> { w with Dues = { At = at; Seq = w.NextSeq; Run = outside what } :: w.Dues; NextSeq = w.NextSeq + 1 }) initialWorld
+      |> start
 
     let lastScripted = scenario.Script |> List.map fst |> List.fold max 0
     // A bridge that never settles would run forever on its own probe timer; this is the bound.
@@ -317,8 +337,30 @@ module McpStdioBridgeReconnectSim =
       MostQueued = final.MostQueued
       Notifications = List.rev final.Notifications }
 
+  /// Run a scenario whose bridge starts connected to a first session.
+  let runWith (decideFn: Policy -> State -> Event -> State * Action list) (scenario: Scenario) : Trace =
+    runWithStart decideFn scenario id
+
   /// Run through the REAL `McpBridge.decide`.
-  let run (scenario: Scenario) : Trace = runWith decide scenario
+  let run (scenario: Scenario) : Trace = runWithStart decide scenario id
+
+  /// The state of a bridge whose daemon died after the client's `initialize` went out but before a session id
+  /// came back: no id, an empty queue, and the daemon answering again. A probe is due at tick 0 so the run
+  /// reaches the reconnect decision the scenario is about.
+  let private neverCapturedStart (w: World) : World =
+    let probeDue = { At = w.Tick; Seq = w.NextSeq; Run = fun w -> w, [ Event.Probe ] }
+    { w with
+        Dues = probeDue :: w.Dues
+        NextSeq = w.NextSeq + 1
+        Bridge = { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(0, HeldSession.Never)); Pending = Backlog.empty }
+        Daemon = { w.Daemon with Live = Set.empty; Minted = Map.empty; Counter = 0 }
+        ProbedUp = None
+        GateLatest = None
+        Streams = Set.empty
+        MostStreamsOpen = 0 }
+
+  /// Run a scenario from `neverCapturedStart` through the REAL `McpBridge.decide`.
+  let runNeverCaptured (scenario: Scenario) : Trace = runWithStart decide scenario neverCapturedStart
 
   /// Named invariants. Each is claimed to be a true property of the real bridge.
   type Violation = { Id: string; Message: string }
@@ -403,7 +445,7 @@ module McpStdioBridgeReconnectSim =
       match state.Transport, event with
       | TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(_, HeldSession.Id stale)), Event.ProbeResult true ->
         { Transport = TransportState.Ready(Some stale); Pending = Backlog.empty },
-        Action.Rehandshake stale :: (state.Pending |> Backlog.toList |> List.map Action.ForwardToDaemon)
+        Action.Rehandshake(HeldSession.Id stale) :: (state.Pending |> Backlog.toList |> List.map Action.ForwardToDaemon)
       | _ ->
         let next, actions = decide policy state event
         next,
@@ -412,12 +454,26 @@ module McpStdioBridgeReconnectSim =
           | Action.OpenPushStream(sid, _) -> Action.OpenPushStream(sid, StreamSuccession.First)
           | other -> other)
 
+    /// The bridge before the `Never` fix: a daemon that answered healthy while the bridge held no session moved
+    /// straight to `Ready None` and drained the queue. A non-initialize request then went out with no
+    /// `Mcp-Session-Id`, which the daemon answers with a 400 the bridge cannot heal.
+    let decideNeverCapturedForwardsWithoutSession (policy: Policy) (state: State) (event: Event) : State * Action list =
+      match state.Transport, event with
+      | TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(_, HeldSession.Never)), Event.ProbeResult true ->
+        { Transport = TransportState.Ready None; Pending = Backlog.empty },
+        state.Pending |> Backlog.toList |> List.map Action.ForwardToDaemon
+      | _ -> decide policy state event
+
     /// The queue as it was: no cap.
     let decideUnbounded (policy: Policy) (state: State) (event: Event) : State * Action list =
       decide { policy with QueueCap = Int32.MaxValue } state event
 
   let runTwinAtomicRehandshake (scenario: Scenario) : Trace = runWith Twin.decideAtomicRehandshake scenario
   let runTwinUnbounded (scenario: Scenario) : Trace = runWith Twin.decideUnbounded scenario
+  let runNeverCapturedWith (decideFn: Policy -> State -> Event -> State * Action list) (scenario: Scenario) : Trace =
+    runWithStart decideFn scenario neverCapturedStart
+  let runTwinNeverCapturedForwardsWithoutSession (scenario: Scenario) : Trace =
+    runNeverCapturedWith Twin.decideNeverCapturedForwardsWithoutSession scenario
 
   // ── Scenarios ────────────────────────────────────────────────────────────
 
@@ -427,6 +483,19 @@ module McpStdioBridgeReconnectSim =
   let quietLatencies = { Probe = 1; Forward = 1; Rehandshake = 4; StreamEnd = 1; Jitter = 0 }
 
   let bridgePolicy = { defaultPolicy with MaxProbeAttempts = 50; MaxReconnectProbes = 50 }
+
+  /// The bridge's daemon died after the client's `initialize` went out but before a session id came back. The
+  /// bridge holds no id. A queued request must wait for a bridge-minted session, never go out with no header.
+  let lostBeforeFirstSession: Scenario =
+    { Seed = -5
+      Policy = bridgePolicy
+      Heal = Heal.Gated
+      Latencies = quietLatencies
+      ProbeEvery = 1
+      Script =
+        [ 2, Outside.ClientSends(line 1)
+          3, Outside.ClientSends(line 2)
+          12, Outside.DaemonNotifies 1 ] }
 
   /// The roast's case. The daemon dies and a new one answers at tick 2. The bridge's probe finds it at tick 2,
   /// the re-handshake takes four ticks, and a client line arrives at tick 3, in the gap.

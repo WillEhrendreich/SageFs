@@ -314,9 +314,32 @@ let tests =
           { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(2, HeldSession.Id "stale"))
             Pending = Backlog.ofList [ req 7 "tools/list" ] }
         let state, actions = decide policy waiting (Event.ProbeResult true)
-        state.Transport |> Expect.equal "minting a session, not Ready under the id the new daemon never issued" (TransportState.Rehandshaking "stale")
+        state.Transport |> Expect.equal "minting a session, not Ready under the id the new daemon never issued" (TransportState.Rehandshaking(HeldSession.Id "stale"))
         Backlog.toList state.Pending |> Expect.equal "the queued request is still queued" [ req 7 "tools/list" ]
-        actions |> Expect.equal "only the re-handshake goes out" [ Action.Rehandshake "stale" ]
+        actions |> Expect.equal "only the re-handshake goes out" [ Action.Rehandshake(HeldSession.Id "stale") ]
+
+      testCase "a bridge that lost the daemon before it captured a session mints before forwarding a queued request" <| fun _ ->
+        let waiting =
+          { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(2, HeldSession.Never))
+            Pending = Backlog.ofList [ req 7 "tools/list" ] }
+        let state, actions = decide policy waiting (Event.ProbeResult true)
+        state.Transport
+        |> Expect.equal "minting a session, not forwarding with no session id" (TransportState.Rehandshaking HeldSession.Never)
+        Backlog.toList state.Pending |> Expect.equal "the queued request waits for the session" [ req 7 "tools/list" ]
+        actions |> Expect.equal "only the re-handshake goes out" [ Action.Rehandshake HeldSession.Never ]
+
+      testCase "a bridge that lost the daemon before the client's queued initialize drains it instead of minting a second session" <| fun _ ->
+        let waiting =
+          { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(2, HeldSession.Never))
+            Pending = Backlog.ofList [ req 7 "initialize"; req 8 "tools/list" ] }
+        let state, actions = decide policy waiting (Event.ProbeResult true)
+        state.Transport |> Expect.equal "the client's initialize mints the session" (TransportState.Ready None)
+        Backlog.toList state.Pending |> Expect.isEmpty "the queue was drained"
+        actions
+        |> Expect.equal
+          "the client's own handshake leads, and the next request follows it in the same batch"
+          [ Action.ForwardToDaemon(req 7 "initialize")
+            Action.ForwardToDaemon(req 8 "tools/list") ]
 
       testCase "a lost daemon is waited for, and one that never returns is started after MaxReconnectProbes probes" <| fun _ ->
         let lost = { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(0, HeldSession.Id "sid")); Pending = Backlog.empty }
@@ -379,13 +402,13 @@ let tests =
     ]
 
     testList "the re-handshake is not atomic (P17)" [
-      let rehandshaking = { Transport = TransportState.Rehandshaking "stale"; Pending = Backlog.empty }
+      let rehandshaking = { Transport = TransportState.Rehandshaking(HeldSession.Id "stale"); Pending = Backlog.empty }
 
       testCase "WHY — a line that arrives while the new session is being minted is queued, never sent under the id the new daemon does not know" <| fun _ ->
         let state, actions = decide policy rehandshaking (Event.StdinLine(req 1 "tools/call"))
         actions |> Expect.equal "nothing goes to the daemon yet" []
         Backlog.toList state.Pending |> Expect.equal "the line is held" [ req 1 "tools/call" ]
-        state.Transport |> Expect.equal "still minting" (TransportState.Rehandshaking "stale")
+        state.Transport |> Expect.equal "still minting" (TransportState.Rehandshaking(HeldSession.Id "stale"))
 
       testCase "the capture ends the wait: one push stream on the new id, then every held line in arrival order" <| fun _ ->
         let held = Backlog.ofList [ req 1 "tools/list"; notif "notifications/x"; req 2 "tools/call" ]
@@ -399,6 +422,30 @@ let tests =
             Action.ForwardToDaemon(req 1 "tools/list")
             Action.ForwardToDaemon(notif "notifications/x")
             Action.ForwardToDaemon(req 2 "tools/call") ]
+
+      testCase "a bridge that had never captured a session opens its FIRST push stream on the new id, then drains the queue" <| fun _ ->
+        let held = Backlog.ofList [ req 1 "tools/list" ]
+        let waiting = { Transport = TransportState.Rehandshaking HeldSession.Never; Pending = held }
+        let state, actions = decide policy waiting (Event.SessionIdCaptured "fresh")
+        state.Transport |> Expect.equal "Ready under the new id" (TransportState.Ready(Some "fresh"))
+        Backlog.toList state.Pending |> Expect.isEmpty "the queue is empty"
+        actions
+        |> Expect.equal
+          "the first stream, then the held request"
+          [ Action.OpenPushStream("fresh", StreamSuccession.First)
+            Action.ForwardToDaemon(req 1 "tools/list") ]
+
+      testCase "a failed first re-handshake goes back to waiting with no session held" <| fun _ ->
+        let waiting = { Transport = TransportState.Rehandshaking HeldSession.Never; Pending = Backlog.ofList [ req 1 "tools/list" ] }
+        let state, actions = decide policy waiting (Event.RehandshakeFailed "the daemon answered without a session id")
+        state.Transport
+        |> Expect.equal "waiting again, still holding nothing" (TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(0, HeldSession.Never)))
+        Backlog.toList state.Pending |> Expect.isEmpty "nothing is left held"
+        match actions with
+        | [ Action.RejectMessage(first, reason); Action.Probe ] ->
+          first |> Expect.equal "the request is answered" (req 1 "tools/list")
+          reason |> Expect.stringContains "the reason names what failed" "the daemon answered without a session id"
+        | other -> failtestf "expected one rejection and a probe, got %A" other
 
       testCase "a failed re-handshake answers what is queued, and goes back to waiting for a daemon that can give it a session" <| fun _ ->
         let held = Backlog.ofList [ req 1 "tools/list"; notif "notifications/x" ]
