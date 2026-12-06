@@ -705,6 +705,32 @@ let checkAgentSkill () : CheckResult =
     | false -> AgentPresence.NoAgentFound
   agentSkillResult status (SkillInstall.describe shippedVersion status) agent
 
+/// Whether a client that starts `sagefs mcp` from a desktop icon would find this tool. `sagefs setup` registers the bare
+/// command, not a path, and a GUI-launched editor does not read a shell's rc files: on 2026-12-06 the registered entry
+/// was "command": "sagefs" and a process with PATH=/usr/bin:/bin answered "sagefs: command not found". The check passes
+/// when the tool's own directory is on PATH, and otherwise prints the absolute path a user can paste into the client's
+/// config.
+let clientPathResult (exe: string) (path: string) : CheckResult =
+  if String.IsNullOrWhiteSpace exe then
+    info "Client path" "Client path: the running executable's own path is unknown." "Run `sagefs check` from the installed tool to have it checked."
+  else
+    let comparer: StringComparer =
+      if OperatingSystem.IsWindows() then StringComparer.OrdinalIgnoreCase else StringComparer.Ordinal
+    let trim (s: string) = s.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+    let directory = Path.GetDirectoryName exe |> trim
+    let onPath =
+      path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries)
+      |> Array.exists (fun entry -> comparer.Equals(trim entry, directory))
+    if onPath then
+      pass "Client path" (sprintf "Client path: %s is on PATH, so a client that starts `sagefs mcp` finds it." directory)
+    else
+      warn "Client path"
+        (sprintf "Client path: %s is not on PATH, so a client started from a desktop icon will not find `sagefs`." directory)
+        (sprintf "Register the absolute path in the client instead: %s mcp. An editor started from a terminal works because the shell adds that directory to PATH." exe)
+
+let checkClientPath () : CheckResult =
+  clientPathResult (Environment.ProcessPath) (Environment.GetEnvironmentVariable "PATH" |> Option.ofObj |> Option.defaultValue "")
+
 let runAll (dir: string) (mcpPort: int) (dashPort: int) =
   // One probe, shared by both port checks and the daemon row — a port held
   // by THIS daemon is reported as expected on both, not as a conflict.
@@ -712,6 +738,7 @@ let runAll (dir: string) (mcpPort: int) (dashPort: int) =
   [ checkDotnetSdk ()
     checkFsiAvailable ()
     checkMachineTier ()
+    checkClientPath ()
     checkAgentSkill ()
     checkFsproj dir
     checkDirectoryConfig dir

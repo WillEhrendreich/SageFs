@@ -655,9 +655,45 @@ let firstRunTests =
     }
   ]
 
+/// A client started from a desktop icon does not read a shell's rc files, and `sagefs setup` registers the bare command
+/// "sagefs". On 2026-12-06 a process with PATH=/usr/bin:/bin answered "sagefs: command not found", so the registered
+/// entry only works for a client that inherited an interactive shell's PATH. The check says which case this machine is
+/// in, and names the absolute path when it is the bad one.
+let clientPathTests =
+  testList "EnvCheck client path" [
+    testCase "WHY — a client launched from a desktop icon is told to register the absolute path" <| fun _ ->
+      let exe = Path.Combine("/home/will/.dotnet/tools", "sagefs")
+      let r = EnvCheck.clientPathResult exe "/usr/local/bin:/usr/bin:/bin"
+      r.Status |> Expect.equal "the tool's directory missing from PATH is a warning, since a terminal-launched client works" EnvCheck.Status.Warn
+      r.Hint |> Option.defaultValue "" |> Expect.stringContains "the fix is the absolute path" "/home/will/.dotnet/tools/sagefs mcp"
+      r.Detail |> Expect.stringContains "and it names the directory" "/home/will/.dotnet/tools"
+
+    testCase "the tool's own directory on PATH is a pass" <| fun _ ->
+      let exe = Path.Combine("/home/will/.dotnet/tools", "sagefs")
+      let r = EnvCheck.clientPathResult exe "/usr/bin:/home/will/.dotnet/tools:/bin"
+      r.Status |> Expect.equal "found where a client would look" EnvCheck.Status.Pass
+      r.Detail |> Expect.stringContains "it says the client will find it" "finds it"
+
+    testCase "a trailing slash on either side is the same directory" <| fun _ ->
+      let exe = Path.Combine("/home/will/.dotnet/tools/", "sagefs")
+      (EnvCheck.clientPathResult exe "/usr/bin:/home/will/.dotnet/tools/").Status
+      |> Expect.equal "the shell's spelling of a directory decides nothing" EnvCheck.Status.Pass
+
+    testCase "an empty PATH is the bad case, not a crash" <| fun _ ->
+      EnvCheck.clientPathResult "/home/will/.dotnet/tools/sagefs" "" |> fun r ->
+        r.Status |> Expect.equal "empty PATH means no client can find the bare command" EnvCheck.Status.Warn
+
+    testProperty "PROPERTY: the pass case is exactly membership of the tool's directory in PATH" <| fun (before: string) (after: string) ->
+      let exe = "/opt/tools/sagefs"
+      let clean (s: string) = s.Replace(":", "").Replace("/", "")
+      let path = sprintf "/usr/bin:/opt/tools:/bin%s%s" (clean before) (clean after)
+      EnvCheck.clientPathResult exe path |> fun r -> r.Status = EnvCheck.Status.Pass
+  ]
+
 [<Tests>]
 let allEnvCheckTests =
   testList "EnvCheck" [
+    clientPathTests
     portFreeTests
     findFsprojTests
     checkFsprojTests
