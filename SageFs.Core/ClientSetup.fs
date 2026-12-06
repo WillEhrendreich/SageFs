@@ -197,20 +197,32 @@ module ClientSetup =
       stringOf o["command"] = Some "sagefs" && args = [ Some "mcp" ]
     | _ -> false
 
-  /// Whether an existing entry is exactly what this snippet would write, so a second setup is a no-op instead of a
-  /// refusal. `env` stays out of the comparison: an entry written before SageFs carried a runtime root is still this
-  /// tool, and the client keeps working with the entry it has.
-  let private isSameRegistration (present: JsonNode) (snippet: Snippet) : bool =
-    let field (node: JsonNode) (name: string) =
-      match node with
-      | :? JsonObject as o ->
-        match o[name] with
-        | null -> None
-        | value -> Some(value.ToJsonString())
-      | _ -> None
+  let private field (node: JsonNode) (name: string) =
+    match node with
+    | :? JsonObject as o ->
+      match o[name] with
+      | null -> None
+      | value -> Some(value.ToJsonString())
+    | _ -> None
+
+  let private entryOf (snippet: Snippet) : JsonNode =
+    let written = JsonNode.Parse(snippet.Text, documentOptions = strict)
+    written[snippet.Key]["sagefs"]
+
+  /// Whether an existing entry is exactly what this snippet would write: command, arguments and environment. A second
+  /// setup then has nothing to do.
+  let private isSameEntry (present: JsonNode) (snippet: Snippet) : bool =
     try
-      let written = JsonNode.Parse(snippet.Text, documentOptions = strict)
-      let candidate = written[snippet.Key]["sagefs"]
+      let candidate = entryOf snippet
+      [ "command"; "args"; "env" ] |> List.forall (fun name -> field present name = field candidate name)
+    with :? JsonException -> false
+
+  /// Whether an existing entry starts the same program the snippet would, whatever environment it carries. That is the
+  /// registration written before SageFs knew it needed a runtime root, and it is also the one that points at the wrong
+  /// runtime, so it is replaced rather than refused.
+  let private isSameProgram (present: JsonNode) (snippet: Snippet) : bool =
+    try
+      let candidate = entryOf snippet
       [ "command"; "args" ] |> List.forall (fun name -> field present name = field candidate name)
     with :? JsonException -> false
 
@@ -241,7 +253,8 @@ module ClientSetup =
         | :? JsonObject as servers ->
           match servers["sagefs"] with
           | null -> add servers
-          | present when isStdioBridge present || isSameRegistration present snippet -> AlreadyPresent
+          | present when isSameEntry present snippet -> AlreadyPresent
+          | present when isSameProgram present snippet -> add servers
           | present -> Refused(DifferentSageFsEntry(present.ToJsonString()))
         | _ -> Refused(ServersNotAnObject snippet.Key)
       | Ok _ -> Refused NotAnObject

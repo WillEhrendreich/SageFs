@@ -207,16 +207,34 @@ let setupCommandTests =
         let root = parse (File.ReadAllText file)
         let servers = root["servers"].AsObject()
         servers.ContainsKey "other" |> Expect.isTrue "the other server is still there"
-        // The written command is the program this machine has to run, not the bare name a shell would resolve: this
-        // test process is dotnet-hosted, so the entry is the dotnet host and the assembly.
-        let command = str (servers["sagefs"]["command"])
-        command |> Expect.equal "the running host is the command" System.Environment.ProcessPath
-        let writtenArgs = (servers["sagefs"]["args"]).AsArray() |> Seq.map string |> Seq.toList
-        writtenArgs.Length |> Expect.equal "the assembly and mcp" 2
-        writtenArgs |> List.last |> Expect.equal "and mcp is the last" "mcp"
+        // A file inside the project travels with the repository, so it carries the bare command a teammate's shell resolves.
+        str (servers["sagefs"]["command"]) |> Expect.equal "the shared file names the bare command" "sagefs"
+        (servers["sagefs"]["args"]).AsArray() |> Seq.map string |> Seq.toList
+        |> Expect.equal "and only the mcp argument" [ "mcp" ]
+        (servers["sagefs"]["env"]) |> Expect.isNull "a shared file carries no machine environment"
         let once = File.ReadAllBytes file
         SetupCommand.run args |> Expect.equal "second run" 0
         File.ReadAllBytes file |> Expect.equal "byte-identical" once)
+
+    testCase "WHY - a project file gets the bare command and the user-level file gets the program this machine has" <| fun _ ->
+      let registration = ClientSetup.currentRegistration ()
+      (SetupCommand.snippetFor registration VsCode).Text
+      |> Expect.stringContains "a file that travels names the bare command" "\"command\": \"sagefs\""
+      let desktop = parse (SetupCommand.snippetFor registration ClaudeDesktop).Text
+      let entry = desktop["mcpServers"]["sagefs"]
+      str entry["command"]
+      |> Expect.equal "the user-level file names the running host" System.Environment.ProcessPath
+
+    testCase "WHY - an entry that starts the same program with the wrong runtime root is replaced, not reported as present" <| fun _ ->
+      let stale =
+        """{ "mcpServers": { "sagefs": { "command": "sagefs", "args": ["mcp"], "env": { "DOTNET_ROOT": "/usr/share/dotnet" } } } }"""
+      let fresh = ClientSetup.snippet ClaudeCode
+      match ClientSetup.merge stale fresh with
+      | Merged text ->
+        let root = parse text
+        let entry = root["mcpServers"]["sagefs"]
+        entry["env"] |> Expect.isNull "the stale root is gone with the entry it belonged to"
+      | other -> failtestf "expected the stale entry to be replaced, got %A" other
 
     testCase "WHY - a config the merge refuses is left byte-identical and the command exits 1" <| fun _ ->
       withTempDir (fun dir ->

@@ -99,11 +99,18 @@ module SetupCommand =
       1
 
   /// One client. Returns its exit code (0 done or printed, 1 refused or failed).
+  /// The shape a client file gets. A file inside the project travels with the repository, so it names the bare command
+  /// a teammate's shell resolves. A file in the user's own home names the program this machine has: the absolute apphost
+  /// (or the dotnet host and the assembly) and the runtime root, because a client started from a desktop icon inherits no
+  /// shell variables.
+  let snippetFor (registration: Registration) (client: Client) : Snippet =
+    match client with
+    | ClaudeDesktop -> ClientSetup.snippetFor client registration
+    | ClaudeCode | VsCode | Cursor -> ClientSetup.snippet client
+
   let private setUpOne (args: Args) (file: Client -> string) (client: Client) : int =
-    // What this machine needs, not the shape a doc shows: the absolute apphost (or the dotnet host and the assembly)
-    // and the runtime root, because a client started from a desktop icon inherits no shell variables.
     let registration = ClientSetup.currentRegistration ()
-    let snippet = ClientSetup.snippetFor client registration
+    let snippet = snippetFor registration client
     printfn "%s" (Client.label client)
     match args.Mode, ClientSetup.registrationCommand registration client with
     | Write, Some command ->
@@ -125,6 +132,8 @@ module SetupCommand =
           0
         | Refused reason ->
           eprintfn "  %s: %s" path (ClientSetup.describeRefusal reason)
+          eprintfn "  the entry this setup would write:"
+          eprintfn "%s" (snippet.Text.Replace("\n", "\n    ") |> sprintf "    %s")
           1
         | Merged text ->
           Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
