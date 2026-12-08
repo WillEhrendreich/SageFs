@@ -437,6 +437,11 @@ let items : Item list =
       [ "docs/mcp-tools.md"; "docs/plans/friction-reports-you-can-read-first.md" ]
       "Friction events stay local and bounded now, and the panel stays hidden until reporting has a real endpoint. A report you choose to send would show its exact payload first, then go to that endpoint or start as a prefilled GitHub issue."
 
+    item "close-the-friction-feedback-loop" "Close the friction feedback loop" Dashboard Later
+      NoLandmarkYet
+      [ "docs/FRICTION-FEEDBACK-2026-12-06.md"; "docs/plans/close-the-friction-feedback-loop.md" ]
+      "Make shipped agent guidance and MCP descriptions teach reporting; provide disconnected local reporting, cross-version diagnostic retention and an unobtrusive dashboard entry using the existing pane. Require evidence-led repairs and verify the installed feedback-to-fix journey."
+
     item "markers-on-expecto-cases" "Markers on individual Expecto cases" LiveTesting Later
       NoLandmarkYet
       [ "docs/how-live-testing-works.md"; "docs/plans/markers-on-expecto-cases.md" ]

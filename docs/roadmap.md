@@ -11,7 +11,7 @@ Every item that is not built yet links to a plan in [docs/plans](plans/README.md
 
 The horizons are guesses about distance and I'm not promising dates. Things move, and the order below is my best current read. If something here matters to you and it's far away, tell me. That moves things more than anything else does.
 
-On the page today: Now 0, Next 7, Later 20, Exploring 20. Already built: 65.
+On the page today: Now 0, Next 7, Later 21, Exploring 20. Already built: 65.
 
 ## Next (7)
 
@@ -39,7 +39,7 @@ _Designed, or close to it, and queued behind Now. Weeks to a couple of months._
 
 - [ ] **A head-to-head benchmark for REPL servers.** I want to be able to say where SageFs is ahead of another REPL server and where it is behind, with numbers I can defend. The harness drives each server over stdio on the same small project: time to ready, first and follow-up eval, rebuild and continue, a hang, a stack overflow, a failed build, tool-list tokens, and steps from nothing to a first eval. It runs only on a quiet machine, refuses to record a number without the machine, load and versions, and publishes a dated page that credits each tool's author and links each loss to its plan. FsiMcp is the first comparison, and the one to run is its latest release, v0.4.3 of 2026-11-08 with eight tools, which `dnx FsiMcp --yes` fetches without an install; the 0.3.0 figures are a release behind. Running someone else's package needs my go and a sandbox, so the plan says how, and no timing is written until then. ([repl-loop-benchmarks.md](repl-loop-benchmarks.md), [repl-benchmark-against-other-tools.md](plans/repl-benchmark-against-other-tools.md))
 
-## Later (20)
+## Later (21)
 
 _I want it and I roughly know how. Months to a year, and the order will move._
 
@@ -70,6 +70,7 @@ _I want it and I roughly know how. Months to a year, and the order will move._
 
 - [ ] **Move and dock dashboard panes.** Panes you can move, dock, hide and reopen like Visual Studio's tool windows, with a layout per workflow and a reset button for when you lose one. Three pieces of that are in. The Panels menu in the header moves the hot reload, live testing, session context, friction, agent team and hygiene panels between the sidebar and a dock under the output, reorders them, closes them and reopens them, with one button for each move, so nothing needs a drag. Each workflow (REPL, hot reload, live testing, no session) keeps its own layout in the settings file, and Reset puts one or all of them back. And the live bindings fold away and open again with one click, with the dock's own ceiling remembered between visits, because the tree can be taller than the ceiling and the drag handle that changes it is a thin line to find. Not built: the live bindings dock and the app output as movable panels, a menu on each panel's own header, and dragging. ([move-and-dock-dashboard-panes.md](plans/move-and-dock-dashboard-panes.md))
 - [ ] **Friction reports you can read first.** Friction events stay local and bounded now, and the panel stays hidden until reporting has a real endpoint. A report you choose to send would show its exact payload first, then go to that endpoint or start as a prefilled GitHub issue. ([mcp-tools.md](mcp-tools.md), [friction-reports-you-can-read-first.md](plans/friction-reports-you-can-read-first.md))
+- [ ] **Close the friction feedback loop.** Make shipped agent guidance and MCP descriptions teach reporting; provide disconnected local reporting, cross-version diagnostic retention and an unobtrusive dashboard entry using the existing pane. Require evidence-led repairs and verify the installed feedback-to-fix journey. ([FRICTION-FEEDBACK-2026-12-06.md](FRICTION-FEEDBACK-2026-12-06.md), [close-the-friction-feedback-loop.md](plans/close-the-friction-feedback-loop.md))
 
 ### Platform and install
 
