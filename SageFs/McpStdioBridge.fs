@@ -86,6 +86,29 @@ type ForwardError =
 let internal isSessionInvalid (statusCode: int) (body: string) : bool =
   statusCode = 404 && body.Contains("-32001") && body.Contains("Session not found")
 
+/// The daemon's answer when a request arrived with no session id at all: HTTP 400 naming the header it
+/// requires. That is the CLIENT's ordering — it asked before it declared itself — so the next step is its own
+/// `initialize`; pointing at the daemon would send the reader to inspect something that is working.
+let internal isMissingSessionHeader (statusCode: int) (body: string) : bool =
+  statusCode = 400 && body.Contains "Mcp-Session-Id header is required"
+
+/// Which daemon process a session id belongs to. A restart is a new incarnation even when the port and version
+/// stay the same, and an id minted by the old process is not valid on the new one.
+[<RequireQualifiedAccess>]
+type DaemonIncarnation =
+  | Unobserved
+  | Observed of pid: int * startedAtUtcTicks: int64
+
+module DaemonIncarnation =
+  /// An identity only when the daemon actually reported one. `Unobserved` stays equal to itself, so ids noted
+  /// under it remain reusable (the rule before incarnation scoping); a synthesized "now" would instead make
+  /// every probe look like a new daemon and invalidate every id on every probe.
+  let ofInfo (info: DaemonInfo) : DaemonIncarnation =
+    match info.Pid, info.StartedAt with
+    | pid, DaemonStart.Reported startedAt when pid > 0 ->
+      DaemonIncarnation.Observed(pid, startedAt.ToUniversalTime().Ticks)
+    | _ -> DaemonIncarnation.Unobserved
+
 /// Lets one request at a time mint a replacement for a session id the daemon refused, and lets the others reuse
 /// what it minted.
 ///
@@ -97,30 +120,88 @@ let internal isSessionInvalid (statusCode: int) (body: string) : bool =
 type HealGate() =
   let turn = new SemaphoreSlim(1, 1)
   let sync = obj ()
-  let mutable newest: string option = None
+  let mutable incarnation = DaemonIncarnation.Unobserved
+  let mutable newest: (DaemonIncarnation * string) option = None
 
-  /// Record an id the bridge now holds, whichever path minted it.
-  member _.Note(sessionId: string) : unit = lock sync (fun () -> newest <- Some sessionId)
+  /// The daemon incarnation a probe just observed. Session ids are only reusable within the incarnation that
+  /// minted them; a later observation makes every earlier id stale by construction.
+  member _.Observe(observed: DaemonIncarnation) : unit =
+    lock sync (fun () -> incarnation <- observed)
+
+  member _.CurrentIncarnation : DaemonIncarnation = lock sync (fun () -> incarnation)
+
+  /// Record an id only if it came from the incarnation that is still current. A response that was already in
+  /// flight when a probe observed a new daemon must not make its old id look reusable on the new one. The
+  /// bridge's only recording path: an id is stamped with the incarnation its own operation started under.
+  member _.NoteFrom(observed: DaemonIncarnation, sessionId: string) : unit =
+    lock sync (fun () ->
+      match incarnation = observed with
+      | true -> newest <- Some(observed, sessionId)
+      | false -> ())
 
   /// The id to retry a request under that was refused under `stale`: a newer one the bridge already holds, or
   /// the one `mint` makes. `None` when `mint` made none. `stale = None` is a bridge that had no session id at
   /// all (it lost the daemon before the client's handshake produced one): there is nothing to compare the
   /// newest id against, so it mints one.
-  member _.Heal(stale: string option, mint: unit -> Task<string option>) : Task<string option> =
+  member this.Heal(stale: string option, mint: unit -> Task<string option>) : Task<string option> =
+    this.Rescue
+      (fun () ->
+        match stale, newest with
+        | Some refused, Some(incarnation', sessionId) when incarnation' = incarnation && sessionId <> refused ->
+          Some sessionId, incarnation
+        | _ -> None, incarnation)
+      mint
+
+  /// The body `Heal` and `Reconnect` share, so the one-lock discipline exists in one place: one turn at a
+  /// time, the reuse decision and the value it returns made under the SAME lock (a probe that observes a new
+  /// daemon between them would otherwise hand back an id from the dead one), and a mint stamped with the
+  /// incarnation the decision was made under. `decide` is the whole difference between the two callers: which
+  /// id may come back, and under what positive identification.
+  member private this.Rescue (decide: unit -> string option * DaemonIncarnation) (mint: unit -> Task<string option>) : Task<string option> =
     task {
       do! turn.WaitAsync()
       try
-        match stale, lock sync (fun () -> newest) with
-        | Some refused, Some held when held <> refused -> return Some held
-        | _ ->
+        let reusable, observed = lock sync decide
+        match reusable with
+        | Some held -> return Some held
+        | None ->
           let! minted = mint ()
           match minted with
-          | Some fresh -> lock sync (fun () -> newest <- Some fresh)
+          | Some fresh ->
+            lock sync (fun () ->
+              // The probe may have observed a new daemon while the mint was on the wire. That answer belongs
+              // to the incarnation it was requested under, so it must not become reusable on a newer one.
+              // The cost of the conservative choice is one session possibly orphaned on the daemon that is
+              // now gone (its replacement will mint again); recording it instead would hand a dead process's
+              // id to the new one, which is the failure this scoping exists to prevent.
+              match incarnation = observed with
+              | true -> newest <- Some(observed, fresh)
+              | false -> ())
           | None -> ()
           return minted
       finally
         turn.Release() |> ignore
     }
+
+  /// The id to REOPEN when the daemon answered healthy again. Unlike `Heal`, the held id itself may come
+  /// back: nothing has refused it, and when the incarnation that minted it is still the one answering, the
+  /// daemon never restarted — a transient failure dropped the connection, not the process. Minting there
+  /// would orphan a live session behind a second one and tell the client its lists changed when they did not.
+  /// Reuse demands a POSITIVE identification: the gate's newest id is `Observed` and that incarnation is the
+  /// current one. The NEWEST id is what comes back, even when it is not the one this caller held: a
+  /// concurrent heal may already have minted a replacement on this same daemon, and minting a third session
+  /// beside it would orphan two. An `Unobserved` identity is the absence of a name, not a match — two
+  /// different daemons that report no start time look alike under it, so an unobserved reconnect mints
+  /// exactly as before the incarnation existed. If a reused id is in fact gone, the next request's 404 is
+  /// the `Heal` path, which mints and re-sends exactly once. `None` only when a mint was needed and gave no id.
+  member this.Reconnect(mint: unit -> Task<string option>) : Task<string option> =
+    this.Rescue
+      (fun () ->
+        match newest with
+        | Some(DaemonIncarnation.Observed _ as current, sessionId) when current = incarnation ->
+          Some sessionId, incarnation
+        | _ -> None, incarnation)
+      mint
 
 /// The real-world effects the bridge performs, injected so the pure
 /// orchestration loop (`run`, below) can be driven by fakes in tests without
@@ -213,6 +294,18 @@ type private Cmd =
   | Ev of Event
   | Stop
 
+/// Remove `sessionId`'s entry only while it still holds `source`, and say whether it did. The check and the
+/// removal have to be ONE operation: a reference-checked read followed by a key-blind remove leaves a window
+/// where a same-id reopen installs its stream in between, and this dying stream's removal then deletes the
+/// NEW stream's entry — an orphan no later `stopPushStream` can find or cancel, so a third stream would be
+/// added beside it and two would write to stdout at once.
+let internal clearOwnPushStream
+  (streams: System.Collections.Concurrent.ConcurrentDictionary<string, CancellationTokenSource>)
+  (sessionId: string)
+  (source: CancellationTokenSource)
+  : bool =
+  streams.TryRemove(System.Collections.Generic.KeyValuePair(sessionId, source))
+
 /// Drive `McpBridge.decide` from a mailbox that serializes every event onto
 /// one thread — the pure fold never has to worry about concurrent callers,
 /// and every async IO result comes back in through the SAME queue as a new
@@ -278,7 +371,7 @@ let run (policy: Policy) (io: Io) (stdout: StdoutWriter) : Task<int> =
             post mailbox (Event.RequestRejected(msg, sprintf "the daemon became unreachable while this request was in flight (%s); the bridge is waiting for it, ask again in a few seconds" reason))
             post mailbox (Event.HttpFailed reason)
           | Error(ForwardError.TimedOut reason) ->
-            post mailbox (Event.RequestRejected(msg, sprintf "the daemon did not answer this request in time (%s); it may still be working on it" reason))
+            post mailbox (Event.RequestRejected(msg, sprintf "the daemon did not answer this request in time (%s); it may still be working on it — ask again in a few seconds" reason))
         | Action.OpenPushStream(sid, succession) ->
           // The push stream is scoped to a session, so it opens when the id is captured, never on bare "daemon
           // reachable". The stream the new session replaces is cancelled first, and when it replaced one the client
@@ -292,14 +385,34 @@ let run (policy: Policy) (io: Io) (stdout: StdoutWriter) : Task<int> =
           Task.Run<unit>(fun () ->
             task {
               match! io.OpenServerStream sid source.Token with
-              | Ok() -> ()
+              | Ok() ->
+                // The stream ended on its own: drop our entry while it is still ours, and release the source.
+                clearOwnPushStream pushStreams sid source |> ignore
+                source.Dispose()
               | Error reason ->
-                stopPushStream sid
-                post mailbox (Event.ServerStreamClosed(sid, reason))
+                // An error the REPLACEMENT caused — this stream was cancelled on purpose (and its source
+                // disposed by the replacement) — reports nothing: a same-id reopen would otherwise read as the
+                // daemon dying and start a reconnect loop.
+                match source.IsCancellationRequested with
+                | true -> ()
+                | false ->
+                  // Clear-and-report only while this stream still OWNS the id: a same-id reopen may have
+                  // installed its stream in between, and reporting our death would tear down a live session's
+                  // stream for a death it did not have (the removal is value-conditional for the same reason —
+                  // see `clearOwnPushStream`). Disposing this source is right either way: the stream is over,
+                  // and only the dictionary ENTRY must stay when a newer stream owns it.
+                  let stillOurs = clearOwnPushStream pushStreams sid source
+                  if stillOurs then
+                    source.Cancel()
+                    post mailbox (Event.ServerStreamClosed(sid, reason))
+                  source.Dispose()
             })
           |> ignore
           match succession with
-          | StreamSuccession.Replaces _ -> for notice in listChangedNotices do stdout.WriteLine notice
+          // The same id coming back reopens its own stream: nothing about the daemon behind it changed, so the
+          // client is not told its lists may have changed.
+          | StreamSuccession.Replaces stale when stale <> sid -> for notice in listChangedNotices do stdout.WriteLine notice
+          | StreamSuccession.Replaces _
           | StreamSuccession.First -> ()
         | Action.Rehandshake held ->
           // Success is the capture callback, which the mailbox turns into the new session id. A failure is its own
@@ -342,7 +455,9 @@ let run (policy: Policy) (io: Io) (stdout: StdoutWriter) : Task<int> =
           // ourselves, exactly once per unhealthy result, only while still
           // in the race.
           match ev, state'.Transport with
-          | Event.ProbeResult false, TransportState.AwaitingDaemon _ ->
+          | Event.ProbeResult false, TransportState.AwaitingDaemon _
+          | Event.RehandshakeFailed _, TransportState.AwaitingDaemon _ ->
+            // A failed handshake is retried like an unhealthy probe: one interval later, never in a tight loop.
             Task.Run<unit>(fun () ->
               task {
                 do! Task.Delay(io.ProbeInterval)
@@ -560,8 +675,10 @@ let private mintSession (client: HttpClient) (port: int) (heldInitializeParams: 
       | _ -> None
   }
 
-/// The daemon behind this bridge is back and it is a new process (an upgrade): mint a session on it with the
-/// client's own declaration and hand the id to `captureSessionId`. An `Error` says what the daemon answered
+/// The daemon behind this bridge is back: reopen the session it already holds when the SAME process is
+/// answering (a transient failure dropped the connection, not the daemon), or mint one when the process is
+/// new (an upgrade stopped it, installed, and started again). Either way the id goes to `captureSessionId`
+/// with the client's own declaration behind it. An `Error` says what the daemon answered
 /// instead, and `run` turns it into `Event.RehandshakeFailed`, which answers the messages that waited for the
 /// session. A thrown exception reaches `run`'s own handler and ends the same way.
 let rehandshake
@@ -573,11 +690,14 @@ let rehandshake
   (heldInitializeParams: string option)
   : Task<Result<unit, string>> =
   task {
-    let stale =
+    let answer =
+      // The gate, not this id, decides what may be reused: `Reconnect` hands back its newest id under a
+      // positively identified incarnation (the bridge may already hold a newer one than this caller did),
+      // and `Heal` mints when the bridge never held one. `held` only picks between the two rules.
       match held with
-      | HeldSession.Id sid -> Some sid
-      | HeldSession.Never -> None
-    match! gate.Heal(stale, fun () -> mintSession client port heldInitializeParams) with
+      | HeldSession.Id _ -> gate.Reconnect(fun () -> mintSession client port heldInitializeParams)
+      | HeldSession.Never -> gate.Heal(None, fun () -> mintSession client port heldInitializeParams)
+    match! answer with
     | Some fresh ->
       captureSessionId fresh
       return Ok()
@@ -630,9 +750,12 @@ let forwardWith
   (msg: RpcMessage)
   : Task<Result<unit, ForwardError>> =
   // Whichever path mints an id (the client's own handshake, a heal, a re-handshake), the gate hears of it, so a heal
-  // that finds a newer id than the one it was refused under takes that instead of minting another.
+  // that finds a newer id than the one it was refused under takes that instead of minting another. The
+  // incarnation is captured when the request starts: a response that arrives after a probe has observed a new
+  // daemon belongs to the old one and must not become reusable there.
+  let operationIncarnation = gate.CurrentIncarnation
   let captureSessionId (sessionId: string) : unit =
-    gate.Note sessionId
+    gate.NoteFrom(operationIncarnation, sessionId)
     captureSessionId sessionId
   task {
     try
@@ -659,16 +782,25 @@ let forwardWith
             match retry with
             | Written -> return Ok()
             | Answered(code, retryBody) ->
-              return Error(ForwardError.Rejected(sprintf "daemon answered %d after re-running the handshake: %s" code retryBody))
+              return Error(ForwardError.Rejected(sprintf "the daemon still rejected this request (HTTP %d) after the session was replaced: %s — run 'sagefs check' and quote this answer if it keeps happening" code retryBody))
           | None ->
-            return Error(ForwardError.SessionInvalid "the daemon did not answer the re-handshake with a fresh session id")
+            return Error(ForwardError.SessionInvalid "the daemon did not answer the re-handshake with a fresh session id; run 'sagefs check' to see what the daemon is doing")
         | _ ->
-          return Error(ForwardError.Rejected(sprintf "daemon answered %d: %s" statusCode body))
+          let nextStep =
+            if isMissingSessionHeader statusCode body then
+              "send your own `initialize` first — the daemon accepts no request before a session exists"
+            else "run 'sagefs check' if the daemon itself looks unhealthy"
+          return
+            Error(
+              ForwardError.Rejected(
+                sprintf "the daemon rejected this request (HTTP %d): %s — it reached the daemon and came back refused; %s" statusCode body nextStep
+              )
+            )
     with
     | :? TaskCanceledException as ex when (ex.InnerException :? TimeoutException) ->
       // `HttpClient.Timeout` ran out: the daemon did not answer within this client's own deadline. Nothing says
       // it is gone.
-      return Error(ForwardError.TimedOut(sprintf "no answer within %gs" client.Timeout.TotalSeconds))
+      return Error(ForwardError.TimedOut(sprintf "no answer within %gs; the daemon may still be working on it — ask again, and run 'sagefs check' if it never answers" client.Timeout.TotalSeconds))
     | ex -> return Error(ForwardError.Unreachable ex.Message)
   }
 
@@ -788,7 +920,15 @@ let runMcpStdio (mcpPort: int) : Task<int> =
     // One gate for the life of this bridge: every request that is refused under a stale id shares one heal.
     let healGate = HealGate()
     let io: Io =
-      { Probe = fun () -> task { let! info = DaemonState.probeDaemonHttpAsync mcpPort in return info.IsSome }
+      { Probe =
+          fun () ->
+            task {
+              let! info = DaemonState.probeDaemonHttpAsync mcpPort
+              match info with
+              | Some daemon -> healGate.Observe(DaemonIncarnation.ofInfo daemon)
+              | None -> ()
+              return info.IsSome
+            }
         StartDaemon = fun () -> startDaemonProcess mcpPort
         Forward =
           fun captureSessionId sessionId msg ->

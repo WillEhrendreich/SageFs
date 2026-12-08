@@ -37,8 +37,15 @@ module McpStdioBridgeReconnectSim =
   /// What `forward` does when the daemon answers 404 for the id it holds.
   [<RequireQualifiedAccess>]
   type Heal =
-    /// The bridge's heal gate: a heal that finds a session already minted since the id it tried reuses it.
+    /// The bridge's heal gate as it is now, with its two different rules. A HEAL that finds a session already
+    /// minted since the id it tried reuses it, scoped to the daemon incarnation that minted it. A RE-HANDSHAKE
+    /// (`Reconnect`) takes the gate's newest id whenever that incarnation is positively identified, even when it
+    /// is not the id the re-handshake held, because minting beside it would leave two sessions on one daemon.
     | Gated
+    /// The gate before the incarnation fix (production `HealGate.Heal` before 2026-12-07): it reuses whatever it
+    /// remembers as long as it differs from the refused id, even when a probe has observed a new daemon since
+    /// that id was minted — so a queue can be released under a session the current daemon has never heard of.
+    | GatedGenerationBlind
     /// Every stale request mints its own.
     | Ungated
 
@@ -106,6 +113,8 @@ module McpStdioBridgeReconnectSim =
       ProbedUp: int option
       /// The id minted by the last heal or re-handshake: what the heal gate reuses.
       GateLatest: string option
+      /// The daemon incarnation that minted `GateLatest`; an id from an older incarnation is never reusable.
+      GateLatestIncarnation: int option
       Streams: Set<string>
       Sent: RpcMessage list
       Forwards: ForwardRecord list
@@ -145,13 +154,31 @@ module McpStdioBridgeReconnectSim =
       sid
 
     // What the heal gate hands a caller that was refused under `stale`: the session the bridge already holds, if
-    // it is newer than the refused one and the daemon still knows it.
+    // it is newer than the refused one AND was minted by the daemon incarnation that is current now. No liveness
+    // check: production's `HealGate` has none either — a probe that observes a new daemon is what makes every id
+    // learned from the old one stale, even one that differs from the id the request carried. Within one
+    // incarnation the daemon never forgets a session it minted (death clears `Live` and the return that follows
+    // increments the incarnation), so the incarnation test is the whole rule.
     let reusable (w: World) (stale: string option) : string option =
-      match scenario.Heal, w.GateLatest with
-      | Heal.Gated, Some latest when Some latest <> stale && Set.contains latest w.Daemon.Live -> Some latest
+      match scenario.Heal, w.GateLatest, w.GateLatestIncarnation with
+      | Heal.Gated, Some latest, Some incarnation when Some latest <> stale && incarnation = w.Daemon.Incarnation ->
+        Some latest
+      | Heal.GatedGenerationBlind, Some latest, _ when Some latest <> stale -> Some latest
       | _ -> None
 
-    let completeForward (msg: RpcMessage) (sid: string option) (w: World) : World * Event list =
+    // What the gate hands a RE-HANDSHAKE: production calls `HealGate.Reconnect`, which reuses the gate's NEWEST
+    // id under a positive incarnation match (both sides observed and equal) and otherwise mints. Unlike a heal,
+    // nothing refused the held id, so it may come back itself; and unlike a heal, a DIFFERENT newest id is
+    // adopted too, because it was minted on this daemon and minting beside it would leave two sessions. The
+    // blind twin keeps the pre-change rule, where the re-handshake simply took whatever id the gate had last
+    // seen, with no incarnation check at all.
+    let reusableOnRehandshake (w: World) (stale: string) : string option =
+      match scenario.Heal, w.GateLatest, w.GateLatestIncarnation with
+      | Heal.Gated, Some latest, Some incarnation when incarnation = w.Daemon.Incarnation -> Some latest
+      | Heal.GatedGenerationBlind, Some latest, _ when latest <> stale -> Some latest
+      | _ -> None
+
+    let completeForward (reserved: string option) (msg: RpcMessage) (sid: string option) (w: World) : World * Event list =
       match w.Daemon.Up, sid with
       | false, _ -> w, [ Event.RequestRejected(msg, "the daemon became unreachable"); Event.HttpFailed "unreachable" ]
       | true, Some s when Set.contains s w.Daemon.Live -> { w with Answered = msg :: w.Answered }, []
@@ -161,47 +188,69 @@ module McpStdioBridgeReconnectSim =
         | Some existing -> { w with Answered = msg :: w.Answered }, [ Event.SessionIdCaptured existing ]
         | None ->
           let minted, fresh = mint w
-          { minted with GateLatest = Some fresh; Answered = msg :: minted.Answered }, [ Event.SessionIdCaptured fresh ]
+          { minted with GateLatest = Some fresh; GateLatestIncarnation = Some minted.Daemon.Incarnation; Answered = msg :: minted.Answered }, [ Event.SessionIdCaptured fresh ]
       | true, None when isClientInitialize msg ->
         // The one request the daemon accepts with no session id. It mints the session for it, and the capture
-        // must reach the bridge before anything the client sends in response.
-        let minted, fresh = mint w
-        { minted with GateLatest = Some fresh; Answered = msg :: minted.Answered }, [ Event.SessionIdCaptured fresh ]
+        // must reach the bridge before anything the client sends in response. `dispatch` may already have
+        // reserved the id so the rest of this same drained batch can carry it; otherwise mint it here.
+        match reserved with
+        | Some fresh when Set.contains fresh w.Daemon.Live ->
+          { w with Answered = msg :: w.Answered }, [ Event.SessionIdCaptured fresh ]
+        | _ ->
+          let minted, fresh = mint w
+          { minted with GateLatest = Some fresh; GateLatestIncarnation = Some minted.Daemon.Incarnation; Answered = msg :: minted.Answered }, [ Event.SessionIdCaptured fresh ]
       | true, None ->
         // A non-initialize request with no session id is a 400 the bridge cannot heal: there is no id to be
-        // stale, so `forwardWith` reports the rejection and never mints.
-        { w with Answered = msg :: w.Answered },
-        [ Event.RequestRejected(msg, "daemon answered 400: a session id is required") ]
+        // stale, so `forwardWith` reports the rejection and never mints. The client's one and only answer is
+        // that rejection (the 400 body is never written to stdout), so `Answered` is not bumped here —
+        // `Event.RequestRejected` → `RejectMessage` accounts for it, just as the unreachable branch above does.
+        w, [ Event.RequestRejected(msg, "daemon answered 400: a session id is required") ]
 
-    let dispatch (sidNow: string option) (w: World) (action: Action) : World =
+    let dispatch (sidNow: string option) (w: World) (action: Action) : World * string option =
       match action with
-      | Action.Probe -> schedule (lat scenario.Latencies.Probe) (fun w -> w, [ Event.ProbeResult w.Daemon.Up ]) w
+      | Action.Probe -> schedule (lat scenario.Latencies.Probe) (fun w -> w, [ Event.ProbeResult w.Daemon.Up ]) w, sidNow
       | Action.ForwardToDaemon msg ->
+        // A drained batch can start with the client's initialize. The real IO edge captures that response's
+        // session id before it performs the next action, so model the same per-action capture here: reserve the
+        // id at dispatch, and let the rest of this batch carry it.
+        let reserved, sidAfter, based =
+          match sidNow, w.Daemon.Up, isClientInitialize msg with
+          | None, true, true ->
+            let minted, fresh = mint w
+            Some fresh, Some fresh, { minted with GateLatest = Some fresh; GateLatestIncarnation = Some minted.Daemon.Incarnation }
+          | _ -> None, sidNow, w
         let record =
           { Msg = msg
             Sid = sidNow
-            BridgeKnewDaemonWasBack = (w.ProbedUp = Some w.Daemon.Incarnation && w.Daemon.Up)
+            BridgeKnewDaemonWasBack = (based.ProbedUp = Some based.Daemon.Incarnation && based.Daemon.Up)
             DaemonKnewSession =
               (match sidNow with
-               | Some s -> Set.contains s w.Daemon.Live
+               | Some s -> Set.contains s based.Daemon.Live
                | None -> isClientInitialize msg) }
-        schedule (lat scenario.Latencies.Forward) (completeForward msg sidNow) { w with Forwards = record :: w.Forwards }
+        let scheduled =
+          schedule
+            (lat scenario.Latencies.Forward)
+            (completeForward reserved msg sidNow)
+            { based with Forwards = record :: based.Forwards }
+        scheduled, sidAfter
       | Action.Rehandshake held ->
         schedule
           (lat scenario.Latencies.Rehandshake)
           (fun w ->
             let reusableForRehandshake =
               match held with
-              | HeldSession.Id stale -> reusable w (Some stale)
-              // A bridge that held no id has nothing stale to compare against: the heal gate mints, never reuses.
+              | HeldSession.Id stale -> reusableOnRehandshake w stale
+              // A bridge that held no id has nothing stale to compare against: the gate mints, never reuses.
               | HeldSession.Never -> None
             match w.Daemon.Up, reusableForRehandshake with
             | false, _ -> w, [ Event.RehandshakeFailed "the daemon is down" ]
             | true, Some existing -> w, [ Event.SessionIdCaptured existing ]
             | true, None ->
               let minted, fresh = mint w
-              { minted with GateLatest = Some fresh }, [ Event.SessionIdCaptured fresh ])
-          w
+              { minted with GateLatest = Some fresh; GateLatestIncarnation = Some minted.Daemon.Incarnation },
+              [ Event.SessionIdCaptured fresh ])
+          w,
+        sidNow
       | Action.OpenPushStream(sid, succession) ->
         let withoutReplaced =
           match succession with
@@ -210,14 +259,27 @@ module McpStdioBridgeReconnectSim =
         match w.Daemon.Up && Set.contains sid w.Daemon.Live with
         | true ->
           let streams = Set.add sid withoutReplaced
-          { w with Streams = streams; MostStreamsOpen = max w.MostStreamsOpen (Set.count streams) }
+          { w with Streams = streams; MostStreamsOpen = max w.MostStreamsOpen (Set.count streams) }, sidNow
         | false ->
-          schedule (lat scenario.Latencies.StreamEnd) (fun w -> w, [ Event.ServerStreamClosed(sid, "stream closed") ]) { w with Streams = withoutReplaced }
-      | Action.RejectMessage(msg, _) -> { w with Answered = msg :: w.Answered }
-      | Action.TerminateSession sid -> { w with Daemon = { w.Daemon with Live = Set.remove sid w.Daemon.Live } }
-      | Action.StartDaemon
+          schedule (lat scenario.Latencies.StreamEnd) (fun w -> w, [ Event.ServerStreamClosed(sid, "stream closed") ]) { w with Streams = withoutReplaced }, sidNow
+      | Action.RejectMessage(msg, _) -> { w with Answered = msg :: w.Answered }, sidNow
+      | Action.TerminateSession sid -> { w with Daemon = { w.Daemon with Live = Set.remove sid w.Daemon.Live } }, sidNow
+      | Action.StartDaemon ->
+        // The daemon the bridge asked for boots as a NEW process: a new incarnation that knows no session,
+        // exactly what `Outside.DaemonReturns` models for a daemon that came back on its own. If something else
+        // answered the port first there is no process to model.
+        match w.Daemon.Up with
+        | true -> w, sidNow
+        | false ->
+          schedule
+            (lat scenario.Latencies.Probe)
+            (fun w ->
+              { w with Daemon = { w.Daemon with Up = true; Incarnation = w.Daemon.Incarnation + 1; Live = Set.empty } },
+              [])
+            w,
+          sidNow
       | Action.ReportFatal _
-      | Action.Shutdown -> w
+      | Action.Shutdown -> w, sidNow
 
     let feed (ev: Event) (w0: World) : World =
       let w1 =
@@ -235,12 +297,19 @@ module McpStdioBridgeReconnectSim =
             Bridge = state'
             Actions = List.rev actions @ w1.Actions
             MostQueued = max w1.MostQueued (Backlog.count state'.Pending) }
-      // As the IO edge does: an unhealthy answer while waiting schedules the next probe.
+      // As the IO edge does: an unhealthy answer while waiting schedules the next probe, and so does a
+      // failed re-handshake (the core emits no Probe for it; the edge's interval timer is what retries).
       let w3 =
         match ev, state'.Transport with
-        | Event.ProbeResult false, TransportState.AwaitingDaemon _ -> schedule scenario.ProbeEvery (fun w -> w, [ Event.Probe ]) w2
+        | Event.ProbeResult false, TransportState.AwaitingDaemon _
+        | Event.RehandshakeFailed _, TransportState.AwaitingDaemon _ -> schedule scenario.ProbeEvery (fun w -> w, [ Event.Probe ]) w2
         | _ -> w2
-      List.fold (dispatch sidNow) w3 actions
+      let w4, _ =
+        List.fold
+          (fun (w, sid) action -> dispatch sid w action)
+          (w3, sidNow)
+          actions
+      w4
 
     let outside (what: Outside) : World -> World * Event list =
       match what with
@@ -282,6 +351,7 @@ module McpStdioBridgeReconnectSim =
             Counter = 1 }
         ProbedUp = None
         GateLatest = None
+        GateLatestIncarnation = None
         Streams = Set.singleton firstSession
         Sent = []
         Forwards = []
@@ -356,11 +426,85 @@ module McpStdioBridgeReconnectSim =
         Daemon = { w.Daemon with Live = Set.empty; Minted = Map.empty; Counter = 0 }
         ProbedUp = None
         GateLatest = None
+        GateLatestIncarnation = None
         Streams = Set.empty
         MostStreamsOpen = 0 }
 
   /// Run a scenario from `neverCapturedStart` through the REAL `McpBridge.decide`.
   let runNeverCaptured (scenario: Scenario) : Trace = runWithStart decide scenario neverCapturedStart
+
+  /// A bridge whose reconnect window expired and which has just started a daemon itself. The fresh daemon is
+  /// already answering, so the next probe reaches the session-aware completion with `held` still attached.
+  let private bridgeStartedStart (held: HeldSession) (pending: RpcMessage list) (w: World) : World =
+    let probeDue = { At = w.Tick; Seq = w.NextSeq; Run = fun w -> w, [ Event.Probe ] }
+    { w with
+        Dues = probeDue :: w.Dues
+        NextSeq = w.NextSeq + 1
+        Bridge = { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting(0, held)); Pending = Backlog.ofList pending }
+        Daemon = { w.Daemon with Up = true; Live = Set.empty; Minted = Map.empty; Counter = 0 }
+        ProbedUp = None
+        GateLatest = None
+        GateLatestIncarnation = None
+        Streams = Set.empty
+        MostStreamsOpen = 0 }
+
+  let runStartingWith
+    (decideFn: Policy -> State -> Event -> State * Action list)
+    (held: HeldSession)
+    (pending: RpcMessage list)
+    (scenario: Scenario)
+    : Trace =
+    runWithStart decideFn scenario (bridgeStartedStart held pending)
+
+  let runStarting (held: HeldSession) (pending: RpcMessage list) (scenario: Scenario) : Trace =
+    runStartingWith decide held pending scenario
+
+  /// A bridge whose reconnect window expired with the daemon still down and a queue that waited through it:
+  /// `held` is the session it held when its daemon died, `gate` is `(id, incarnation)` — what the heal gate
+  /// still remembers from before that death. The real decide emits `StartDaemon`, the daemon that answers is a
+  /// new incarnation, and the next probe reaches the session-aware completion with `held` still attached: the
+  /// full `Reconnecting → StartDaemon → Starting → healthy` path, rather than a world injected into `Starting`.
+  ///
+  /// The fixture's history is two dead daemons: incarnation 1 minted the client's session (`s0`, which the
+  /// transport still holds), incarnation 2 minted `s1` in a heal whose capture arrived while the bridge was
+  /// waiting, where `decide` drops it — so the gate's entry is NEWER than the transport's held id, which is the
+  /// divergence the incarnation check exists for. `Counter` is 2 so the fresh daemon mints `s2`, an id none of
+  /// the fixture's history used.
+  let private reconnectExhaustedStart
+    (policy: Policy)
+    (held: HeldSession)
+    (pending: RpcMessage list)
+    (gate: (string * int) option)
+    (w: World)
+    : World =
+    let probeDue = { At = w.Tick; Seq = w.NextSeq; Run = fun w -> w, [ Event.Probe ] }
+    { w with
+        Dues = probeDue :: w.Dues
+        NextSeq = w.NextSeq + 1
+        Bridge =
+          { Transport =
+              TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(policy.MaxReconnectProbes - 1, held))
+            Pending = Backlog.ofList pending }
+        Daemon =
+          { w.Daemon with
+              Up = false
+              Incarnation = 2
+              Live = Set.empty
+              Minted = Map.ofList [ 1, 1; 2, 1 ]
+              Counter = 2 }
+        ProbedUp = None
+        GateLatest = gate |> Option.map fst
+        GateLatestIncarnation = gate |> Option.map snd
+        Streams = Set.empty
+        MostStreamsOpen = 0 }
+
+  let runReconnectExhausted
+    (held: HeldSession)
+    (pending: RpcMessage list)
+    (gate: (string * int) option)
+    (scenario: Scenario)
+    : Trace =
+    runWithStart decide scenario (reconnectExhaustedStart scenario.Policy held pending gate)
 
   /// Named invariants. Each is claimed to be a true property of the real bridge.
   type Violation = { Id: string; Message: string }
@@ -417,10 +561,30 @@ module McpStdioBridgeReconnectSim =
       | false -> []
 
     /// With the daemon up at the end of the script and every effect settled, the bridge is Ready on a session
-    /// the daemon knows, and exactly that session's push stream is open.
+    /// the daemon knows, exactly that session's push stream is open, and nothing is still held: a settled
+    /// bridge owes its queue nothing. A cold start that found nothing queued
+    /// to protect instead waits in `Ready None` for the client's own initialize: empty queue, no stream, no
+    /// capture, and nothing ever forwarded, which is settled too. A `Ready None` that HAS forwarded (the session
+    /// was lost under it) or still holds messages is NOT.
     let settledOnOneStream (t: Trace) : Violation list =
       match t.Final.Transport, t.Daemon.Up with
-      | TransportState.Ready(Some sid), true when Set.contains sid t.Daemon.Live && t.Streams = Set.singleton sid -> []
+      | TransportState.Ready(Some sid), true when
+        Set.contains sid t.Daemon.Live && t.Streams = Set.singleton sid && Backlog.count t.Final.Pending = 0
+        ->
+        // The queue is part of settled: a Ready session still owing forwards no later event will ever produce
+        // is a bridge that stopped halfway.
+        []
+      | TransportState.Ready None, true when
+        Backlog.count t.Final.Pending = 0
+        && Set.isEmpty t.Streams
+        && List.isEmpty t.Forwards
+        && List.isEmpty t.Sent
+        && List.isEmpty t.Captures
+        ->
+        // `Sent` is checked too: a run that sent lines and rejected them all also ends with no
+        // forwards and no stream, and that is a bridge that never connected, not one that settled. `Captures`
+        // says the same about a bridge that minted a session and then ended back here with no stream on it.
+        []
       | other, _ ->
         [ { Id = "settled-on-one-session-and-one-stream"
             Message = sprintf "ended in %A with streams %A against live sessions %A" other t.Streams t.Daemon.Live } ]
@@ -464,6 +628,16 @@ module McpStdioBridgeReconnectSim =
         state.Pending |> Backlog.toList |> List.map Action.ForwardToDaemon
       | _ -> decide policy state event
 
+    /// The bridge before the `Starting` fix: the reconnect window expired, the bridge started the daemon, and
+    /// the healthy answer dropped the held session on the floor. The queued request then went out with no
+    /// `Mcp-Session-Id`, which is the 400 this change exists to prevent.
+    let decideStartDropsSession (policy: Policy) (state: State) (event: Event) : State * Action list =
+      match state.Transport, event with
+      | TransportState.AwaitingDaemon(DaemonReadiness.Starting _), Event.ProbeResult true ->
+        { Transport = TransportState.Ready None; Pending = Backlog.empty },
+        state.Pending |> Backlog.toList |> List.map Action.ForwardToDaemon
+      | _ -> decide policy state event
+
     /// The queue as it was: no cap.
     let decideUnbounded (policy: Policy) (state: State) (event: Event) : State * Action list =
       decide { policy with QueueCap = Int32.MaxValue } state event
@@ -474,11 +648,16 @@ module McpStdioBridgeReconnectSim =
     runWithStart decideFn scenario neverCapturedStart
   let runTwinNeverCapturedForwardsWithoutSession (scenario: Scenario) : Trace =
     runNeverCapturedWith Twin.decideNeverCapturedForwardsWithoutSession scenario
+  let runStartingTwin (held: HeldSession) (pending: RpcMessage list) (scenario: Scenario) : Trace =
+    runStartingWith Twin.decideStartDropsSession held pending scenario
 
   // ── Scenarios ────────────────────────────────────────────────────────────
 
   let line (tag: int) : RpcMessage =
     RpcMessage.Request(RpcId.N(int64 tag), "tools/call", sprintf """{"jsonrpc":"2.0","id":%d,"method":"tools/call","tag":%d}""" tag tag)
+
+  let initialize (tag: int) : RpcMessage =
+    RpcMessage.Request(RpcId.N(int64 tag), "initialize", sprintf """{"jsonrpc":"2.0","id":%d,"method":"initialize","params":{}}""" tag)
 
   let quietLatencies = { Probe = 1; Forward = 1; Rehandshake = 4; StreamEnd = 1; Jitter = 0 }
 
@@ -496,6 +675,27 @@ module McpStdioBridgeReconnectSim =
         [ 2, Outside.ClientSends(line 1)
           3, Outside.ClientSends(line 2)
           12, Outside.DaemonNotifies 1 ] }
+
+  /// The reconnect window expired, so the bridge started the daemon itself and is waiting for its first healthy
+  /// probe. The scenario supplies the held session and the queue that waited; the bridge must not release either
+  /// request without a session the new daemon knows.
+  let bridgeStartedDaemon: Scenario =
+    { Seed = -6
+      Policy = bridgePolicy
+      Heal = Heal.Gated
+      Latencies = quietLatencies
+      ProbeEvery = 1
+      Script = [ 12, Outside.DaemonNotifies 1 ] }
+
+  /// The reconnect window expired with the daemon DOWN: the bridge asks for a daemon itself, it boots as a new
+  /// incarnation, and the queue that waited rides along on whatever session that daemon mints.
+  let reconnectExhausted: Scenario =
+    { Seed = -7
+      Policy = bridgePolicy
+      Heal = Heal.Gated
+      Latencies = quietLatencies
+      ProbeEvery = 1
+      Script = [ 12, Outside.DaemonNotifies 1 ] }
 
   /// The roast's case. The daemon dies and a new one answers at tick 2. The bridge's probe finds it at tick 2,
   /// the re-handshake takes four ticks, and a client line arrives at tick 3, in the gap.

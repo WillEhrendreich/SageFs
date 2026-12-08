@@ -330,6 +330,7 @@
         <Compile Include="SessionLifecycleMutationTests.fs" />
         <Compile Include="CoverageViewMutationTests.fs" />
         <Compile Include="EventsStreamScopeMutationTests.fs" />
+        <Compile Include="McpBridgeMutationTests.fs" />
         <Compile Include="CoverageViewProjectMutationTests.fs" />
         <Compile Include="RestartPolicyBoundaryMutationTests.fs" />
         <Compile Include="WatchdogMutationTests.fs" />

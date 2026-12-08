@@ -897,7 +897,7 @@ let statusCommand
     printfn "SageFs daemon running"
     printfn "  PID:        %d" info.Pid
     printfn "  Port:       %d" info.Port
-    printfn "  Started:    %s" (info.StartedAt.ToString("o"))
+    printfn "  Started:    %s" (DaemonStart.describe info.StartedAt)
     printfn "  Directory:  %s" info.WorkingDirectory
     printfn "  Version:    %s" info.Version
     printfn "  Dashboard:  http://localhost:%d/dashboard" info.DashboardPort

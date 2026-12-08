@@ -11,6 +11,7 @@ module SageFs.Tests.McpStdioBridgeRunTests
 
 open System
 open System.Collections.Concurrent
+open System.Diagnostics
 open System.IO
 open System.Text
 open System.Threading
@@ -93,16 +94,23 @@ type FakeDaemon() =
   let rehandshakeRelease =
     TaskCompletionSource<Result<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously)
   let rehandshakes = ConcurrentQueue<HeldSession>()
+  let starts = ConcurrentQueue<unit>()
 
   member _.Forwards = forwards.ToArray()
   member _.Streams = streams.ToArray()
   member _.Rehandshakes = rehandshakes.ToArray()
   member _.ProbeCount = probes.Count
+  member _.StartDaemonCount = starts.Count
   member _.Signals = signals
   member _.Stdin: Task<Event -> unit> = stdin.Task
 
   /// Whether a probe finds the daemon.
   member val Up = true with get, set
+
+  /// Whether a daemon the bridge starts answers the next probe. Off by default: a test opts in when its
+  /// scenario has the start succeed, so the default — a start request nobody has answered yet — is what a
+  /// test gets unless it says otherwise.
+  member val ComesUpOnStart = false with get, set
 
   /// What the daemon answers a forwarded message with (a session id is captured for an `initialize` regardless).
   member val OnForward: RpcMessage -> Result<unit, ForwardError> = (fun _ -> Ok()) with get, set
@@ -121,7 +129,15 @@ type FakeDaemon() =
             probes.Enqueue()
             return this.Up
           }
-      StartDaemon = fun () -> task { return Ok() }
+      StartDaemon =
+        fun () ->
+          task {
+            starts.Enqueue()
+            // A daemon the bridge started comes up when the test opted in; the next probe observes it.
+            if this.ComesUpOnStart then this.Up <- true
+            signals.Raise("daemon started")
+            return Ok()
+          }
       Forward =
         fun capture sessionId msg ->
           task {
@@ -149,6 +165,8 @@ type FakeDaemon() =
           task {
             rehandshakes.Enqueue held
             signals.Raise "rehandshake started"
+            // Numbered too, so a test can await the Nth retry without polling.
+            signals.Raise(sprintf "rehandshake %d" rehandshakes.Count)
             match! rehandshakeRelease.Task with
             | Ok sessionId ->
               capture sessionId
@@ -164,11 +182,12 @@ type FakeDaemon() =
           }
       ProbeInterval = Timeouts.stdioBridgeProbeInterval }
 
-/// Start the real run loop over the fake, shake hands as a client would, and wait until the first push stream is open.
-let connected (fake: FakeDaemon) : Task<SignalingStream * Task<int> * (Event -> unit)> =
+/// Start the real run loop over the fake with `policy`, shake hands as a client would, and wait until the first
+/// push stream is open.
+let connectedWith (policy: Policy) (fake: FakeDaemon) : Task<SignalingStream * Task<int> * (Event -> unit)> =
   task {
     let stdout = new SignalingStream()
-    let exit = run defaultPolicy fake.Io (StdoutWriter stdout)
+    let exit = run policy fake.Io (StdoutWriter stdout)
     let! post = fake.Stdin
     post (Event.StdinLine(request 1 "initialize"))
     let! initialized = fake.Signals.Await "forwarded 1"
@@ -177,6 +196,9 @@ let connected (fake: FakeDaemon) : Task<SignalingStream * Task<int> * (Event -> 
     streamOpened |> Expect.isTrue "the push stream opened on the first session"
     return stdout, exit, post
   }
+
+let connected (fake: FakeDaemon) : Task<SignalingStream * Task<int> * (Event -> unit)> =
+  connectedWith defaultPolicy fake
 
 let finish (exit: Task<int>) (post: Event -> unit) : Task<unit> =
   task {
@@ -220,37 +242,129 @@ let tests =
 
     testTask "WHY — a bridge that lost the daemon before it captured a session mints one before forwarding the queued request" {
       let fake = FakeDaemon()
+      // The daemon dies before initialize's answer brings the id back: no capture happens, so the bridge reaches
+      // Ready holding no session at all — the loss is the handshake itself being unreachable.
       fake.CaptureInitialize <- false
+      fake.OnForward <-
+        fun msg ->
+          match idKey msg with
+          | "1" -> Error(ForwardError.Unreachable "the daemon went away")
+          | _ -> Ok()
       let stdout = new SignalingStream()
       let exit = run defaultPolicy fake.Io (StdoutWriter stdout)
       let! post = fake.Stdin
       post (Event.StdinLine(request 1 "initialize"))
       let! initialized = fake.Signals.Await "forwarded 1"
-      initialized |> Expect.isTrue "the initialize reached the daemon"
-      // The daemon dies before the id comes back, and a request is in flight with no session id.
-      fake.OnForward <-
-        fun msg ->
-          match idKey msg with
-          | "2" -> Error(ForwardError.Unreachable "the daemon went away")
-          | _ -> Ok()
-      post (Event.StdinLine(request 2 "tools/list"))
-      let! lost = awaitLine stdout (fun line -> line.Contains "\"id\":2" && line.Contains "\"error\"")
-      lost |> Expect.isSome "the in-flight request was answered"
-      // The next probe finds the daemon. The bridge must mint a session BEFORE request 3 goes out.
+      initialized |> Expect.isTrue "the initialize was dispatched before the daemon went away"
+      // The client is owed an answer even to the handshake that failed, and the failure sends the bridge back to
+      // waiting for a daemon — from where the healthy probe re-handshakes instead of releasing anything bare.
+      let! lost = awaitLine stdout (fun line -> line.Contains "\"id\":1" && line.Contains "\"error\"")
+      match lost with
+      | None -> failtestf "the failed handshake was never answered; stdout: %A" stdout.Lines
+      | Some line -> line |> Expect.stringContains "the answer says why" "the daemon became unreachable"
       let! started = fake.Signals.Await "rehandshake started"
       started |> Expect.isTrue "the bridge re-handshakes before forwarding"
-      post (Event.StdinLine(request 3 "tools/list"))
+      fake.Rehandshakes |> Expect.equal "the re-handshake was for a bridge that had never held a session" [| HeldSession.Never |]
+      post (Event.StdinLine(request 2 "tools/list"))
+      post (Event.StdinLine(request 3 "tools/call"))
+      fake.Forwards
+      |> Array.exists (fun (_, msg) -> idKey msg = "2" || idKey msg = "3")
+      |> Expect.isFalse "the queued requests were not released with no session"
       fake.FinishRehandshake(Ok "s1")
       let! forwarded = fake.Signals.Await "forwarded 3"
       forwarded |> Expect.isTrue "the queued request was released by the capture"
-      fake.Rehandshakes |> Expect.equal "the re-handshake was for a bridge that had never held a session" [| HeldSession.Never |]
       fake.Forwards
-      |> Array.filter (fun (_, msg) -> idKey msg = "3")
+      |> Array.filter (fun (_, msg) -> idKey msg = "2" || idKey msg = "3")
       |> Array.map fst
-      |> Expect.equal "the queued request went out under the new id" [| Some "s1" |]
+      |> Expect.equal "both queued requests went out under the new id, never None" [| Some "s1"; Some "s1" |]
       let! streamed = fake.Signals.Await "stream s1"
       streamed |> Expect.isTrue "the first push stream opened on the minted session"
       listChangedLines stdout |> Array.length |> Expect.equal "a first session replaces nothing, so no list-changed notice" 0
+      do! finish exit post
+    }
+
+    testTask "WHY — a bridge that had to start the daemon itself holds the old session through Starting and re-handshakes before releasing the queue" {
+      let fake = FakeDaemon()
+      fake.ComesUpOnStart <- true
+      let policy = { defaultPolicy with MaxReconnectProbes = 0 }
+      let! stdout, exit, post = connectedWith policy fake
+      fake.Up <- false
+      post (Event.ServerStreamClosed("s0", "server stream closed"))
+      // This line arrives while the bridge is probing the daemon it is about to start, so it waits in the queue.
+      post (Event.StdinLine(request 2 "tools/list"))
+      let! started = fake.Signals.Await "rehandshake started"
+      started |> Expect.isTrue "the bridge reached the re-handshake after starting its daemon"
+      fake.StartDaemonCount |> Expect.equal "the bridge started the daemon exactly once" 1
+      fake.Forwards
+      |> Array.exists (fun (_, msg) -> idKey msg = "2")
+      |> Expect.isFalse "the queued request was not released with no session"
+      fake.FinishRehandshake(Ok "s1")
+      let! forwarded = fake.Signals.Await "forwarded 2"
+      forwarded |> Expect.isTrue "the queued request went out after the capture"
+      fake.Rehandshakes
+      |> Expect.equal "the re-handshake carried the id the dead daemon knew" [| HeldSession.Id "s0" |]
+      fake.Forwards
+      |> Array.filter (fun (_, msg) -> idKey msg = "2")
+      |> Array.map fst
+      |> Expect.equal "the request went out under the new id, never None" [| Some "s1" |]
+      let! streamed = fake.Signals.Await "stream s1"
+      streamed |> Expect.isTrue "the new session's push stream opened"
+      do! finish exit post
+    }
+
+    testTask "WHY — a cold start's queued initialize captures before the next request in the same drained batch" {
+      let fake = FakeDaemon()
+      fake.ComesUpOnStart <- true
+      fake.Up <- false
+      let stdout = new SignalingStream()
+      let exit = run defaultPolicy fake.Io (StdoutWriter stdout)
+      let! post = fake.Stdin
+      post (Event.StdinLine(request 1 "initialize"))
+      post (Event.StdinLine(request 2 "tools/list"))
+      let! initialized = fake.Signals.Await "forwarded 1"
+      initialized |> Expect.isTrue "the client's own initialize led the drained batch"
+      let! forwarded = fake.Signals.Await "forwarded 2"
+      forwarded |> Expect.isTrue "the request behind initialize went out"
+      fake.StartDaemonCount |> Expect.equal "the cold start asked for a daemon once" 1
+      fake.Rehandshakes |> Expect.isEmpty "the client's initialize minted the session, so no second handshake was needed"
+      fake.Forwards
+      |> Array.filter (fun (_, msg) -> idKey msg = "1")
+      |> Array.map fst
+      |> Expect.equal "initialize itself carries no session id; the daemon mints one for it" [| None |]
+      fake.Forwards
+      |> Array.filter (fun (_, msg) -> idKey msg = "2")
+      |> Array.map fst
+      |> Expect.equal "the next action in the same batch carries the captured id" [| Some "s0" |]
+      do! finish exit post
+    }
+
+    testTask "WHY — a cold start that launched the daemon waits for the client's initialize instead of minting a session nobody asked for" {
+      let fake = FakeDaemon()
+      fake.Up <- false
+      let stdout = new SignalingStream()
+      // The loop schedules its next probe only after an UNHEALTHY result, and this run's first probe is
+      // unhealthy (Up is false), so one gets scheduled. `parkedProbeInterval` parks it an hour out where it
+      // cannot fire, which makes the manual `ProbeResult true` below the ONLY completion that can move the
+      // bridge out of Starting — no timer race to win, and nothing waits an hour.
+      let io = { fake.Io with ProbeInterval = TestTimeouts.parkedProbeInterval }
+      let exit = run defaultPolicy io (StdoutWriter stdout)
+      let! post = fake.Stdin
+      let! started = fake.Signals.Await "daemon started"
+      started |> Expect.isTrue "the bridge started the daemon"
+      // Complete the healthy probe with the queue still empty.
+      fake.Up <- false
+      post (Event.ProbeResult true)
+      post (Event.StdinLine(request 1 "initialize"))
+      let! initialized = fake.Signals.Await "forwarded 1"
+      initialized |> Expect.isTrue "the client's own initialize reached the daemon"
+      fake.Rehandshakes |> Expect.isEmpty "the empty cold start did not mint a synthetic session"
+      fake.Forwards
+      |> Array.filter (fun (_, msg) -> idKey msg = "1")
+      |> Array.map fst
+      |> Expect.equal "initialize carries no session id; the daemon mints one for it" [| None |]
+      let! streamed = fake.Signals.Await "stream s0"
+      streamed |> Expect.isTrue "the client's own handshake opened the first push stream"
+      fake.Streams |> Array.map fst |> Expect.equal "only the client's session has a stream" [| "s0" |]
       do! finish exit post
     }
 
@@ -287,6 +401,23 @@ let tests =
       do! finish exit post
     }
 
+    testTask "WHY — a failed re-handshake is retried one probe interval later, so a daemon that refuses to mint is not hammered" {
+      let fake = FakeDaemon()
+      let! _stdout, exit, post = connected fake
+      post (Event.ServerStreamClosed("s0", "server stream closed"))
+      let! started = fake.Signals.Await "rehandshake 1"
+      started |> Expect.isTrue "the first re-handshake began"
+      let sw = Stopwatch.StartNew()
+      fake.FinishRehandshake(Error "the daemon is down")
+      // Nothing posts a Probe from the core after the failure; the IO edge's interval timer does. Waiting for
+      // the SECOND handshake therefore also measures the pacing: it cannot arrive before one interval.
+      let! retried = fake.Signals.Await "rehandshake 2"
+      retried |> Expect.isTrue "the bridge retried the handshake"
+      (sw.Elapsed >= Timeouts.stdioBridgeProbeInterval)
+      |> Expect.isTrue (sprintf "the retry waited for the probe interval (took %dms)" (int sw.ElapsedMilliseconds))
+      do! finish exit post
+    }
+
     testTask "a request that times out is answered with an error and nothing else: no probe, no re-handshake, the session stays" {
       let fake = FakeDaemon()
       let! stdout, exit, post = connected fake
@@ -310,4 +441,59 @@ let tests =
       fake.Signals.IsRaised "rehandshake started" |> Expect.isFalse "no re-handshake was started for a live session"
       do! finish exit post
     }
+
+    testTask "WHY — a reconnect that reopens the session it already holds restarts its push stream and says nothing: no list-changed notice for a session that never went away" {
+      let fake = FakeDaemon()
+      let! stdout, exit, post = connected fake
+      let oldStream = fake.Streams |> Array.find (fun (sid, _) -> sid = "s0") |> snd
+      post (Event.ServerStreamClosed("s0", "server stream closed"))
+      let! started = fake.Signals.Await "rehandshake started"
+      started |> Expect.isTrue "the bridge re-handshakes after its stream ended"
+      fake.Rehandshakes |> Expect.equal "it re-opens the session it holds" [| HeldSession.Id "s0" |]
+      fake.FinishRehandshake(Ok "s0")
+      do!
+        Eventually.awaitTrue Eventually.correctnessBudget
+          (fun () -> sprintf "the session's push stream reopened; streams: %A" (fake.Streams |> Array.map fst))
+          (fun () -> task { return fake.Streams.Length >= 2 })
+      // The stream the reopen cancelled ends with an error of its own. If the loop read that as the daemon
+      // dying, the bridge would re-handshake again here — so a beat with nothing happening is the assertion.
+      do! Task.Delay TestTimeouts.settle
+      fake.Rehandshakes
+      |> Expect.equal "the reopened session is not a death: one re-handshake, not a loop" [| HeldSession.Id "s0" |]
+      listChangedLines stdout
+      |> Array.length
+      |> Expect.equal "the session never went away, so nothing tells the client its lists changed" 0
+      oldStream.IsCancellationRequested |> Expect.isTrue "the push stream the reopen replaced was cancelled"
+      post (Event.StdinLine(request 2 "tools/list"))
+      let! forwarded = fake.Signals.Await "forwarded 2"
+      forwarded |> Expect.isTrue "the client keeps working on the reopened session"
+      fake.Forwards
+      |> Array.filter (fun (_, msg) -> idKey msg = "2")
+      |> Array.map fst
+      |> Expect.equal "still the same session id" [| Some "s0" |]
+      do! finish exit post
+    }
+  ]
+
+[<Tests>]
+let pushStreamOwnership =
+  testList "push stream ownership" [
+    testCase "WHY — clearOwnPushStream removes the entry only while it still holds the stream that asks: a dying stream that finds a newer one under its id leaves the newer one alone" <| fun _ ->
+      let streams = ConcurrentDictionary<string, CancellationTokenSource>()
+      use mine = new CancellationTokenSource()
+      use theirs = new CancellationTokenSource()
+      streams.["s0"] <- theirs
+      // A same-id reopen may install its stream between this stream's failure and its cleanup. Removing by the
+      // id alone would delete that live entry — an orphan no later stopPushStream can find, so a third stream
+      // would be added beside it and two would write to stdout at once.
+      clearOwnPushStream streams "s0" mine
+      |> Expect.equal "the stream that no longer owns the id removes nothing" false
+      streams.ContainsKey "s0" |> Expect.equal "the newer stream's entry survives the older stream's death" true
+
+      clearOwnPushStream streams "s0" theirs
+      |> Expect.equal "the owner's own cleanup goes through" true
+      streams.ContainsKey "s0" |> Expect.isFalse "the owned entry is gone"
+
+      clearOwnPushStream streams "s1" theirs
+      |> Expect.equal "an id nobody holds is not held by this stream either" false
   ]

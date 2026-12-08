@@ -1,14 +1,14 @@
-// PROVE the stdio bridge self-heals across a daemon restart.
+// PROVE the stdio bridge self-heals across repeated daemon restarts.
 //
 // The claim being tested: `sagefs mcp` owns the MCP handshake itself, so a client talking
 // to it over stdio never holds a session id that a daemon restart can orphan.
 //
-// If true, a daemon killed mid-conversation costs one failed tool call and the NEXT one
-// succeeds — with no human reload. If false, every call after the restart fails the same way
-// the HTTP transport does.
+// If true, each daemon killed mid-conversation costs one failed tool call and the NEXT one
+// succeeds — with no human reload, for as many restarts as we care to throw at it. If false,
+// every call after the first restart fails the same way the HTTP transport does.
 //
-// The test runs a real stdio client against `sagefs mcp`, holds a live session across a
-// daemon restart, and records the status of the calls on each side of it.
+// The test runs a real stdio client against `sagefs mcp`, holds ONE live client process across
+// N daemon restarts, and records the status of the calls around each of them.
 
 open System
 open System.Diagnostics
@@ -45,18 +45,70 @@ let repo =
     failwith "Could not locate the SageFs repository (no SageFs.slnx found walking up from this script)."
   else repoRoot
 
-/// One JSON-RPC request over the bridge's stdin, with its response from stdout.
+// ── which daemon and which bridge ────────────────────────────────────────────
+// This proof KILLS the daemon it targets, once per cycle, so it has no safe default: the port must be
+// named, either by --port or by SAGEFS_MCP_PORT. Point it at a throwaway daemon you started yourself
+// (sagefs --mcp-port <n> --ttl 15m) with --bridge-dll <built SageFs.dll> to prove a build from this
+// tree, and never at the daemon someone is working against.
+let scriptArgs = fsi.CommandLineArgs |> Array.skip 1
+let argValue (name: string) =
+  scriptArgs |> Array.pairwise |> Array.tryPick (fun (k, v) -> if k = name then Some v else None)
+let port =
+  match argValue "--port" with
+  | Some p -> int p
+  | None ->
+    match Environment.GetEnvironmentVariable "SAGEFS_MCP_PORT" with
+    | null | "" ->
+      printfn "refusing to run: this proof kills the daemon it targets. Pass --port <n> (or set SAGEFS_MCP_PORT) for a throwaway daemon."
+      exit 64
+    | p -> int p
+let bridgeDll = argValue "--bridge-dll"
+printfn "0. proving against daemon port %d with %s" port (bridgeDll |> Option.defaultValue "the installed `sagefs mcp`")
+
+/// Every line the bridge writes to stdout, read by ONE long-lived thread (started in `startBridge`).
+/// A per-call `ReadLine` task that times out would stay blocked on the stream and consume the NEXT
+/// call's answer, so a slow call would silently shift every answer after it by one.
+let lines = new System.Collections.Concurrent.BlockingCollection<string>()
+
+/// One JSON-RPC request over the bridge's stdin, with the answer that carries its id from stdout.
+/// The bridge also writes server-initiated messages there (a list-changed notification after a
+/// re-handshake, for one), so the next line is not necessarily this request's answer: reading a
+/// notification as the answer would call a failed attempt a success and leave the real answer in
+/// front of the next call, which then reads it as its own. Match on the id instead.
 let callClient (proc: Process) (id: int) (method_: string) (paramsJson: string) : string =
   let request =
     sprintf "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"%s\",\"params\":%s}\n" id method_ paramsJson
   proc.StandardInput.Write(request)
   proc.StandardInput.Flush()
   // Bounded: a hang must fail the run, not wedge it.
-  let readTask = System.Threading.Tasks.Task<string>.Factory.StartNew(fun () -> proc.StandardOutput.ReadLine())
-  if readTask.Wait 30000 then readTask.Result else ""
+  let wanted = sprintf "\"id\":%d" id
+  let deadline = Stopwatch.StartNew()
+  let mutable answer = ""
+  let mutable searching = true
+  while searching do
+    let remaining = 60000L - deadline.ElapsedMilliseconds
+    if remaining <= 0L then searching <- false
+    else
+      let mutable line = ""
+      match lines.TryTake(&line, int (min remaining 2000L)) with
+      | true when line.Contains wanted ->
+        answer <- line
+        searching <- false
+      | true -> () // a notification or another id's answer: keep looking, the deadline still bounds it
+      | false -> () // nothing arrived yet; the loop re-checks the deadline
+  answer
 
 let startBridge () =
-  let psi = new ProcessStartInfo("sagefs", "mcp")
+  let psi =
+    match bridgeDll with
+    | Some dll -> ProcessStartInfo("dotnet")
+    | None -> ProcessStartInfo("sagefs")
+  match bridgeDll with
+  | Some dll -> psi.ArgumentList.Add dll
+  | None -> ()
+  psi.ArgumentList.Add "mcp"
+  psi.ArgumentList.Add "--mcp-port"
+  psi.ArgumentList.Add(string port)
   psi.WorkingDirectory <- repo
   psi.RedirectStandardInput <- true
   psi.RedirectStandardOutput <- true
@@ -64,7 +116,23 @@ let startBridge () =
   psi.UseShellExecute <- false
   let p = new Process()
   p.StartInfo <- psi
-  if not (p.Start()) then failwith "could not start `sagefs mcp`"
+  if not (p.Start()) then failwith "could not start the bridge"
+  // One reader for the bridge's whole life, feeding `lines`.
+  let reader =
+    Thread(
+      (fun () ->
+        let mutable go = true
+        while go do
+          let line = p.StandardOutput.ReadLine()
+          if isNull line then
+            go <- false
+            lines.CompleteAdding()
+          else lines.Add line),
+      IsBackground = true)
+  reader.Start()
+  // The bridge logs to stderr, and a redirected-but-unread pipe fills and blocks it.
+  p.ErrorDataReceived.Add(fun e -> if not (isNull e.Data) then eprintfn "[bridge] %s" e.Data)
+  p.BeginErrorReadLine()
   p
 
 let callIsOk (response: string) =
@@ -87,9 +155,10 @@ if not (callIsOk before) then
   printfn "FAIL: no working baseline; a later success would prove nothing"
   exit 1
 
-printfn "4. restarting the daemon underneath the live bridge"
-let findDaemonPid () =
-  let psi = new ProcessStartInfo("sh", "-c \"ss -ltnp 2>/dev/null | grep ':37749 ' | grep -oP 'pid=\\K[0-9]+' | head -1\"")
+/// The pid listening on the daemon port, or None when nothing is. The shell prints text; the
+/// parse to an option happens here, once, so the caller can never match a string as an option.
+let findDaemonPid () : int option =
+  let psi = new ProcessStartInfo("sh", sprintf "-c \"ss -ltnp 2>/dev/null | grep ':%d ' | grep -oP 'pid=\\K[0-9]+' | head -1\"" port)
   psi.RedirectStandardOutput <- true
   psi.UseShellExecute <- false
   let sh = new Process()
@@ -97,20 +166,17 @@ let findDaemonPid () =
   sh.Start() |> ignore
   let found = sh.StandardOutput.ReadToEnd().Trim()
   sh.WaitForExit 10000 |> ignore
-  found
-let daemonPid = findDaemonPid ()
-let pid = match Int32.TryParse daemonPid with | true, v when v > 0 -> Some v | _ -> None
-match pid with
-| None ->
-  printfn "   could not find the daemon pid; skipping the restart half (the baseline above still stands)"
-| Some p ->
-  printfn "   daemon pid %d — terminating it" p
-  try (Process.GetProcessById p).Kill() |> ignore with _ -> ()
-  // Wait for the port to actually free, so the bridge sees a real outage rather than a race.
+  match Int32.TryParse found with
+  | true, pid when pid > 0 -> Some pid
+  | _ -> None
+
+/// Wait until nothing is listening on the daemon port, so the bridge sees a real outage
+/// rather than a race with a dying listener. Returns (freed, milliseconds waited).
+let waitPortFree (budgetMs: int) =
   let sw = Stopwatch.StartNew()
   let mutable free = false
-  while sw.ElapsedMilliseconds < 30000L && not free do
-    let psi = new ProcessStartInfo("sh", "-c \"ss -ltn 2>/dev/null | grep -c ':37749 '\"")
+  while sw.ElapsedMilliseconds < int64 budgetMs && not free do
+    let psi = new ProcessStartInfo("sh", sprintf "-c \"ss -ltn 2>/dev/null | grep -c ':%d '\"" port)
     psi.RedirectStandardOutput <- true
     psi.UseShellExecute <- false
     let probe = new Process()
@@ -120,20 +186,60 @@ match pid with
     probe.WaitForExit 5000 |> ignore
     free <- n = "0"
     if not free then Thread.Sleep 500
-  printfn "   port free after %dms" (int sw.ElapsedMilliseconds)
-  printfn "5. bringing the daemon back (the bridge spawns one if needed)"
-  // The bridge is asked for a tool; if the daemon is gone the bridge restarts it. Give it time.
-  Thread.Sleep 3000
+  free, int sw.ElapsedMilliseconds
 
-printfn "6. a real tool call AFTER the restart, same client, same process"
-let mutable after = ""
-let sw2 = Stopwatch.StartNew()
-while sw2.ElapsedMilliseconds < 90000L && not (callIsOk after) do
-  after <- callClient bridge 3 "tools/call" """{"name":"get_daemon_status","arguments":{}}"""
-  if not (callIsOk after) then Thread.Sleep 2000
-printfn "   tools/call -> %s (after %dms)" (if callIsOk after then "ok — SELF-HEALED, no human reload" else "FAILED") (int sw2.ElapsedMilliseconds)
-if not (callIsOk after) then printfn "   last response: %s" after
+// How many times the daemon is killed under the SAME bridge process. One restart proves the
+// bridge can recover; repeated restarts prove the recovery does not decay — each cycle the
+// daemon comes back as a new process, so the gate must identify the incarnation and mint
+// again rather than leaning on state the first restart left behind.
+let cycles = 3
+printfn "4. repeated daemon restarts under one live bridge (%d cycles)" cycles
+
+// The ORIGINAL defect answered a queued request with a session-id error (HTTP 400). One
+// occurrence across any cycle fails the run, no matter how often the call later succeeds.
+let sessionDefects = ResizeArray<string>()
+let mutable healedEverywhere = true
+
+for cycle in 1 .. cycles do
+  printfn "   cycle %d/%d:" cycle cycles
+  match findDaemonPid () with
+  | None ->
+    printfn "     could not find the daemon pid — no restart happened, so this cycle proves nothing"
+    healedEverywhere <- false
+  | Some p ->
+    printfn "     daemon pid %d — terminating it" p
+    try (Process.GetProcessById p).Kill() |> ignore with _ -> ()
+    let freed, freeMs = waitPortFree 30000
+    printfn "     port %s after %dms" (if freed then "free" else "still bound") freeMs
+    // The first call goes out while the daemon is down: that is the queued-request case that
+    // used to come back as HTTP 400. The retry loop is the "next one succeeds" claim.
+    let sw = Stopwatch.StartNew()
+    let mutable answer = ""
+    let mutable attempts = 0
+    while sw.ElapsedMilliseconds < 90000L && not (callIsOk answer) do
+      attempts <- attempts + 1
+      answer <- callClient bridge (100 + cycle * 10 + attempts) "tools/call" """{"name":"get_daemon_status","arguments":{}}"""
+      // The daemon's no-session answer names the header exactly: "Mcp-Session-Id header is required".
+      // A search for "session id" (space) never matches it, which would make this check vacuous.
+      if answer.IndexOf("Mcp-Session-Id", StringComparison.OrdinalIgnoreCase) >= 0
+         || answer.IndexOf("session-id", StringComparison.OrdinalIgnoreCase) >= 0 then
+        sessionDefects.Add answer
+      if not (callIsOk answer) then Thread.Sleep 2000
+    if callIsOk answer then
+      printfn "     healed after %d attempt(s), %dms" attempts (int sw.ElapsedMilliseconds)
+    else
+      printfn "     FAILED to heal within 90s; last response: %s" answer
+      healedEverywhere <- false
+
+if sessionDefects.Count > 0 then
+  printfn "DEFECT: a call was answered with a session-id error across a restart:"
+  for d in sessionDefects do printfn "   %s" d
 
 try bridge.StandardInput.Close() with _ -> ()
 try (if not bridge.HasExited then bridge.Kill()) with _ -> ()
-exit (if callIsOk after then 0 else 1)
+
+if not healedEverywhere || sessionDefects.Count > 0 then
+  printfn "FAIL: the bridge did not survive %d daemon restarts cleanly" cycles
+  exit 1
+printfn "PASS: one bridge process healed across %d daemon restarts, no session-id errors" cycles
+exit 0

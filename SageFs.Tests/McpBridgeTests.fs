@@ -124,7 +124,7 @@ let tests =
       testCase "the first unhealthy result starts the daemon, exactly once" <| fun _ ->
         let s1, _ = decide policy initial Event.Probe
         let s2, actions = decide policy s1 (Event.ProbeResult false)
-        s2.Transport |> Expect.equal "should move to Starting" (TransportState.AwaitingDaemon(DaemonReadiness.Starting 0))
+        s2.Transport |> Expect.equal "should move to Starting" (TransportState.AwaitingDaemon(DaemonReadiness.Starting(0, HeldSession.Never)))
         actions |> Expect.equal "should start the daemon" [ Action.StartDaemon ]
 
       testCase "a second unhealthy result never starts the daemon again" <| fun _ ->
@@ -139,6 +139,16 @@ let tests =
         let final, actions = decide policy s1 (Event.ProbeResult true)
         final.Transport |> Expect.equal "should be Ready with no session id yet" (TransportState.Ready None)
         actions |> Expect.equal "nothing queued, nothing to forward" []
+
+      testCase "a healthy result with a queued non-initialize request mints before forwarding it" <| fun _ ->
+        let waiting =
+          { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Probing 1)
+            Pending = Backlog.ofList [ req 1 "tools/list" ] }
+        let state, actions = decide policy waiting (Event.ProbeResult true)
+        state.Transport
+        |> Expect.equal "the bridge must mint first" (TransportState.Rehandshaking HeldSession.Never)
+        Backlog.toList state.Pending |> Expect.equal "the request waits" [ req 1 "tools/list" ]
+        actions |> Expect.equal "only the re-handshake goes out" [ Action.Rehandshake HeldSession.Never ]
 
       testCase "exhausting every probe attempt gives up with a Fatal, actionable reason" <| fun _ ->
         let rec spin st n =
@@ -328,6 +338,18 @@ let tests =
         Backlog.toList state.Pending |> Expect.equal "the queued request waits for the session" [ req 7 "tools/list" ]
         actions |> Expect.equal "only the re-handshake goes out" [ Action.Rehandshake HeldSession.Never ]
 
+      testCase "a re-handshake that failed runs again when the daemon answers healthy, even with nothing queued" <| fun _ ->
+        // This is the state `rehandshakeFailed` leaves behind: the queue was answered with the reason, so
+        // nothing is held and nothing is pending. The healthy probe must run the bridge's OWN handshake
+        // again — parking in `Ready None` would hold no session and have no pending work ever to pull it out.
+        let waiting =
+          { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(2, HeldSession.Never))
+            Pending = Backlog.empty }
+        let state, actions = decide policy waiting (Event.ProbeResult true)
+        state.Transport
+        |> Expect.equal "the failed handshake is retried, not parked" (TransportState.Rehandshaking HeldSession.Never)
+        actions |> Expect.equal "only the re-handshake goes out" [ Action.Rehandshake HeldSession.Never ]
+
       testCase "a bridge that lost the daemon before the client's queued initialize drains it instead of minting a second session" <| fun _ ->
         let waiting =
           { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(2, HeldSession.Never))
@@ -353,13 +375,60 @@ let tests =
         let finalState, started = probeOnce (beforeWindowEnds, startedEarly)
         started |> Expect.equal "the daemon is started once the window of probes has found none" 1
         finalState.Transport
-        |> Expect.equal "now in the cold start's Starting state" (TransportState.AwaitingDaemon(DaemonReadiness.Starting 0))
+        |> Expect.equal "now in the recovery start's Starting state, still holding the session the dead daemon knew" (TransportState.AwaitingDaemon(DaemonReadiness.Starting(0, HeldSession.Id "sid")))
+
+      testCase "a bridge that had to start its own daemon re-handshakes before releasing queued requests" <| fun _ ->
+        let held = req 7 "tools/list"
+        let lost =
+          { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(policy.MaxReconnectProbes, HeldSession.Id "sid"))
+            Pending = Backlog.ofList [ held ] }
+        let starting, startActions = decide policy lost (Event.ProbeResult false)
+        startActions |> Expect.equal "the bridge starts the daemon" [ Action.StartDaemon ]
+        let resumed, actions = decide policy starting (Event.ProbeResult true)
+        resumed.Transport
+        |> Expect.equal "the session id survives the bridge's own daemon start" (TransportState.Rehandshaking(HeldSession.Id "sid"))
+        Backlog.toList resumed.Pending |> Expect.equal "the request waits for the new session" [ held ]
+        actions |> Expect.equal "only the re-handshake goes out" [ Action.Rehandshake(HeldSession.Id "sid") ]
+
+      testCase "a bridge-started daemon with no held session mints before releasing a queued non-initialize request" <| fun _ ->
+        let held = req 7 "tools/list"
+        let starting =
+          { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting(0, HeldSession.Never))
+            Pending = Backlog.ofList [ held ] }
+        let resumed, actions = decide policy starting (Event.ProbeResult true)
+        resumed.Transport
+        |> Expect.equal "the bridge mints first" (TransportState.Rehandshaking HeldSession.Never)
+        Backlog.toList resumed.Pending |> Expect.equal "the request waits" [ held ]
+        actions |> Expect.equal "only the re-handshake goes out" [ Action.Rehandshake HeldSession.Never ]
+
+      testCase "a bridge-started daemon with an empty queue waits for the client's initialize instead of minting" <| fun _ ->
+        let starting =
+          { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting(0, HeldSession.Never))
+            Pending = Backlog.empty }
+        let resumed, actions = decide policy starting (Event.ProbeResult true)
+        resumed.Transport
+        |> Expect.equal "there is no request to protect, so no synthetic session is minted" (TransportState.Ready None)
+        Backlog.toList resumed.Pending |> Expect.isEmpty "the queue stays empty"
+        actions |> Expect.equal "nothing goes on the wire" []
+
+      testCase "a bridge-started daemon drains a queue led by the client's own initialize" <| fun _ ->
+        let starting =
+          { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting(0, HeldSession.Never))
+            Pending = Backlog.ofList [ req 7 "initialize"; req 8 "tools/list" ] }
+        let resumed, actions = decide policy starting (Event.ProbeResult true)
+        resumed.Transport |> Expect.equal "the client's initialize is the handshake" (TransportState.Ready None)
+        Backlog.toList resumed.Pending |> Expect.isEmpty "the queue was drained"
+        actions
+        |> Expect.equal "initialize leads and the next request follows in the same batch"
+             [ Action.ForwardToDaemon(req 7 "initialize"); Action.ForwardToDaemon(req 8 "tools/list") ]
 
       testCase "a DaemonStartFailed while Starting becomes a clear Fatal naming the failure" <| fun _ ->
-        let starting = { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting 1); Pending = Backlog.empty }
+        let starting = { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting(1, HeldSession.Never)); Pending = Backlog.empty }
         let state, _ = decide policy starting (Event.DaemonStartFailed "port in use")
         match state.Transport with
-        | TransportState.Fatal reason -> reason |> Expect.stringContains "carries the underlying reason" "port in use"
+        | TransportState.Fatal reason ->
+          reason |> Expect.stringContains "carries the underlying reason" "port in use"
+          reason |> Expect.stringContains "says what to do next" "sagefs check"
         | other -> failtestf "expected Fatal, got %A" other
     ]
 
@@ -441,11 +510,12 @@ let tests =
         state.Transport
         |> Expect.equal "waiting again, still holding nothing" (TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(0, HeldSession.Never)))
         Backlog.toList state.Pending |> Expect.isEmpty "nothing is left held"
+        // No Probe here: the IO edge paces the retry one probe interval out (see `rehandshakeFailed`).
         match actions with
-        | [ Action.RejectMessage(first, reason); Action.Probe ] ->
+        | [ Action.RejectMessage(first, reason) ] ->
           first |> Expect.equal "the request is answered" (req 1 "tools/list")
           reason |> Expect.stringContains "the reason names what failed" "the daemon answered without a session id"
-        | other -> failtestf "expected one rejection and a probe, got %A" other
+        | other -> failtestf "expected one rejection, got %A" other
 
       testCase "a failed re-handshake answers what is queued, and goes back to waiting for a daemon that can give it a session" <| fun _ ->
         let held = Backlog.ofList [ req 1 "tools/list"; notif "notifications/x" ]
@@ -454,11 +524,11 @@ let tests =
         |> Expect.equal "waiting again, still holding the stale id" (TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(0, HeldSession.Id "stale")))
         Backlog.toList state.Pending |> Expect.isEmpty "nothing is left held"
         match actions with
-        | [ Action.RejectMessage(first, reason); Action.RejectMessage(second, _); Action.Probe ] ->
+        | [ Action.RejectMessage(first, reason); Action.RejectMessage(second, _) ] ->
           first |> Expect.equal "the request is answered" (req 1 "tools/list")
           second |> Expect.equal "so is the notification, in order" (notif "notifications/x")
           reason |> Expect.stringContains "the reason names what failed" "the daemon answered without a session id"
-        | other -> failtestf "expected two rejections and a probe, got %A" other
+        | other -> failtestf "expected two rejections, got %A" other
 
       testCase "a request that was in flight when the daemon died is still answered while the new session is minted" <| fun _ ->
         let msg = req 5 "tools/call"
@@ -467,7 +537,7 @@ let tests =
         actions |> Expect.equal "the client gets its error" [ Action.RejectMessage(msg, "the daemon became unreachable") ]
 
       testCase "a request in flight when the reconnect window ended and the bridge started its own daemon is still answered" <| fun _ ->
-        let starting = { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting 1); Pending = Backlog.empty }
+        let starting = { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting(1, HeldSession.Never)); Pending = Backlog.empty }
         let msg = req 5 "tools/call"
         let state, actions = decide policy starting (Event.RequestRejected(msg, "the daemon became unreachable"))
         state |> Expect.equal "unchanged" starting

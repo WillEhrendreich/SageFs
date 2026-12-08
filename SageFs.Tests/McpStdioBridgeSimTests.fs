@@ -71,7 +71,9 @@ let tests =
       testCase "daemon absent at spawn: the message sent before any probe is queued then forwarded, not lost" <| fun _ ->
         let t = run McpStdioBridgeGenerators.daemonAbsentAtSpawn
         assertHolds t
-        t.Bridges.[0].State.Transport |> Expect.equal "bridge reaches Ready" (SageFs.McpBridge.TransportState.Ready None)
+        match t.Bridges.[0].State.Transport with
+        | SageFs.McpBridge.TransportState.Ready(Some _) -> ()
+        | other -> failtestf "expected Ready on a bridge-minted session, got %A" other
 
       testCase "two clients racing to start: neither bridge starts the daemon twice" <| fun _ ->
         let t = run McpStdioBridgeGenerators.twoClientsRaceToStart
@@ -180,11 +182,19 @@ let tests =
         | Some _, None -> ()
         | None, _ -> failtest "a bridge that held a session id re-handshakes when the daemon is back"
 
-      testCase "an outage past the window starts one daemon and stays alive" <| fun _ ->
+      testCase "an outage past the window starts one daemon and re-handshakes before releasing the queue" <| fun _ ->
         let state, actions = outage decide (defaultPolicy.MaxReconnectProbes + 5) 2
         actions |> List.filter ((=) Action.StartDaemon) |> List.length |> Expect.equal "one start, after the window" 1
         state.Transport
-        |> Expect.equal "Ready on the daemon the bridge started, with no id to heal because the old session died with the old daemon" (TransportState.Ready None)
+        |> Expect.equal "the id from the dead daemon is held through the bridge's own start" (TransportState.Rehandshaking(HeldSession.Id "sid"))
+        actions
+        |> List.exists (function Action.ForwardToDaemon _ -> true | _ -> false)
+        |> Expect.isFalse "nothing queued is forwarded before the new session exists"
+        let settled, released = decide defaultPolicy state (Event.SessionIdCaptured "sid-new")
+        settled.Transport |> Expect.equal "ready under the minted id" (TransportState.Ready(Some "sid-new"))
+        released
+        |> List.choose (function Action.ForwardToDaemon m -> Some m | _ -> None)
+        |> Expect.equal "the queue is released after the capture, in order" [ sent 1; sent 2 ]
 
       testPropertyWithConfig simConfig "the twin (the bridge ends when the stream ends) is Fatal for every outage, so the property has teeth" <| fun () ->
         let probesDown = Gen.choose (0, defaultPolicy.MaxReconnectProbes - 1) |> pick

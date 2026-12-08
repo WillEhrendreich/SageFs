@@ -296,11 +296,15 @@ module McpBridge =
     /// and we have not yet asked anyone to start the daemon.
     | Probing of attempts: int
     /// We ourselves issued the daemon start; still probing for it to
-    /// answer. `StartDaemon` is only ever emitted on the transition OUT of
-    /// `Probing` into this case, and that transition happens at most once
-    /// per bridge — `Probing` is never re-entered — so this case existing
-    /// at all is proof the start happened at most once.
-    | Starting of attempts: int
+    /// answer. `StartDaemon` is emitted on the transition out of `Probing`
+    /// (the cold start) and when `Reconnecting` exhausts its probe window,
+    /// once per daemon-recovery episode. `held` is the session the bridge
+    /// carried into the start: a cold start has `Never`, while a bridge
+    /// that started the daemon after losing its own keeps the id the dead
+    /// daemon knew (or `Never` when it never captured one). Losing it here
+    /// is what used to release a queued request against the new daemon
+    /// with no `Mcp-Session-Id` at all.
+    | Starting of attempts: int * held: HeldSession
     /// The daemon this bridge was talking to went away (an upgrade stops it, installs the new build and starts
     /// it again). The bridge stays up and keeps probing, holding the MCP session id it had so the first request
     /// after the daemon is back re-runs the handshake. It asks for a daemon itself only once
@@ -395,8 +399,10 @@ module McpBridge =
   type StreamSuccession =
     | First
     /// The stale session's stream, if still open, is cancelled, so one bridge never holds two push streams and the
-    /// client never reads a notification twice. The client is also told its lists may have changed, because the
-    /// daemon behind it is a new MCP session.
+    /// client never reads a notification twice. The client is told its lists may have changed, because the daemon
+    /// behind it is a new MCP session - EXCEPT when the id being reopened is the stale id itself (a same-id
+    /// reopen after a transient failure): nothing about the daemon changed then, so the IO edge suppresses the
+    /// notices and the client is not told to re-read lists that did not change.
     | Replaces of staleSessionId: string
 
   /// What the bridge should DO. A DU, never a tuple of independent flags —
@@ -447,6 +453,44 @@ module McpBridge =
     let drained = state.Pending |> Backlog.toList |> List.map Action.ForwardToDaemon
     { Transport = TransportState.Ready None; Pending = Backlog.empty }, drained
 
+  /// A daemon is answering again. What may be released to it depends on
+  /// where the session id is going to come from, and that proof is made
+  /// here, once, for both ways of reaching a healthy daemon:
+  ///
+  /// - `Id` is stale: the new daemon never minted it, so nothing is
+  ///   forwarded until the re-handshake captures its replacement.
+  /// - `Never` with the client's own `initialize` at the head of the queue:
+  ///   draining IS the handshake, and the IO edge captures the id from that
+  ///   first response before it sends the rest of the batch.
+  /// - `Never` otherwise: the bridge mints first. Releasing a queued
+  ///   non-initialize request with no session id would earn a 400 the
+  ///   bridge cannot heal (there is no stale id to clear).
+  ///
+  /// `resumeColdStart` sends an EMPTY queue to `Ready None` instead of here, so
+  /// `Never` with nothing queued mints only when a re-handshake failed and is
+  /// being retried (`Reconnecting`): a cold start has nothing to protect and
+  /// waits for the client's initialize, while a failed handshake has to be
+  /// tried again or the bridge would sit with no session forever.
+  let private resumeWithSession (state: State) (held: HeldSession) : State * Action list =
+    match held with
+    | HeldSession.Id sid ->
+      { state with Transport = TransportState.Rehandshaking(HeldSession.Id sid) },
+      [ Action.Rehandshake(HeldSession.Id sid) ]
+    | HeldSession.Never when pendingStartsWithInitialize state -> drain state
+    | HeldSession.Never ->
+      { state with Transport = TransportState.Rehandshaking HeldSession.Never },
+      [ Action.Rehandshake HeldSession.Never ]
+
+  /// A cold start's first healthy answer, for a daemon that was already running or one we started ourselves
+  /// with nothing held. With no client handshake queued there is no request to protect, so the bridge can
+  /// wait in `Ready None` for the client's `initialize` instead of minting a session nobody has asked for.
+  /// A queue that starts with anything else still gets the session minted first, by the same rule as any
+  /// other resume.
+  let private resumeColdStart (state: State) : State * Action list =
+    match Backlog.toList state.Pending with
+    | [] -> { state with Transport = TransportState.Ready None }, []
+    | _ -> resumeWithSession state HeldSession.Never
+
   /// Move to `Fatal` and, in the SAME transition, reject every message that
   /// queued up during the race — a message still sitting in `Pending` when
   /// the bridge gives up would otherwise never be actioned again (no future
@@ -480,12 +524,15 @@ module McpBridge =
   /// The re-handshake gave no session. The messages that waited for it are answered with the reason (a queue that
   /// outlives its cause is a tool that never answers), and the bridge goes back to waiting for a daemon that can
   /// give it one, still holding what it held before.
+  ///
+  /// No `Probe` is emitted here on purpose: the IO edge schedules the retry one probe interval out, the same
+  /// pacing an unhealthy probe gets. A daemon that answers but refuses to mint would otherwise be re-handshaked
+  /// as fast as the round trips allow.
   let rehandshakeFailed (state: State) (held: HeldSession) (reason: string) : State * Action list =
     let answer =
-      sprintf "the daemon came back but did not give the bridge a session (%s); ask again in a few seconds" reason
+      sprintf "the daemon came back but did not give the bridge a session (%s); ask again in a few seconds, or run 'sagefs check' if it keeps happening" reason
     let rejections = state.Pending |> Backlog.toList |> List.map (fun m -> Action.RejectMessage(m, answer))
-    { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(0, held)); Pending = Backlog.empty },
-    rejections @ [ Action.Probe ]
+    { Transport = TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(0, held)); Pending = Backlog.empty }, rejections
 
   /// The new session exists: the push stream opens on it, then everything held goes out under it, in arrival
   /// order. A session that replaces one the client knew cancels that stream and tells the client its lists may
@@ -513,50 +560,52 @@ module McpBridge =
       | false ->
         { state with Transport = TransportState.AwaitingDaemon(DaemonReadiness.Probing(n + 1)) }, [ Action.Probe ]
 
-    | TransportState.AwaitingDaemon(DaemonReadiness.Starting n), Event.Probe ->
+    | TransportState.AwaitingDaemon(DaemonReadiness.Starting(n, held)), Event.Probe ->
       match n >= policy.MaxProbeAttempts with
       | true -> giveUp state (giveUpReason policy)
       | false ->
-        { state with Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting(n + 1)) }, [ Action.Probe ]
+        { state with Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting(n + 1, held)) }, [ Action.Probe ]
 
     // ---- The daemon went away under a connected bridge: keep serving, wait for it ----
     | TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(n, held)), Event.Probe ->
       { state with Transport = TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(n + 1, held)) }, [ Action.Probe ]
 
-    | TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(_, held)), Event.ProbeResult true ->
-      // A held id is the id of a session the new daemon never minted. The bridge mints one before anything is
-      // sent: the queue (and any line that arrives meanwhile) waits in `Rehandshaking` until the capture, so
-      // nothing goes out under the stale id and no heal has a second session to mint.
-      //
-      // `Never` means the bridge lost the daemon before it captured a session. If the queue starts with the
-      // client's own `initialize`, draining it is the handshake: the daemon mints a session for that request and
-      // the rest of the batch follows under the captured id. Otherwise the bridge must mint first. Forwarding a
-      // queued non-initialize request with no session id earns a 400 the bridge cannot heal, because the heal
-      // only fires for a request that carried an id.
-      match held with
-      | HeldSession.Id sid ->
-        { state with Transport = TransportState.Rehandshaking(HeldSession.Id sid) },
-        [ Action.Rehandshake(HeldSession.Id sid) ]
-      | HeldSession.Never when pendingStartsWithInitialize state -> drain state
-      | HeldSession.Never ->
-        { state with Transport = TransportState.Rehandshaking HeldSession.Never },
-        [ Action.Rehandshake HeldSession.Never ]
-
-    | TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(n, _)), Event.ProbeResult false ->
+    | TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(n, held)), Event.ProbeResult false ->
       match n >= policy.MaxReconnectProbes with
-      | true -> { state with Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting 0) }, [ Action.StartDaemon ]
+      | true ->
+        { state with Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting(0, held)) },
+        [ Action.StartDaemon ]
       | false -> state, []
 
     | TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting _), Event.DaemonStartFailed _ -> state, []
 
-    | TransportState.AwaitingDaemon _, Event.ProbeResult true -> drain state
+    // ---- A healthy daemon, from any of the three ways of waiting for one ----
+    // A cold start: the first probe found a daemon already there, or this bridge asked for one itself and is
+    // holding nothing. With nothing queued there is no request to protect, so the bridge waits in `Ready None`
+    // for the client's own `initialize` instead of minting a session nobody asked for. A queue led by
+    // `initialize` drains as the handshake itself; anything else is released only after the bridge mints.
+    | TransportState.AwaitingDaemon(DaemonReadiness.Starting(_, HeldSession.Never)), Event.ProbeResult true
+    | TransportState.AwaitingDaemon(DaemonReadiness.Probing _), Event.ProbeResult true ->
+      resumeColdStart state
+
+    // A daemon answering again to a bridge that carries something: an id the process answering never minted
+    // (it was restarted, or this bridge started a fresh one after losing its own), or `Never` on a reconnect —
+    // whose handshake has already run and failed, with its queued lines answered with the reason, so there is
+    // no client `initialize` left in the queue to drain. Either way nothing is sent until the capture: the
+    // queue and any line that arrives meanwhile wait in `Rehandshaking`. A queued non-initialize request
+    // released with no session id earns a 400 the bridge cannot heal, because the heal only fires for a
+    // request that carried an id.
+    | TransportState.AwaitingDaemon(DaemonReadiness.Reconnecting(_, held)), Event.ProbeResult true
+    | TransportState.AwaitingDaemon(DaemonReadiness.Starting(_, held)), Event.ProbeResult true ->
+      resumeWithSession state held
 
     | TransportState.AwaitingDaemon(DaemonReadiness.Probing _), Event.ProbeResult false ->
       // First unhealthy answer we've ever gotten: start the daemon
-      // ourselves. This is the ONLY place `Action.StartDaemon` is emitted,
-      // and `Probing` is never re-entered once left, so one bridge instance
-      // can never emit it twice.
-      { state with Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting 0) }, [ Action.StartDaemon ]
+      // ourselves. This is the ONLY place `Action.StartDaemon` is emitted
+      // for a cold start, and `Probing` is never re-entered once left, so
+      // one bridge instance can never emit it twice.
+      { state with Transport = TransportState.AwaitingDaemon(DaemonReadiness.Starting(0, HeldSession.Never)) },
+      [ Action.StartDaemon ]
 
     | TransportState.AwaitingDaemon(DaemonReadiness.Starting _), Event.ProbeResult false ->
       // Already asked for a start; never ask again. Keep waiting for the
@@ -564,7 +613,7 @@ module McpBridge =
       state, []
 
     | TransportState.AwaitingDaemon(DaemonReadiness.Starting _), Event.DaemonStartFailed reason ->
-      giveUp state (sprintf "could not start the daemon: %s" reason)
+      giveUp state (sprintf "could not start the daemon: %s — run 'sagefs check' to see why it cannot start" reason)
 
     | TransportState.AwaitingDaemon(DaemonReadiness.Probing _), Event.DaemonStartFailed _
     | TransportState.Ready _, Event.DaemonStartFailed _
@@ -592,6 +641,8 @@ module McpBridge =
     | TransportState.Rehandshaking held, Event.SessionIdCaptured fresh -> rehandshaken state held fresh
 
     | TransportState.Ready None, Event.SessionIdCaptured sid ->
+      // Nothing can be queued in `Ready None` (a line arriving there is forwarded), so a capture simply fills in
+      // the id.
       { state with Transport = TransportState.Ready(Some sid) }, [ Action.OpenPushStream(sid, StreamSuccession.First) ]
 
     | TransportState.Ready(Some held), Event.SessionIdCaptured sid ->

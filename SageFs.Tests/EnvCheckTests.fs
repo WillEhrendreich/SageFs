@@ -624,7 +624,7 @@ let firstRunTests =
   testList "EnvCheck on a first run" [
     test "WHY — a daemon already running is a note: the check cannot warn both before and after `sagefs` starts" {
       let info : SageFs.DaemonInfo =
-        { Pid = 4242; Port = 37749; DashboardPort = 37750; StartedAt = DateTime.UtcNow; WorkingDirectory = "/tmp"
+        { Pid = 4242; Port = 37749; DashboardPort = 37750; StartedAt = SageFs.DaemonStart.Reported DateTime.UtcNow; WorkingDirectory = "/tmp"
           Version = "test"; ApiVersion = None; SessionCount = None; ComponentFailures = [] }
       (EnvCheck.checkDaemonFromInfo (Some info)).Status |> Expect.equal "running is fine" EnvCheck.Status.Info
       (EnvCheck.checkDaemonFromInfo None).Status |> Expect.equal "not running is fine" EnvCheck.Status.Pass

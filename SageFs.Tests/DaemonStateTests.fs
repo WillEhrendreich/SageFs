@@ -61,6 +61,30 @@ let tests =
         info.Value.DashboardPort |> Expect.equal "dashboard port should derive from mcp when omitted" 37750
         info.Value.ApiVersion |> Expect.equal "api version should be absent when omitted" None
         info.Value.SessionCount |> Expect.equal "session count should be absent when omitted" None
+
+      testCase "WHY — a daemon that does not report its start time is read as unknown, never as the reader's clock: two reads of the same daemon must agree" <| fun _ ->
+        // A synthesized DateTime.UtcNow here made every read of an unchanged daemon look like a NEW process,
+        // which invalidated every cached session id on every probe (the incarnation the bridge scopes ids to).
+        let json = """{"pid":7,"version":"0.1.0","workingDirectory":"C:\\repo"}"""
+        let first = DaemonState.tryParseDaemonInfoJson 37749 json
+        let second = DaemonState.tryParseDaemonInfoJson 37749 json
+        first.Value.StartedAt
+        |> Expect.equal "no start time is NotReported, never the reader's clock"
+             (DaemonStart.NotReported UnreportedStart.NoField)
+        first.Value.StartedAt |> Expect.equal "and it does not change between reads" second.Value.StartedAt
+
+      testCase "WHY — a malformed start time is unknown too, not silently today" <| fun _ ->
+        let json = """{"pid":7,"startedAt":"not a date"}"""
+        match DaemonState.tryParseDaemonInfoJson 37749 json with
+        | None -> failtest "the payload is well-formed: only its start time is bad"
+        | Some info ->
+          match info.StartedAt with
+          | DaemonStart.NotReported(UnreportedStart.Unparseable raw) ->
+            raw |> Expect.equal "the reason keeps the value that did not parse" "not a date"
+            DaemonStart.describe info.StartedAt
+            |> Expect.stringContains "and the description says so" "did not parse"
+          | DaemonStart.NotReported other -> failtestf "expected an unparseable reason, got %A" other
+          | DaemonStart.Reported at -> failtestf "an unparseable date must not read as %A" at
     ]
 
     testList "daemon startup guard" [

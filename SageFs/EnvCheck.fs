@@ -569,7 +569,13 @@ let checkDaemonFromInfo (daemonInfo: DaemonInfo option) =
   match daemonInfo with
   | Some running ->
     info "SageFs daemon"
-         (sprintf "Already running (PID %d, port %d, started %s)" running.Pid running.Port (running.StartedAt.ToString("HH:mm:ss")))
+         (sprintf
+            "Already running (PID %d, port %d, started %s)"
+            running.Pid
+            running.Port
+            (match running.StartedAt with
+             | DaemonStart.Reported at -> at.ToString("HH:mm:ss")
+             | DaemonStart.NotReported _ -> DaemonStart.describe running.StartedAt))
          "The port checks above count this daemon as expected. Run `sagefs stop` first if you want a fresh start."
   | None ->
     pass "SageFs daemon" "No daemon running — ready to start"

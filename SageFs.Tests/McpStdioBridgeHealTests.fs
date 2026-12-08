@@ -237,6 +237,10 @@ let tests =
               | Error(SageFs.Server.McpStdioBridge.ForwardError.Rejected reason) ->
                 reason
                 |> Expect.stringContains "the daemon's own words reach the caller" "Mcp-Session-Id header is required"
+                reason
+                |> Expect.stringContains
+                     "the next step for a request that came before the handshake is the handshake itself"
+                     "send your own `initialize` first"
               | other -> failtestf "a 400 must be a Rejected, not a heal: %A" other
 
               postCount
@@ -246,6 +250,29 @@ let tests =
 
               Encoding.UTF8.GetString(stdoutStream.ToArray())
               |> Expect.equal "nothing was written to the client's stream" ""
+            })
+    }
+
+    testTask "a 400 that is about THIS request points at the daemon, not the client's handshake ordering" {
+      do!
+        withStubDaemon
+          (fun _ _ -> 400, """{"error":{"code":-32000,"message":"Bad Request: unknown tool 'nope'"}}""")
+          (fun daemon ->
+            task {
+              use stdoutStream = new MemoryStream()
+              let stdout = SageFs.Server.McpStdioBridge.StdoutWriter(stdoutStream)
+              let captured = ResizeArray<string>()
+              use client = new HttpClient(Timeout = TestTimeouts.daemonRequest)
+              let msg = RpcMessage.Request(RpcId.N 2L, "tools/call", """{"jsonrpc":"2.0","id":2,"method":"tools/call"}""")
+              let! result =
+                SageFs.Server.McpStdioBridge.forward client daemon.Port stdout.WriteLine captured.Add (Some "sid-1") None msg
+              match result with
+              | Error(SageFs.Server.McpStdioBridge.ForwardError.Rejected reason) ->
+                reason |> Expect.stringContains "the daemon's own words reach the caller" "unknown tool 'nope'"
+                reason |> Expect.stringContains "the next step for a real rejection is the daemon check" "sagefs check"
+                reason.Contains "initialize` first"
+                |> Expect.isFalse "a rejection about the request is not the client's handshake ordering"
+              | other -> failtestf "a 400 must be a Rejected: %A" other
             })
     }
 
@@ -437,9 +464,43 @@ let tests =
             })
     }
 
+    testTask "a re-handshake after a daemon restart ignores an id the gate learned from the dead daemon" {
+      do!
+        withStubDaemon
+          (fun _ sid ->
+            match sid with
+            | None -> 200, okBody 1
+            | Some _ -> 400, "the new daemon knows no session from the old process")
+          (fun daemon ->
+            task {
+              use client = new HttpClient(Timeout = TestTimeouts.daemonRequest)
+              let captured = ConcurrentQueue<string>()
+              let gate = SageFs.Server.McpStdioBridge.HealGate()
+              let oldDaemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(101, 1000L)
+              let newDaemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(202, 2000L)
+              gate.Observe oldDaemon
+              gate.NoteFrom(oldDaemon, "s1-from-the-dead-daemon")
+              gate.Observe newDaemon
+              let! result =
+                SageFs.Server.McpStdioBridge.rehandshake
+                  gate
+                  client
+                  daemon.Port
+                  (HeldSession.Id "s0-held-by-the-bridge")
+                  captured.Enqueue
+                  None
+              result |> Expect.equal "the re-handshake minted on the new daemon" (Ok())
+              captured |> Seq.toList |> Expect.equal "the captured id came from the new daemon" [ mintedSessionId ]
+              daemon.Requests
+              |> Seq.filter (fun (body, _) -> body.Contains "\"method\":\"initialize\"")
+              |> Seq.length
+              |> Expect.equal "the stale gate entry was not reused, so the new daemon was asked" 1
+            })
+    }
+
     testTask "a re-handshake for a bridge that never held a session id mints, even if the gate remembers an older id" {
       let gate = SageFs.Server.McpStdioBridge.HealGate()
-      gate.Note "a-session-the-old-daemon-knew"
+      gate.NoteFrom(SageFs.Server.McpStdioBridge.DaemonIncarnation.Unobserved, "a-session-the-old-daemon-knew")
       let mutable mints = 0
       let! minted =
         gate.Heal(None, fun () ->
@@ -447,6 +508,38 @@ let tests =
           Task.FromResult(Some "fresh"))
       minted |> Expect.equal "the new session is used" (Some "fresh")
       mints |> Expect.equal "there was no stale id to compare against, so nothing was reused" 1
+    }
+
+    testTask "WHY — a capture that arrives after a probe saw a new daemon is dropped, so the dead daemon's id can never be reused on the new one" {
+      let gate = SageFs.Server.McpStdioBridge.HealGate()
+      let oldDaemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(101, 1000L)
+      let newDaemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(202, 2000L)
+      gate.Observe oldDaemon
+      gate.NoteFrom(oldDaemon, "s1-from-the-old-daemon")
+      gate.Observe newDaemon
+      // An answer to a request that started under the OLD daemon arrives now.
+      gate.NoteFrom(oldDaemon, "s2-also-from-the-old-daemon")
+      let mutable mints = 0
+      let! healed =
+        gate.Heal(Some "s1-from-the-old-daemon", fun () ->
+          mints <- mints + 1
+          Task.FromResult(Some "s3-minted-on-the-new-daemon"))
+      healed |> Expect.equal "the id minted on the new daemon is what is retried" (Some "s3-minted-on-the-new-daemon")
+      mints |> Expect.equal "neither old id was reused, because neither belongs to the new daemon" 1
+    }
+
+    testTask "WHY — a capture from the current incarnation IS reused, so two refused requests still share one mint" {
+      let gate = SageFs.Server.McpStdioBridge.HealGate()
+      let daemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(101, 1000L)
+      gate.Observe daemon
+      gate.NoteFrom(daemon, "s1-from-this-daemon")
+      let mutable mints = 0
+      let! healed =
+        gate.Heal(Some "s0-refused", fun () ->
+          mints <- mints + 1
+          Task.FromResult(Some "s9-never-needed"))
+      healed |> Expect.equal "the id already held for this daemon is taken" (Some "s1-from-this-daemon")
+      mints |> Expect.equal "no second session was minted" 0
     }
 
     testCase "the classifier only fires on the daemon's exact unknown-session answer" <| fun _ ->
@@ -463,4 +556,229 @@ let tests =
       |> List.iter (fun (status, body, expected) ->
         SageFs.Server.McpStdioBridge.isSessionInvalid status body
         |> Expect.equal (sprintf "status %d with %s" status body) expected)
+
+    testCase "the missing-header classifier only fires on the daemon's own requirement" <| fun _ ->
+      [ 400, """{"error":{"code":-32000,"message":"Bad Request: Mcp-Session-Id header is required"}}""", true
+        400, """{"error":{"code":-32000,"message":"Bad Request: unknown tool 'nope'"}}""", false // a 400 about the request, not the handshake ordering
+        404, """{"error":{"code":-32000,"message":"Bad Request: Mcp-Session-Id header is required"}}""", false // wrong status
+        200, "Mcp-Session-Id header is required", false // a 2xx is no complaint at all
+      ]
+      |> List.iter (fun (status, body, expected) ->
+        SageFs.Server.McpStdioBridge.isMissingSessionHeader status body
+        |> Expect.equal (sprintf "status %d with %s" status body) expected)
+
+    testCase "WHY — an incarnation is observed, never invented: a daemon that reports no start time maps to Unobserved, so the reader's clock can never make one daemon look like two" <| fun _ ->
+      let info startedAt : SageFs.DaemonInfo =
+        { Pid = 42
+          Port = 37749
+          DashboardPort = 37750
+          StartedAt = startedAt
+          WorkingDirectory = "/tmp"
+          Version = "0.6.900"
+          ApiVersion = None
+          SessionCount = None
+          ComponentFailures = [] }
+      SageFs.Server.McpStdioBridge.DaemonIncarnation.ofInfo
+        (info (SageFs.DaemonStart.NotReported SageFs.UnreportedStart.NoField))
+      |> Expect.equal "no reported start means no identity; nothing fills the gap"
+           SageFs.Server.McpStdioBridge.DaemonIncarnation.Unobserved
+      let at = DateTime(2026, 12, 8, 3, 0, 0, DateTimeKind.Utc)
+      SageFs.Server.McpStdioBridge.DaemonIncarnation.ofInfo (info (SageFs.DaemonStart.Reported at))
+      |> Expect.equal "the pid and the start the daemon reported are the identity"
+           (SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(42, at.Ticks))
+
+    testTask "WHY — a probe that observes a new daemon while the mint is on the wire drops the stamp, so the old incarnation's mint can never be reused on the new one" {
+      let gate = SageFs.Server.McpStdioBridge.HealGate()
+      let oldDaemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(101, 1000L)
+      let newDaemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(202, 2000L)
+      gate.Observe oldDaemon
+      gate.NoteFrom(oldDaemon, "s0-refused")
+      let mutable mints = 0
+      let! first =
+        gate.Heal(Some "s0-refused", fun () ->
+          task {
+            // The daemon restarts while the mint request is in flight.
+            gate.Observe newDaemon
+            mints <- mints + 1
+            return Some "s9-minted-under-the-old-incarnation"
+          })
+      first |> Expect.equal "the caller still gets what the mint returned" (Some "s9-minted-under-the-old-incarnation")
+      let! second =
+        gate.Heal(Some "s0-refused", fun () ->
+          mints <- mints + 1
+          Task.FromResult(Some "s10-minted-on-the-new-daemon"))
+      second |> Expect.equal "the new incarnation's heal mints instead of reusing" (Some "s10-minted-on-the-new-daemon")
+      mints |> Expect.equal "the first mint never became reusable on the new daemon" 2
+    }
+
+    testTask "WHY — a reconnect to the daemon that minted the held id reopens that id: a transient failure must not orphan a live session behind a new one" {
+      let gate = SageFs.Server.McpStdioBridge.HealGate()
+      let daemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(101, 1000L)
+      gate.Observe daemon
+      gate.NoteFrom(daemon, "s0-held-by-the-bridge")
+      let mutable mints = 0
+      let! reused =
+        gate.Reconnect(fun () ->
+          mints <- mints + 1
+          Task.FromResult(Some "s9-never-needed"))
+      reused |> Expect.equal "the id this daemon minted comes back" (Some "s0-held-by-the-bridge")
+      mints |> Expect.equal "nothing was minted: the session is still live on the daemon answering" 0
+    }
+
+    testTask "WHY — a reconnect against a restarted daemon mints, because the id it holds belongs to a process that is gone" {
+      let gate = SageFs.Server.McpStdioBridge.HealGate()
+      let oldDaemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(101, 1000L)
+      let restarted = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(202, 2000L)
+      gate.Observe oldDaemon
+      gate.NoteFrom(oldDaemon, "s0-from-the-dead-process")
+      gate.Observe restarted
+      let mutable mints = 0
+      let! minted =
+        gate.Reconnect(fun () ->
+          mints <- mints + 1
+          Task.FromResult(Some "s1-on-the-new-process"))
+      minted |> Expect.equal "the new process's session is used" (Some "s1-on-the-new-process")
+      mints |> Expect.equal "the dead process's id is never reopened" 1
+    }
+
+    testTask "WHY — a reconnect adopts the newer id a concurrent heal minted on the SAME daemon, instead of minting a second session beside it" {
+      // The bridge held an older id when the re-handshake was queued, and a heal minted s1 on this daemon
+      // before it ran. Minting a third session would leave one orphaned behind the two live ones.
+      let gate = SageFs.Server.McpStdioBridge.HealGate()
+      let daemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(101, 1000L)
+      gate.Observe daemon
+      gate.NoteFrom(daemon, "s1-the-bridge-moved-on-to")
+      let mutable mints = 0
+      let! adopted =
+        gate.Reconnect(fun () ->
+          mints <- mints + 1
+          Task.FromResult(Some "s2-minted"))
+      adopted |> Expect.equal "the daemon's newest session is taken" (Some "s1-the-bridge-moved-on-to")
+      mints |> Expect.equal "no second session was minted on one daemon" 0
+    }
+
+    testTask "WHY — a reconnect a daemon never named mints: an unobserved identity is the absence of a name, not proof that the same process is answering" {
+      let gate = SageFs.Server.McpStdioBridge.HealGate()
+      // No `Observe` at all: the probe never brought back a pid and start time, so the bridge cannot tell two
+      // daemons apart — and two different daemons that report nothing look identical under Unobserved.
+      gate.NoteFrom(SageFs.Server.McpStdioBridge.DaemonIncarnation.Unobserved, "s0-from-whichever-daemon")
+      let mutable mints = 0
+      let! minted =
+        gate.Reconnect(fun () ->
+          mints <- mints + 1
+          Task.FromResult(Some "s1-minted-instead-of-reused"))
+      minted |> Expect.equal "without a positive identification the reconnect mints" (Some "s1-minted-instead-of-reused")
+      mints |> Expect.equal "an unobserved identity never proves the same daemon" 1
+    }
+
+    testTask "WHY — a reconnect to the same daemon never asks it for a second session: the held id is reopened, not replaced" {
+      do!
+        withStubDaemon
+          (fun _ _ -> 200, okBody 1)
+          (fun daemon ->
+            task {
+              use client = new HttpClient(Timeout = TestTimeouts.daemonRequest)
+              let captured = ConcurrentQueue<string>()
+              let gate = SageFs.Server.McpStdioBridge.HealGate()
+              let live = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(101, 1000L)
+              gate.Observe live
+              gate.NoteFrom(live, "s0-held-by-the-bridge")
+              let! result =
+                SageFs.Server.McpStdioBridge.rehandshake
+                  gate
+                  client
+                  daemon.Port
+                  (HeldSession.Id "s0-held-by-the-bridge")
+                  captured.Enqueue
+                  None
+              result |> Expect.equal "reopening the held session succeeds" (Ok())
+              captured |> Seq.toList |> Expect.equal "the id that comes back is the one held" [ "s0-held-by-the-bridge" ]
+              daemon.Requests |> Seq.isEmpty |> Expect.isTrue "the daemon was never asked for a second session"
+            })
+    }
+
+    testTask "WHY — a reused id the daemon has since forgotten costs the client one re-send: the reconnect reopens it, the 404 heals in place, and the same request goes out under a fresh id" {
+      // The reconnect reopens the held id because the incarnation that minted it is still answering — the
+      // reuse path. If that id is in fact gone (the daemon forgot it without a restart), the documented
+      // recovery is the next request's 404: Heal mints once and re-sends. This drives both halves against
+      // one daemon in one client, so the seam between them is covered and not each side alone.
+      let mutable sawFreshResend = false
+      do!
+        withStubDaemon
+          (fun _ sid ->
+            match sid with
+            | None -> 200, okBody 1 // the heal's own handshake mints the replacement
+            | Some "s0-held-by-the-bridge" -> 404, sessionNotFoundBody // the daemon no longer knows the reused id
+            | Some _ ->
+              sawFreshResend <- true
+              200, okBody 2)
+          (fun daemon ->
+            task {
+              use stdoutStream = new MemoryStream()
+              let stdout = SageFs.Server.McpStdioBridge.StdoutWriter(stdoutStream)
+              let captured = ResizeArray<string>()
+              use client = new HttpClient(Timeout = TestTimeouts.daemonRequest)
+              let gate = SageFs.Server.McpStdioBridge.HealGate()
+              let live = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(101, 1000L)
+              gate.Observe live
+              gate.NoteFrom(live, "s0-held-by-the-bridge")
+              // The reconnect reopens the held id without asking the daemon for another session.
+              let! reopened =
+                SageFs.Server.McpStdioBridge.rehandshake
+                  gate
+                  client
+                  daemon.Port
+                  (HeldSession.Id "s0-held-by-the-bridge")
+                  captured.Add
+                  None
+              reopened |> Expect.equal "the held id comes back" (Ok())
+              daemon.Requests |> Seq.isEmpty |> Expect.equal "the reuse minted nothing" true
+              // The daemon has forgotten it anyway: the next request's 404 must heal in place.
+              let msg =
+                RpcMessage.Request(
+                  RpcId.N 2L,
+                  "tools/call",
+                  """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_daemon_status"}}"""
+                )
+              let! result =
+                SageFs.Server.McpStdioBridge.forward client daemon.Port stdout.WriteLine captured.Add (Some "s0-held-by-the-bridge") None msg
+              result |> Expect.equal "the one request got its answer after the heal" (Ok())
+              sawFreshResend |> Expect.isTrue "the SAME request was re-sent under the freshly minted id"
+              captured
+              |> Seq.toList
+              |> Expect.equal "the reused id was captured by the reopen, the fresh one by the heal" [ "s0-held-by-the-bridge"; mintedSessionId ]
+              daemon.Requests |> Seq.length |> Expect.equal "refused, healed, re-sent: three calls and no more" 3
+              daemon.Requests
+              |> Seq.filter (fun (body, _) -> body.Contains "\"method\":\"initialize\"")
+              |> Seq.length
+              |> Expect.equal "exactly one handshake: the heal's" 1
+            })
+    }
+
+    testTask "WHY — a probe that observes a new daemon while the RECONNECT's mint is on the wire drops the stamp, so the old incarnation's mint can never be reopened on the new one" {
+      let gate = SageFs.Server.McpStdioBridge.HealGate()
+      let oldDaemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(101, 1000L)
+      let newDaemon = SageFs.Server.McpStdioBridge.DaemonIncarnation.Observed(202, 2000L)
+      gate.Observe oldDaemon
+      let mutable mints = 0
+      // Nothing is known as reusable under the old daemon yet, so this reconnect mints — while the daemon restarts.
+      let! first =
+        gate.Reconnect(fun () ->
+          task {
+            gate.Observe newDaemon
+            mints <- mints + 1
+            return Some "s9-minted-under-the-old-incarnation"
+          })
+      first |> Expect.equal "the caller still gets what the mint returned" (Some "s9-minted-under-the-old-incarnation")
+      // The bridge now holds s9 and would reopen it on the next reconnect. If the stamp had been stored under
+      // the incarnation current at store time, s9 would look reusable on the new daemon and be handed out.
+      let! second =
+        gate.Reconnect(fun () ->
+          mints <- mints + 1
+          Task.FromResult(Some "s10-minted-on-the-new-daemon"))
+      second
+      |> Expect.equal "the new incarnation's reconnect mints instead of reopening the old incarnation's mint"
+           (Some "s10-minted-on-the-new-daemon")
+      mints |> Expect.equal "the first mint never became reusable on the new daemon" 2
+    }
   ]
