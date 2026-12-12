@@ -18,10 +18,6 @@ The drill is one mechanism. Every drill level is rendered into the DOM, gated by
 
 The signal is scoped by session id, so several open session cards never fight over one drill position (`SageFs/DashboardFragments.fs:1717#scopes`, `SageFs/DashboardFragments.fs:1724#coverageDrill_`).
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="A live row has one exhaustive state, and the test grid beside it uses uniform cells with label thresholds in place of area-scaled specks.">
-  <figcaption>The uniform grid is the other renderer; coverage packs rectangles by weight.</figcaption>
-</figure>
 
 ## what breaks
 
@@ -31,10 +27,6 @@ Uniform cells on the hierarchy throw away the area the treemap spends on weight.
 
 A drill position stored in the server's snapshot resets on every morph and needs a round trip per click. The signal keeps the position client-side, and the morph leaves it alone.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="A server snapshot morphs into one dashed main window while browser-owned pins, a clock and an open details element stay outside the replaced region.">
-  <figcaption>Browser-owned state sits outside the morphed region, so a morph leaves the drill alone.</figcaption>
-</figure>
 
 ## where it fits
 

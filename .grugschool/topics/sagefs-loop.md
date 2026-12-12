@@ -24,10 +24,6 @@ Live-testing state belongs to a session. A write to a named background session c
 
 Streamed results need two bounds. `PendingRunSummary` keeps counts and a capped reason list because its only consumer is the final summary line. The old retained result array grew without bound when completion never arrived (`SageFs/SageFsApp.fs:68#GB`, `SageFs/SageFsApp.fs:87#retained`). The queue holds at most 400 raw results before the drain, and it never merges batches across sessions or a run start (`SageFs/SageFsApp.fs:404#400`).
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses stamps for identity, route, authority and state on its way to one worker; typed refusals fall into bins below.">
-  <figcaption>The route leads through SessionManager to one worker per session. The cycle rack keys state to the session that owns discovery.</figcaption>
-</figure>
 
 A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (`SageFs/SageFsEffectHandler.fs:54#computed`, `SageFs/SageFsEffectHandler.fs:62#chars`). Every source-binding path announces that same fact through `SourceBound`.
 

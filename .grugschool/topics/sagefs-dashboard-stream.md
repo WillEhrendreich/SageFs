@@ -24,10 +24,6 @@ A TTL cache without the snapshot guard can resend stale HTML. The byte compare a
 
 A cache keyed per session is safe across retargets; a cache shared across sessions shows one session's answer under another's header.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="A shell holds banners, a connection monitor, signal canisters and a clock outside one dashed main window. An SSE arrow morphs that main window, and a native details panel keeps its open attribute beside it.">
-  <figcaption>The connection monitor probes a late heartbeat, and an unchanged main window skips the morph.</figcaption>
-</figure>
 
 ## where it fits
 

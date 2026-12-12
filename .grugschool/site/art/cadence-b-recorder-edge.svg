@@ -88,10 +88,10 @@
     <path d="M1240 492 L1478 490 L1482 552 L1244 554 Z" fill="#9cc27f"/>
   </g>
   <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" font-weight="700" text-anchor="middle">
-    <text x="1064" y="526">PageShows</text>
-    <text x="1064" y="546" font-size="26.00" font-weight="400">presence only</text>
-    <text x="1361" y="526">PageTextContains</text>
-    <text x="1361" y="546" font-size="26.00" font-weight="400">the text claim</text>
+    <text x="1064" y="518">PageShows</text>
+    <text x="1064" y="536" font-size="26.00" font-weight="400">presence only</text>
+    <text x="1361" y="518">PageTextContains</text>
+    <text x="1361" y="536" font-size="26.00" font-weight="400">the text claim</text>
   </g>
   <text x="1204" y="580" fill="#9cc27f" font-family="sans-serif" font-size="22.00" text-anchor="middle">a claim about rendered text needs the text check</text>
 

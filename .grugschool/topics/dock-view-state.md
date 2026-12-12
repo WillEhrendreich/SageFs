@@ -41,10 +41,6 @@ sed -n '1114,1129p' SageFs/LiveBindingsDock.fs
     Elem.div [
 ```
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="A native details element keeps its open attribute while the dashed main window morphs; a crossed-out slip shows the bound signal that does not own that state.">
-  <figcaption>The native element keeps its open attribute through the morph. A binding keeps its preserved class through the same id match.</figcaption>
-</figure>
 
 a preserved class belongs to the element that owns it. DockIds.binding gives each top-level binding an id derived from its name, and signalClasses tells the morph to preserve class (SageFs/LiveBindingsDock.fs:79#lb_, SageFs/LiveBindingsDock.fs:324#pins). position matching can carry a preserved class from whatever occupied the slot before, so the id is part of the state contract (SageFs/LiveBindingsDock.fs:78#position).
 
@@ -67,10 +63,6 @@ the watch window counts user bindings. names beginning _SageFs belong to the too
 
 these windows prove the render branches, the identity rule and the change signal. they do not claim a full browser accessibility audit.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row takes its label, tone and sentence from one exhaustive match; panel presence has Shown, Hidden and Quiet cutouts, and Quiet keeps an empty node with a stable id.">
-  <figcaption>The hidden and quiet cutouts keep a stable node. A rendered guess or a positional class breaks that contract.</figcaption>
-</figure>
 
 ## what breaks
 

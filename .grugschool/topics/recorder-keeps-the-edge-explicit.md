@@ -24,10 +24,6 @@ The browser boundary uses live evidence. The dashboard actor waits for `LoadStat
 
 The record command fails only on a step whose outcome is `Failed`. A beat with no expectation stays `Skipped`, remains visible in the step log and does not fail the record (`SageFs.Demos/Program.fs:92#Skipped`, `SageFs.Demos/Program.fs:95#forall`). The cell agent catches an unhandled exception, writes a Failed step log and returns a nonzero exit (`SageFs.Demos/Program.fs:118#serializeStepLog`).
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="One live binding row gets its label, tone and sentence from one exhaustive match, and a test grid uses uniform cells.">
-  <figcaption>One exhaustive match gives the live row its label, tone and sentence, and the test grid uses uniform cells.</figcaption>
-</figure>
 
 ## what breaks
 
@@ -37,10 +33,6 @@ Adding a SageFs.Core reference couples the recorder to the host closure that thi
 
 Read `SageFs.Demos/SageFs.Demos.fsproj` for the dependency boundary, `SageFs.Demos/Domain.fs` for the injected effects and expectation vocabulary, then `SageFs.Demos/Actors/Dashboard.fs` for the live browser wait and geometry. Read `SageFs.Demos/Program.fs` for result and exception handling. `cohort-gate-proves-a-negative` shows a demo that uses real daemon responses as evidence. `sandbox-tripwire-and-version-skew` covers the separate lemming sandbox and its stated limits.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="A dashboard shell holds banners, a connection monitor, signal canisters and a clock outside one dashed main window that an SSE push morphs into place.">
-  <figcaption>A dashboard shell holds its clock and signals outside the region an SSE push replaces.</figcaption>
-</figure>
 
 ## try it
 

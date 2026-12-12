@@ -24,10 +24,6 @@ One shared refusal for "no session" leaves the caller guessing between an empty 
 
 An Evaluate that drops the typed code on a refusal makes the person retype it. Every refusal path leaves the code where the person wrote it.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-mcp-gate.svg" alt="A caller's tool call crosses four stamps for identity, route, authority and state, while a chute below sorts refusals into typed bins.">
-  <figcaption>A refusal keeps its reason as a typed value, the way a call gate sorts refusals by kind.</figcaption>
-</figure>
 
 ## where it fits
 

@@ -19,10 +19,6 @@ Failures keep their type. `blockerKindOf` maps each `SageFsError` case to a fric
 
 ADR-6 separates the full tool catalog from the call-time state gate. A caller without a member token sees every tool in `tools/list`, even while a session is warming. `requireToolFor` probes the target worker and checks availability against live state (`SageFs/Mcp.fs:641#requireToolFor`). A warming or timed-out probe parks on `AwaitReady`; a successful wait checks the tool against Ready. A crashed host checks the tools that remain valid in Faulted, so reset can pass while other tools receive the crash. `enforceToolCallGate` composes identity, route, authority and state checks by intersection (`SageFs/Mcp.fs:840#enforceToolCallGate`).
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-mcp-gate.svg" alt="A caller's tool slip crosses four stamps for identity, route, authority and state on its way to a worker. A chute below sorts typed refusals into bins, and a fan-out ledger drops a connection past its byte ceiling while leaving a slow healthy write alone.">
-  <figcaption>The catalog lists tools; four call-time gates admit the call into one worker.</figcaption>
-</figure>
 
 Caller identity comes from the bound connection. A member token names the member, a stdio client key survives reconnects, and the transport session id names an ordinary MCP connection. The self-declared agent name is the fallback for an unbound direct call (`SageFs/McpAmbientCaller.fs:28#BOUND`, `SageFs.Core/MemberTable.fs:160#ConnectionIdentity`). `SessionMap` uses that resolved key, so two connections can claim the same label without sharing a session.
 

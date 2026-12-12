@@ -29,10 +29,6 @@ let private fileLengthOrNone (path: string) : int64 option =
   with _ -> None
 ```
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-core-rewrite.svg" alt="The project core and the host core both say version 13.1, but one sheet is thicker, and a method-key ledger holds the keys the host lacks.">
-  <figcaption>The two same-version cores differ in length. A method-key ledger names the member the host lacks.</figcaption>
-</figure>
 
 a file-size difference proves that the builds differ. it does not prove that the project calls a missing member. missingMethodKeys subtracts the host's public and family method keys from the project's keys (SageFs.Core/IsolatedFsiSession.fs:311#posture). rewriteReferenceWith redirects only call sites whose declaring type scopes to FSharp.Core and whose normalized signature belongs to that set (SageFs.Core/IsolatedFsiSession.fs:346#Scoping, SageFs.Core/IsolatedFsiSession.fs:399#Set.contains).
 
@@ -91,10 +87,6 @@ sed -n '412,425p' SageFs.Core/IsolatedFsiSession.fs
         for m in t.Methods do
 ```
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-session-cancel.svg" alt="On the remote lane a worker interrupt stops at the seam while the eval token reaches the host; a value snapshot waits for the reply.">
-  <figcaption>The remote lane puts work behind a seam and sends the token through it. The renamed core reaches the isolated host through a --lib path before that work starts.</figcaption>
-</figure>
 
 a rewritten call can still be inlined by FCS against the caller's ambient core. when any call is retargeted, the rewrite removes FSharpOptimizationCompressedData resources and keeps the signature resources that type checking needs (SageFs.Core/IsolatedFsiSession.fs:446#List.exists). the renamed assembly then enters through a --lib search directory, which keeps it out of FCS's explicit references while the CLR resolves it at run time (SageFs.Core/IsolatedFsiSession.fs:230#avoids).
 

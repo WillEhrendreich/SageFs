@@ -31,10 +31,6 @@ Treating buffer success as disk freshness calls a stale build green. The test re
 
 Committing discovery after a failed eval replaces a good test view with half a compile. The next run can call a disposed dynamic slot or lose a test that still works.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row maps one state to Shown, Hidden or Quiet, and its write compares the saved text with the file now on disk before refusing a stale address.">
-  <figcaption>A write that compares saved text with the file refuses a stale address.</figcaption>
-</figure>
 
 ## where it fits
 

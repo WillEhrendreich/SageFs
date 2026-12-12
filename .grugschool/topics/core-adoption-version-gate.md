@@ -20,10 +20,6 @@ The dangerous case has the same version. `isStaleCopy` names equal version, diff
 
 `materialize` copies the shared host and substitutes the candidate Core in a fresh per-session root (SageFs.Core/HostCoreAdoption.fs:271#substitutes). Grug leaves the shared directory alone because other workers spawn from it and keep files open.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-core-rewrite.svg" alt="Two FSharp.Core sheets both say version 13.1 while one is thicker; a method-key ledger sits beside a renamed core on a shadow path.">
-  <figcaption>Both cores say 13.1 while one is thicker, so the version string cannot decide.</figcaption>
-</figure>
 
 ## what breaks
 

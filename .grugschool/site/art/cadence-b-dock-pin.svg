@@ -20,15 +20,15 @@
     <path d="M78 250 L470 242 L486 668 L94 676 Z" fill="#f0e6d2"/>
   </g>
   <text x="282" y="298" fill="#1a120c" font-family="sans-serif" font-size="40.50" font-weight="700" text-anchor="middle">server render</text>
-  <text x="282" y="330" fill="#6e4c30" font-family="sans-serif" font-size="28.50" text-anchor="middle">PaneState.decide on two facts</text>
+  <text x="282" y="330" fill="#6e4c30" font-family="sans-serif" font-size="22.00" text-anchor="middle">PaneState.decide on two facts</text>
   <g stroke="#1a120c" stroke-width="7" stroke-linejoin="round">
     <path d="M112 362 L452 356 L456 456 L116 462 Z" fill="#cdbfa6" transform="rotate(-1 282 409)"/>
     <path d="M116 500 L456 494 L460 594 L120 600 Z" fill="#9cc27f" transform="rotate(1 288 547)"/>
   </g>
   <g fill="#1a120c" font-family="sans-serif" font-weight="700" text-anchor="middle">
-    <text x="282" y="400" font-size="34.50">Unpinned: collapsed bar</text>
+    <text x="282" y="400" font-size="27.00">Unpinned: collapsed</text>
     <text x="282" y="432" font-size="25.50" font-weight="400">ShownUnlessPinned</text>
-    <text x="288" y="538" font-size="34.50">Pinned: open pane</text>
+    <text x="288" y="538" font-size="27.00">Pinned: open pane</text>
     <text x="288" y="570" font-size="25.50" font-weight="400">ShownOnlyWhilePinned</text>
   </g>
   <path d="M282 606 L282 628" stroke="#f2a33a" stroke-width="8" stroke-linecap="round"/>

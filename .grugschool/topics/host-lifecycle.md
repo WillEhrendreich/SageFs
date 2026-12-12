@@ -84,10 +84,6 @@ a queue that blocks the reader stops output and cancellation from reaching the h
 
 ## where it fits
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-mcp-gate.svg" alt="A tool call crosses four stamps for identity, route, authority and state; typed refusals fall into bins beneath the path and a fan-out ledger drops a connection past its byte ceiling.">
-  <figcaption>An admission gate refuses a full queue and the read loop routes each reply by id. A silent ceiling keeps the ticket on the board while the host can still answer.</figcaption>
-</figure>
 
 read `wire-contract` first for Request, Response and decode. then follow FsiHostClient.fs from dispatch through readLoop, roundTripWith and roundTripWithin. `session-seam` explains why a remote wait needs a host-aware cancel. `fsharp-core-rewrite` covers a different host failure, where the process lives but a project call resolves against the wrong core. `work-admission-alternatives` weighs the lease that governs expensive work.
 

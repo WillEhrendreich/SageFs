@@ -37,10 +37,6 @@ A subscription that redraws on lease renewal floods every tab with renders that 
 
 Read `sagefs-cohort-seats` for the panel this subscription keeps moving, and `sagefs-loop` for the message path the change event joins. `sagefs-dashboard-stream` is the stream that carries the redraw to the tab.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="A paper-cutout dashboard page: a shell shelf holds banners, a connection monitor and signals outside the region a stream replaces; inside a dashed window one server snapshot is morphed into place by an SSE push, and a native details element keeps its open attribute through the morph.">
-  <figcaption>The cohort panel moves through a streamed morph. A seeded owner with no `CohortChanged` keeps the frame it first rendered.</figcaption>
-</figure>
 
 ## try it
 

@@ -26,10 +26,6 @@ A panel that hides itself whenever the count reaches zero hides a real orphaned 
 
 Read `sagefs-live-tweaks` for panel presence, and `sagefs-dashboard-shell` for the region this panel renders into. `sagefs-cohort-rows` bounds the lists under this header. `sagefs-cohort-owner` wires the events that keep the count moving.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="A live binding row gets its label, tone and sentence from one exhaustive match; panel presence has three cutouts, with Shown drawing the node, Hidden keeping a reason and Quiet keeping an empty node with a stable id; the test grid uses uniform cells with label thresholds.">
-  <figcaption>Presence controls the heading. A cohort with zero present seats can still hold an orphaned claim that needs a row.</figcaption>
-</figure>
 
 ## try it
 

@@ -18,10 +18,6 @@ The value a person drags lives in a client signal. Each row derives its own sign
 
 A write checks the address it was drawn from. The row carries the text it showed, and a changed file becomes `StaleAddress`. The sentence names both versions and says that nothing was written (`SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text`).
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="A live row keeps its drag value in a client signal and refuses a stale address after comparing saved text; a three-way panel decision draws a panel, a reason or a quiet node.">
-  <figcaption>Each row says what it knows, and each panel draws one answer.</figcaption>
-</figure>
 
 Panel presence has three answers. `Shown` draws the panel. `Hidden` keeps a reason and a next step in its place. `Quiet` keeps an empty node with a stable id when something else may look it up (`SageFs/DashboardPanelContext.fs:151#Nothing`). The renderer applies that pure decision to seven panels in one snapshot (`SageFs/DashboardTypes.fs:1847#apply`). Facts are read fresh on every push, so a mode change or the last cohort member leaving changes the next morph.
 
@@ -37,10 +33,6 @@ A remembered line number can point at different text after an edit. Writing ther
 
 An omitted panel leaves the reader guessing whether the feature is absent, broken or irrelevant. A hidden panel keeps its name, reason and next step. A quiet panel keeps the id that a later morph may need.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="A native details element inside the dashed main window keeps its open attribute through the morph while a reactive bind slip sits crossed out.">
-  <figcaption>The native element keeps its open attribute while the main window morphs. A hidden panel keeps its reason and a quiet panel keeps its id.</figcaption>
-</figure>
 
 Area-scaled cells shrink as the test count grows. Thousands of tiny specks encode duration and hide status. Uniform cells, size floors and scrolling keep each test visible and the failure ordered first.
 
