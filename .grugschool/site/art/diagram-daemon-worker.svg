@@ -1,30 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img">
 <title>One daemon owns every session: one worker per session and an isolated FSI host for the user's code</title>
-<desc>A paper-cutout cave diagram. A stone daemon cave in the middle holds one amber mailbox where every command queues, a shelf of session cards, and a keeper grug. Two worker islands sit apart on their own floor slabs, one for session A and one for session B. Each island has a timber hut with its own port door, a grug at a bench, and a stone kiln labelled FSI host where that session's user code runs. A fire cone marks the process boundary at each island edge. Roads join the daemon to each island: HTTP asks out and SSE streams back. A bottom band says a crash makes the daemon respawn a fresh worker.</desc>
+<desc>A paper-cutout cave diagram. A stone daemon cave in the middle holds one amber mailbox where every command queues, a shelf of session cards, and a worker process mark. Two worker islands sit apart on their own floor slabs, one for session A and one for session B. Each island has a timber hut with its own port door, a stone worker process block, and a stone kiln labelled FSI host where that session's user code runs. A fire cone marks the process boundary at each island edge. Roads join the daemon to each island: HTTP asks out and SSE streams back. A bottom band says a crash makes the daemon respawn a fresh worker.</desc>
 <defs>
   <radialGradient id="torch"><stop stop-color="#f2a33a" stop-opacity=".45"/><stop offset="1" stop-color="#ee7048" stop-opacity="0"/></radialGradient>
 
-  <!-- One cut-paper grug. Legs and flat feet sit behind the tunic; arms leave the shoulders and end in hands. -->
+  <!-- One worker process block: a stone server slab with a session card slot. Character-free by
+       owner direction od9 (2026-12-11): the retired keeper/worker figures are replaced, geometry,
+       labels and citations around them unchanged. -->
   <g id="grug-worker">
     <ellipse cx="0" cy="196" rx="60" ry="11" fill="#1a120c" opacity=".6"/>
-    <path d="M-24 128 L-34 184 M24 128 L34 184" fill="none" stroke="#1a120c" stroke-width="19" stroke-linecap="round"/>
-    <path d="M-24 128 L-34 184 M24 128 L34 184" fill="none" stroke="#c9a06f" stroke-width="10" stroke-linecap="round"/>
-    <ellipse cx="-39" cy="189" rx="24" ry="11" fill="#1a120c"/>
-    <ellipse cx="39" cy="189" rx="24" ry="11" fill="#1a120c"/>
-    <ellipse cx="-39" cy="186" rx="20" ry="7" fill="#a98258"/>
-    <ellipse cx="39" cy="186" rx="20" ry="7" fill="#a98258"/>
-    <path d="M-32 66 L-56 92 L-78 70 M32 66 L56 100 L70 130" fill="none" stroke="#1a120c" stroke-width="19" stroke-linejoin="round" stroke-linecap="round"/>
-    <path d="M-32 66 L-56 92 L-78 70 M32 66 L56 100 L70 130" fill="none" stroke="#c9a06f" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="-78" cy="70" r="12" fill="#c9a06f" stroke="#1a120c" stroke-width="6"/>
-    <circle cx="70" cy="130" r="12" fill="#c9a06f" stroke="#1a120c" stroke-width="6"/>
-    <rect x="-13" y="30" width="26" height="46" fill="#c9a06f" stroke="#1a120c" stroke-width="6"/>
-    <path d="M-36 66 Q0 52 36 66 L46 138 Q0 152 -46 138 Z" fill="#9cc27f" stroke="#1a120c" stroke-width="7" stroke-linejoin="round"/>
-    <path d="M-29 70 Q0 84 29 70" fill="none" stroke="#9cc27f" stroke-width="4"/>
-    <circle cx="0" cy="0" r="42" fill="#c9a06f" stroke="#1a120c" stroke-width="7"/>
-    <path d="M-42 -10 Q-36 -56 0 -56 Q36 -56 42 -10 Q22 -28 8 -20 Q0 -36 -12 -20 Q-28 -28 -42 -10 Z" fill="#4a3122" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
-    <circle cx="-15" cy="6" r="5.5" fill="#1a120c"/>
-    <circle cx="15" cy="6" r="5.5" fill="#1a120c"/>
-    <path d="M-14 23 Q0 34 14 23" fill="none" stroke="#1a120c" stroke-width="5" stroke-linecap="round"/>
+    <rect x="-64" y="150" width="128" height="40" fill="#6e4c30" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
+    <rect x="-62" y="40" width="14" height="112" fill="#4a3826" stroke="#1a120c" stroke-width="5"/>
+    <rect x="48" y="40" width="14" height="112" fill="#4a3826" stroke="#1a120c" stroke-width="5"/>
+    <path d="M-48 12 L48 12 L38 -14 L-38 -14 Z" fill="#8d6f4c" stroke="#1a120c" stroke-width="6" stroke-linejoin="round"/>
+    <rect x="-48" y="12" width="96" height="140" fill="#6e4c30" stroke="#1a120c" stroke-width="7" stroke-linejoin="round"/>
+    <rect x="-30" y="30" width="60" height="34" fill="#d98e3a" stroke="#1a120c" stroke-width="5"/>
+    <rect x="-30" y="86" width="60" height="66" fill="#332317" stroke="#1a120c" stroke-width="5"/>
+    <rect x="-18" y="118" width="36" height="16" fill="#f0e6d2" stroke="#1a120c" stroke-width="4"/>
+    <circle cx="0" cy="102" r="7" fill="#f2a33a" stroke="#1a120c" stroke-width="4"/>
   </g>
 
   <!-- The FSI kiln, drawn once and turned to face each island. -->
@@ -82,7 +75,7 @@
   <rect x="650" y="458" width="216" height="62" fill="#f0e6d2" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
   <text x="758" y="502" font-family="Georgia, serif" font-size="38" font-weight="700" fill="#1a120c" text-anchor="middle">one mailbox</text>
 
-  <!-- the keeper of the cave -->
+  <!-- the daemon's worker process mark -->
   <use href="#grug-worker" transform="translate(978 552) scale(.74)"/>
   <path d="M594 674 L744 662 L748 716 L596 726 Z" fill="#4a3122" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>
   <path d="M752 662 L968 656 L972 710 L756 716 Z" fill="#4a3122" stroke="#1a120c" stroke-width="8" stroke-linejoin="round"/>

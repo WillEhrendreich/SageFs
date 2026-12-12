@@ -1,5 +1,7 @@
 :root { --grug-amber: #f2a33a; }
 html[data-theme="day"] { --grug-amber: #8a4600; }
+/* The hero copy sits on its own cream paper sign in both themes (see .hero-copy below), so its
+   ink is the token ink on paper, never the page bone colour showing through the drawing. */
 body {
   background-image: url("rock-paper-texture.png");
   background-size: 320px 320px;
@@ -7,16 +9,99 @@ body {
 }
 /* Dense prose sits on a quiet surface; the texture stays in the frame margins. */
 main { background: var(--cave); }
-.art-hero { position: relative; margin: 1.2rem 0 1.6rem; padding: 0; }
-.art-hero img { display: block; width: 100%; height: auto; border: 2px solid var(--line); border-radius: 14px 6px 12px 8px; }
-.hero-copy { position: absolute; left: 5%; top: 10%; max-width: 44%; color: var(--bone); }
-.hero-copy h1 { margin: 0 0 .6rem; font: 700 clamp(1.9rem, 3.4vw, 3rem)/1.08 var(--display); letter-spacing: -.02em; }
-.hero-copy .lede { margin: 0; font-size: 1rem; line-height: 1.5; }
+/* The hero flows: headline and lede first at full content width, then the picture full width
+   below it. No overlay card floats over the painting at desktop widths (that left the right
+   half of the hero row blank cream); the copy and the picture take turns in one column. */
+.art-hero { display: block; margin: 1.2rem 0 1.6rem; padding: 0; }
+.art-hero img { display: block; width: 100%; height: auto; max-height: 46vh; object-fit: cover; border: 3px solid var(--gs-stone-edge, #8f6c42); border-radius: 14px 6px 12px 8px; box-shadow: inset 0 -10px 0 color-mix(in srgb, var(--gs-accent, #c98a2d) 22%, transparent), 0 14px 34px #0007; }
+/* A declared hero is a factual diagram, not a painting: cropping its top or bottom (cover at a capped
+   height) cuts labels and titles, so it always renders whole at column width. */
+.art-hero-declared img { max-height: none; object-fit: contain; }
+.primary-action { display: inline-block; font: 700 1.02rem var(--display); color: var(--on-ember); background: linear-gradient(172deg, var(--ember, #b9652a), var(--ember-2, #a8501f)); border: 2px solid var(--gs-stone-edge, #8f6c42); border-radius: 12px 6px 10px 8px; padding: .55rem 1.1rem; text-decoration: none; box-shadow: 0 3px 0 rgba(58,42,27,.35); }
+.primary-action:hover, .primary-action:focus-visible { filter: brightness(1.07); }
+.hero-copy { margin: 0 0 1rem; max-width: 44rem; color: var(--gs-text-ink, #2e1a0c); }
+/* No moss ornament hangs off the sign: at reading size the lobes read as detached bumps
+   peeking from under the plaque edge, so the sign sits clean on the hero. */
+.art-hero .hero-copy h1 { margin: 0 0 .5rem; font: 850 clamp(1.8rem, 3.2vw, 2.7rem)/1.08 var(--display); letter-spacing: -.015em; color: var(--gs-text-ink, #2e1a0c); text-shadow: 0 2px 0 #ffffff70; }
+.hero-copy .lede { margin: 0; font-size: 1rem; line-height: 1.5; color: var(--gs-text-ink, #2e1a0c); }
+.hero-copy .grug-definition { margin: .5rem 0 0; font-size: .92rem; line-height: 1.45; color: var(--gs-text-ink, #2e1a0c); }
 .art-hero figcaption { margin-top: .4rem; text-align: right; font: .78rem var(--serif); color: var(--grug-amber); }
+/* In day mode the lesson panels take the slab surface the concept boards show: the shipped rock texture over the
+   parchment wash and a contact shadow. Callouts keep their kind border colour and thick left stem from grug.css,
+   so the slab rule sets no border on them; the plain panels take the dark stone edge too. The night cave keeps
+   its flat rock wash. */
+html[data-theme="day"] .callout,
+html[data-theme="day"] .lesson-context,
+html[data-theme="day"] .page-facts,
+html[data-theme="day"] .front-door,
+html[data-theme="day"] .art-hero img {
+  background-image: url("rock-paper-texture.png");
+  background-blend-mode: soft-light;
+  box-shadow: 0 2px 0 #00000014, 0 10px 24px #6b4a2424;
+}
+html[data-theme="day"] .lesson-context,
+html[data-theme="day"] .page-facts,
+html[data-theme="day"] .front-door,
+html[data-theme="day"] .art-hero img {
+  border: 2px solid #8a6a42;
+}
+/* Lesson titles hang on the same sign grammar as the hero copy in both themes: a dark stone slab
+   with bone letters in the night cave, cream paper with ink letters in day. One grammar, two skins. */
+.page-lesson h1 {
+  display: inline-block; padding: .35rem 1rem .5rem;
+  background: var(--rock-2);
+  border: 3px solid var(--gs-stone-edge, #8f6c42);
+  border-radius: var(--gs-sign-radius, 10px) 16px 12px 18px;
+  clip-path: polygon(1.5% 8%, 10% 1%, 90% 0%, 99% 10%, 100% 88%, 94% 100%, 7% 99%, 0% 90%);
+  box-shadow: inset 0 -6px 0 color-mix(in srgb, var(--gs-accent, #c98a2d) 25%, transparent);
+  filter: drop-shadow(0 10px 14px #0006);
+}
+html[data-theme="day"] .page-lesson h1 {
+  display: inline-block; padding: .35rem 1rem .5rem;
+  background: linear-gradient(165deg, var(--gs-stone-face, #f6ead2), var(--gs-stone-face-shade, #ecd6ae));
+  border: 3px solid var(--gs-stone-edge, #8f6c42);
+  border-radius: var(--gs-sign-radius, 10px) 16px 12px 18px;
+  clip-path: polygon(1.5% 8%, 10% 1%, 90% 0%, 99% 10%, 100% 88%, 94% 100%, 7% 99%, 0% 90%);
+  box-shadow: inset 0 -6px 0 color-mix(in srgb, var(--gs-accent, #c98a2d) 30%, transparent);
+  filter: drop-shadow(0 10px 14px #6b4a2424);
+}
 /* The three chapter landmarks and the pong teacher, sized for a column of prose. */
-.art-chapter-strip { display: block; width: 100%; aspect-ratio: 2400 / 880; background-image: url("chapter-vignettes.png"); background-size: cover; border: 2px solid var(--line); border-radius: 12px 6px 10px 8px; }
-.art-pong-pose { display: inline-block; width: 80px; aspect-ratio: 420 / 512; background-image: url("grug-pong.png"); background-size: contain; background-repeat: no-repeat; vertical-align: middle; }
-@media (max-width: 70rem) {
-  .art-hero { display: flex; flex-direction: column; }
-  .hero-copy { order: -1; position: static; max-width: none; margin: 0 0 .6rem; }
+.art-chapter-strip { display: block; width: 100%; aspect-ratio: 1600 / 880; background-image: url("chapter-vignettes.png"); background-size: cover; border: 2px solid var(--line); border-radius: 12px 6px 10px 8px; }
+/* The material surfaces from the runtime: each is a native element (a link, a nav, a section, a figure)
+   with an aria-hidden slab painted behind it. The host owns the box, the text, the focus ring and the hit
+   testing; the slab is decoration sized to that box at a fixed physical motif scale. Ink on paper is dark
+   in both themes, because the paper is light in both. */
+.material { margin: 2rem 0 1rem; }
+.material-lede { max-width: 46rem; }
+.material-refusal { color: var(--fire); }
+.slab { position: relative; display: block; box-sizing: border-box; margin: 0; }
+/* Text over the paper face is ink in both themes; text inside an opening sits on the page, so it inherits. */
+.slab-button, .slab-nav, .slab-surface { color: #2e1a0c; }
+.slab-frame, .slab-panel { color: inherit; }
+.slab-art { position: absolute; left: 0; top: 0; pointer-events: none; }
+.slab > :not(.slab-art) { position: relative; }
+.slab-nav { width: 340px; max-width: 100%; height: 64px; display: flex; align-items: center; gap: .9rem; padding: 0 1.6rem; }
+.slab-nav a { color: inherit; text-decoration: none; border-bottom: 2px solid transparent; }
+.slab-nav a:hover, .slab-nav a:focus-visible { border-bottom-color: #8f6c42; }
+.slab-nav-fractional { width: 340.5px; }
+.slab-nav-fractional figcaption { position: absolute; left: 1.6rem; top: 100%; margin-top: .3rem; color: inherit; }
+.slab-row { display: flex; flex-wrap: wrap; gap: 1.2rem; align-items: flex-start; margin: 1rem 0; }
+.slab-row figure { margin: 0; }
+.slab-row img { display: block; max-width: 100%; height: auto; }
+.slab-row figcaption { margin-top: .35rem; font: .78rem var(--serif); color: var(--grug-amber); }
+.slab-button { width: 240px; height: 56px; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; font-weight: 600; }
+.slab-frame { width: 320px; height: 240px; }
+.slab-frame figcaption { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 62%; text-align: center; font: .82rem var(--serif); }
+.slab-panel { width: 340px; height: 220px; padding: 1.8rem 1.7rem; }
+.slab-panel h3 { margin: 0 0 .4rem; }
+.slab-panel p { margin: 0; font-size: .86rem; line-height: 1.45; }
+.slab-surface { width: 340px; height: 300px; }
+.slab-surface figcaption { position: absolute; left: 1.8rem; bottom: 1.3rem; font: .78rem var(--serif); }
+.slab figcaption { color: inherit; }
+.slab-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+/* At phone widths the headline compacts so the top of the picture still enters the first viewport. */
+@media (max-width: 30rem) {
+  .hero-copy h1 { font-size: clamp(1.55rem, 6vw, 2rem); }
+  .hero-copy .lede { font-size: .95rem; }
+  .hero-copy .grug-definition { font-size: .88rem; }
 }

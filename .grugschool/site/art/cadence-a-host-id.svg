@@ -25,7 +25,7 @@
     <path d="M100 378 L222 372 L228 432 L106 438 Z" fill="#f0e6d2"/>
     <path d="M242 372 L364 366 L370 426 L248 432 Z" fill="#f2a33a"/>
   </g>
-  <text x="164" y="414" fill="#1a120c" font-family="sans-serif" font-size="31.06" font-weight="700" text-anchor="middle">id stamp</text>
+  <text x="164" y="414" fill="#1a120c" font-family="sans-serif" font-size="22.00" font-weight="700" text-anchor="middle">id stamp</text>
   <text x="306" y="408" fill="#1a120c" font-family="sans-serif" font-size="31.06" font-weight="700" text-anchor="middle">waiter</text>
   <path d="M464 350 L512 350" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
   <path d="M512 350 L480 328 L480 372 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="5"/>
@@ -42,11 +42,11 @@
     <path d="M560 452 L872 446 L878 506 L566 512 Z" fill="#f2a33a"/>
     <path d="M560 524 L872 518 L878 578 L566 584 Z" fill="#8d7f68"/>
   </g>
-  <text x="719" y="344" fill="#1a120c" font-family="sans-serif" font-size="31.06" font-weight="700" text-anchor="middle">id 41  ->  waiter</text>
-  <text x="719" y="416" fill="#1a120c" font-family="sans-serif" font-size="31.06" font-weight="700" text-anchor="middle">id 42  ->  waiter</text>
-  <text x="719" y="488" fill="#1a120c" font-family="sans-serif" font-size="31.06" font-weight="700" text-anchor="middle">id 43  ->  silent, still here</text>
-  <text x="719" y="560" fill="#1a120c" font-family="sans-serif" font-size="25.41" font-weight="700" text-anchor="middle">host line clears the pulse</text>
-  <text x="718" y="628" fill="#1a120c" font-family="sans-serif" font-size="29.65" text-anchor="middle">ceiling wins -> HostSilent, ticket kept</text>
+  <text x="719" y="344" fill="#1a120c" font-family="sans-serif" font-size="19.00" font-weight="700" text-anchor="middle">id 41  ->  waiter</text>
+  <text x="719" y="416" fill="#1a120c" font-family="sans-serif" font-size="19.00" font-weight="700" text-anchor="middle">id 42  ->  waiter</text>
+  <text x="719" y="488" fill="#1a120c" font-family="sans-serif" font-size="19.00" font-weight="700" text-anchor="middle">id 43  ->  silent, still here</text>
+  <text x="719" y="560" fill="#1a120c" font-family="sans-serif" font-size="19.00" font-weight="700" text-anchor="middle">host line clears the pulse</text>
+  <text x="718" y="628" fill="#1a120c" font-family="sans-serif" font-size="17.00" text-anchor="middle">ceiling wins -> HostSilent, ticket kept</text>
 
   <!-- read loop -->
   <path d="M916 350 L966 350" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
@@ -56,12 +56,12 @@
     <path d="M978 220 L1548 210 L1560 480 L990 490 Z" fill="#3d2c1e"/>
   </g>
   <text x="1268" y="272" fill="#f2a33a" font-family="sans-serif" font-size="38.12" font-weight="700" text-anchor="middle">read loop routes by id</text>
-  <text x="1268" y="316" fill="#f0e6d2" font-family="sans-serif" font-size="31.06" text-anchor="middle">every Response case listed, no wildcard</text>
-  <text x="1268" y="356" fill="#f0e6d2" font-family="sans-serif" font-size="31.06" text-anchor="middle">a new case fails the build until routed</text>
+  <text x="1268" y="316" fill="#f0e6d2" font-family="sans-serif" font-size="24.00" text-anchor="middle">every Response case listed, no wildcard</text>
+  <text x="1268" y="356" fill="#f0e6d2" font-family="sans-serif" font-size="24.00" text-anchor="middle">a new case fails the build until routed</text>
   <g stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
     <path d="M1010 392 L1522 384 L1528 450 L1016 458 Z" fill="#f0e6d2"/>
   </g>
-  <text x="1268" y="428" fill="#1a120c" font-family="sans-serif" font-size="31.06" font-weight="700" text-anchor="middle">matching waiter completes with this reply</text>
+  <text x="1268" y="428" fill="#1a120c" font-family="sans-serif" font-size="21.00" font-weight="700" text-anchor="middle">matching waiter completes with this reply</text>
 
   <!-- bound admission, cancel, first end -->
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
@@ -70,13 +70,13 @@
   </g>
   <text x="1122" y="572" fill="#1a120c" font-family="sans-serif" font-size="35.29" font-weight="700" text-anchor="middle">admission gate</text>
   <text x="1122" y="610" fill="#1a120c" font-family="sans-serif" font-size="31.06" text-anchor="middle">256 waiting calls</text>
-  <text x="1122" y="644" fill="#1a120c" font-family="sans-serif" font-size="29.65" text-anchor="middle">full -> named refusal</text>
+  <text x="1122" y="644" fill="#1a120c" font-family="sans-serif" font-size="24.00" text-anchor="middle">full -> named refusal</text>
   <g stroke="#1a120c" stroke-width="9" stroke-linejoin="round">
     <path d="M1290 520 L1548 512 L1558 668 L1300 676 Z" fill="#1a120c" transform="translate(9 11)"/>
     <path d="M1290 520 L1548 512 L1558 668 L1300 676 Z" fill="#ee7048"/>
   </g>
   <text x="1422" y="572" fill="#1a120c" font-family="sans-serif" font-size="35.29" font-weight="700" text-anchor="middle">first HostEnd</text>
-  <text x="1422" y="610" fill="#1a120c" font-family="sans-serif" font-size="29.65" text-anchor="middle">sweeps every waiter</text>
-  <text x="1422" y="644" fill="#1a120c" font-family="sans-serif" font-size="24.00" text-anchor="middle">later ends change nothing</text>
+  <text x="1422" y="610" fill="#1a120c" font-family="sans-serif" font-size="25.00" text-anchor="middle">sweeps every waiter</text>
+  <text x="1422" y="644" fill="#1a120c" font-family="sans-serif" font-size="19.00" text-anchor="middle">later ends change nothing</text>
   <text x="800" y="752" fill="#9cc27f" font-family="sans-serif" font-size="35.29" font-weight="700" text-anchor="middle">cancel rides the same id; grace decides who settles the ticket</text>
 </svg>

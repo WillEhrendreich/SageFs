@@ -1,24 +1,27 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="night">
+<html lang="en" data-theme="day">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>GrugSchool visual notes</title>
     <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../tokens.css">
+    <link rel="stylesheet" href="../layout.css">
     <link rel="stylesheet" href="../grug.css">
     <link rel="stylesheet" href="../art/art.css">
-    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
     <script src="../quiz-titles.js"></script>
   </head>
   <body data-page="">
     <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
-        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
 <div class="doc-page"><h1 id="grugschool-visual-notes">GrugSchool visual notes</h1>
-<p>The visual system is defined in <code>ILLUSTRATION.md</code>; the definitive character reference is <code>source/grug-model-sheet.svg</code> (front, side, three-quarter views and ten expressions). Keep both in sync with the assets that ship.</p>
+<p>Character identity follows <code>docs/visual-reference/README.md</code> and the refined approved character sheet. This file keeps no character shape rules.</p>
 <h2 id="character">Character</h2>
-<p>Grug is a practical cave teacher: broad, sturdy silhouette; warm stone-brown skin; dark swept hair; moss tunic; expressive eyebrows. He points at evidence, thinks before speaking, and looks skeptical when a claim has not earned trust. Keep proportions and facial construction consistent across poses.</p>
+<p>New character work uses only the approved canonical crops named in <code>docs/visual-reference/README.md</code>. Diagrams that need a worker, host, or session draw a stone process block instead of a figure.</p>
 <h2 id="palette">Palette</h2>
 <ul>
 <li>Charcoal <code>#1a120c</code>, deepest background and ink</li>
@@ -29,7 +32,7 @@
 <li>Fire <code>#ee7048</code>, warnings, broken assumptions, skepticism</li>
 </ul>
 <h2 id="line-and-surface">Line and surface</h2>
-<p>The shipped art is authored as SVG in <code>assets/art/source/</code> and rasterised to flat PNGs with heavy dark outlines and warm torchlight. The four job poses are trimmed to their alpha bounds so each one reads as a different action at the displayed 80 px size; <code>grug-pong.png</code> is the 512 px paddle pose. <code>chapter-vignettes.png</code> is three 800x880 panels: a pong cabinet behind a cave door, a floorplan whose straight corridors meet door centres at right angles, and a grug pointing from code to a claim at a stone bench. Every mark is a recognisable object doing something; no abstract dots, arcs or decorative sweeps. Avoid glossy gradients, bevels, 3D lighting and sterile geometry. The rock texture stays in the frame margins; body text sits on the cave-coloured main surface.</p>
+<p>Diagrams are authored as SVG semantic drawings (slabs, kilns, shelves, roads, process blocks) with heavy dark outlines and warm torchlight. Every mark is a recognisable object doing something; no abstract dots, arcs or decorative sweeps. Avoid glossy gradients, bevels, 3D lighting and sterile geometry. The rock texture stays in the frame margins; body text sits on the cave-coloured main surface.</p>
 <h2 id="typography">Typography</h2>
 <p>The site ships Public Sans for interface and body copy and Source Serif 4 for headings. Use monospace only for paths, symbols, code and evidence labels. Do not set paragraphs in all caps or faux-handwriting.</p>
 <h2 id="grug-voice-rules">Grug voice rules</h2>
@@ -42,9 +45,10 @@
 <li>Let diagrams and source references do the teaching. Grug is the guide, not the whole show.</li>
 </ul>
 <h2 id="layout">Layout</h2>
-<p>The desktop hero is a 1600x720 SVG with an empty dark left half for the page's h1 and lede and a cave schoolroom on the right. Phones use <code>hero-schoolhouse-mobile.svg</code>, an 800x640 phone scene where the cave, one grug pointing at the cabinet and another carrying a ball fill the frame with a safe margin. Every mark is an object doing something: no wavy contour lines, no sparkle dots, no decorative framing sweeps. Narrow screens stack the copy above the drawing. Keep diagrams and code excerpts crisp and high contrast. The grug poses are decoration at the edge of a lesson; the code and proof below carry the claim.</p>
+<p>The front door opens with the school's name, one sentence, and the primary action; declared school art supports the action and follows it. Every mark is an object doing something: no wavy contour lines, no sparkle dots, no decorative framing sweeps. Narrow screens stack the copy above the drawing. Keep diagrams and code excerpts crisp and high contrast. The code and proof below carry the claim.</p>
 
-</div>      </main>
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>
     <script src="../nav.js"></script>

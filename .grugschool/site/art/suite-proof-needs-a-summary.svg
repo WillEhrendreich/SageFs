@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-label="A paper-cutout adjudication: a lone exit code zero stops at a fire cross, while three slips, exit zero, a passing Expecto summary and an untouched DemoEnv.Tests contract, feed one stone bench that stamps a single SuitePassed verdict; a dashed empty summary slot below shows SuiteNoSummary">
 <title>three conditions, one verdict</title>
-<desc>A paper-cutout diagram. Left: a bone terminal slip holds a large zero with the words exit code alone; it ends at a fire cross marked no summary, with the clean-exit control cited below. Centre: three bone slips sit above a stone adjudication bench. The first reads exit 0 and cites ran.ExitCode. The second reads 12 passed, 0 ignored, 0 failed, 0 errored and says ANSI is stripped before the match; both regex lines are cited. The third reads DemoEnv.Tests with no tracked or new changes, citing the protected-directory check. Amber arrows carry all three into one stone slab where a grug stamps a single moss SuitePassed seal, and a verdict slip leaves to the right. Below the middle slip a dashed empty slot reads no summary line and SuiteNoSummary, with a fire arrow. A bottom strip holds the unfiltered runner scroll and the refused test-edit scroll, each with its citation.</desc>
+<desc>A paper-cutout diagram. Left: a bone terminal slip holds a large zero with the words exit code alone; it ends at a fire cross marked no summary, with the clean-exit control cited below. Centre: three bone slips sit above a stone adjudication bench. The first reads exit 0 and cites ran.ExitCode. The second reads 12 passed, 0 ignored, 0 failed, 0 errored and says ANSI is stripped before the match; both regex lines are cited. The third reads DemoEnv.Tests with no tracked or new changes, citing the protected-directory check. Amber arrows carry all three into one stone adjudication bench under a single moss SuitePassed seal, and a verdict slip leaves to the right. Below the middle slip a dashed empty slot reads no summary line and SuiteNoSummary, with a fire arrow. A bottom strip holds the unfiltered runner scroll and the refused test-edit scroll, each with its citation.</desc>
 <defs>
   <radialGradient id="torch"><stop stop-color="#f2a33a" stop-opacity=".5"/><stop offset="1" stop-color="#ee7048" stop-opacity="0"/></radialGradient>
 </defs>
@@ -71,24 +71,13 @@
 <text x="1000" y="496" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="37.09" fill="#f0e6d2" text-anchor="middle">one adjudication</text>
 <circle cx="1000" cy="542" r="44" fill="#9cc27f" stroke="#1a120c" stroke-width="8"/>
 <text x="1000" y="548" font-family="Georgia, serif" font-size="39.27" fill="#1a120c" text-anchor="middle">SuitePassed</text>
-<!-- grug points at the one seal: neck, shoulders, bent arms with hands, legs in shoes -->
-<g transform="translate(596 470) scale(.55)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
-  <path d="M-15 30 L-15 64 L15 64 L15 30 Z" fill="#c9a06f"/>
-  <path d="M-38 60 Q0 52 38 60 L44 80 L-44 80 Z" fill="#c9a06f"/>
-  <path d="M-26 142 L-32 182 M26 142 L32 182" fill="none" stroke-width="15"/>
-  <path d="M-26 142 L-32 182 M26 142 L32 182" fill="none" stroke="#c9a06f" stroke-width="9"/>
-  <path d="M-48 182 L-18 182 Q-13 188 -20 196 L-50 196 Q-55 188 -48 182 Z" fill="#c9a06f" stroke-width="7"/>
-  <path d="M18 182 L48 182 Q55 188 50 196 L20 196 Q13 188 18 182 Z" fill="#c9a06f" stroke-width="7"/>
-  <path d="M-34 64 L-56 90 L-62 118 M34 64 L56 88 L78 30" fill="none" stroke-width="26"/>
-  <path d="M-34 64 L-56 90 L-62 118 M34 64 L56 88 L78 30" fill="none" stroke="#c9a06f" stroke-width="14"/>
-  <circle cx="-62" cy="118" r="11" fill="#c9a06f" stroke-width="7"/>
-  <circle cx="78" cy="30" r="11" fill="#c9a06f" stroke-width="7"/>
-  <path d="M-34 64 Q0 56 34 64 L46 142 L-46 142 Z" fill="#9cc27f"/>
-  <circle cx="0" cy="0" r="42" fill="#c9a06f"/>
-  <path d="M-40 -12 Q-34 -58 0 -58 Q34 -58 42 -12 Q24 -28 10 -20 Q0 -34 -12 -20 Q-28 -28 -40 -12 Z" fill="#4a3122"/>
-  <circle cx="-14" cy="6" r="5" fill="#1a120c"/>
-  <circle cx="14" cy="6" r="5" fill="#1a120c"/>
-  <path d="M-12 24 Q0 34 12 24" fill="none" stroke-width="5"/>
+<!-- process block beside the one seal: character-free (od12 correct); labels and geometry preserved -->
+<g transform="translate(596 470) scale(.55)" stroke="#1a120c" stroke-width="8" stroke-linejoin="round">
+  <rect x="-56" y="150" width="112" height="26" fill="#6e4c30"/>
+  <rect x="-44" y="-30" width="88" height="182" fill="#6e4c30"/>
+  <rect x="-28" y="-14" width="56" height="36" fill="#d98e3a"/>
+  <rect x="-28" y="36" width="56" height="84" fill="#332317"/>
+  <circle cx="0" cy="68" r="8" fill="#f2a33a"/>
 </g>
 <!-- the single verdict slip leaving the bench -->
 <path d="M1324 500 L1354 498" stroke="#9cc27f" stroke-width="6" stroke-linecap="round"/>
