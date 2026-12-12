@@ -1304,7 +1304,7 @@ let private isCarryable (d: SourceDecl) = d.Kind = DeclKind.MutableValueDecl
 ///
 /// `resolveHiddenUses` is the one step that asks the compiler. It is handed the continuation that finishes the plan,
 /// so the synchronous planner and the awaiting one share every other line and differ only in how that step waits.
-let private planReloadThen
+let internal planReloadThen
   (resolveHiddenUses: FileDecls -> SourceDecl list -> SourceDecl list -> ((SourceDecl * SourceDecl list) list -> ReloadPlan) -> 'r)
   (baseline: FileDecls)
   (current: FileDecls)
