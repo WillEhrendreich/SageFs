@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Independent archived delivery assessment</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="independent-archived-delivery-assessment">Independent archived delivery assessment</h1>
+<p>Verdict: rework (candidate only; not release or owner acceptance).</p>
+<p>Installed 0.6.1023 logs prove evaluation, 15 tests, stale detection, and maker hard-reset-with-rebuild fallback (5-&gt;6 in bridge and headless plugin runs), but prove watcher-applied hot reload does not apply: eval stayed old, lastReload stayed null and sourceState stayed Stale in DemoEnv, FromCSharp and plugin attempts. Human-keyboard editor, VS Code and root cause remain unproved; this is not release acceptance.</p>
+<p>Findings:</p>
+<ul>
+<li>Watcher reload failed on installed 0.6.1023: /tmp/opencode/edit-beat.log:75-77 APPLIED=no and Some 21 remained Some 21; /tmp/opencode/edit-beat2.log:65-75 eval remained 5 despite reloaded Hello.fs event; /tmp/opencode/edit-beat3.log:9,29-38 EditedAfterBuild/Stale persisted and eval remained 5. Next: fix or explicitly withdraw the automatic-reload demo claim and root-cause why reload does not set lastReload/InSync (SageFs.Core/SessionReload.fs:196-201 maps NoReloadYet to null).</li>
+<li>Fallback is proved only via maker connection: /tmp/opencode/edit-beat-bridge2.log:62-68 hard_reset rebuild changed eval 5-&gt;6; /tmp/opencode/plugin-edit-beat3.log:36-42 watcher eval stayed 5, then poll 3 after :SageFsHardReset returned 6 and BEAT_RESULT=APPLIED. Next: rehearse once by hand in the actual editor on the talk machine using the session-owning connection, expecting old value during build and polling until the new value answers.</li>
+<li>Terminal eval/test path is proved: /tmp/opencode/final-rehearsal-2.log:30-43 Ready in 8294 ms, one-line eval val it: int = 30 in 549 ms, run_tests 15 passed/0 failed. Next: keep this as rung 1 fallback against a pre-warmed session.</li>
+<li>Checklist conflict remains: docs/handoffs/fsadvent-final-checklist-2026-12-10.md:67-68 instructs waiting for reload applied, while docs/handoffs/fsadvent-edit-beat-2026-12-10.md:36-42 and docs/handoffs/delivery-sagefs-1210-advance.md:58-65 require hard-reset fallback. Next: replace on-stage step 3 with the advance fallback sequence before Dec 12.</li>
+<li>Anonymous CLI reset is proved unsafe as fallback: /tmp/opencode/edit-beat3.log:32-34 hard_reset via sagefs call was refused as made by another member; /tmp/opencode/final-rehearsal-2.log:53-55 used wrong &ndash;session_id for get_recent_fsi_events. Next: use editor/maker connection or minted token, and get_recent_fsi_events &ndash;count 5 &ndash;working_directory <demo dir>.</li>
+<li>Unproved: VS Code journey, interactive non-headless Neovim human loop, macOS/Windows, and reload root cause; predecessor docs/handoffs/delivery-sagefs-1210-advance.md:69-84 states these limits. Next exact local check: on talk machine run sagefs &ndash;version, sagefs check, warm demo session, edit file in editor, verify Stale naming, eval old value, maker hard-reset rebuild, poll eval to new value, then list_sessions/run_tests.</li>
+<li>VERSION file reads sagefs 0.6.1023 matching logs, but this read-only review executed no git/daemon check to verify current shared-tree cleanliness or live session state claimed in predecessor. Next exact local check outside reviewer: git status &ndash;short and sagefs status/list_sessions before deadline; do not rely on predecessor uncommitted-work claim.</li>
+</ul>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

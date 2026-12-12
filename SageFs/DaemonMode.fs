@@ -4917,7 +4917,7 @@ let run
       SageFs.LiveTestViewReads.statusBarFor viewing (elmRuntime.GetModel())
     GetLiveTestActivity = fun sessionId ->
       SageFsModel.liveTestActivityFor sessionId (elmRuntime.GetModel())
-    GetSinceGreen = LiveBindingsSinceGreen.pointOf sinceGreenPoints
+    GetSinceGreen = LiveBindingsSinceGreen.pointOf sinceGreenPoints; GetBufferStanding = fun sessionId -> SageFs.Features.Tweak.LoopFreshness.BufferStanding.ofCycle (SageFsModel.cycleForSession sessionId (elmRuntime.GetModel()))
     GetEvalTimeline = fun () ->
       let state = System.Threading.Volatile.Read(&sharedFeatureState.contents)
       SageFs.Features.EvalTimeline.timelineStats 20 state.CachedTimeline

@@ -17,13 +17,36 @@ module DaemonPort =
   let fromFlag (args: string list) : int option =
     let rec find (rest: string list) =
       match rest with
-      | "--mcp-port" :: value :: _ ->
+      | ("--mcp-port" | "--port") :: value :: _ ->
         match Int32.TryParse value with
         | true, port -> Some port
         | _ -> None
       | _ :: tail -> find tail
       | [] -> None
     find args
+
+  /// What is wrong with a verb's arguments, if anything: one pass over everything it was given, because two scans left
+  /// a hole. A bare positional port (`sagefs stop 47700`) was neither a flag nor a port flag, so the verb fell back to
+  /// the configured port and acted on a daemon the caller did not name.
+  let argumentProblem (verb: string) (allowed: string list) (args: string list) : string option =
+    let isPortFlag (a: string) = a = "--mcp-port" || a = "--port"
+    let isPort (value: string) =
+      match Int32.TryParse value with
+      | true, port -> port > 0 && port < 65536
+      | false, _ -> false
+    let flags = String.concat ", " allowed
+    let rec go (rest: string list) =
+      match rest with
+      | [] -> None
+      | flag :: value :: tail when isPortFlag flag && isPort value -> go tail
+      | flag :: _ when isPortFlag flag ->
+        Some(sprintf "sagefs %s: %s does not name a port. → The flags are %s." verb flag flags)
+      | flag :: tail when List.contains flag allowed -> go tail
+      | token :: _ when token.StartsWith "-" ->
+        Some(sprintf "sagefs %s: %s is not a flag of `sagefs %s`. → The flags are %s." verb token verb flags)
+      | token :: _ ->
+        Some(sprintf "sagefs %s: %s is not something `sagefs %s` takes. → The flags are %s." verb token verb flags)
+    go args
 
   /// The port a run that names no `--mcp-port` uses: the environment, then the port the Settings panel
   /// persisted, then the default. This is the port the user's own daemon is on, whatever set it there,

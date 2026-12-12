@@ -9,7 +9,7 @@ Your F# project, loaded once and kept running. Ask it whether a snippet type-che
 [![NuGet](https://img.shields.io/nuget/v/SageFs?style=flat-square&logo=nuget&color=004880)](https://www.nuget.org/packages/SageFs/)
 [![.NET 10 and 11](https://img.shields.io/badge/.NET-10%20%7C%2011-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-13067+-22c55e?style=flat-square)]()
+[![Tests](https://img.shields.io/badge/tests-17179+-22c55e?style=flat-square)]()
 [![Live testing](https://img.shields.io/badge/live%20testing-edit%20→%20affected%20tests%20rerun-f59e0b?style=flat-square)]()
 
 </div>
@@ -128,6 +128,14 @@ SageFs exposes a [Model Context Protocol](https://modelcontextprotocol.io/) serv
 Agents left alone will happily pile on complexity. Give one a fast, type-checked REPL with tests re-running on every change and it gets caught the same way I do, right away.
 
 > **If you're using an agent, read [docs/agents.html](docs/agents.html) first and install the [SageFs skill](skills/sagefs/SKILL.html).** An agent that doesn't know the rules goes straight back to `dotnet build`, wait, `dotnet test`, wait, and you lose the whole point. The skill makes the REPL its inner loop. The page also shows how to pull an agent back when it drifts: a `back_to_the_repl` prompt, and a Claude Code hook that stops mid-task builds.
+
+### Several agents, one verified integration path
+
+A SageFs **cohort** coordinates agents working in the same repository. Members have identities and roles; workers claim file or project scopes with fencing, and submit changes to a serialized landing queue. The landing gate checks ownership and affected tests against the integration head before accepted work reaches trunk. A verifier can veto a live landing. The conductor controls integration and veto resolution; a vacant conductor seat requires a human-approved seating decision.
+
+This is not an agent scheduler: SageFs does not choose tasks, spawn your workers, or make arbitrary shell writes safe. Your agent harness still handles task planning and process lifetimes. To get the cohort guarantees, workers must actually join the repository cohort, use distinct member identities or scoped tokens, hold claims, and land through SageFs. Separate Git worktrees by themselves do not provide those guarantees. A failed, stale, or vetoed landing does not advance trunk.
+
+Start with [the multi-agent tool and security reference](docs/mcp-tools.html#cohort-and-multi-agent-coordination) and [the agent skill](skills/sagefs/SKILL.html) (`agents.md` covers worker setup and recovery). Cohort simulation and integration tests exercise the rules; they are evidence for the modeled cases, not a claim that arbitrary programs or hostile local processes are sandboxed. The [MCP documentation](docs/mcp-tools.html#member-tokens-one-identity-per-agent-run) also describes current local endpoint authentication limits.
 
 ### 🖥️ One Daemon, Every Client
 

@@ -1,10 +1,10 @@
-<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<!doctype html><html lang="en" data-theme="day"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
 <title>SageFs/Program.fs</title>
 <link rel="stylesheet" href="../grug.css">
 <link rel="stylesheet" href="../art/art.css">
-<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
 </head><body class="source-viewer">
 <p class="back"><a href="../index.html">back to the school</a></p>
 <h1>SageFs/Program.fs</h1>
@@ -908,7 +908,7 @@
 <a id="L897"></a><span class="ln"> 897</span>      printfn <span class="hljs-string">&quot;SageFs daemon running&quot;</span>
 <a id="L898"></a><span class="ln"> 898</span>      printfn <span class="hljs-string">&quot;  PID:        %d&quot;</span> info.<span class="hljs-title">Pid</span>
 <a id="L899"></a><span class="ln"> 899</span>      printfn <span class="hljs-string">&quot;  Port:       %d&quot;</span> info.<span class="hljs-title">Port</span>
-<a id="L900"></a><span class="ln"> 900</span>      printfn <span class="hljs-string">&quot;  Started:    %s&quot;</span> (info.<span class="hljs-title">StartedAt</span>.<span class="hljs-title">ToString</span>(<span class="hljs-string">&quot;o&quot;</span>))
+<a id="L900"></a><span class="ln"> 900</span>      printfn <span class="hljs-string">&quot;  Started:    %s&quot;</span> (<span class="hljs-title">DaemonStart</span>.describe info.<span class="hljs-title">StartedAt</span>)
 <a id="L901"></a><span class="ln"> 901</span>      printfn <span class="hljs-string">&quot;  Directory:  %s&quot;</span> info.<span class="hljs-title">WorkingDirectory</span>
 <a id="L902"></a><span class="ln"> 902</span>      printfn <span class="hljs-string">&quot;  Version:    %s&quot;</span> info.<span class="hljs-title">Version</span>
 <a id="L903"></a><span class="ln"> 903</span>      printfn <span class="hljs-string">&quot;  Dashboard:  http://localhost:%d/dashboard&quot;</span> info.<span class="hljs-title">DashboardPort</span>
@@ -1232,226 +1232,236 @@
 <a id="L1221"></a><span class="ln">1221</span>      <span class="hljs-number">0</span>
 <a id="L1222"></a><span class="ln">1222</span>  
 <a id="L1223"></a><span class="ln">1223</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Stop</span> <span class="hljs-symbol">-&gt;</span>
-<a id="L1224"></a><span class="ln">1224</span>      <span class="hljs-keyword">let</span> mcpPort <span class="hljs-symbol">=</span> resolveMcpPort args
-<a id="L1225"></a><span class="ln">1225</span>      stopCommand
-<a id="L1226"></a><span class="ln">1226</span>        <span class="hljs-title">DaemonState</span>.readOnPort wedgedPidFor <span class="hljs-title">DaemonState</span>.requestShutdown stopKillProcess stopWaitForExit
-<a id="L1227"></a><span class="ln">1227</span>        (restartersOn mcpPort) mcpPort
-<a id="L1228"></a><span class="ln">1228</span>  
-<a id="L1229"></a><span class="ln">1229</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Status</span> <span class="hljs-symbol">-&gt;</span>
-<a id="L1230"></a><span class="ln">1230</span>      <span class="hljs-keyword">let</span> mcpPort <span class="hljs-symbol">=</span> resolveMcpPort args
-<a id="L1231"></a><span class="ln">1231</span>      statusCommand <span class="hljs-title">DaemonState</span>.readOnPort wedgedPidFor fetchSessionCountHttp mcpPort
-<a id="L1232"></a><span class="ln">1232</span>  
-<a id="L1233"></a><span class="ln">1233</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Check</span> <span class="hljs-symbol">-&gt;</span>
-<a id="L1234"></a><span class="ln">1234</span>      <span class="hljs-keyword">let</span> mcpPort  <span class="hljs-symbol">=</span> resolveMcpPort args
-<a id="L1235"></a><span class="ln">1235</span>      <span class="hljs-keyword">let</span> dashPort <span class="hljs-symbol">=</span> mcpPort <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
-<a id="L1236"></a><span class="ln">1236</span>      <span class="hljs-keyword">let</span> dir      <span class="hljs-symbol">=</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span>
-<a id="L1237"></a><span class="ln">1237</span>      <span class="hljs-keyword">let</span> results  <span class="hljs-symbol">=</span> <span class="hljs-title">EnvCheck</span>.runAll dir mcpPort dashPort
-<a id="L1238"></a><span class="ln">1238</span>      <span class="hljs-keyword">let</span> failures <span class="hljs-symbol">=</span> <span class="hljs-title">EnvCheck</span>.print results
-<a id="L1239"></a><span class="ln">1239</span>      <span class="hljs-keyword">match</span> failures <span class="hljs-keyword">with</span>
-<a id="L1240"></a><span class="ln">1240</span>      <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0</span>
-<a id="L1241"></a><span class="ln">1241</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">1</span>
+<a id="L1224"></a><span class="ln">1224</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">DaemonPort</span>.argumentProblem <span class="hljs-string">&quot;stop&quot;</span> [ <span class="hljs-string">&quot;--mcp-port&quot;</span>; <span class="hljs-string">&quot;--port&quot;</span>; <span class="hljs-string">&quot;--help&quot;</span> ] (args <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.skip <span class="hljs-number">1</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList) <span class="hljs-keyword">with</span>
+<a id="L1225"></a><span class="ln">1225</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> message <span class="hljs-symbol">-&gt;</span>
+<a id="L1226"></a><span class="ln">1226</span>        eprintfn <span class="hljs-string">&quot;%s Nothing was stopped.&quot;</span> message
+<a id="L1227"></a><span class="ln">1227</span>        <span class="hljs-number">2</span>
+<a id="L1228"></a><span class="ln">1228</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1229"></a><span class="ln">1229</span>        <span class="hljs-keyword">let</span> mcpPort <span class="hljs-symbol">=</span> resolveMcpPort args
+<a id="L1230"></a><span class="ln">1230</span>        stopCommand
+<a id="L1231"></a><span class="ln">1231</span>          <span class="hljs-title">DaemonState</span>.readOnPort wedgedPidFor <span class="hljs-title">DaemonState</span>.requestShutdown stopKillProcess stopWaitForExit
+<a id="L1232"></a><span class="ln">1232</span>          (restartersOn mcpPort) mcpPort
+<a id="L1233"></a><span class="ln">1233</span>  
+<a id="L1234"></a><span class="ln">1234</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Status</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1235"></a><span class="ln">1235</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">DaemonPort</span>.argumentProblem <span class="hljs-string">&quot;status&quot;</span> [ <span class="hljs-string">&quot;--mcp-port&quot;</span>; <span class="hljs-string">&quot;--port&quot;</span>; <span class="hljs-string">&quot;--help&quot;</span> ] (args <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.skip <span class="hljs-number">1</span> <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">Array</span>.toList) <span class="hljs-keyword">with</span>
+<a id="L1236"></a><span class="ln">1236</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> message <span class="hljs-symbol">-&gt;</span>
+<a id="L1237"></a><span class="ln">1237</span>        eprintfn <span class="hljs-string">&quot;%s&quot;</span> message
+<a id="L1238"></a><span class="ln">1238</span>        <span class="hljs-number">2</span>
+<a id="L1239"></a><span class="ln">1239</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1240"></a><span class="ln">1240</span>        <span class="hljs-keyword">let</span> mcpPort <span class="hljs-symbol">=</span> resolveMcpPort args
+<a id="L1241"></a><span class="ln">1241</span>        statusCommand <span class="hljs-title">DaemonState</span>.readOnPort wedgedPidFor fetchSessionCountHttp mcpPort
 <a id="L1242"></a><span class="ln">1242</span>  
-<a id="L1243"></a><span class="ln">1243</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InstallSkill</span> skillArgs <span class="hljs-symbol">-&gt;</span>
-<a id="L1244"></a><span class="ln">1244</span>      <span class="hljs-title">SkillInstallCommand</span>.run (<span class="hljs-title">SkillInstallCommand</span>.parseArgs skillArgs)
-<a id="L1245"></a><span class="ln">1245</span>  
-<a id="L1246"></a><span class="ln">1246</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Setup</span> setupArgs <span class="hljs-symbol">-&gt;</span>
-<a id="L1247"></a><span class="ln">1247</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">SetupCommand</span>.parseArgs setupArgs <span class="hljs-keyword">with</span>
-<a id="L1248"></a><span class="ln">1248</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> parsed <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SetupCommand</span>.run parsed
-<a id="L1249"></a><span class="ln">1249</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> error <span class="hljs-symbol">-&gt;</span>
-<a id="L1250"></a><span class="ln">1250</span>        eprintfn <span class="hljs-string">&quot;sagefs setup: %s&quot;</span> (<span class="hljs-title">SetupCommand</span>.describeArgError error)
-<a id="L1251"></a><span class="ln">1251</span>        <span class="hljs-number">1</span>
+<a id="L1243"></a><span class="ln">1243</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Check</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1244"></a><span class="ln">1244</span>      <span class="hljs-keyword">let</span> mcpPort  <span class="hljs-symbol">=</span> resolveMcpPort args
+<a id="L1245"></a><span class="ln">1245</span>      <span class="hljs-keyword">let</span> dashPort <span class="hljs-symbol">=</span> mcpPort <span class="hljs-symbol">+</span> <span class="hljs-number">1</span>
+<a id="L1246"></a><span class="ln">1246</span>      <span class="hljs-keyword">let</span> dir      <span class="hljs-symbol">=</span> <span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span>
+<a id="L1247"></a><span class="ln">1247</span>      <span class="hljs-keyword">let</span> results  <span class="hljs-symbol">=</span> <span class="hljs-title">EnvCheck</span>.runAll dir mcpPort dashPort
+<a id="L1248"></a><span class="ln">1248</span>      <span class="hljs-keyword">let</span> failures <span class="hljs-symbol">=</span> <span class="hljs-title">EnvCheck</span>.print results
+<a id="L1249"></a><span class="ln">1249</span>      <span class="hljs-keyword">match</span> failures <span class="hljs-keyword">with</span>
+<a id="L1250"></a><span class="ln">1250</span>      <span class="hljs-symbol">|</span> <span class="hljs-number">0</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">0</span>
+<a id="L1251"></a><span class="ln">1251</span>      <span class="hljs-symbol">|</span> _ <span class="hljs-symbol">-&gt;</span> <span class="hljs-number">1</span>
 <a id="L1252"></a><span class="ln">1252</span>  
-<a id="L1253"></a><span class="ln">1253</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Member</span> memberArgs <span class="hljs-symbol">-&gt;</span>
-<a id="L1254"></a><span class="ln">1254</span>      <span class="hljs-comment">// `--mcp-port` names the daemon to ask; the verb&#39;s own parser takes only the verb&#39;s flags.</span>
-<a id="L1255"></a><span class="ln">1255</span>      <span class="hljs-keyword">let</span> port <span class="hljs-symbol">=</span> resolveMcpPort (<span class="hljs-title">Array</span>.ofList memberArgs)
-<a id="L1256"></a><span class="ln">1256</span>      <span class="hljs-keyword">let</span> verbArgs <span class="hljs-symbol">=</span>
-<a id="L1257"></a><span class="ln">1257</span>        memberArgs
-<a id="L1258"></a><span class="ln">1258</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
-<a id="L1259"></a><span class="ln">1259</span>          (<span class="hljs-keyword">fun</span> (kept, skipNext) arg <span class="hljs-symbol">-&gt;</span>
-<a id="L1260"></a><span class="ln">1260</span>            <span class="hljs-keyword">match</span> skipNext, arg <span class="hljs-keyword">with</span>
-<a id="L1261"></a><span class="ln">1261</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">false</span>
-<a id="L1262"></a><span class="ln">1262</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-string">&quot;--mcp-port&quot;</span> <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">true</span>
-<a id="L1263"></a><span class="ln">1263</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> arg <span class="hljs-symbol">::</span> kept, <span class="hljs-literal">false</span>)
-<a id="L1264"></a><span class="ln">1264</span>          ([], <span class="hljs-literal">false</span>)
-<a id="L1265"></a><span class="ln">1265</span>        <span class="hljs-symbol">|&gt;</span> fst
-<a id="L1266"></a><span class="ln">1266</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.rev
-<a id="L1267"></a><span class="ln">1267</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">MemberMintCommand</span>.parseArgs verbArgs <span class="hljs-keyword">with</span>
-<a id="L1268"></a><span class="ln">1268</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> mintArgs <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">MemberMintCommand</span>.run port (<span class="hljs-title">DataDirChoice</span>.dataDirectory ()) mintArgs <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
-<a id="L1269"></a><span class="ln">1269</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span>
-<a id="L1270"></a><span class="ln">1270</span>        eprintfn <span class="hljs-string">&quot;sagefs member: %s&quot;</span> (<span class="hljs-title">MemberMintCommand</span>.<span class="hljs-title">UsageRefusal</span>.describe refusal)
-<a id="L1271"></a><span class="ln">1271</span>        eprintfn <span class="hljs-string">&quot;%s&quot;</span> <span class="hljs-title">MemberMintCommand</span>.usage
-<a id="L1272"></a><span class="ln">1272</span>        <span class="hljs-number">2</span>
-<a id="L1273"></a><span class="ln">1273</span>  
-<a id="L1274"></a><span class="ln">1274</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Cohort</span> cohortArgs <span class="hljs-symbol">-&gt;</span>
-<a id="L1275"></a><span class="ln">1275</span>      <span class="hljs-keyword">let</span> port <span class="hljs-symbol">=</span> resolveMcpPort (<span class="hljs-title">Array</span>.ofList cohortArgs)
-<a id="L1276"></a><span class="ln">1276</span>      <span class="hljs-keyword">let</span> verbArgs <span class="hljs-symbol">=</span>
-<a id="L1277"></a><span class="ln">1277</span>        cohortArgs
-<a id="L1278"></a><span class="ln">1278</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
-<a id="L1279"></a><span class="ln">1279</span>          (<span class="hljs-keyword">fun</span> (kept, skipNext) arg <span class="hljs-symbol">-&gt;</span>
-<a id="L1280"></a><span class="ln">1280</span>            <span class="hljs-keyword">match</span> skipNext, arg <span class="hljs-keyword">with</span>
-<a id="L1281"></a><span class="ln">1281</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">false</span>
-<a id="L1282"></a><span class="ln">1282</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-string">&quot;--mcp-port&quot;</span> <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">true</span>
-<a id="L1283"></a><span class="ln">1283</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> arg <span class="hljs-symbol">::</span> kept, <span class="hljs-literal">false</span>)
-<a id="L1284"></a><span class="ln">1284</span>          ([], <span class="hljs-literal">false</span>)
-<a id="L1285"></a><span class="ln">1285</span>        <span class="hljs-symbol">|&gt;</span> fst
-<a id="L1286"></a><span class="ln">1286</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.rev
-<a id="L1287"></a><span class="ln">1287</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">CohortSeatCommand</span>.parseArgs <span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span> verbArgs <span class="hljs-keyword">with</span>
-<a id="L1288"></a><span class="ln">1288</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> ask <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortSeatCommand</span>.run port (<span class="hljs-title">DataDirChoice</span>.dataDirectory ()) ask <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
-<a id="L1289"></a><span class="ln">1289</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span>
-<a id="L1290"></a><span class="ln">1290</span>        eprintfn <span class="hljs-string">&quot;sagefs cohort: %s&quot;</span> (<span class="hljs-title">CohortSeatCommand</span>.<span class="hljs-title">UsageRefusal</span>.describe refusal)
-<a id="L1291"></a><span class="ln">1291</span>        eprintfn <span class="hljs-string">&quot;%s&quot;</span> <span class="hljs-title">CohortSeatCommand</span>.usage
-<a id="L1292"></a><span class="ln">1292</span>        <span class="hljs-number">2</span>
-<a id="L1293"></a><span class="ln">1293</span>  
-<a id="L1294"></a><span class="ln">1294</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Data</span> dataArgs <span class="hljs-symbol">-&gt;</span>
-<a id="L1295"></a><span class="ln">1295</span>      <span class="hljs-keyword">let</span> port <span class="hljs-symbol">=</span> resolveMcpPort (<span class="hljs-title">Array</span>.ofList dataArgs)
-<a id="L1296"></a><span class="ln">1296</span>      <span class="hljs-keyword">let</span> verbArgs <span class="hljs-symbol">=</span>
-<a id="L1297"></a><span class="ln">1297</span>        dataArgs
-<a id="L1298"></a><span class="ln">1298</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
-<a id="L1299"></a><span class="ln">1299</span>          (<span class="hljs-keyword">fun</span> (kept, skipNext) arg <span class="hljs-symbol">-&gt;</span>
-<a id="L1300"></a><span class="ln">1300</span>            <span class="hljs-keyword">match</span> skipNext, arg <span class="hljs-keyword">with</span>
-<a id="L1301"></a><span class="ln">1301</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">false</span>
-<a id="L1302"></a><span class="ln">1302</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-string">&quot;--mcp-port&quot;</span> <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">true</span>
-<a id="L1303"></a><span class="ln">1303</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> arg <span class="hljs-symbol">::</span> kept, <span class="hljs-literal">false</span>)
-<a id="L1304"></a><span class="ln">1304</span>          ([], <span class="hljs-literal">false</span>)
-<a id="L1305"></a><span class="ln">1305</span>        <span class="hljs-symbol">|&gt;</span> fst
-<a id="L1306"></a><span class="ln">1306</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.rev
-<a id="L1307"></a><span class="ln">1307</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">LocalDataCommand</span>.parseArgs verbArgs <span class="hljs-keyword">with</span>
-<a id="L1308"></a><span class="ln">1308</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> ask <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LocalDataCommand</span>.run port (<span class="hljs-title">DataDirChoice</span>.dataDirectory ()) ask <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
-<a id="L1309"></a><span class="ln">1309</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span>
-<a id="L1310"></a><span class="ln">1310</span>        eprintfn <span class="hljs-string">&quot;sagefs data: %s&quot;</span> (<span class="hljs-title">LocalDataCommand</span>.<span class="hljs-title">UsageRefusal</span>.describe refusal)
-<a id="L1311"></a><span class="ln">1311</span>        eprintfn <span class="hljs-string">&quot;%s&quot;</span> <span class="hljs-title">LocalDataCommand</span>.usage
-<a id="L1312"></a><span class="ln">1312</span>        <span class="hljs-number">2</span>
-<a id="L1313"></a><span class="ln">1313</span>  
-<a id="L1314"></a><span class="ln">1314</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Call</span> callArgs <span class="hljs-symbol">-&gt;</span>
-<a id="L1315"></a><span class="ln">1315</span>      <span class="hljs-comment">// A port named by `--port`/`--mcp-port` is read by the command itself; with none, the configured one answers.</span>
-<a id="L1316"></a><span class="ln">1316</span>      <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">McpCallCommand</span>.execute
-<a id="L1317"></a><span class="ln">1317</span>        (<span class="hljs-keyword">fun</span> port <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DaemonPresence</span>.classify (<span class="hljs-title">DaemonState</span>.readOnPort port) (wedgedPidFor port))
-<a id="L1318"></a><span class="ln">1318</span>        (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> resolveMcpPort [<span class="hljs-symbol">||</span>])
-<a id="L1319"></a><span class="ln">1319</span>        <span class="hljs-title">Environment</span>.<span class="hljs-title">GetEnvironmentVariable</span>
-<a id="L1320"></a><span class="ln">1320</span>        callArgs
-<a id="L1321"></a><span class="ln">1321</span>        <span class="hljs-title">Console</span>.<span class="hljs-title">Out</span>
-<a id="L1322"></a><span class="ln">1322</span>        <span class="hljs-title">Console</span>.<span class="hljs-title">Error</span>
-<a id="L1323"></a><span class="ln">1323</span>      <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
-<a id="L1324"></a><span class="ln">1324</span>  
-<a id="L1325"></a><span class="ln">1325</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Sweep</span> kill <span class="hljs-symbol">-&gt;</span>
-<a id="L1326"></a><span class="ln">1326</span>      sweepCommand kill
-<a id="L1327"></a><span class="ln">1327</span>  
-<a id="L1328"></a><span class="ln">1328</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Hygiene</span>(action, repo) <span class="hljs-symbol">-&gt;</span>
-<a id="L1329"></a><span class="ln">1329</span>      hygieneCommand action repo (resolveMcpPort args) <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
-<a id="L1330"></a><span class="ln">1330</span>  
-<a id="L1331"></a><span class="ln">1331</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Mcp</span> mcpArgs <span class="hljs-symbol">-&gt;</span>
-<a id="L1332"></a><span class="ln">1332</span>      <span class="hljs-keyword">let</span> mcpPort <span class="hljs-symbol">=</span> resolveMcpPort mcpArgs
-<a id="L1333"></a><span class="ln">1333</span>      <span class="hljs-comment">// The process entry point waiting for the bridge to end; the bridge is the whole process.</span>
-<a id="L1334"></a><span class="ln">1334</span>      <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">McpStdioBridge</span>.runMcpStdio mcpPort
-<a id="L1335"></a><span class="ln">1335</span>      <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
-<a id="L1336"></a><span class="ln">1336</span>  
-<a id="L1337"></a><span class="ln">1337</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Play</span> ledgerPath <span class="hljs-symbol">-&gt;</span>
-<a id="L1338"></a><span class="ln">1338</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">CohortPlay</span>.runPlay ledgerPath <span class="hljs-keyword">with</span>
-<a id="L1339"></a><span class="ln">1339</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> summary <span class="hljs-symbol">-&gt;</span>
-<a id="L1340"></a><span class="ln">1340</span>        printfn <span class="hljs-string">&quot;%s&quot;</span> summary
-<a id="L1341"></a><span class="ln">1341</span>        <span class="hljs-number">0</span>
-<a id="L1342"></a><span class="ln">1342</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> message <span class="hljs-symbol">-&gt;</span>
-<a id="L1343"></a><span class="ln">1343</span>        eprintfn <span class="hljs-string">&quot;sagefs play: %s&quot;</span> message
-<a id="L1344"></a><span class="ln">1344</span>        <span class="hljs-number">1</span>
-<a id="L1345"></a><span class="ln">1345</span>  
-<a id="L1346"></a><span class="ln">1346</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CohortExport</span> exportArgs <span class="hljs-symbol">-&gt;</span>
-<a id="L1347"></a><span class="ln">1347</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">CohortExportCommand</span>.run exportArgs <span class="hljs-keyword">with</span>
-<a id="L1348"></a><span class="ln">1348</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> summary <span class="hljs-symbol">-&gt;</span>
-<a id="L1349"></a><span class="ln">1349</span>        printfn <span class="hljs-string">&quot;%s&quot;</span> summary
-<a id="L1350"></a><span class="ln">1350</span>        <span class="hljs-number">0</span>
-<a id="L1351"></a><span class="ln">1351</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> error <span class="hljs-symbol">-&gt;</span>
-<a id="L1352"></a><span class="ln">1352</span>        eprintfn <span class="hljs-string">&quot;sagefs %s: %s&quot;</span> <span class="hljs-title">CohortExportCommand</span>.commandName (<span class="hljs-title">CohortExportCommand</span>.describe error)
-<a id="L1353"></a><span class="ln">1353</span>        <span class="hljs-number">1</span>
-<a id="L1354"></a><span class="ln">1354</span>  
-<a id="L1355"></a><span class="ln">1355</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DeprecatedClient</span> name <span class="hljs-symbol">-&gt;</span>
-<a id="L1356"></a><span class="ln">1356</span>      eprintfn <span class="hljs-string">&quot;%s&quot;</span> (deprecatedClientMessage name)
-<a id="L1357"></a><span class="ln">1357</span>      <span class="hljs-number">2</span>
-<a id="L1358"></a><span class="ln">1358</span>  
-<a id="L1359"></a><span class="ln">1359</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownCommand</span> word <span class="hljs-symbol">-&gt;</span>
-<a id="L1360"></a><span class="ln">1360</span>      eprintfn <span class="hljs-string">&quot;%s&quot;</span> (describeUnknownCommand word)
-<a id="L1361"></a><span class="ln">1361</span>      unknownCommandExitCode
-<a id="L1362"></a><span class="ln">1362</span>  
-<a id="L1363"></a><span class="ln">1363</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Uninstall</span> uninstallArgs <span class="hljs-symbol">-&gt;</span>
-<a id="L1364"></a><span class="ln">1364</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">UninstallPlan</span>.parseArgs uninstallArgs <span class="hljs-keyword">with</span>
-<a id="L1365"></a><span class="ln">1365</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> options <span class="hljs-symbol">-&gt;</span> uninstallCommand (resolveMcpPort args) options
-<a id="L1366"></a><span class="ln">1366</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> why <span class="hljs-symbol">-&gt;</span>
-<a id="L1367"></a><span class="ln">1367</span>        eprintfn <span class="hljs-string">&quot;sagefs uninstall: %s&quot;</span> why
-<a id="L1368"></a><span class="ln">1368</span>        unknownCommandExitCode
-<a id="L1369"></a><span class="ln">1369</span>  
-<a id="L1370"></a><span class="ln">1370</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MissingArgument</span> usage <span class="hljs-symbol">-&gt;</span>
-<a id="L1371"></a><span class="ln">1371</span>      eprintfn <span class="hljs-string">&quot;sagefs: %s&quot;</span> usage
-<a id="L1372"></a><span class="ln">1372</span>      unknownCommandExitCode
-<a id="L1373"></a><span class="ln">1373</span>  
-<a id="L1374"></a><span class="ln">1374</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Jupyter</span> connectionFile <span class="hljs-symbol">-&gt;</span>
-<a id="L1375"></a><span class="ln">1375</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> connectionFile <span class="hljs-keyword">with</span>
-<a id="L1376"></a><span class="ln">1376</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
-<a id="L1377"></a><span class="ln">1377</span>        eprintfn <span class="hljs-string">&quot;Connection file not found: %s&quot;</span> connectionFile
-<a id="L1378"></a><span class="ln">1378</span>        <span class="hljs-number">1</span>
-<a id="L1379"></a><span class="ln">1379</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
-<a id="L1380"></a><span class="ln">1380</span>        <span class="hljs-keyword">let</span> json <span class="hljs-symbol">=</span> <span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span> connectionFile
-<a id="L1381"></a><span class="ln">1381</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">JupyterKernel</span>.<span class="hljs-title">ConnectionInfo</span>.parse json <span class="hljs-keyword">with</span>
-<a id="L1382"></a><span class="ln">1382</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> msg <span class="hljs-symbol">-&gt;</span>
-<a id="L1383"></a><span class="ln">1383</span>          eprintfn <span class="hljs-string">&quot;Invalid connection file: %s&quot;</span> msg
-<a id="L1384"></a><span class="ln">1384</span>          <span class="hljs-number">1</span>
-<a id="L1385"></a><span class="ln">1385</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> connInfo <span class="hljs-symbol">-&gt;</span>
-<a id="L1386"></a><span class="ln">1386</span>          <span class="hljs-keyword">let</span> mcpPort <span class="hljs-symbol">=</span> resolveMcpPort args
-<a id="L1387"></a><span class="ln">1387</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">DaemonState</span>.readOnPort mcpPort <span class="hljs-keyword">with</span>
-<a id="L1388"></a><span class="ln">1388</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
-<a id="L1389"></a><span class="ln">1389</span>            eprintfn <span class="hljs-string">&quot;SageFs daemon is not running on port %d.&quot;</span> mcpPort
-<a id="L1390"></a><span class="ln">1390</span>            eprintfn <span class="hljs-string">&quot;Start it first with &#39;sagefs&#39; (or &#39;sagefs --mcp-port %d&#39; if you passed a custom port), then reconnect the Jupyter kernel.&quot;</span> mcpPort
-<a id="L1391"></a><span class="ln">1391</span>            <span class="hljs-number">1</span>
-<a id="L1392"></a><span class="ln">1392</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
-<a id="L1393"></a><span class="ln">1393</span>            printfn <span class="hljs-string">&quot;SageFs Jupyter kernel starting (transport=%s, ip=%s)&quot;</span> connInfo.<span class="hljs-title">Transport</span> connInfo.<span class="hljs-title">Ip</span>
-<a id="L1394"></a><span class="ln">1394</span>            printfn <span class="hljs-string">&quot;  Shell:   %d&quot;</span> connInfo.<span class="hljs-title">ShellPort</span>
-<a id="L1395"></a><span class="ln">1395</span>            printfn <span class="hljs-string">&quot;  IOPub:   %d&quot;</span> connInfo.<span class="hljs-title">IoPubPort</span>
-<a id="L1396"></a><span class="ln">1396</span>            printfn <span class="hljs-string">&quot;  Stdin:   %d&quot;</span> connInfo.<span class="hljs-title">StdinPort</span>
-<a id="L1397"></a><span class="ln">1397</span>            printfn <span class="hljs-string">&quot;  Control: %d&quot;</span> connInfo.<span class="hljs-title">ControlPort</span>
-<a id="L1398"></a><span class="ln">1398</span>            printfn <span class="hljs-string">&quot;  HB:      %d&quot;</span> connInfo.<span class="hljs-title">HbPort</span>
-<a id="L1399"></a><span class="ln">1399</span>            printfn <span class="hljs-string">&quot;  Daemon:  http://localhost:%d (working directory %s)&quot;</span> mcpPort <span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span>
-<a id="L1400"></a><span class="ln">1400</span>  
-<a id="L1401"></a><span class="ln">1401</span>            <span class="hljs-comment">// Route EvalCode to the running daemon over the same /exec</span>
-<a id="L1402"></a><span class="ln">1402</span>            <span class="hljs-comment">// contract every editor integration already uses</span>
-<a id="L1403"></a><span class="ln">1403</span>            <span class="hljs-comment">// (McpServer.fs&#39;s mapExecutionRoutes). See JupyterDaemonBridge</span>
-<a id="L1404"></a><span class="ln">1404</span>            <span class="hljs-comment">// for session selection and the no-daemon/no-session error paths.</span>
-<a id="L1405"></a><span class="ln">1405</span>            <span class="hljs-keyword">let</span> httpClient <span class="hljs-symbol">=</span>
-<a id="L1406"></a><span class="ln">1406</span>              <span class="hljs-keyword">new</span> <span class="hljs-title">System</span>.<span class="hljs-title">Net</span>.<span class="hljs-title">Http</span>.<span class="hljs-title">HttpClient</span>(
-<a id="L1407"></a><span class="ln">1407</span>                <span class="hljs-title">BaseAddress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Uri</span>(sprintf <span class="hljs-string">&quot;http://localhost:%d&quot;</span> mcpPort),
-<a id="L1408"></a><span class="ln">1408</span>                <span class="hljs-title">Timeout</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Timeouts</span>.workerHttpRequest)
-<a id="L1409"></a><span class="ln">1409</span>            <span class="hljs-keyword">let</span> proxy <span class="hljs-symbol">=</span>
-<a id="L1410"></a><span class="ln">1410</span>              <span class="hljs-title">JupyterDaemonBridge</span>.makeSessionProxy
-<a id="L1411"></a><span class="ln">1411</span>                (<span class="hljs-title">JupyterDaemonBridge</span>.httpPostJson httpClient (<span class="hljs-title">ApiPath</span> <span class="hljs-string">&quot;/exec&quot;</span>))
-<a id="L1412"></a><span class="ln">1412</span>                (<span class="hljs-title">JupyterDaemonBridge</span>.httpPostJson httpClient (<span class="hljs-title">ApiPath</span> <span class="hljs-string">&quot;/api/sessions/create&quot;</span>))
-<a id="L1413"></a><span class="ln">1413</span>                (<span class="hljs-title">JupyterDaemonBridge</span>.httpGetJson httpClient (<span class="hljs-title">ApiPath</span> <span class="hljs-string">&quot;/api/sessions&quot;</span>))
-<a id="L1414"></a><span class="ln">1414</span>                <span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span>
-<a id="L1415"></a><span class="ln">1415</span>                <span class="hljs-title">Timeouts</span>.jupyterSessionWarmup
-<a id="L1416"></a><span class="ln">1416</span>            <span class="hljs-keyword">let</span> exec, complete, isComplete <span class="hljs-symbol">=</span> <span class="hljs-title">JupyterKernel</span>.<span class="hljs-title">FsiBridge</span>.fromProxy proxy
-<a id="L1417"></a><span class="ln">1417</span>  
-<a id="L1418"></a><span class="ln">1418</span>            <span class="hljs-keyword">use</span> cts <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">CancellationTokenSource</span>()
-<a id="L1419"></a><span class="ln">1419</span>            <span class="hljs-title">Console</span>.<span class="hljs-title">CancelKeyPress</span>.<span class="hljs-title">Add</span>(<span class="hljs-keyword">fun</span> e <span class="hljs-symbol">-&gt;</span>
-<a id="L1420"></a><span class="ln">1420</span>              e.<span class="hljs-title">Cancel</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
-<a id="L1421"></a><span class="ln">1421</span>              cts.<span class="hljs-title">Cancel</span>())
-<a id="L1422"></a><span class="ln">1422</span>            printfn <span class="hljs-string">&quot;Kernel running. Press Ctrl+C to stop.&quot;</span>
-<a id="L1423"></a><span class="ln">1423</span>            <span class="hljs-title">JupyterTransport</span>.run connInfo exec complete isComplete cts.<span class="hljs-title">Token</span>
-<a id="L1424"></a><span class="ln">1424</span>            <span class="hljs-number">0</span>
-<a id="L1425"></a><span class="ln">1425</span>  
-<a id="L1426"></a><span class="ln">1426</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Daemon</span> _ <span class="hljs-symbol">-&gt;</span>
-<a id="L1427"></a><span class="ln">1427</span>      <span class="hljs-keyword">match</span> unimplementedFlagRejection args <span class="hljs-keyword">with</span>
-<a id="L1428"></a><span class="ln">1428</span>      <span class="hljs-symbol">|</span> (_ <span class="hljs-symbol">::</span> _) <span class="hljs-keyword">as</span> rejected <span class="hljs-symbol">-&gt;</span>
-<a id="L1429"></a><span class="ln">1429</span>        <span class="hljs-keyword">for</span> (flag, guidance) <span class="hljs-keyword">in</span> rejected <span class="hljs-keyword">do</span>
-<a id="L1430"></a><span class="ln">1430</span>          eprintfn <span class="hljs-string">&quot;sagefs: %s is accepted for recognition but not implemented — refusing to start.&quot;</span> (<span class="hljs-title">Args</span>.<span class="hljs-title">UnimplementedFlag</span>.text flag)
-<a id="L1431"></a><span class="ln">1431</span>          eprintfn <span class="hljs-string">&quot;  -&gt; %s&quot;</span> guidance
-<a id="L1432"></a><span class="ln">1432</span>        <span class="hljs-number">2</span>
-<a id="L1433"></a><span class="ln">1433</span>      <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span>
-<a id="L1434"></a><span class="ln">1434</span>      <span class="hljs-keyword">let</span> mcpPort <span class="hljs-symbol">=</span> resolveMcpPort args
-<a id="L1435"></a><span class="ln">1435</span>      <span class="hljs-keyword">let</span> forceDedicatedDaemon <span class="hljs-symbol">=</span> explicitDaemonInvocationUsesAlternatePort args
-<a id="L1436"></a><span class="ln">1436</span>      <span class="hljs-keyword">match</span> forceDedicatedDaemon, decideDaemonLaunch <span class="hljs-title">DaemonState</span>.readOnPort mcpPort <span class="hljs-keyword">with</span>
-<a id="L1437"></a><span class="ln">1437</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span>
-<a id="L1438"></a><span class="ln">1438</span>        runDaemon args
-<a id="L1439"></a><span class="ln">1439</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-title">AttachToExistingDaemon</span> info <span class="hljs-symbol">-&gt;</span>
-<a id="L1440"></a><span class="ln">1440</span>        printfn <span class="hljs-string">&quot;SageFs daemon already running (PID %d, port %d).&quot;</span> info.<span class="hljs-title">Pid</span> info.<span class="hljs-title">Port</span>
-<a id="L1441"></a><span class="ln">1441</span>        printfn <span class="hljs-string">&quot;Dashboard: http://localhost:%d/dashboard&quot;</span> info.<span class="hljs-title">DashboardPort</span>
-<a id="L1442"></a><span class="ln">1442</span>        <span class="hljs-number">0</span>
-<a id="L1443"></a><span class="ln">1443</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-title">StartNewDaemon</span> <span class="hljs-symbol">-&gt;</span>
-<a id="L1444"></a><span class="ln">1444</span>        runDaemon args
-<a id="L1445"></a><span class="ln">1445</span>  
+<a id="L1253"></a><span class="ln">1253</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">InstallSkill</span> skillArgs <span class="hljs-symbol">-&gt;</span>
+<a id="L1254"></a><span class="ln">1254</span>      <span class="hljs-title">SkillInstallCommand</span>.run (<span class="hljs-title">SkillInstallCommand</span>.parseArgs skillArgs)
+<a id="L1255"></a><span class="ln">1255</span>  
+<a id="L1256"></a><span class="ln">1256</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Setup</span> setupArgs <span class="hljs-symbol">-&gt;</span>
+<a id="L1257"></a><span class="ln">1257</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">SetupCommand</span>.parseArgs setupArgs <span class="hljs-keyword">with</span>
+<a id="L1258"></a><span class="ln">1258</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> parsed <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">SetupCommand</span>.run parsed
+<a id="L1259"></a><span class="ln">1259</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> error <span class="hljs-symbol">-&gt;</span>
+<a id="L1260"></a><span class="ln">1260</span>        eprintfn <span class="hljs-string">&quot;sagefs setup: %s&quot;</span> (<span class="hljs-title">SetupCommand</span>.describeArgError error)
+<a id="L1261"></a><span class="ln">1261</span>        <span class="hljs-number">1</span>
+<a id="L1262"></a><span class="ln">1262</span>  
+<a id="L1263"></a><span class="ln">1263</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Member</span> memberArgs <span class="hljs-symbol">-&gt;</span>
+<a id="L1264"></a><span class="ln">1264</span>      <span class="hljs-comment">// `--mcp-port` names the daemon to ask; the verb&#39;s own parser takes only the verb&#39;s flags.</span>
+<a id="L1265"></a><span class="ln">1265</span>      <span class="hljs-keyword">let</span> port <span class="hljs-symbol">=</span> resolveMcpPort (<span class="hljs-title">Array</span>.ofList memberArgs)
+<a id="L1266"></a><span class="ln">1266</span>      <span class="hljs-keyword">let</span> verbArgs <span class="hljs-symbol">=</span>
+<a id="L1267"></a><span class="ln">1267</span>        memberArgs
+<a id="L1268"></a><span class="ln">1268</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
+<a id="L1269"></a><span class="ln">1269</span>          (<span class="hljs-keyword">fun</span> (kept, skipNext) arg <span class="hljs-symbol">-&gt;</span>
+<a id="L1270"></a><span class="ln">1270</span>            <span class="hljs-keyword">match</span> skipNext, arg <span class="hljs-keyword">with</span>
+<a id="L1271"></a><span class="ln">1271</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">false</span>
+<a id="L1272"></a><span class="ln">1272</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-string">&quot;--mcp-port&quot;</span> <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">true</span>
+<a id="L1273"></a><span class="ln">1273</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> arg <span class="hljs-symbol">::</span> kept, <span class="hljs-literal">false</span>)
+<a id="L1274"></a><span class="ln">1274</span>          ([], <span class="hljs-literal">false</span>)
+<a id="L1275"></a><span class="ln">1275</span>        <span class="hljs-symbol">|&gt;</span> fst
+<a id="L1276"></a><span class="ln">1276</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.rev
+<a id="L1277"></a><span class="ln">1277</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">MemberMintCommand</span>.parseArgs verbArgs <span class="hljs-keyword">with</span>
+<a id="L1278"></a><span class="ln">1278</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> mintArgs <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">MemberMintCommand</span>.run port (<span class="hljs-title">DataDirChoice</span>.dataDirectory ()) mintArgs <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
+<a id="L1279"></a><span class="ln">1279</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span>
+<a id="L1280"></a><span class="ln">1280</span>        eprintfn <span class="hljs-string">&quot;sagefs member: %s&quot;</span> (<span class="hljs-title">MemberMintCommand</span>.<span class="hljs-title">UsageRefusal</span>.describe refusal)
+<a id="L1281"></a><span class="ln">1281</span>        eprintfn <span class="hljs-string">&quot;%s&quot;</span> <span class="hljs-title">MemberMintCommand</span>.usage
+<a id="L1282"></a><span class="ln">1282</span>        <span class="hljs-number">2</span>
+<a id="L1283"></a><span class="ln">1283</span>  
+<a id="L1284"></a><span class="ln">1284</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Cohort</span> cohortArgs <span class="hljs-symbol">-&gt;</span>
+<a id="L1285"></a><span class="ln">1285</span>      <span class="hljs-keyword">let</span> port <span class="hljs-symbol">=</span> resolveMcpPort (<span class="hljs-title">Array</span>.ofList cohortArgs)
+<a id="L1286"></a><span class="ln">1286</span>      <span class="hljs-keyword">let</span> verbArgs <span class="hljs-symbol">=</span>
+<a id="L1287"></a><span class="ln">1287</span>        cohortArgs
+<a id="L1288"></a><span class="ln">1288</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
+<a id="L1289"></a><span class="ln">1289</span>          (<span class="hljs-keyword">fun</span> (kept, skipNext) arg <span class="hljs-symbol">-&gt;</span>
+<a id="L1290"></a><span class="ln">1290</span>            <span class="hljs-keyword">match</span> skipNext, arg <span class="hljs-keyword">with</span>
+<a id="L1291"></a><span class="ln">1291</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">false</span>
+<a id="L1292"></a><span class="ln">1292</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-string">&quot;--mcp-port&quot;</span> <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">true</span>
+<a id="L1293"></a><span class="ln">1293</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> arg <span class="hljs-symbol">::</span> kept, <span class="hljs-literal">false</span>)
+<a id="L1294"></a><span class="ln">1294</span>          ([], <span class="hljs-literal">false</span>)
+<a id="L1295"></a><span class="ln">1295</span>        <span class="hljs-symbol">|&gt;</span> fst
+<a id="L1296"></a><span class="ln">1296</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.rev
+<a id="L1297"></a><span class="ln">1297</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">CohortSeatCommand</span>.parseArgs <span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span> verbArgs <span class="hljs-keyword">with</span>
+<a id="L1298"></a><span class="ln">1298</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> ask <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">CohortSeatCommand</span>.run port (<span class="hljs-title">DataDirChoice</span>.dataDirectory ()) ask <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
+<a id="L1299"></a><span class="ln">1299</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span>
+<a id="L1300"></a><span class="ln">1300</span>        eprintfn <span class="hljs-string">&quot;sagefs cohort: %s&quot;</span> (<span class="hljs-title">CohortSeatCommand</span>.<span class="hljs-title">UsageRefusal</span>.describe refusal)
+<a id="L1301"></a><span class="ln">1301</span>        eprintfn <span class="hljs-string">&quot;%s&quot;</span> <span class="hljs-title">CohortSeatCommand</span>.usage
+<a id="L1302"></a><span class="ln">1302</span>        <span class="hljs-number">2</span>
+<a id="L1303"></a><span class="ln">1303</span>  
+<a id="L1304"></a><span class="ln">1304</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Data</span> dataArgs <span class="hljs-symbol">-&gt;</span>
+<a id="L1305"></a><span class="ln">1305</span>      <span class="hljs-keyword">let</span> port <span class="hljs-symbol">=</span> resolveMcpPort (<span class="hljs-title">Array</span>.ofList dataArgs)
+<a id="L1306"></a><span class="ln">1306</span>      <span class="hljs-keyword">let</span> verbArgs <span class="hljs-symbol">=</span>
+<a id="L1307"></a><span class="ln">1307</span>        dataArgs
+<a id="L1308"></a><span class="ln">1308</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.fold
+<a id="L1309"></a><span class="ln">1309</span>          (<span class="hljs-keyword">fun</span> (kept, skipNext) arg <span class="hljs-symbol">-&gt;</span>
+<a id="L1310"></a><span class="ln">1310</span>            <span class="hljs-keyword">match</span> skipNext, arg <span class="hljs-keyword">with</span>
+<a id="L1311"></a><span class="ln">1311</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">false</span>
+<a id="L1312"></a><span class="ln">1312</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-string">&quot;--mcp-port&quot;</span> <span class="hljs-symbol">-&gt;</span> kept, <span class="hljs-literal">true</span>
+<a id="L1313"></a><span class="ln">1313</span>            <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, _ <span class="hljs-symbol">-&gt;</span> arg <span class="hljs-symbol">::</span> kept, <span class="hljs-literal">false</span>)
+<a id="L1314"></a><span class="ln">1314</span>          ([], <span class="hljs-literal">false</span>)
+<a id="L1315"></a><span class="ln">1315</span>        <span class="hljs-symbol">|&gt;</span> fst
+<a id="L1316"></a><span class="ln">1316</span>        <span class="hljs-symbol">|&gt;</span> <span class="hljs-title">List</span>.rev
+<a id="L1317"></a><span class="ln">1317</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">LocalDataCommand</span>.parseArgs verbArgs <span class="hljs-keyword">with</span>
+<a id="L1318"></a><span class="ln">1318</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> ask <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LocalDataCommand</span>.run port (<span class="hljs-title">DataDirChoice</span>.dataDirectory ()) ask <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
+<a id="L1319"></a><span class="ln">1319</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> refusal <span class="hljs-symbol">-&gt;</span>
+<a id="L1320"></a><span class="ln">1320</span>        eprintfn <span class="hljs-string">&quot;sagefs data: %s&quot;</span> (<span class="hljs-title">LocalDataCommand</span>.<span class="hljs-title">UsageRefusal</span>.describe refusal)
+<a id="L1321"></a><span class="ln">1321</span>        eprintfn <span class="hljs-string">&quot;%s&quot;</span> <span class="hljs-title">LocalDataCommand</span>.usage
+<a id="L1322"></a><span class="ln">1322</span>        <span class="hljs-number">2</span>
+<a id="L1323"></a><span class="ln">1323</span>  
+<a id="L1324"></a><span class="ln">1324</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Call</span> callArgs <span class="hljs-symbol">-&gt;</span>
+<a id="L1325"></a><span class="ln">1325</span>      <span class="hljs-comment">// A port named by `--port`/`--mcp-port` is read by the command itself; with none, the configured one answers.</span>
+<a id="L1326"></a><span class="ln">1326</span>      <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">McpCallCommand</span>.execute
+<a id="L1327"></a><span class="ln">1327</span>        (<span class="hljs-keyword">fun</span> port <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DaemonPresence</span>.classify (<span class="hljs-title">DaemonState</span>.readOnPort port) (wedgedPidFor port))
+<a id="L1328"></a><span class="ln">1328</span>        (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> resolveMcpPort [<span class="hljs-symbol">||</span>])
+<a id="L1329"></a><span class="ln">1329</span>        <span class="hljs-title">Environment</span>.<span class="hljs-title">GetEnvironmentVariable</span>
+<a id="L1330"></a><span class="ln">1330</span>        callArgs
+<a id="L1331"></a><span class="ln">1331</span>        <span class="hljs-title">Console</span>.<span class="hljs-title">Out</span>
+<a id="L1332"></a><span class="ln">1332</span>        <span class="hljs-title">Console</span>.<span class="hljs-title">Error</span>
+<a id="L1333"></a><span class="ln">1333</span>      <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
+<a id="L1334"></a><span class="ln">1334</span>  
+<a id="L1335"></a><span class="ln">1335</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Sweep</span> kill <span class="hljs-symbol">-&gt;</span>
+<a id="L1336"></a><span class="ln">1336</span>      sweepCommand kill
+<a id="L1337"></a><span class="ln">1337</span>  
+<a id="L1338"></a><span class="ln">1338</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Hygiene</span>(action, repo) <span class="hljs-symbol">-&gt;</span>
+<a id="L1339"></a><span class="ln">1339</span>      hygieneCommand action repo (resolveMcpPort args) <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
+<a id="L1340"></a><span class="ln">1340</span>  
+<a id="L1341"></a><span class="ln">1341</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Mcp</span> mcpArgs <span class="hljs-symbol">-&gt;</span>
+<a id="L1342"></a><span class="ln">1342</span>      <span class="hljs-keyword">let</span> mcpPort <span class="hljs-symbol">=</span> resolveMcpPort mcpArgs
+<a id="L1343"></a><span class="ln">1343</span>      <span class="hljs-comment">// The process entry point waiting for the bridge to end; the bridge is the whole process.</span>
+<a id="L1344"></a><span class="ln">1344</span>      <span class="hljs-title">SageFs</span>.<span class="hljs-title">Server</span>.<span class="hljs-title">McpStdioBridge</span>.runMcpStdio mcpPort
+<a id="L1345"></a><span class="ln">1345</span>      <span class="hljs-symbol">|&gt;</span> awaitAtEntryPoint
+<a id="L1346"></a><span class="ln">1346</span>  
+<a id="L1347"></a><span class="ln">1347</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Play</span> ledgerPath <span class="hljs-symbol">-&gt;</span>
+<a id="L1348"></a><span class="ln">1348</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">CohortPlay</span>.runPlay ledgerPath <span class="hljs-keyword">with</span>
+<a id="L1349"></a><span class="ln">1349</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> summary <span class="hljs-symbol">-&gt;</span>
+<a id="L1350"></a><span class="ln">1350</span>        printfn <span class="hljs-string">&quot;%s&quot;</span> summary
+<a id="L1351"></a><span class="ln">1351</span>        <span class="hljs-number">0</span>
+<a id="L1352"></a><span class="ln">1352</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> message <span class="hljs-symbol">-&gt;</span>
+<a id="L1353"></a><span class="ln">1353</span>        eprintfn <span class="hljs-string">&quot;sagefs play: %s&quot;</span> message
+<a id="L1354"></a><span class="ln">1354</span>        <span class="hljs-number">1</span>
+<a id="L1355"></a><span class="ln">1355</span>  
+<a id="L1356"></a><span class="ln">1356</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">CohortExport</span> exportArgs <span class="hljs-symbol">-&gt;</span>
+<a id="L1357"></a><span class="ln">1357</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">CohortExportCommand</span>.run exportArgs <span class="hljs-keyword">with</span>
+<a id="L1358"></a><span class="ln">1358</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> summary <span class="hljs-symbol">-&gt;</span>
+<a id="L1359"></a><span class="ln">1359</span>        printfn <span class="hljs-string">&quot;%s&quot;</span> summary
+<a id="L1360"></a><span class="ln">1360</span>        <span class="hljs-number">0</span>
+<a id="L1361"></a><span class="ln">1361</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> error <span class="hljs-symbol">-&gt;</span>
+<a id="L1362"></a><span class="ln">1362</span>        eprintfn <span class="hljs-string">&quot;sagefs %s: %s&quot;</span> <span class="hljs-title">CohortExportCommand</span>.commandName (<span class="hljs-title">CohortExportCommand</span>.describe error)
+<a id="L1363"></a><span class="ln">1363</span>        <span class="hljs-number">1</span>
+<a id="L1364"></a><span class="ln">1364</span>  
+<a id="L1365"></a><span class="ln">1365</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">DeprecatedClient</span> name <span class="hljs-symbol">-&gt;</span>
+<a id="L1366"></a><span class="ln">1366</span>      eprintfn <span class="hljs-string">&quot;%s&quot;</span> (deprecatedClientMessage name)
+<a id="L1367"></a><span class="ln">1367</span>      <span class="hljs-number">2</span>
+<a id="L1368"></a><span class="ln">1368</span>  
+<a id="L1369"></a><span class="ln">1369</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">UnknownCommand</span> word <span class="hljs-symbol">-&gt;</span>
+<a id="L1370"></a><span class="ln">1370</span>      eprintfn <span class="hljs-string">&quot;%s&quot;</span> (describeUnknownCommand word)
+<a id="L1371"></a><span class="ln">1371</span>      unknownCommandExitCode
+<a id="L1372"></a><span class="ln">1372</span>  
+<a id="L1373"></a><span class="ln">1373</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Uninstall</span> uninstallArgs <span class="hljs-symbol">-&gt;</span>
+<a id="L1374"></a><span class="ln">1374</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">UninstallPlan</span>.parseArgs uninstallArgs <span class="hljs-keyword">with</span>
+<a id="L1375"></a><span class="ln">1375</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> options <span class="hljs-symbol">-&gt;</span> uninstallCommand (resolveMcpPort args) options
+<a id="L1376"></a><span class="ln">1376</span>      <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> why <span class="hljs-symbol">-&gt;</span>
+<a id="L1377"></a><span class="ln">1377</span>        eprintfn <span class="hljs-string">&quot;sagefs uninstall: %s&quot;</span> why
+<a id="L1378"></a><span class="ln">1378</span>        unknownCommandExitCode
+<a id="L1379"></a><span class="ln">1379</span>  
+<a id="L1380"></a><span class="ln">1380</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">MissingArgument</span> usage <span class="hljs-symbol">-&gt;</span>
+<a id="L1381"></a><span class="ln">1381</span>      eprintfn <span class="hljs-string">&quot;sagefs: %s&quot;</span> usage
+<a id="L1382"></a><span class="ln">1382</span>      unknownCommandExitCode
+<a id="L1383"></a><span class="ln">1383</span>  
+<a id="L1384"></a><span class="ln">1384</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Jupyter</span> connectionFile <span class="hljs-symbol">-&gt;</span>
+<a id="L1385"></a><span class="ln">1385</span>      <span class="hljs-keyword">match</span> <span class="hljs-title">File</span>.<span class="hljs-title">Exists</span> connectionFile <span class="hljs-keyword">with</span>
+<a id="L1386"></a><span class="ln">1386</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1387"></a><span class="ln">1387</span>        eprintfn <span class="hljs-string">&quot;Connection file not found: %s&quot;</span> connectionFile
+<a id="L1388"></a><span class="ln">1388</span>        <span class="hljs-number">1</span>
+<a id="L1389"></a><span class="ln">1389</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1390"></a><span class="ln">1390</span>        <span class="hljs-keyword">let</span> json <span class="hljs-symbol">=</span> <span class="hljs-title">File</span>.<span class="hljs-title">ReadAllText</span> connectionFile
+<a id="L1391"></a><span class="ln">1391</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">JupyterKernel</span>.<span class="hljs-title">ConnectionInfo</span>.parse json <span class="hljs-keyword">with</span>
+<a id="L1392"></a><span class="ln">1392</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Error</span> msg <span class="hljs-symbol">-&gt;</span>
+<a id="L1393"></a><span class="ln">1393</span>          eprintfn <span class="hljs-string">&quot;Invalid connection file: %s&quot;</span> msg
+<a id="L1394"></a><span class="ln">1394</span>          <span class="hljs-number">1</span>
+<a id="L1395"></a><span class="ln">1395</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Ok</span> connInfo <span class="hljs-symbol">-&gt;</span>
+<a id="L1396"></a><span class="ln">1396</span>          <span class="hljs-keyword">let</span> mcpPort <span class="hljs-symbol">=</span> resolveMcpPort args
+<a id="L1397"></a><span class="ln">1397</span>          <span class="hljs-keyword">match</span> <span class="hljs-title">DaemonState</span>.readOnPort mcpPort <span class="hljs-keyword">with</span>
+<a id="L1398"></a><span class="ln">1398</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1399"></a><span class="ln">1399</span>            eprintfn <span class="hljs-string">&quot;SageFs daemon is not running on port %d.&quot;</span> mcpPort
+<a id="L1400"></a><span class="ln">1400</span>            eprintfn <span class="hljs-string">&quot;Start it first with &#39;sagefs&#39; (or &#39;sagefs --mcp-port %d&#39; if you passed a custom port), then reconnect the Jupyter kernel.&quot;</span> mcpPort
+<a id="L1401"></a><span class="ln">1401</span>            <span class="hljs-number">1</span>
+<a id="L1402"></a><span class="ln">1402</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1403"></a><span class="ln">1403</span>            printfn <span class="hljs-string">&quot;SageFs Jupyter kernel starting (transport=%s, ip=%s)&quot;</span> connInfo.<span class="hljs-title">Transport</span> connInfo.<span class="hljs-title">Ip</span>
+<a id="L1404"></a><span class="ln">1404</span>            printfn <span class="hljs-string">&quot;  Shell:   %d&quot;</span> connInfo.<span class="hljs-title">ShellPort</span>
+<a id="L1405"></a><span class="ln">1405</span>            printfn <span class="hljs-string">&quot;  IOPub:   %d&quot;</span> connInfo.<span class="hljs-title">IoPubPort</span>
+<a id="L1406"></a><span class="ln">1406</span>            printfn <span class="hljs-string">&quot;  Stdin:   %d&quot;</span> connInfo.<span class="hljs-title">StdinPort</span>
+<a id="L1407"></a><span class="ln">1407</span>            printfn <span class="hljs-string">&quot;  Control: %d&quot;</span> connInfo.<span class="hljs-title">ControlPort</span>
+<a id="L1408"></a><span class="ln">1408</span>            printfn <span class="hljs-string">&quot;  HB:      %d&quot;</span> connInfo.<span class="hljs-title">HbPort</span>
+<a id="L1409"></a><span class="ln">1409</span>            printfn <span class="hljs-string">&quot;  Daemon:  http://localhost:%d (working directory %s)&quot;</span> mcpPort <span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span>
+<a id="L1410"></a><span class="ln">1410</span>  
+<a id="L1411"></a><span class="ln">1411</span>            <span class="hljs-comment">// Route EvalCode to the running daemon over the same /exec</span>
+<a id="L1412"></a><span class="ln">1412</span>            <span class="hljs-comment">// contract every editor integration already uses</span>
+<a id="L1413"></a><span class="ln">1413</span>            <span class="hljs-comment">// (McpServer.fs&#39;s mapExecutionRoutes). See JupyterDaemonBridge</span>
+<a id="L1414"></a><span class="ln">1414</span>            <span class="hljs-comment">// for session selection and the no-daemon/no-session error paths.</span>
+<a id="L1415"></a><span class="ln">1415</span>            <span class="hljs-keyword">let</span> httpClient <span class="hljs-symbol">=</span>
+<a id="L1416"></a><span class="ln">1416</span>              <span class="hljs-keyword">new</span> <span class="hljs-title">System</span>.<span class="hljs-title">Net</span>.<span class="hljs-title">Http</span>.<span class="hljs-title">HttpClient</span>(
+<a id="L1417"></a><span class="ln">1417</span>                <span class="hljs-title">BaseAddress</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Uri</span>(sprintf <span class="hljs-string">&quot;http://localhost:%d&quot;</span> mcpPort),
+<a id="L1418"></a><span class="ln">1418</span>                <span class="hljs-title">Timeout</span> <span class="hljs-symbol">=</span> <span class="hljs-title">Timeouts</span>.workerHttpRequest)
+<a id="L1419"></a><span class="ln">1419</span>            <span class="hljs-keyword">let</span> proxy <span class="hljs-symbol">=</span>
+<a id="L1420"></a><span class="ln">1420</span>              <span class="hljs-title">JupyterDaemonBridge</span>.makeSessionProxy
+<a id="L1421"></a><span class="ln">1421</span>                (<span class="hljs-title">JupyterDaemonBridge</span>.httpPostJson httpClient (<span class="hljs-title">ApiPath</span> <span class="hljs-string">&quot;/exec&quot;</span>))
+<a id="L1422"></a><span class="ln">1422</span>                (<span class="hljs-title">JupyterDaemonBridge</span>.httpPostJson httpClient (<span class="hljs-title">ApiPath</span> <span class="hljs-string">&quot;/api/sessions/create&quot;</span>))
+<a id="L1423"></a><span class="ln">1423</span>                (<span class="hljs-title">JupyterDaemonBridge</span>.httpGetJson httpClient (<span class="hljs-title">ApiPath</span> <span class="hljs-string">&quot;/api/sessions&quot;</span>))
+<a id="L1424"></a><span class="ln">1424</span>                <span class="hljs-title">Environment</span>.<span class="hljs-title">CurrentDirectory</span>
+<a id="L1425"></a><span class="ln">1425</span>                <span class="hljs-title">Timeouts</span>.jupyterSessionWarmup
+<a id="L1426"></a><span class="ln">1426</span>            <span class="hljs-keyword">let</span> exec, complete, isComplete <span class="hljs-symbol">=</span> <span class="hljs-title">JupyterKernel</span>.<span class="hljs-title">FsiBridge</span>.fromProxy proxy
+<a id="L1427"></a><span class="ln">1427</span>  
+<a id="L1428"></a><span class="ln">1428</span>            <span class="hljs-keyword">use</span> cts <span class="hljs-symbol">=</span> <span class="hljs-keyword">new</span> <span class="hljs-title">System</span>.<span class="hljs-title">Threading</span>.<span class="hljs-title">CancellationTokenSource</span>()
+<a id="L1429"></a><span class="ln">1429</span>            <span class="hljs-title">Console</span>.<span class="hljs-title">CancelKeyPress</span>.<span class="hljs-title">Add</span>(<span class="hljs-keyword">fun</span> e <span class="hljs-symbol">-&gt;</span>
+<a id="L1430"></a><span class="ln">1430</span>              e.<span class="hljs-title">Cancel</span> <span class="hljs-symbol">&lt;-</span> <span class="hljs-literal">true</span>
+<a id="L1431"></a><span class="ln">1431</span>              cts.<span class="hljs-title">Cancel</span>())
+<a id="L1432"></a><span class="ln">1432</span>            printfn <span class="hljs-string">&quot;Kernel running. Press Ctrl+C to stop.&quot;</span>
+<a id="L1433"></a><span class="ln">1433</span>            <span class="hljs-title">JupyterTransport</span>.run connInfo exec complete isComplete cts.<span class="hljs-title">Token</span>
+<a id="L1434"></a><span class="ln">1434</span>            <span class="hljs-number">0</span>
+<a id="L1435"></a><span class="ln">1435</span>  
+<a id="L1436"></a><span class="ln">1436</span>    <span class="hljs-symbol">|</span> <span class="hljs-title">Daemon</span> _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1437"></a><span class="ln">1437</span>      <span class="hljs-keyword">match</span> unimplementedFlagRejection args <span class="hljs-keyword">with</span>
+<a id="L1438"></a><span class="ln">1438</span>      <span class="hljs-symbol">|</span> (_ <span class="hljs-symbol">::</span> _) <span class="hljs-keyword">as</span> rejected <span class="hljs-symbol">-&gt;</span>
+<a id="L1439"></a><span class="ln">1439</span>        <span class="hljs-keyword">for</span> (flag, guidance) <span class="hljs-keyword">in</span> rejected <span class="hljs-keyword">do</span>
+<a id="L1440"></a><span class="ln">1440</span>          eprintfn <span class="hljs-string">&quot;sagefs: %s is accepted for recognition but not implemented — refusing to start.&quot;</span> (<span class="hljs-title">Args</span>.<span class="hljs-title">UnimplementedFlag</span>.text flag)
+<a id="L1441"></a><span class="ln">1441</span>          eprintfn <span class="hljs-string">&quot;  -&gt; %s&quot;</span> guidance
+<a id="L1442"></a><span class="ln">1442</span>        <span class="hljs-number">2</span>
+<a id="L1443"></a><span class="ln">1443</span>      <span class="hljs-symbol">|</span> [] <span class="hljs-symbol">-&gt;</span>
+<a id="L1444"></a><span class="ln">1444</span>      <span class="hljs-keyword">let</span> mcpPort <span class="hljs-symbol">=</span> resolveMcpPort args
+<a id="L1445"></a><span class="ln">1445</span>      <span class="hljs-keyword">let</span> forceDedicatedDaemon <span class="hljs-symbol">=</span> explicitDaemonInvocationUsesAlternatePort args
+<a id="L1446"></a><span class="ln">1446</span>      <span class="hljs-keyword">match</span> forceDedicatedDaemon, decideDaemonLaunch <span class="hljs-title">DaemonState</span>.readOnPort mcpPort <span class="hljs-keyword">with</span>
+<a id="L1447"></a><span class="ln">1447</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">true</span>, _ <span class="hljs-symbol">-&gt;</span>
+<a id="L1448"></a><span class="ln">1448</span>        runDaemon args
+<a id="L1449"></a><span class="ln">1449</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-title">AttachToExistingDaemon</span> info <span class="hljs-symbol">-&gt;</span>
+<a id="L1450"></a><span class="ln">1450</span>        printfn <span class="hljs-string">&quot;SageFs daemon already running (PID %d, port %d).&quot;</span> info.<span class="hljs-title">Pid</span> info.<span class="hljs-title">Port</span>
+<a id="L1451"></a><span class="ln">1451</span>        printfn <span class="hljs-string">&quot;Dashboard: http://localhost:%d/dashboard&quot;</span> info.<span class="hljs-title">DashboardPort</span>
+<a id="L1452"></a><span class="ln">1452</span>        <span class="hljs-number">0</span>
+<a id="L1453"></a><span class="ln">1453</span>      <span class="hljs-symbol">|</span> <span class="hljs-literal">false</span>, <span class="hljs-title">StartNewDaemon</span> <span class="hljs-symbol">-&gt;</span>
+<a id="L1454"></a><span class="ln">1454</span>        runDaemon args
+<a id="L1455"></a><span class="ln">1455</span>  
 </pre></body></html>

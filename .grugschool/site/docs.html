@@ -1,29 +1,34 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="night">
+<html lang="en" data-theme="day">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>docs</title>
     <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="tokens.css">
+    <link rel="stylesheet" href="layout.css">
     <link rel="stylesheet" href="grug.css">
     <link rel="stylesheet" href="art/art.css">
-    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
     <script src="quiz-titles.js"></script>
   </head>
   <body data-page="docs.html">
     <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a><nav class="here" aria-label="where you are"><ol><li><a href="docs.html" data-page="docs.html" aria-current="page">docs</a></li></ol></nav></aside>
       <main id="main">
-        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
 <p><a href="index.html">back to the school</a></p>
 <h1>docs</h1>
   <p>Files this school ships under this directory:</p>
   <ul>
 <li><a href="docs/FEATURES_SURVEY.html">docs/FEATURES_SURVEY.html</a></li>
 <li><a href="docs/FEATURE_MATRIX.html">docs/FEATURE_MATRIX.html</a></li>
+<li><a href="docs/FRICTION-FEEDBACK-2026-12-06.html">docs/FRICTION-FEEDBACK-2026-12-06.html</a></li>
 <li><a href="docs/LIVE_TESTING_GUIDE.html">docs/LIVE_TESTING_GUIDE.html</a></li>
 <li><a href="docs/LIVE_TESTING_GUIDE.md.html">docs/LIVE_TESTING_GUIDE.md.html</a></li>
 <li><a href="docs/README.html">docs/README.html</a></li>
+<li><a href="docs/RELEASE-FOCUS-2026-12-06.html">docs/RELEASE-FOCUS-2026-12-06.html</a></li>
 <li><a href="docs/TROUBLESHOOTING.html">docs/TROUBLESHOOTING.html</a></li>
 <li><a href="docs/_librarian/doc.html">docs/_librarian/doc.html</a></li>
 <li><a href="docs/_librarian/docs-freshness-findings.html">docs/_librarian/docs-freshness-findings.html</a></li>
@@ -45,6 +50,7 @@
 <li><a href="docs/coming-from-rust.html">docs/coming-from-rust.html</a></li>
 <li><a href="docs/configuration.html">docs/configuration.html</a></li>
 <li><a href="docs/decisions.html">docs/decisions.html</a></li>
+<li><a href="docs/demo-checklist-2026-12-12.html">docs/demo-checklist-2026-12-12.html</a></li>
 <li><a href="docs/designs/01-terminal-noir.html">docs/designs/01-terminal-noir.html</a></li>
 <li><a href="docs/designs/01-terminal-noir.txt">docs/designs/01-terminal-noir.txt</a></li>
 <li><a href="docs/designs/02-ink-paper.html">docs/designs/02-ink-paper.html</a></li>
@@ -59,6 +65,29 @@
 <li><a href="docs/fd-loss-in-the-default-tier.html">docs/fd-loss-in-the-default-tier.html</a></li>
 <li><a href="docs/fsi warmup.html">docs/fsi warmup.html</a></li>
 <li><a href="docs/granular-restart-scope.html">docs/granular-restart-scope.html</a></li>
+<li><a href="docs/handoffs/continuous-s-02-16f3e3ff258e-r3.html">docs/handoffs/continuous-s-02-16f3e3ff258e-r3.html</a></li>
+<li><a href="docs/handoffs/continuous-s-99-16f3e3ff258e-r2.html">docs/handoffs/continuous-s-99-16f3e3ff258e-r2.html</a></li>
+<li><a href="docs/handoffs/continuous-s-99-1994a826448c-r3.html">docs/handoffs/continuous-s-99-1994a826448c-r3.html</a></li>
+<li><a href="docs/handoffs/continuous-s-99-5d246b6c41d5-r1.html">docs/handoffs/continuous-s-99-5d246b6c41d5-r1.html</a></li>
+<li><a href="docs/handoffs/continuous-s-99-797e2e27b8b4-r0.html">docs/handoffs/continuous-s-99-797e2e27b8b4-r0.html</a></li>
+<li><a href="docs/handoffs/continuous-s-99-797e2e27b8b4-r1.html">docs/handoffs/continuous-s-99-797e2e27b8b4-r1.html</a></li>
+<li><a href="docs/handoffs/continuous-s-99-af0cf0039c7a-r1.html">docs/handoffs/continuous-s-99-af0cf0039c7a-r1.html</a></li>
+<li><a href="docs/handoffs/continuous-s-99-e1ac170903c4-r1.html">docs/handoffs/continuous-s-99-e1ac170903c4-r1.html</a></li>
+<li><a href="docs/handoffs/delivery-sagefs-1210-advance.html">docs/handoffs/delivery-sagefs-1210-advance.html</a></li>
+<li><a href="docs/handoffs/delivery-sagefs-1210-correct.html">docs/handoffs/delivery-sagefs-1210-correct.html</a></li>
+<li><a href="docs/handoffs/delivery-sagefs-1210-recheck.html">docs/handoffs/delivery-sagefs-1210-recheck.html</a></li>
+<li><a href="docs/handoffs/delivery-sagefs-1210-verify.html">docs/handoffs/delivery-sagefs-1210-verify.html</a></li>
+<li><a href="docs/handoffs/fsadvent-demo-readiness-2026-12-10.html">docs/handoffs/fsadvent-demo-readiness-2026-12-10.html</a></li>
+<li><a href="docs/handoffs/fsadvent-edit-beat-2026-12-10.html">docs/handoffs/fsadvent-edit-beat-2026-12-10.html</a></li>
+<li><a href="docs/handoffs/fsadvent-editor-muse-2026-12-10.html">docs/handoffs/fsadvent-editor-muse-2026-12-10.html</a></li>
+<li><a href="docs/handoffs/fsadvent-final-checklist-2026-12-10.html">docs/handoffs/fsadvent-final-checklist-2026-12-10.html</a></li>
+<li><a href="docs/handoffs/fsadvent-final-rehearsal-c361aba290dc.html">docs/handoffs/fsadvent-final-rehearsal-c361aba290dc.html</a></li>
+<li><a href="docs/handoffs/fsadvent-final-rehearsal-fb4f614037dc.html">docs/handoffs/fsadvent-final-rehearsal-fb4f614037dc.html</a></li>
+<li><a href="docs/handoffs/fsadvent-hot-reload-muse-2026-12-10.html">docs/handoffs/fsadvent-hot-reload-muse-2026-12-10.html</a></li>
+<li><a href="docs/handoffs/fsadvent-hotreload-livevalues-2026-12-10.html">docs/handoffs/fsadvent-hotreload-livevalues-2026-12-10.html</a></li>
+<li><a href="docs/handoffs/fsadvent-native-gui-runtime-failures-2026-12-11.html">docs/handoffs/fsadvent-native-gui-runtime-failures-2026-12-11.html</a></li>
+<li><a href="docs/handoffs/fsadvent-rehearsal-2026-12-09.html">docs/handoffs/fsadvent-rehearsal-2026-12-09.html</a></li>
+<li><a href="docs/handoffs/orchestrator-delivery-frontier-sagefs-2026-12-10.html">docs/handoffs/orchestrator-delivery-frontier-sagefs-2026-12-10.html</a></li>
 <li><a href="docs/hot-reload.html">docs/hot-reload.html</a></li>
 <li><a href="docs/how-hot-reload-works.html">docs/how-hot-reload-works.html</a></li>
 <li><a href="docs/how-isolation-works.html">docs/how-isolation-works.html</a></li>
@@ -84,6 +113,7 @@
 <li><a href="docs/plans/call-help-lists-parameters.html">docs/plans/call-help-lists-parameters.html</a></li>
 <li><a href="docs/plans/check-the-scope-before-the-write.html">docs/plans/check-the-scope-before-the-write.html</a></li>
 <li><a href="docs/plans/claim-an-interface.html">docs/plans/claim-an-interface.html</a></li>
+<li><a href="docs/plans/close-the-friction-feedback-loop.html">docs/plans/close-the-friction-feedback-loop.html</a></li>
 <li><a href="docs/plans/cohort-landing-checks-before-git-moves.html">docs/plans/cohort-landing-checks-before-git-moves.html</a></li>
 <li><a href="docs/plans/command-palette-and-one-timeline.html">docs/plans/command-palette-and-one-timeline.html</a></li>
 <li><a href="docs/plans/confirm-builds-without-restarting-the-worker.html">docs/plans/confirm-builds-without-restarting-the-worker.html</a></li>
@@ -144,10 +174,12 @@
 <li><a href="docs/progressive-map-research-2026-10-24.html">docs/progressive-map-research-2026-10-24.html</a></li>
 <li><a href="docs/project-types-and-loading.html">docs/project-types-and-loading.html</a></li>
 <li><a href="docs/property-and-mutation-testing.html">docs/property-and-mutation-testing.html</a></li>
+<li><a href="docs/release-ownership-2026-12-06.html">docs/release-ownership-2026-12-06.html</a></li>
 <li><a href="docs/repl-loop-benchmarks.html">docs/repl-loop-benchmarks.html</a></li>
 <li><a href="docs/roadmap.html">docs/roadmap.html</a></li>
 <li><a href="docs/runner-npm-path.html">docs/runner-npm-path.html</a></li>
 <li><a href="docs/sagefs-spine.html">docs/sagefs-spine.html</a></li>
+<li><a href="docs/school-documents.html">docs/school-documents.html</a></li>
 <li><a href="docs/session-isolation.html">docs/session-isolation.html</a></li>
 <li><a href="docs/sse-events.html">docs/sse-events.html</a></li>
 <li><a href="docs/vs-dotnet-watch.html">docs/vs-dotnet-watch.html</a></li>
@@ -155,6 +187,7 @@
 <li><a href="docs/why-fsharp.html">docs/why-fsharp.html</a></li>
 <li><a href="docs/workflow-modes.html">docs/workflow-modes.html</a></li>
   </ul>
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

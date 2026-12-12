@@ -25,11 +25,26 @@ jobs:
         repository: WillEhrendreich/ModelContextProtocolSdk
         path: mcp-sdk
 
-    - name: Install Dotnet
-      uses: actions/setup-dotnet@v5
-      with:
-        global-json-file: global.json
-        dotnet-version: '10.0.x'
+    # Ephemeral hosted runners use Microsoft's dotnetup automation bootstrap.
+    - name: Install dotnetup
+      run: |
+        set -euo pipefail
+        curl -fsSL https://aka.ms/dotnetup/get-dotnetup.sh | bash
+        echo "$HOME/.dotnetup" >> "$GITHUB_PATH"
+
+    - name: Install dotnetup SDKs
+      run: |
+        set -euo pipefail
+        root="$RUNNER_TEMP/dotnetup-sdk"
+        dotnetup sdk install --install-path "$root" --no-progress --interactive false
+        dotnetup sdk install 10 --install-path "$root" --no-progress --interactive false
+        test -x "$root/dotnet"
+        "$root/dotnet" --list-sdks
+        "$root/dotnet" --version
+        echo "$root" >> "$GITHUB_PATH"
+        echo "DOTNET_ROOT=$root" >> "$GITHUB_ENV"
+        echo "DOTNET_ROOT_X64=$root" >> "$GITHUB_ENV"
+        echo "DOTNET_HOST_PATH=$root/dotnet" >> "$GITHUB_ENV"
 
     - name: Build forked MCP SDK packages
       run: |

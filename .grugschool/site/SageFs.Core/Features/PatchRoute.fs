@@ -25,6 +25,14 @@ type SaveRoute =
 [<RequireQualifiedAccess>]
 module PatchRoute =
 
+  /// Metadata deltas are compiled in the original assembly, not in FSI.
+  /// Hidden-member checks are needed only for the external detour route.
+  let plan placement mode baseline current =
+    match placement, mode with
+    | AppPlacement.InWorkerProcess, MetadataDeltaMode.On ->
+      planReloadThen (fun _ _ _ finish -> async { return finish [] }) baseline current
+    | _ -> planReloadAsync baseline current
+
   let choose (placement: AppPlacement) (mode: MetadataDeltaMode) (plan: ReloadPlan) : SaveRoute =
     match placement, mode, plan with
     | AppPlacement.InWorkerProcess, MetadataDeltaMode.On, ReloadPlan.PatchFunctions (_ :: _ as functions) ->

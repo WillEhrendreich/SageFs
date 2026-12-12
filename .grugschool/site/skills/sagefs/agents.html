@@ -1,20 +1,23 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="night">
+<html lang="en" data-theme="day">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Sub-agents and getting back on track</title>
     <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
     <link rel="stylesheet" href="../../grug.css">
     <link rel="stylesheet" href="../../art/art.css">
-    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
     <script src="../../quiz-titles.js"></script>
   </head>
   <body data-page="">
     <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
-        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
 <div class="doc-page"><h1 id="sub-agents-and-getting-back-on-track">Sub-agents and getting back on track</h1>
 <p>Read this when you are writing a brief for a sub-agent that will touch F#, or the user says you have drifted off the REPL.</p>
 <h2 id="getting-back-on-track">Getting back on track</h2>
@@ -56,6 +59,21 @@ that exists nowhere else is listed first by <code>sagefs hygiene</code>, and
 <code>sagefs hygiene --rescue &lt;name&gt;</code> puts it on a branch</li>
 </ol>
 <p>The easiest way is to tell it to load this skill.</p>
+<h2 id="multi-agent-work-sagefs-cohorts-are-the-coordination-authority">Multi-agent work: SageFs cohorts are the coordination authority</h2>
+<p>When more than one agent touches a repository, <strong>read <code>agents.md</code> and <code>docs/mcp-tools.md</code> (&ldquo;Cohort and multi-agent coordination&rdquo;) before spawning workers</strong>. Do not mistake multiple processes or Git worktrees for a working cohort.</p>
+<ol>
+<li>Call <code>get_cohort_status</code> for the exact repository <code>working_directory</code>; join that repository with <code>join_cohort</code>. A vacant conductor seat is <strong>not</strong> permission to appoint yourself: follow the human-approved <code>seat_conductor</code> / <code>sagefs cohort seat</code> flow. Never replace a live conductor.</li>
+<li>Give each real worker a distinct SageFs identity, preferably a least-privilege scoped <code>mint_member</code> token. Sub-agents sharing their parent's MCP connection are the <strong>same member</strong> unless separately tokenized. Never print member tokens in prompts, logs, shell arguments or reports.</li>
+<li>Before edits, acquire nonoverlapping <code>file:</code> or <code>project:</code> claims with <code>acquire_claim</code>; preserve claim fences. A Git worktree alone is not a claim. Test/build leases are separate from ownership claims. Use a worktree when isolation is needed, not automatically for every tiny edit.</li>
+<li>Each worker uses the SageFs live session RED/GREEN loop, freshness checks, <code>hard_reset_fsi_session(rebuild=true)</code>, affected tests and the final unfiltered gate. <code>Incomplete</code>, stale receipts, or a hung suite are <strong>not</strong> green.</li>
+<li>Integrate through <code>request_landing</code> into the conductor-configured integration ref. SageFs serializes, rebases and verifies landings; a Verifier can <code>veto_landing</code>, and only the conductor can resolve a veto. Never bypass a failed/stale/vetoed landing with a manual merge. Check <code>get_cohort_status</code> for actual outcomes.</li>
+<li>On completion release owned claims with the correct fence, preserve the ledger, and report actual member IDs (not credentials), claims, test receipts, landing outcomes and blockers. If your client cannot access cohort tools, repair its persistent MCP connection first. A properly scoped member token may support stateless CLI calls as that Implementer/Verifier/Observer member, but it cannot grant conductor authority. Report a blocked conductor operation instead of using repeated <code>sagefs call</code> invocations as one persistent conductor identity.</li>
+</ol>
+<p><strong>Security limit:</strong> cohort roles and claims govern SageFs operations, not arbitrary shell writes or all local daemon endpoints. Do not treat the cohort as an untrusted-code sandbox.</p>
+<h2 id="hermes-clients-persistent-sagefs-mcp-connection">Hermes clients: persistent SageFs MCP connection</h2>
+<p>Hermes must register <code>sagefs mcp</code> as a <strong>persistent stdio MCP server</strong> and invoke the cohort tools through that registered server. A <code>sagefs call</code> shell invocation creates a fresh connection identity on every invocation. A <code>join_cohort</code> followed by <code>set_integration_ref</code> through separate unauthenticated shell invocations will be different members, and the latter must be refused as non-conductor. Member tokens preserve an authorized member across shell calls, but cannot act as the conductor.</p>
+<p>If Hermes reports <code>Connection closed</code> or has no SageFs tools, run <code>hermes mcp test sagefs</code>, inspect the MCP stderr log, and verify the runtime environment passed to the child. Hermes may filter environment variables inherited from the shell; for a .NET installation requiring <code>DOTNET_ROOT</code>, set <code>mcp_servers.sagefs.env.DOTNET_ROOT</code> in Hermes configuration to the machine's actual .NET root. Confirm <code>hermes tools list</code> exposes the SageFs tools before attempting a cohort operation. A <code>timeout: 300</code> setting is a per-tool-call timeout, not proof that the bridge is recycled after five minutes. Preserve the live MCP connection and follow the conductor seating/authorization flow below.</p>
+<p>Hermes-specific operational diagnosis and machine-local paths belong in the Hermes runbook, not this cross-client skill. Never create a custom Python socket or JSON-RPC bridge to work around a missing tool connection.</p>
 <h2 id="when-the-agents-client-has-no-sagefs-tools">When the agent's client has no SageFs tools</h2>
 <p>A client configured with an HTTP URL loses its SageFs tools when the daemon restarts, because the restart ends the one
 session id the client holds (<code>claude mcp add sagefs -- sagefs mcp</code> is the durable fix on the client's side). A
@@ -95,7 +113,8 @@ how long it has been silent), and the old holder's late <code>release_claim</cod
 the conductor; do not retry. A landing the holder had queued is blocked as stale when it reaches the front: withdraw it and
 request it again. A call under a member token never clears.</p>
 
-</div>      </main>
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>
     <script src="../../nav.js"></script>

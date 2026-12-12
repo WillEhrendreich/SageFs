@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Recovery handoff: S-hot-reload-1210 (hot-reload and live-values rehearsal, 2026-12-10)</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="recovery-handoff-s-hot-reload-1210-hot-reload-and-live-values-rehearsal-2026-12-10">Recovery handoff: S-hot-reload-1210 (hot-reload and live-values rehearsal, 2026-12-10)</h1>
+<p><strong>Status: reconstruction only.</strong> This file was written after the task it describes had completed,
+from this session's history, the two repositories' current diffs, and the raw log artifacts still on
+disk. It is a report of what was observed. <strong>It is not product acceptance</strong>, and nothing in it was
+re-run for this recovery. Facts that cannot be recovered from those sources are marked <em>unknown</em>.</p>
+<h2 id="original-objective">Original objective</h2>
+<p>Rehearse the remaining hot-reload and live-values editor journeys against the installed
+SageFs 0.6.1023 using the existing disposable <code>sagefs.nvim</code> e2e fixtures, only after verifying
+isolated ports, normal launch and cleanup. Record actual results and the remaining demo limitation;
+make fixture-only corrections if necessary. Never touch the shared daemon, install packages, or
+perform process-kill drills. End after that one task, with evidence, not inferred success.</p>
+<h2 id="what-exists-now-verified-during-this-recovery-2026-12-10">What exists now (verified during this recovery, 2026-12-10)</h2>
+<p>Raw artifacts still present under <code>/tmp/opencode/</code> (sizes and mtimes as listed by <code>ls</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Artifact</th>
+<th>Bytes</th>
+<th>mtime (local)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sagefs-nvim-e2e-hotreload-raw-20261210-080858.log</code></td>
+<td>2180</td>
+<td>Dec 10 08:09</td>
+</tr>
+<tr>
+<td><code>sagefs-nvim-e2e-hotreload-fixed-20261210-080940.log</code></td>
+<td>1044</td>
+<td>Dec 10 08:10</td>
+</tr>
+<tr>
+<td><code>sagefs-nvim-e2e-livevalues-20261210-081037.log</code></td>
+<td>2053</td>
+<td>Dec 10 08:10</td>
+</tr>
+</tbody>
+</table>
+<p>Result lines grepped from those files during recovery match the session record:
+<code>0 passed, 5 failed</code> (hot-reload unmodified), <code>6 passed, 0 failed</code> (hot-reload corrected),
+<code>11 passed, 0 failed</code> (live values).</p>
+<p>Repository changes attributable to that task, still uncommitted:</p>
+<ul>
+<li><code>~/Work/sagefs.nvim</code>: <code>spec/e2e/e2e_hotreload_spec.lua</code> modified, <strong>+23 lines, 0 deletions</strong>
+(<code>git diff</code>: one inserted block after line 14 — a &ldquo;project session&rdquo; describe that posts
+<code>/api/sessions/create</code> for the temp <code>MultiFile</code> project and waits for <code>Ready</code>).
+The same repo also shows <code>spec/e2e/e2e_eval_spec.lua</code> modified (+29/−4); that change belongs to
+the preceding eval task, not to S-hot-reload-1210.</li>
+<li><code>.</code>: <code>docs/handoffs/fsadvent-hotreload-livevalues-2026-12-10.md</code> (4948 bytes,
+Dec 10 08:10) was written by that task. Other entries in <code>git status</code> (<code>docs/demo-checklist-2026-12-12.md</code>,
+<code>scripts/ship.fsx</code>, <code>docs/RELEASE-FOCUS-2026-12-06.md</code>, other handoffs) are other workers' and were
+not changed by that task.</li>
+</ul>
+<h2 id="test-results-as-recorded-in-session-history">Test results as recorded in session history</h2>
+<p>Versions at the time: SageFs <code>0.6.1023.0 (net11.0, .NET 11.0.0)</code>, core <code>0.6.1023+6e87b7c</code>,
+apiVersion 5; plugin <code>v0.5.249-474-gfe2e182</code>, <code>version.lua</code> = <code>&quot;0.6.1023&quot;</code>, api range 3..5;
+Neovim <code>NVIM v0.12.6</code>. (Taken from the preceding tasks' recorded output; <em>unknown</em> whether any of
+these changed between that task and this recovery — they were not re-queried here.)</p>
+<p>Isolation as recorded then: hot-reload ports 47753/47754, live-values ports 47811/47812, free before
+and after; harness daemon from a temp <code>SAGEFS_DATA_DIR</code> with <code>--no-resume --owner-pid &lt;nvim&gt; --ttl 4h</code>;
+shared daemon PID 1567 read only, unchanged.</p>
+<table>
+<thead>
+<tr>
+<th>Run</th>
+<th>Command</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hot reload, unmodified fixture</td>
+<td><code>nvim --headless --clean -u NONE -l spec/e2e/e2e_hotreload_spec.lua</code> (exit 1)</td>
+<td><strong>0 passed, 5 failed.</strong> First failure: <code>can use Domain types</code> at <code>e2e_hotreload_spec.lua:21</code>, expected 200 got 404, after <code>FSI warmup did not succeed within 30s</code></td>
+</tr>
+<tr>
+<td>Hot reload, fixture corrected</td>
+<td>same command (exit 0)</td>
+<td><strong>6 passed, 0 failed</strong>: session Ready; <code>Domain</code>, <code>Logic.toFahrenheit</code>, <code>Api.formatTemperature</code> evals; file-modification case; eval after change</td>
+</tr>
+<tr>
+<td>Live values, unmodified fixture</td>
+<td><code>nvim --headless --clean -u NONE -l spec/e2e/e2e_live_values_spec.lua</code> (exit 0)</td>
+<td><strong>11 passed, 0 failed</strong>, including Safe-mode bindings and <code>:SageFsWorkflow</code> to Hot Reload</td>
+</tr>
+</tbody>
+</table>
+<p>The hot-reload correction was the session-creation block described above, mirroring
+<code>e2e_debug_spec.lua</code>. Live values needed no correction (it already creates its own session).</p>
+<h2 id="remaining-gaps">Remaining gaps</h2>
+<ul>
+<li><strong>Hot reload is proven only to the level the fixture asserts.</strong> The file-modification case checks
+that the daemon still answers 200 after an edit; it does not prove the reload had been applied, nor
+that the new <code>Pressure</code> type binds. The edit→reload-applied beat remains unrehearsed.</li>
+<li>The <code>FSI warmup did not succeed within 30s</code> warning still appears on the hot-reload run (expected:
+the harness warmup probes <code>/exec</code> before any session exists).</li>
+<li>Runs were <strong>headless</strong> (<code>nvim --headless</code>); an interactive-editor journey was not exercised.</li>
+<li>Both fixture corrections (eval spec from the preceding task, hot-reload spec from this one) are
+<strong>uncommitted</strong> in <code>~/Work/sagefs.nvim</code>.</li>
+<li><em>Unknown:</em> exact wall-clock duration of each run (the logs carry no elapsed total; the shell
+timeouts were 900 s / 1200 s), machine load/memory during the runs, and whether the temp project
+paths in the two hot-reload logs differ beyond the recorded <code>/tmp/nvim.will/...</code> prefixes.</li>
+</ul>
+<h2 id="next-bounded-action">Next bounded action</h2>
+<p>One interactive Neovim rehearsal of the edit beat only: open the disposable <code>MultiFile</code> sample in a
+real (non-headless) Neovim against an isolated daemon, edit <code>Domain.fs</code>, wait for the session status
+to report the reload applied, then evaluate the new type. That closes the one unproven beat above
+without touching the shared daemon.</p>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

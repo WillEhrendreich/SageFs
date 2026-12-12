@@ -126,7 +126,7 @@ let tests =
     ]
 
     testList "applied to an HTTP request (the stop, stop-app and workflow routes)" [
-      let lookups = McpTools.sessionAccessLookups (TestInfrastructure.sharedCtx ())
+      let lookups = lazy (McpTools.sessionAccessLookups (TestInfrastructure.sharedCtx ()))
       let store = McpTools.capabilityStore
       let maker = MemberId.ofConnectionHandle "the-making-connection"
 
@@ -141,7 +141,7 @@ let tests =
 
       let refusedFor (sessionId: string) (user: System.Security.Claims.ClaimsPrincipal) : Task<bool> =
         task {
-          let! refusal = McpHttpAccess.refusal lookups store user SessionAction.Stop sessionId
+          let! refusal = McpHttpAccess.refusal lookups.Value store user SessionAction.Stop sessionId
           return Option.isSome refusal
         }
 
@@ -168,7 +168,7 @@ let tests =
     ]
 
     testList "applied at the tool gate" [
-      let ctx = TestInfrastructure.sharedCtx ()
+      let ctx = lazy (TestInfrastructure.sharedCtx ())
 
       let asMember (handle: string) (operator: bool) (body: unit -> Task<'a>) : Task<'a> =
         task {
@@ -186,7 +186,7 @@ let tests =
       let gate (handle: string) (operator: bool) (tool: string) (sessionId: string) : Task<string option> =
         asMember handle operator (fun () ->
           task {
-            let! verdict = McpTools.admitToolCallWithin TestTimeouts.patienceBrief ctx "mcp" (Some sessionId) None tool
+            let! verdict = McpTools.admitToolCallWithin TestTimeouts.patienceBrief ctx.Value "mcp" (Some sessionId) None tool
             return
               match verdict with
               | Ok _ -> None

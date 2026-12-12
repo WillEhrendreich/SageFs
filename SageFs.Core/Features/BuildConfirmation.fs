@@ -50,8 +50,10 @@ type RunBasis =
   | Compiled
   /// Code evaluated in the live session from this content, running these tests.
   | Evaluated of content: AnalysisIdentity * tests: TestId list
-  /// The run against the build of this confirmation generation.
-  | ConfirmingBuild of generation: int64
+  /// The last evaluated run finished on this content; the identity is kept until the next finish clears it.
+  | FinishedEvaluated of content: AnalysisIdentity
+  /// The run against the build of this confirmation generation, carrying the evaluated content it confirms.
+  | ConfirmingBuild of generation: int64 * preserved: AnalysisIdentity
 
 /// How the build a confirmation asked for ended.
 [<RequireQualifiedAccess>]
@@ -114,7 +116,8 @@ module RunBasis =
     match basis with
     | RunBasis.Evaluated _ -> ResultProvenance.Evaluated
     | RunBasis.Compiled
-    | RunBasis.ConfirmingBuild _ -> ResultProvenance.Compiled
+    | RunBasis.FinishedEvaluated _
+    | RunBasis.ConfirmingBuild(_, _) -> ResultProvenance.Compiled
 
 module ConfirmationEvent =
   /// One word for the log, saying which event a step folded.

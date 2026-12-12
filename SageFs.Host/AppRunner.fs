@@ -81,7 +81,7 @@ module ManagedDependencyResolution =
   /// Install the managed-assembly resolver on the default load context
   /// (once — idempotent). Safe to call on every `run_app`: only the first
   /// call actually registers the handler.
-  let install (log: string -> unit) : unit =
+  let install (debug: string -> unit) (warn: string -> unit) : unit =
     match Interlocked.CompareExchange(registered, 1, 0) = 0 with
     | false -> ()
     | true ->
@@ -99,12 +99,13 @@ module ManagedDependencyResolution =
                 | false -> None)
               |> function
                  | Some path ->
-                   log (sprintf "[ManagedDependencyResolution] resolved '%s' -> %s" assemblyName path)
-                   ctx.LoadFromAssemblyPath path
+                   let loaded = ctx.LoadFromAssemblyPath path
+                   debug (sprintf "[ManagedDependencyResolution] resolved '%s' -> %s" assemblyName path)
+                   loaded
                  | None -> null
           with ex ->
             // Fail closed: never let the resolver itself become the crash.
-            log (sprintf "[ManagedDependencyResolution] resolver error for '%s': %s" name.Name ex.Message)
+            warn (sprintf "[ManagedDependencyResolution] resolver error for '%s': %s" name.Name ex.Message)
             null)
       AssemblyLoadContext.Default.add_Resolving handler
 
@@ -220,7 +221,7 @@ let resolveProjectAssembly (projectTargets: (string * string) list) (projectRole
       // Make them resolvable before loading, so a project with any NuGet or
       // project-reference dependency can actually run (see
       // `ManagedDependencyResolution`'s doc comment for the full story).
-      ManagedDependencyResolution.install (fun msg -> SageFs.Utils.Log.warn "%s" msg)
+      ManagedDependencyResolution.install (fun msg -> SageFs.Utils.Log.debug "%s" msg) (fun msg -> SageFs.Utils.Log.warn "%s" msg)
       match SageFs.ShadowCopy.tryReadOriginDir target with
       | Some originDir -> ManagedDependencyResolution.addRoots [ originDir ]
       | None -> ()
@@ -305,6 +306,7 @@ type internal Msg =
   | Stop of StopScope * AsyncReplyChannel<Result<AppRunState, string>>
   | Finished of runId: string * AppRunState
   | Await of runId: string * TaskCompletionSource<AppRunState>
+  | HostlessAppState of AsyncReplyChannel<HostlessApp>
   | RequireRestart of
       first: SageFs.Features.ReloadPlanning.ReloadChange
     * rest: SageFs.Features.ReloadPlanning.ReloadChange list
@@ -530,6 +532,9 @@ type Runner(timeouts: StartTimeouts, setEnv: SetEnv) =
           | _ ->
             waiter.TrySetResult(stateOf owned) |> ignore
             return! loop owned waiters
+        | HostlessAppState reply ->
+          reply.Reply(match owned with | Live (_, ThreadOnly, _) -> HostlessApp.Running | _ -> HostlessApp.NotRunning)
+          return! loop owned waiters
         | RequireRestart (first, rest, subject, liveness, migrationWorth, reply) ->
           match owned with
           | Idle _ ->
@@ -606,6 +611,8 @@ let stop (runner: Runner) (scope: StopScope) : Task<Result<AppRunState, string>>
   runner.Agent.PostAndAsyncReply(fun reply -> Stop (scope, reply)) |> Async.StartAsTask
 
 let state (runner: Runner) = runner.State
+
+let hostlessApp (runner: Runner) = runner.Agent.PostAndAsyncReply HostlessAppState
 
 /// Ends a running app because a save changed something only a rebuild can apply.
 /// `subject` says how much to restart. The caller DECIDES it (the reload

@@ -198,7 +198,7 @@ let private bumpAndCommit () : unit =
 /// What a plain ship does about the version, from the release commits already waiting in origin/master..HEAD.
 /// A failed gate leaves its bump commit there; the rule (ReleaseRules.planBump) reuses one and refuses several.
 /// The fetch keeps a release somebody else pushed meanwhile out of the range.
-let private planTheBump () : ReleaseRules.BumpPlan =
+let private planTheBump () : ReleaseRules.BumpPlan * string list =
   match (start repo "git" [ "-C"; repo; "fetch"; "--quiet"; "origin"; "master" ] true).Code with
   | 0 -> ()
   | _ -> eprintfn "ship: could not fetch origin/master, so the unpushed range is read against the last fetch."
@@ -210,7 +210,20 @@ let private planTheBump () : ReleaseRules.BumpPlan =
       | None -> ReleaseRules.Unreadable
     | _ -> ReleaseRules.Unreadable
   let waiting = git [ "log"; "--reverse"; "--format=%H %s"; "origin/master..HEAD" ] |> ReleaseRules.releaseShasIn
-  ReleaseRules.planBump waiting versionAt (versionAt "origin/master")
+  (ReleaseRules.planBump waiting versionAt (versionAt "origin/master"), waiting)
+
+/// Whether the tip carries a release commit that is already published. A gate that publishes re-gates the commit its
+/// predecessor gated, so the version at the tip is the one origin/master already has: bumping again would put two
+/// release commits in one push, and the first is a version that never reached NuGet. The green tiers and pass
+/// records are kept, only the tier that was red runs again.
+let private regatesTheSameVersion (waiting: string list) : bool =
+  let at (rev: string) =
+    match start repo "git" [ "-C"; repo; "show"; rev + ":Directory.Build.props" ] true with
+    | { Code = 0; Output = props } -> ReleaseRules.versionIn props
+    | _ -> None
+  match waiting with
+  | [] -> false
+  | _ -> at "HEAD" <> None && at "HEAD" = at "origin/master"
 
 let private sha : string =
   match given with
@@ -221,7 +234,7 @@ let private sha : string =
     resolved
   | None ->
     // STEP plan: before the roadmap refresh, the ratchets or any gate, so a stack is refused in seconds.
-    let plan = planTheBump ()
+    let plan, waiting = planTheBump ()
     let said = ReleaseRules.bumpPlanMessages plan
     match plan with
     | ReleaseRules.BumpAnew
@@ -248,6 +261,8 @@ let private sha : string =
     runRatchets (git [ "rev-parse"; "HEAD" ])
     // STEP bump
     match plan with
+    | ReleaseRules.BumpAnew when regatesTheSameVersion waiting ->
+      printfn "ship: re-gating %s, the version the last release attempt bumped and never published" (git [ "rev-parse"; "--short=8"; "HEAD" ])
     | ReleaseRules.BumpAnew -> bumpAndCommit ()
     | ReleaseRules.ReuseBump _ -> ()
     | ReleaseRules.RefuseStacked _

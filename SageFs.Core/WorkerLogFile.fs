@@ -225,5 +225,8 @@ module WorkerLogFile =
       match SizeCappedLogWriter.TryOpen(path, maxBytesPerGeneration) with
       | Result.Error err -> Result.Error (WorkerLogSetupError.CannotWrite err)
       | Result.Ok writer ->
-        restore (sinksFor (fun () -> DateTimeOffset.UtcNow) writer.Append (fun line -> eprintfn "%s" line))
+        // Keep worker diagnostics on the original transport, not on the app's
+        // Console.Error writer installed later by AppRunner.
+        let diagnosticOutput = Console.Error
+        restore (sinksFor (fun () -> DateTimeOffset.UtcNow) writer.Append diagnosticOutput.WriteLine)
         Result.Ok writer

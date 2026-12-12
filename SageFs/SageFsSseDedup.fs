@@ -25,6 +25,14 @@ module SseDedupKey =
     | SessionDisplayStatus.Stopped -> sb.Append('x') |> ignore
     | SessionDisplayStatus.Idle -> sb.Append('i') |> ignore
 
+  /// The buffer standing as one token, through the one home that decides it. The chip is pushed
+  /// view, and a standing flip (the trivia-path repost) changes no other key input.
+  let private appendStanding (sb: System.Text.StringBuilder) (cycle: LiveTestCycleState) : unit =
+    match SageFs.Features.Tweak.LoopFreshness.BufferStanding.ofCycle cycle with
+    | SageFs.Features.Tweak.LoopFreshness.BufferStanding.AtLastEval -> sb.Append('e') |> ignore
+    | SageFs.Features.Tweak.LoopFreshness.BufferStanding.Ahead -> sb.Append('a') |> ignore
+    | SageFs.Features.Tweak.LoopFreshness.BufferStanding.Unknown -> sb.Append('u') |> ignore
+
   let private appendPhase (sb: System.Text.StringBuilder) (phase: TestRunPhase) : unit =
     match phase with
     | TestRunPhase.Idle -> sb.Append('i') |> ignore
@@ -83,4 +91,12 @@ module SseDedupKey =
         .Append(explanation.SelectedTests.Length).Append(',')
         .Append(explanation.DeferredTests.Length) |> ignore
     | None -> ()
+    sb.Append('|') |> ignore
+    appendStanding sb model.LiveTesting
+    sb.Append('|') |> ignore
+    for kvp in model.PerSessionLiveTesting do
+      // Length-prefixed session id, deterministic Map order, as for RunPhases above.
+      sb.Append(kvp.Key.Length).Append('~').Append(kvp.Key).Append(':') |> ignore
+      appendStanding sb kvp.Value
+      sb.Append(';') |> ignore
     sb.ToString()

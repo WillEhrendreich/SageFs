@@ -1,10 +1,10 @@
-<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<!doctype html><html lang="en" data-theme="day"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
 <title>SageFs/Dashboard.fs</title>
 <link rel="stylesheet" href="../grug.css">
 <link rel="stylesheet" href="../art/art.css">
-<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
 </head><body class="source-viewer">
 <p class="back"><a href="../index.html">back to the school</a></p>
 <h1>SageFs/Dashboard.fs</h1>
@@ -1337,7 +1337,7 @@
 <a id="L1326"></a><span class="ln">1326</span>              <span class="hljs-keyword">match</span> walk <span class="hljs-keyword">with</span>
 <a id="L1327"></a><span class="ln">1327</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">Some</span> snapshot <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LiveBindingsSinceGreen</span>.said (q.<span class="hljs-title">GetSinceGreen</span> (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sessionId)) snapshot
 <a id="L1328"></a><span class="ln">1328</span>              <span class="hljs-symbol">|</span> <span class="hljs-title">None</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">LiveBindingsViewPanel</span>.<span class="hljs-title">GreenSaid</span>.<span class="hljs-title">NoGreenSettleYet</span>
-<a id="L1329"></a><span class="ln">1329</span>            <span class="hljs-title">Some</span> { viewControls <span class="hljs-keyword">with</span> <span class="hljs-title">Watch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LiveBindingsWatch</span>.partsFor (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sessionId) (liveBindingsViewPaths workingDir) mode walk; <span class="hljs-title">Formats</span> <span class="hljs-symbol">=</span> look.<span class="hljs-title">Formats</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LiveBindingsViewPanel</span>.<span class="hljs-title">LoopSaid</span>.ofActivity (q.<span class="hljs-title">GetLiveTestActivity</span> (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sessionId)); <span class="hljs-title">SinceGreen</span> <span class="hljs-symbol">=</span> sinceGreen }
+<a id="L1329"></a><span class="ln">1329</span>            <span class="hljs-title">Some</span> { viewControls <span class="hljs-keyword">with</span> <span class="hljs-title">Watch</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LiveBindingsWatch</span>.partsFor (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sessionId) (liveBindingsViewPaths workingDir) mode walk; <span class="hljs-title">Formats</span> <span class="hljs-symbol">=</span> look.<span class="hljs-title">Formats</span>; <span class="hljs-title">Freshness</span> <span class="hljs-symbol">=</span> <span class="hljs-title">LiveBindingsViewPanel</span>.<span class="hljs-title">LoopSaid</span>.ofActivity (q.<span class="hljs-title">GetLiveTestActivity</span> (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sessionId)) (q.<span class="hljs-title">GetBufferStanding</span> (<span class="hljs-title">WorkerProtocol</span>.<span class="hljs-title">SessionId</span>.value sessionId)); <span class="hljs-title">SinceGreen</span> <span class="hljs-symbol">=</span> sinceGreen }
 <a id="L1330"></a><span class="ln">1330</span>          <span class="hljs-symbol">|</span> <span class="hljs-title">DockPanes</span>.<span class="hljs-title">NoSessionInView</span> <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">None</span>
 <a id="L1331"></a><span class="ln">1331</span>        <span class="hljs-title">LiveBindingsDock</span>.renderDockWithRemedy
 <a id="L1332"></a><span class="ln">1332</span>          (<span class="hljs-title">RebuildRemedy</span>.paneNote remedy)

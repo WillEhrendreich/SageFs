@@ -74,6 +74,42 @@ let provenanceTests =
       for tc in everyTest do
         provenanceOf sid tc after |> Expect.equal (sprintf "%s ran against compiled binaries" tc.DisplayName) ResultProvenance.Compiled
 
+    testCase "WHY — the last evaluated identity survives the finish in the basis, and clears on the next ordinary finish" <| fun _ ->
+      let basisOf (sid: string) (model: SageFsModel) =
+        (SageFsModel.cycleForSession sid model).RunBasis
+      // An evaluated run finishes through ValueSome: the basis lands on FinishedEvaluated carrying the content.
+      let model, sid = started ()
+      let afterEval, _ = evaluatedRun sid (everyTest |> Array.map passed) model
+      basisOf sid afterEval
+      |> Expect.equal "the evaluated finish keeps the evaluated content in the basis" (RunBasis.FinishedEvaluated edited)
+      // The next ordinary compiled-basis run finishes through completeRunBasis into confirmFinishedRun and clears it.
+      let afterCompiled, _ = runs sid [| passed testA |] (afterEval, [])
+      basisOf sid afterCompiled |> Expect.equal "the ordinary compiled finish clears it" RunBasis.Compiled
+      // A verifying session's evaluated run finishes through ValueNone with no confirmation effects, and retains.
+      let model2, sid2 = started ()
+      let verifying = fst (SageFsUpdate.update (SageFsMsg.SessionVerifiesLandings sid2) model2)
+      let afterVerifying, verifyingEffects = evaluatedRun sid2 (everyTest |> Array.map passed) verifying
+      basisOf sid2 afterVerifying
+      |> Expect.equal "the verifying session keeps the identity in the basis through ValueNone" (RunBasis.FinishedEvaluated edited)
+      confirmEffects verifyingEffects |> Expect.isEmpty "no confirmation effects for a verifying session"
+      // The built sequence: ConfirmingBuild(generation, edited) is held after BuildFinished Built,
+      // then the built run's finish clears it to Compiled, with rows VerifiedByBuild as before.
+      let model3, sid3 = started ()
+      let results = everyTest |> Array.map passed
+      let state =
+        evaluatedRun sid3 results model3
+        |> send (TuiEvent.BuildConfirmation (sid3, ConfirmationEvent.QuietElapsed))
+      let generation =
+        confirmEffects (snd state)
+        |> List.pick (function ConfirmationEffect.StartBuild (g, _) -> Some g | _ -> None)
+      let built = state |> send (TuiEvent.BuildConfirmation (sid3, ConfirmationEvent.BuildFinished (generation, BuildAnswer.Built)))
+      basisOf sid3 (fst built)
+      |> Expect.equal "still carried while the built run has not finished" (RunBasis.ConfirmingBuild(generation, edited))
+      let afterBuilt, _ = built |> runs sid3 results
+      basisOf sid3 afterBuilt |> Expect.equal "the built finish clears it" RunBasis.Compiled
+      for tc in everyTest do
+        provenanceOf sid3 tc afterBuilt |> Expect.equal (sprintf "%s agreed with the build" tc.DisplayName) ResultProvenance.VerifiedByBuild
+
     testCase "the basis of one run does not leak into the next" <| fun _ ->
       let model, sid = started ()
       let afterEval, _ = evaluatedRun sid (everyTest |> Array.map passed) model

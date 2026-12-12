@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>S-99 corrective slice (adaptive-s-99-797e2e27b8b4-r0): diagnostic result — blocked outside scope</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="s-99-corrective-slice-adaptive-s-99-797e2e27b8b4-r0-diagnostic-result-blocked-outside-scope">S-99 corrective slice (adaptive-s-99-797e2e27b8b4-r0): diagnostic result — blocked outside scope</h1>
+<p><strong>Status: stopped at plan check 1 (diagnosis), by the plan's own rule.</strong> The repost failure
+classifies as a dashboard-render problem whose home is outside this slice's seven paths, so per
+check 1 work stops here and reports blocked with the diagnostic evidence. No fix was landed, no
+acceptance tier was run, and this handoff claims no acceptance. The r1 implementation already in
+the tree is preserved byte-for-byte (all seven scope hashes re-verify below).</p>
+<h2 id="objective-as-planned">Objective (as planned)</h2>
+<p>Finish the buffer half of work-order step 6: diagnose why the <code>--integration-lt</code> case
+(<code>SageFs.Tests/LiveTestingBrowserTests.fs:225</code>) fails its repost leg at <code>:292</code> on final
+assemblies (chip never returns to <code>current</code> after reposting the evaluated content), fix only the
+diagnostically indicted home among the seven listed paths, then complete docs, handoff and
+unfiltered tier evidence. Diagnosis first; if the indicted home is outside the seven paths,
+stop and report blocked instead of expanding scope.</p>
+<h2 id="preconditions-verified">Preconditions verified</h2>
+<ul>
+<li>All seven scope sha256 hashes match <code>plan.json</code>/<code>critique.json</code> exactly (recomputed before and
+after this slice; see hashes at the end). <code>docs/handoffs/continuous-s-99-301cd66cf9bc-r1.md</code>
+was absent, as the plan states. <code>SageFsApp.fs</code> 2455 lines.</li>
+<li>Build lease acquired for this slice's builds (<code>muse-s99-r1-step6</code>, granted; <em>unknown</em> whether
+released — no release call was made in this slice).</li>
+<li>Shared daemon untouched: PID 1567, <code>0.6.1023+6e87b7c</code>, read only. All runs used the lt
+fixture's own daemon/sample on the harness's ports.</li>
+</ul>
+<h2 id="diagnostic-run-check-1-evidence">Diagnostic run (check 1 evidence)</h2>
+<p>Method: one filtered <code>--integration-lt</code> run of the existing case, instrumented temporarily in
+<code>LiveTestingBrowserTests.fs</code> at the repost wait: poll chip text/title + status
+Generation/Failed every ~0.5–2 s for 15 polls, then reload the dashboard page and re-read the
+chip. Instrumentation was removed afterwards (file restored to its scoped hash <code>bb9bc7c9…</code>).</p>
+<p>Artifacts: <code>/tmp/opencode/s99r1-step6-diag2.log</code> (passing run under instrumentation),
+<code>/tmp/opencode/s99r1-step6-red.log</code> (pre-fix RED at <code>:285</code>),
+<code>/tmp/opencode/s99r1-step6-green2.log</code> (uninstrumented failure at <code>:292</code>, 107993 ms wait).</p>
+<p>Observed sequence in the diagnostic run:</p>
+<ol>
+<li>Semantic post settles (Generation 2), chip <code>current</code>; trivia post → chip <code>buffer ahead</code> with
+exact BufferAhead title (assertions at <code>:285-289</code> passed in this and the green2 run).</li>
+<li>Repost of the evaluated (semantic) content → <strong>Generation stays 2 for all 15 polls</strong> (no run
+starts or finishes after the repost), while the DOM chip stays <code>buffer ahead</code> with the
+BufferAhead title throughout.</li>
+<li>Page reload (GET dashboard only, no buffer writes between poll 15 and the reload read):
+chip renders <code>current</code> with the Current detail title. The case then passed its final
+<code>waitForText chip &quot;current&quot;</code> against the reloaded page.</li>
+</ol>
+<h2 id="classification-exactly-one-of-the-plans-four-classes">Classification (exactly one of the plan's four classes)</h2>
+<p><strong>Standing correct at the daemon but the DOM never re-renders.</strong></p>
+<ul>
+<li><em>Latest identity never returns</em>: excluded — a fresh server render after reload reads <code>current</code>,
+which requires <code>LatestAnalysisIdentity</code> to match the preserved identity (or be absent, see caveat).</li>
+<li><em>Preserved identity cleared or replaced</em>: excluded as the cause of the visible symptom —
+clearing would make the daemon standing <code>Unknown</code>, which also renders <code>current</code>; the pre-reload
+DOM showed <code>buffer ahead</code>, i.e. <code>Settled+Ahead</code>, so at poll time the daemon was not rendering
+<code>Unknown</code> either. Generation stability (2 throughout) also shows no finish ran after the repost
+that could have cleared or replaced it via <code>finishRun</code> (<code>LiveTestingCycle.fs:733-739</code>).</li>
+<li><em>Activity no longer Settled</em>: excluded — before reload the chip read exactly the
+<code>Settled+Ahead</code> word/detail/tone; a non-Settled activity would have rendered <code>updating</code>,
+<code>held back</code>, <code>rebuild failed</code>, or nothing.</li>
+<li><em>DOM never re-renders on the repost</em>: consistent with all observations — daemon standing after
+the repost is not <code>Ahead</code> (reload renders <code>current</code> with no intervening writes), yet the live
+page kept the pre-repost <code>buffer ahead</code> chip for the full poll window and, in the
+uninstrumented green2 run, for the full 108 s wait.</li>
+</ul>
+<p>Caveat, honestly recorded: chip word alone cannot distinguish <code>AtLastEval</code> from <code>Unknown</code>
+(both render <code>current</code> when Settled), so the reload read proves only &quot;daemon standing is not
+<code>Ahead</code>&quot;, not which of the two it is. Either way the failure class is the same: the live DOM did
+not re-render a standing change that a fresh snapshot render reflects immediately.</p>
+<h2 id="indicted-home-and-why-work-stops">Indicted home and why work stops</h2>
+<p>The re-render path — dashboard snapshot rebuild/push deciding what changed between the trivia
+post (which <em>did</em> update the DOM to <code>buffer ahead</code>) and the repost (which did not update it back)
+— lives in <code>SageFs/Dashboard.fs</code> (snapshot build and push) and the snapshot/query surface in
+<code>SageFs/DashboardTypes.fs</code>. <strong>Neither is among this slice's seven paths.</strong> Per check 1, work
+stops here: no fix was attempted in the listed homes, because the diagnostic evidence does not
+point at <code>LiveTestingCycle.fs</code>, <code>BuildConfirmation.fs</code>, <code>SageFsApp.fs</code> (<code>completeRunBasis</code>/
+<code>confirmContentEdited</code> joins), <code>SageFsEffectHandler.fs</code>, or the test. Widening to those files
+needs a new admitted slice.</p>
+<h2 id="verification-lenses-evidence-gathered">Verification lenses (evidence gathered)</h2>
+<ul>
+<li><strong>core.outcome:</strong> the observable browser behaviour is the acceptance unit; diagnostic run
+proves daemon standing vs DOM divergence at the repost leg (above), RED/green2 logs cited.</li>
+<li><strong>core.regression:</strong> no source change was retained from this slice (test file restored to its
+scoped hash; all seven hashes unchanged), so the verified r1/r2 behaviour in the tree is
+byte-identical to before this slice. Filtered Elm/pure suites were not re-run; they were green
+in the r1 slice and untouched here.</li>
+<li><strong>engineering.design:</strong> clearing rule still has its single home (<code>finishRun</code>); the indicted
+home is snapshot invalidation, a separate locality. No new store/flag/state added.</li>
+<li><strong>engineering.evidence:</strong> RED (<code>s99r1-step6-red.log</code>), uninstrumented failure
+(<code>s99r1-step6-green2.log</code>, :292, 107993 ms), diagnostic classification with reload control
+(<code>s99r1-step6-diag2.log</code>). Unfiltered tiers (check 4) were <strong>not run</strong>: ratchets/default/lt
+acceptance cannot pass while the lt case fails its repost leg, and running the default tier
+would not change the classification. Recorded as not run, not as pass.</li>
+<li><strong>sagefs.workflow:</strong> the diagnostic used the real lt fixture journey (absolute mcpPort URLs,
+<code>buffer-changed</code> posts, generation polling, real DOM chip) — the editor-buffer-to-daemon-to-pane
+path — isolated to the fixture daemon/sample in every run.</li>
+</ul>
+<h2 id="unknowns">Unknowns</h2>
+<ul>
+<li>Why the snapshot push updated on the trivia post but not on the symmetric repost (invalidation
+key, change detection, or push dedup in <code>Dashboard.fs</code>): <em>unknown</em>; not investigated beyond
+the classification, per the stop rule.</li>
+<li>Whether daemon standing at reload was <code>AtLastEval</code> or <code>Unknown</code> (chip-identical; above).</li>
+<li>Lease release state; exact diagnostic run duration beyond the log timestamps.</li>
+</ul>
+<h2 id="hashes-after-this-slice-all-match-plan-scope-i.e.no-retained-change">Hashes after this slice (all match plan scope, i.e. no retained change)</h2>
+<p><code>LiveTestingCycle.fs 248abfca…</code>, <code>BuildConfirmation.fs c041fb43…</code>, <code>SageFsApp.fs dad666bd…</code>,
+<code>SageFsEffectHandler.fs 235c0f4c…</code>, <code>LiveTestingBrowserTests.fs bb9bc7c9…</code>,
+<code>live-bindings-watch-view.md eefaa207…</code> (full hashes in plan.json/critique.json scope blocks).</p>
+<h2 id="next-bounded-action">Next bounded action</h2>
+<p>One new scoped slice over <code>SageFs/Dashboard.fs</code> (+ <code>SageFs/DashboardTypes.fs</code> if the invalidation
+key lives there): reproduce with the same filtered lt case, find why a
+<code>LatestAnalysisIdentity</code>-only change (trivia-path repost, no run, Generation unchanged) does not
+rebuild/re-push the bindings panel snapshot, fix at that home, then run the three unfiltered
+tiers and complete the r1 docs/handoff per checks 4 and 6. Until then the step-6 buffer half
+remains unproven live, and the plan doc correctly still shows it as remaining.</p>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

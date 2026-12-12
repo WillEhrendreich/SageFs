@@ -628,7 +628,7 @@ let run (sessionId: string) (requestedPort: int) = async {
         |> Seq.map System.IO.Path.GetFullPath
         |> Seq.toList)
   SageFs.NativeResolution.install
-    (fun m -> Log.info "%s" m)
+    (fun m -> Log.debug "%s" m) (fun m -> Log.warn "%s" m)
     (nativeSearchRoots @ projectBinDirs @ [ System.AppContext.BaseDirectory ])
 
   // HostManifest.check already vets the worker's dependency closure before
@@ -714,15 +714,13 @@ let run (sessionId: string) (requestedPort: int) = async {
     | None -> projectRunTest
   let setDynamicRunTest v = bound.SetRunTest v
 
-  // The test-run gate, and the level that waits for it. Tests an editor buffer defined in the host are in the slot above, so
-  // a set slot means the host holds something a reset would lose.
+  let appRunner = AppRunner.create AppRunner.defaultTimeouts AppRunner.processEnv
+  // Coordinate leveling with live tests and the application the worker owns.
   let levelKeeper =
     LevelKeeper(
       actor,
-      fun () ->
-        match bound.RunTest with
-        | Some _ -> DynamicTests.Defined
-        | None -> DynamicTests.Absent)
+      (fun () -> match bound.RunTest with | Some _ -> DynamicTests.Defined | None -> DynamicTests.Absent),
+      fun () -> AppRunner.hostlessApp appRunner)
 
   // Live-testing-asyoutype-plan.md Brief 3 (the keystone): the live-merged
   // discovery view + identity-preserving buffer-eval handler. Factored out
@@ -731,8 +729,6 @@ let run (sessionId: string) (requestedPort: int) = async {
   // process (project loading, HTTP server, file watcher).
   let getInitialDiscovery, evalLiveTestFile =
     mkLiveTestEvalSupportOn bound actor initialDiscoveredTests initialProviders setDynamicRunTest
-
-  let appRunner = AppRunner.create AppRunner.defaultTimeouts AppRunner.processEnv
 
   // Holder cells the RUNNING APP has created, in THIS process. It is the only
   // place a liveness answer can come from: .NET exposes no per-type instance
@@ -1709,7 +1705,7 @@ let run (sessionId: string) (requestedPort: int) = async {
             match AppRunner.state appRunner with
             | AppRun.AppRunState.Running _ -> Features.ReloadPlanning.AppPlacement.InWorkerProcess
             | _ -> Features.ReloadPlanning.AppPlacement.InAgentProcess
-          let! plan = Features.ReloadPlanning.planReloadAsync baseline current
+          let! plan = Features.PatchRoute.plan placement deltaMode baseline current
           match Features.PatchRoute.choose placement deltaMode plan with
           | Features.SaveRoute.ByMetadataDelta functions -> return! patchByDelta fileName filePath current functions
           | Features.SaveRoute.PerPlan (Features.ReloadPlanning.ReloadPlan.PatchFunctions []) ->

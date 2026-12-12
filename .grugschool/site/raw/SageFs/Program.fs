@@ -897,7 +897,7 @@ let statusCommand
     printfn "SageFs daemon running"
     printfn "  PID:        %d" info.Pid
     printfn "  Port:       %d" info.Port
-    printfn "  Started:    %s" (info.StartedAt.ToString("o"))
+    printfn "  Started:    %s" (DaemonStart.describe info.StartedAt)
     printfn "  Directory:  %s" info.WorkingDirectory
     printfn "  Version:    %s" info.Version
     printfn "  Dashboard:  http://localhost:%d/dashboard" info.DashboardPort
@@ -1221,14 +1221,24 @@ let main args =
     0
 
   | Stop ->
-    let mcpPort = resolveMcpPort args
-    stopCommand
-      DaemonState.readOnPort wedgedPidFor DaemonState.requestShutdown stopKillProcess stopWaitForExit
-      (restartersOn mcpPort) mcpPort
+    match DaemonPort.argumentProblem "stop" [ "--mcp-port"; "--port"; "--help" ] (args |> Array.skip 1 |> Array.toList) with
+    | Some message ->
+      eprintfn "%s Nothing was stopped." message
+      2
+    | None ->
+      let mcpPort = resolveMcpPort args
+      stopCommand
+        DaemonState.readOnPort wedgedPidFor DaemonState.requestShutdown stopKillProcess stopWaitForExit
+        (restartersOn mcpPort) mcpPort
 
   | Status ->
-    let mcpPort = resolveMcpPort args
-    statusCommand DaemonState.readOnPort wedgedPidFor fetchSessionCountHttp mcpPort
+    match DaemonPort.argumentProblem "status" [ "--mcp-port"; "--port"; "--help" ] (args |> Array.skip 1 |> Array.toList) with
+    | Some message ->
+      eprintfn "%s" message
+      2
+    | None ->
+      let mcpPort = resolveMcpPort args
+      statusCommand DaemonState.readOnPort wedgedPidFor fetchSessionCountHttp mcpPort
 
   | Check ->
     let mcpPort  = resolveMcpPort args

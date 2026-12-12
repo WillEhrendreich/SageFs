@@ -54,9 +54,9 @@ type LoopSaid =
   | Said of Features.Tweak.LoopFreshness.Chip
 
 module LoopSaid =
-  /// The chip the loop's activity gives, or nothing said.
-  let ofActivity (activity: Features.LiveTestActivity.LiveTestActivity) : LoopSaid =
-    match Features.Tweak.LoopFreshness.chipOf activity with
+  /// The chip the loop's activity and buffer standing give, or nothing said.
+  let ofActivity (activity: Features.LiveTestActivity.LiveTestActivity) (buffer: Features.Tweak.LoopFreshness.BufferStanding) : LoopSaid =
+    match Features.Tweak.LoopFreshness.chip activity buffer with
     | Some chip -> LoopSaid.Said chip
     | None -> LoopSaid.NothingSaid
 

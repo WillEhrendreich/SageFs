@@ -80,6 +80,8 @@ let appRunnerTests =
       use runner = AppRunner.create timeouts noEnv
       let project = tempProject ()
       let! state = AppRunner.start runner project (serving "hello from the app") (plan project)
+      let! kind = AppRunner.hostlessApp runner |> Async.StartAsTask
+      kind |> Expect.equal "a cooperative web host does not block leveling" HostlessApp.NotRunning
       let url = primaryUrl state
       url |> Expect.stringStarts "a free loopback port, not the 5000 default" "http://127.0.0.1:"
       let! body = getBody url
@@ -139,7 +141,9 @@ let appRunnerTests =
       use runner = AppRunner.create consoleTimeouts noEnv
       let project = tempProject ()
       let! state = AppRunner.start runner project { Name = "Worker.main"; Invoke = fun _ -> release.Task.Wait(); 0 } (plan project)
+      let! kind = AppRunner.hostlessApp runner |> Async.StartAsTask
       release.SetResult()
+      kind |> Expect.equal "a thread-only app is reported as hostless" HostlessApp.Running
       match state with
       | AppRunState.Running app -> app.Endpoint |> Expect.equal "no server" AppEndpoint.NoServer
       | other -> failtestf "expected Running without a server, got %A" other

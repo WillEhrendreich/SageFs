@@ -1,10 +1,10 @@
-<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<!doctype html><html lang="en" data-theme="day"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
 <title>SageFs.Core/WorkerLogFile.fs</title>
 <link rel="stylesheet" href="../grug.css">
 <link rel="stylesheet" href="../art/art.css">
-<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
 </head><body class="source-viewer">
 <p class="back"><a href="../index.html">back to the school</a></p>
 <h1>SageFs.Core/WorkerLogFile.fs</h1>
@@ -236,7 +236,10 @@
 <a id="L225"></a><span class="ln"> 225</span>        <span class="hljs-keyword">match</span> <span class="hljs-title">SizeCappedLogWriter</span>.<span class="hljs-title">TryOpen</span>(path, maxBytesPerGeneration) <span class="hljs-keyword">with</span>
 <a id="L226"></a><span class="ln"> 226</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> err <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Error</span> (<span class="hljs-title">WorkerLogSetupError</span>.<span class="hljs-title">CannotWrite</span> err)
 <a id="L227"></a><span class="ln"> 227</span>        <span class="hljs-symbol">|</span> <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> writer <span class="hljs-symbol">-&gt;</span>
-<a id="L228"></a><span class="ln"> 228</span>          restore (sinksFor (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>) writer.<span class="hljs-title">Append</span> (<span class="hljs-keyword">fun</span> line <span class="hljs-symbol">-&gt;</span> eprintfn <span class="hljs-string">&quot;%s&quot;</span> line))
-<a id="L229"></a><span class="ln"> 229</span>          <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> writer
-<a id="L230"></a><span class="ln"> 230</span>  
+<a id="L228"></a><span class="ln"> 228</span>          <span class="hljs-comment">// Keep worker diagnostics on the original transport, not on the app&#39;s</span>
+<a id="L229"></a><span class="ln"> 229</span>          <span class="hljs-comment">// Console.Error writer installed later by AppRunner.</span>
+<a id="L230"></a><span class="ln"> 230</span>          <span class="hljs-keyword">let</span> diagnosticOutput <span class="hljs-symbol">=</span> <span class="hljs-title">Console</span>.<span class="hljs-title">Error</span>
+<a id="L231"></a><span class="ln"> 231</span>          restore (sinksFor (<span class="hljs-keyword">fun</span> () <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">DateTimeOffset</span>.<span class="hljs-title">UtcNow</span>) writer.<span class="hljs-title">Append</span> diagnosticOutput.<span class="hljs-title">WriteLine</span>)
+<a id="L232"></a><span class="ln"> 232</span>          <span class="hljs-title">Result</span>.<span class="hljs-title">Ok</span> writer
+<a id="L233"></a><span class="ln"> 233</span>  
 </pre></body></html>

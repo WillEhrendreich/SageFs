@@ -144,6 +144,10 @@ module TestTimeouts =
   let pollMedium = ms 500.
   /// A session or a hot reload that takes many seconds to land.
   let pollSlow = secs 1.
+  /// A probe interval parked far enough out that it cannot fire inside the one test that sets it: that test posts
+  /// the `ProbeResult` completing its own daemon start by hand, so its manually posted result is the only
+  /// completion allowed to decide the outcome. An hour outlives any test, and no one waits it.
+  let parkedProbeInterval = hours 1.
 
   // The Jupyter kernel over a real socket.
 

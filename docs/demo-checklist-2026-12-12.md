@@ -3,7 +3,7 @@
 FS Advent is 2026-12-12. This is the checklist I run against the version the audience
 can install (`dotnet tool install --global SageFs`), not against this tree, and it names
 the command that gets me back on stage when a step fails. Everything here was run on
-2026-12-06 against 0.6.1021 from nuget.org.
+2026-12-06 against 0.6.1021 from nuget.org. A second isolated rehearsal on 2026-12-09 verified 0.6.1023; see the [rehearsal report](handoffs/fsadvent-rehearsal-2026-12-09.md).
 
 ## The rehearsal, from cold
 
@@ -13,11 +13,11 @@ recovery table below rather than carrying on.
 1. **Install as a user does.**
 
    ```
-   dotnet tool install --global SageFs
+   dotnet tool install --global SageFs --version 0.6.1023
    sagefs --version
    ```
 
-   A good answer is one line: `SageFs version 0.6.1021.0 (net11.0, .NET 11.0.0)`. The
+   A good answer is one line: `SageFs version 0.6.1023.0 (net11.0, .NET 11.0.0)`. The
    version matters on the day: the demo must be the published one, so a `-preview` or a
    local build is the wrong tool.
 
@@ -48,14 +48,14 @@ recovery table below rather than carrying on.
    sagefs call get_session_status --session_id <id> --wait_seconds 90
    ```
 
-   A good answer reaches `"state":"Ready"` with `loadedProjects` naming the project. On a
+   A good answer reaches `"lifecycle":"Ready"` with `loadedProjects` naming the project. On a
    three-file sample that took 6.7 s; the warmup message already says minutes on a large
-   repo, which is why the demo project is small.
+   repo, which is why the demo project is small. If copying the demo project outside the repository, include the required target framework and package version properties from its build configuration.
 
 5. **Evaluate something and see the value come back.**
 
    ```
-   sagefs call send_fsharp_code --agentName demo --session_id <id> --code 'let doubled = [1..5] |> List.map (fun x -> x * 2)\ndoubled |> List.sum'
+   sagefs call send_fsharp_code --agentName demo --session_id <id> --code '[1..5] |> List.map (fun x -> x * 2) |> List.sum'
    ```
 
    A good answer is `val it: int = 30`.
@@ -147,7 +147,7 @@ terminal against a session that was warmed before the room filled:
 sagefs call list_sessions
 sagefs call send_fsharp_code --session_id <id> --agentName demo --code 'let doubled = [1..5] |> List.map (fun x -> x * 2)'
 sagefs call run_tests --session_id <id>
-sagefs call get_recent_fsi_events --session_id <id> --limit 5
+sagefs call get_recent_fsi_events --count 5 --working_directory <demo dir>
 ```
 
 Each one answers in under a second on the sample project, so the narrative holds without the

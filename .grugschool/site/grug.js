@@ -114,7 +114,7 @@
       button.setAttribute('aria-label', day ? 'switch to night theme' : 'switch to day theme');
     }
   };
-  applyTheme(store.get('grug.theme', 'night'));
+  applyTheme(store.get('grug.theme', 'day'));
   $('#theme')?.addEventListener('click', () => {
     const t = root.dataset.theme === 'day' ? 'night' : 'day';
     store.set('grug.theme', t);
@@ -196,7 +196,7 @@
         pre.textContent = pre.dataset.mermaidSrc || '';
       });
       mermaid.initialize({
-        startOnLoad: false, securityLevel: 'strict', theme: 'base', fontFamily: 'Public Sans, system-ui, sans-serif',
+        startOnLoad: false, securityLevel: 'strict', theme: 'base', fontFamily: 'Nunito, "Public Sans", system-ui, sans-serif',
         useMaxWidth: false,
         themeVariables: {
           darkMode: !day, background: css('--cave-2'), primaryColor: css('--rock-2'), primaryTextColor: css('--bone'), primaryBorderColor: css('--ember'),
@@ -216,21 +216,40 @@
     document.head.append(s);
   }
 
-  // ── the sidebar folds away on a phone ──
+  // ── navigation is a drawer, never a permanent rail ──
   $('#menu')?.addEventListener('click', () => {
     const side = $('.side'), menu = $('#menu');
     const open = side?.classList.toggle('open') ?? false;
     menu?.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
-  // Escape is the native way out of a disclosure. Close the phone topics and give the key back to the button that
+  $('#toc-toggle')?.addEventListener('click', () => {
+    const toc = $('.toc'), btn = $('#toc-toggle');
+    const open = toc?.classList.toggle('open') ?? false;
+    btn?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  $('.scrim')?.addEventListener('click', () => {
+    $('.side')?.classList.remove('open');
+    $('.toc')?.classList.remove('open');
+    $('#menu')?.setAttribute('aria-expanded', 'false');
+    $('#toc-toggle')?.setAttribute('aria-expanded', 'false');
+  });
+  // Escape is the native way out of a disclosure. Close the open drawer and give the key back to the button that
   // opened it, so a keyboard reader can reopen it without hunting for the control again.
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
     const side = $('.side'), menu = $('#menu');
-    if (!side || !side.classList.contains('open')) return;
-    side.classList.remove('open');
-    menu?.setAttribute('aria-expanded', 'false');
-    menu?.focus();
+    if (side?.classList.contains('open')) {
+      side.classList.remove('open');
+      menu?.setAttribute('aria-expanded', 'false');
+      menu?.focus();
+      return;
+    }
+    const toc = $('.toc'), tocBtn = $('#toc-toggle');
+    if (toc?.classList.contains('open')) {
+      toc.classList.remove('open');
+      tocBtn?.setAttribute('aria-expanded', 'false');
+      tocBtn?.focus();
+    }
   });
 
   // ── headings get anchors, and the page gets its "on this page" list ──
@@ -281,8 +300,25 @@
   // ── what this person has already learned ──
   const page = document.body.dataset.page;
   const done = new Set(store.get('grug.done', []));
-  const paintDone = () => $$('.side nav a').forEach(a => a.classList.toggle('done', done.has(a.dataset.page)));
+  const paintDone = () => {
+    $$('.side nav a').forEach(a => a.classList.toggle('done', done.has(a.dataset.page)));
+    $$('.journey-step').forEach(li => {
+      const known = done.has(li.dataset.page);
+      li.classList.toggle('done', known);
+      const state = li.querySelector('.journey-state');
+      if (state) state.textContent = known ? 'known ✓' : 'available';
+    });
+  };
   paintDone();
+  // Returning learner, honest local state only: the front door says what this browser remembers.
+  // Nothing here is fabricated server progress; with no ticks the guest welcome below stands as-is.
+  const frontDoor = $('.front-door');
+  if (frontDoor && done.size > 0) {
+    const note = document.createElement('p');
+    note.className = 'resume-note';
+    note.textContent = 'welcome back, grug — ' + done.size + ' topic(s) marked known in this browser. the path below is picked up where you left off.';
+    frontDoor.prepend(note);
+  }
   const mark = $('#mark-done');
   if (mark) {
     const paint = () => mark.textContent = done.has(page) ? '✓ grug knows this one (click to undo)' : 'grug knows this one now';
@@ -361,9 +397,7 @@
   };
   const keyed = (candidate, hash) => !!hash && digest(candidate) === hash;
 
-  // The badge reports what this browser recorded: a count of quiz answers. A rung, a standing or an understanding is
-  // a server fact, established by a proof or a comprehension event, so no answer in localStorage can establish one
-  // here. The count says what happened; it never says what the reader can do.
+  // This counts this browser's records for the quiz UI. It is a count of answers, never a rung and never a standing.
   const rungLabel = () => {
     const m = mem();
     const recorded = Object.keys(m).filter(k => {
@@ -372,17 +406,22 @@
     }).length;
     return recorded === 1 ? '1 quiz answer recorded' : `${recorded} quiz answers recorded`;
   };
+  // A rung number is a server fact. `rungBadgeHtml` writes it from canonical state; the browser never derives one.
+  // An unstamped mount is a reader whose understanding the server has not marked demonstrated, so it says Pending
+  // and no number. A mount the server stamped, with a rung or a state, is left exactly as it arrived.
   const paintRung = () => {
-    const text = rungLabel();
-    $$('[data-rung]').forEach(el => { el.textContent = text; });
+    $$('[data-rung]').forEach(el => {
+      if (el.getAttribute && el.getAttribute('data-rung')) return;
+      if (el.getAttribute && el.getAttribute('data-rung-state')) return;
+      el.textContent = 'Pending';
+    });
   };
   paintRung();
-  window.addEventListener('grug-answered', paintRung);
 
   const paintScore = () => $$('section.round[data-topic]').forEach(sec => {
     const m = mem(), qs = $$('.q', sec), got = qs.filter(q => m[q.dataset.q]?.last === 'got').length;
     const el = $('.grill-score', sec);
-    if (el) el.textContent = got === qs.length ? `grug proud. junior know all ${qs.length}.` : `grug know ${got} of ${qs.length} so far.`;
+    if (el) el.textContent = got === qs.length ? `all ${qs.length} of ${qs.length} answers right.` : `grug know ${got} of ${qs.length} so far.`;
   });
 
   // A miss names why the keyed answer is right in the feedback the reader is looking at. The reason travels on the
@@ -607,7 +646,7 @@
     $('#pq-next').addEventListener('click', show);
     window.addEventListener('grug-answered', stats);
     quizFns = { levels, pick, show, stats };
-    show(); paintRung();
+    show();
   }
 
   // ── search every topic: the index loads the first time the box is used ──
@@ -748,8 +787,8 @@
     document.addEventListener('click', e => { if (!e.target.closest('.search')) closeSearch(); });
   }
 
-  // The pop quiz writes its card after the script starts, so paint the badge once more when the page is built.
-  paintRung();
+  // The pop quiz writes its card after the script starts. The badge itself is server-computed and shipped in the
+  // markup, so nothing is painted again here.
 
   // The engine's JS harness sets this flag before loading the script. It opens the same functions the page calls so
   // a test can read what they compute; a page never sets it, so the browser gets no extra global.

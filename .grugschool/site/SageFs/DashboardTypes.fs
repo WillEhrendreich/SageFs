@@ -1,10 +1,10 @@
-<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<!doctype html><html lang="en" data-theme="day"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
 <title>SageFs/DashboardTypes.fs</title>
 <link rel="stylesheet" href="../grug.css">
 <link rel="stylesheet" href="../art/art.css">
-<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
 </head><body class="source-viewer">
 <p class="back"><a href="../index.html">back to the school</a></p>
 <h1>SageFs/DashboardTypes.fs</h1>
@@ -1545,7 +1545,7 @@
 <a id="L1534"></a><span class="ln">1534</span>    <span class="hljs-comment">/// The &quot;Since green&quot; comparison point of a session: the walk&#39;s values at the last settle of the test loop with a pass and no failure.</span>
 <a id="L1535"></a><span class="ln">1535</span>    <span class="hljs-comment">/// It is taken where the loop settles (the daemon&#39;s model hook), never while this snapshot is drawn, so a read answers the same</span>
 <a id="L1536"></a><span class="ln">1536</span>    <span class="hljs-comment">/// whether or not a browser was open when the tests went green and then red.</span>
-<a id="L1537"></a><span class="ln">1537</span>    <span class="hljs-title">GetSinceGreen</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">SinceGreen</span>.<span class="hljs-title">Green</span>
+<a id="L1537"></a><span class="ln">1537</span>    <span class="hljs-title">GetSinceGreen</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">SinceGreen</span>.<span class="hljs-title">Green</span>; <span class="hljs-title">GetBufferStanding</span><span class="hljs-symbol">:</span> string <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">Tweak</span>.<span class="hljs-title">LoopFreshness</span>.<span class="hljs-title">BufferStanding</span>
 <a id="L1538"></a><span class="ln">1538</span>    <span class="hljs-comment">/// Read current EvalTimeline stats from the shared feature push state.</span>
 <a id="L1539"></a><span class="ln">1539</span>    <span class="hljs-title">GetEvalTimeline</span><span class="hljs-symbol">:</span> unit <span class="hljs-symbol">-&gt;</span> <span class="hljs-title">Features</span>.<span class="hljs-title">EvalTimeline</span>.<span class="hljs-title">TimelineStats</span>
 <a id="L1540"></a><span class="ln">1540</span>    <span class="hljs-comment">/// Read current daemon health snapshot from the shared feature push state.</span>

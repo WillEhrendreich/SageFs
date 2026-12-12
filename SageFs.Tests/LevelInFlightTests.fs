@@ -63,7 +63,7 @@ let tests =
             WorkingDir = Path.GetDirectoryName fsharpCoreFixtureProject }
       let args = { mkCommonActorArgs quietLogger false ignore loadConfig with FsiKind = SessionKinds.Isolated }
       let! session = within TestTimeouts.sessionReadyColdBuild (createActor args |> Async.AwaitTask |> Started.asTask)
-      let keeper = LevelKeeper(session.Actor, fun () -> DynamicTests.Absent)
+      let keeper = LevelKeeper(session.Actor, (fun () -> DynamicTests.Absent), (fun () -> async { return HostlessApp.NotRunning }))
       // What each run saw of the host (the maps array is replaced with the host) when it started and when it ended.
       let hostOfRun1AtStart = ref (box null)
       let hostOfRun1AtEnd = ref (box null)

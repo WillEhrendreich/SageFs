@@ -218,6 +218,7 @@ let liveTestingVisibilityTests = testList "live testing visibility" [
       GetLiveTestingStatus = fun _ -> ""
       GetLiveTestActivity = fun _ -> activity
       GetSinceGreen = fun _ -> SageFs.Features.Tweak.SinceGreen.Green.NoGreenYet
+      GetBufferStanding = fun _ -> SageFs.Features.Tweak.LoopFreshness.BufferStanding.Unknown
       GetEvalTimeline =
         fun () -> SageFs.Features.EvalTimeline.TimelineState.empty |> SageFs.Features.EvalTimeline.timelineStats 20
       GetDaemonHealth = fun () -> None
@@ -266,6 +267,28 @@ let liveTestingVisibilityTests = testList "live testing visibility" [
     let! built =
       buildDashboardSnapshot (snapshotInput (mkQueries activity) (mkInfra ()) (WorkerProtocol.SessionId.validate "session-1" |> Result.defaultValue (WorkerProtocol.SessionId.newId ())) (WorkerProtocol.SessionId.newId ()) None [] SageFs.Server.DashboardPanelContext.FrictionPanelOptIn.NotOptedIn)
     return built.Snapshot.LiveTestingPanel |> renderNode
+  }
+
+  let bindingsPanelFor (standing: SageFs.Features.Tweak.LoopFreshness.BufferStanding) = task {
+    let queries = { mkQueries (SageFs.Features.LiveTestActivity.LiveTestActivity.Settled (tally 3 0)) with GetBufferStanding = fun _ -> standing }
+    let! built =
+      buildDashboardSnapshot (snapshotInput queries (mkInfra ()) (WorkerProtocol.SessionId.validate "session-1" |> Result.defaultValue (WorkerProtocol.SessionId.newId ())) (WorkerProtocol.SessionId.newId ()) None [] SageFs.Server.DashboardPanelContext.FrictionPanelOptIn.NotOptedIn)
+    return built.Snapshot.BindingsPanel |> renderNode
+  }
+
+  testTask "WHY — a settled loop ahead of its buffer draws the buffer-ahead chip through the dashboard snapshot, and an unknown standing stays current" {
+    let! ahead = bindingsPanelFor SageFs.Features.Tweak.LoopFreshness.BufferStanding.Ahead
+    ahead |> Expect.stringContains "the word is the buffer-ahead word" ">buffer ahead<"
+    ahead
+    |> Expect.stringContains "the title is the buffer-ahead detail"
+         (sprintf "title=\"%s\"" (SageFs.Features.Tweak.LoopFreshness.detail SageFs.Features.Tweak.LoopFreshness.Freshness.BufferAhead))
+    (ahead.Split([| "data-testid=\"live-freshness\"" |], System.StringSplitOptions.None).Length - 1)
+    |> Expect.equal "exactly one freshness chip" 1
+    let! control = bindingsPanelFor SageFs.Features.Tweak.LoopFreshness.BufferStanding.Unknown
+    control |> Expect.stringContains "the control word is current" ">current<"
+    control
+    |> Expect.stringContains "the control title is the current detail"
+         (sprintf "title=\"%s\"" (SageFs.Features.Tweak.LoopFreshness.detail SageFs.Features.Tweak.LoopFreshness.Freshness.Current))
   }
 
   testTask "buildDashboardSnapshot carries rebuilding status into the live testing panel" {

@@ -1,10 +1,10 @@
-<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<!doctype html><html lang="en" data-theme="day"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
 <title>AGENTS.md</title>
 <link rel="stylesheet" href="grug.css">
 <link rel="stylesheet" href="art/art.css">
-<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
 </head><body class="source-viewer">
 <p class="back"><a href="index.html">back to the school</a></p>
 <h1>AGENTS.md</h1>
@@ -440,4 +440,7 @@
 <a id="L429"></a><span class="ln"> 429</span>  - One push to master is one release. The pipeline publishes the version at the tip, so a push carrying two release bumps loses the first one silently: 0.6.920, 0.6.921 and 0.6.922 were committed and pushed this way and never reached NuGet. The pre-push hook refuses a range that carries more than one release commit
 <a id="L430"></a><span class="ln"> 430</span>  - Do not add Version attributes to PackageReference elements
 <a id="L431"></a><span class="ln"> 431</span>  
+<a id="L432"></a><span class="ln"> 432</span>  ## Mandatory roast and sign-off gate
+<a id="L433"></a><span class="ln"> 433</span>  Owner instruction (2026-12-05): Before signing off on every completed work package, load and follow the actual `roast-me` skill at `~/Work/skills/roast-me/SKILL.md` (or invoke `/roast-me` if supported). Audit the changed slice and its integration boundaries, preferably through an independent reviewer. Record file:line evidence, verdict, risks and fix queue. Do not modify code during the roast itself. Afterward fix critical findings, rerun relevant validation and repeat the roast until approved; document unresolved blockers honestly. Do not claim completion without this gate. Continue to the next independent task after sign-off. Re-read this instruction before every sign-off.
+<a id="L434"></a><span class="ln"> 434</span>  
 </pre></body></html>

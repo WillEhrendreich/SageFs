@@ -92,6 +92,52 @@ let tests = testList "SseDedupKey" [
       (before <> after)
       |> Expect.isTrue "a decision that changed no row must still reach the stream"
 
+    testCase "WHY — a buffer-standing flip on the primary cycle changes the key, both ways, because the chip is pushed view" <| fun () ->
+      let content = AnalysisIdentity.ofContent "let x = 1"
+      let other = AnalysisIdentity.ofContent "let x = 2"
+      let withPrimaryStanding latest =
+        { baseModel with
+            LiveTesting =
+              { LiveTestCycleState.empty with
+                  RunBasis = RunBasis.FinishedEvaluated content
+                  LatestAnalysisIdentity = latest } }
+      let atLastEval = withPrimaryStanding (Some content) |> SseDedupKey.fromModel
+      let ahead = withPrimaryStanding (Some other) |> SseDedupKey.fromModel
+      (atLastEval <> ahead)
+      |> Expect.isTrue "AtLastEval -> Ahead must wake the stream (the chip word changed)"
+      (ahead <> atLastEval)
+      |> Expect.isTrue "Ahead -> AtLastEval must wake the stream (the chip word changed back)"
+
+    testCase "WHY — a buffer-standing flip on a background session's cycle changes the key" <| fun () ->
+      let content = AnalysisIdentity.ofContent "let x = 1"
+      let other = AnalysisIdentity.ofContent "let x = 2"
+      let withBackgroundStanding latest =
+        { baseModel with
+            PerSessionLiveTesting =
+              Map.ofList
+                [ "bg",
+                  { LiveTestCycleState.empty with
+                      RunBasis = RunBasis.FinishedEvaluated content
+                      LatestAnalysisIdentity = latest } ] }
+      let atLastEval = withBackgroundStanding (Some content) |> SseDedupKey.fromModel
+      let ahead = withBackgroundStanding (Some other) |> SseDedupKey.fromModel
+      (atLastEval <> ahead)
+      |> Expect.isTrue "a background session's chip flip must wake the stream"
+
+    testCase "key is unchanged when the standing does not change, only the identity behind it" <| fun () ->
+      let content = AnalysisIdentity.ofContent "let x = 1"
+      let other = AnalysisIdentity.ofContent "let x = 2"
+      let another = AnalysisIdentity.ofContent "let x = 3"
+      let withPrimaryStanding latest =
+        { baseModel with
+            LiveTesting =
+              { LiveTestCycleState.empty with
+                  RunBasis = RunBasis.FinishedEvaluated content
+                  LatestAnalysisIdentity = latest } }
+      let aheadOne = withPrimaryStanding (Some other) |> SseDedupKey.fromModel
+      let aheadTwo = withPrimaryStanding (Some another) |> SseDedupKey.fromModel
+      aheadOne |> Expect.equal "Ahead against the same preserved identity is the same standing" aheadTwo
+
     testCase "key changes when generation advances" <| fun () ->
       let before = SseDedupKey.fromModel baseModel
       let after = baseModel |> withGeneration 42 |> SseDedupKey.fromModel

@@ -1,0 +1,5 @@
+# Owner release focus — 2026-12-06 15:14 CST
+
+SageFS is critical infrastructure for the active GrugSchool and SageTech workers. The OpenCode MCP executable discovery issue was fixed locally, but recurring HTTP 400 initialize/session errors remain. The MCP lane owns the bridge lifecycle regression: prove real client initialization, tool calls, stale-session recovery and concurrency using disposable sessions. Coordinate with release ownership; avoid duplicate edits. The release lane owns a verified public NuGet release, clean installed-user acceptance and timed FSAdvent rehearsal for December 12. Incorporate the MCP fix into a verified release. Do not restart the shared daemon or terminate active workers without coordination. Avoid speculative features and unnecessary gate redesign. Record observed evidence, commit coherent slices and distinguish local release commits from actual publication.
+
+Owner follow-up: after the active MCP reconnect repair, close the friction feedback loop before unrelated features. See [FRICTION-FEEDBACK-2026-12-06.md](FRICTION-FEEDBACK-2026-12-06.md) and the roadmap.

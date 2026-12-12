@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Customer-visible native GUI launch and worker recovery failures</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="customer-visible-native-gui-launch-and-worker-recovery-failures">Customer-visible native GUI launch and worker recovery failures</h1>
+<p>Owner's FSAdvent rehearsal, December 11 2026, released SageFS 0.6.1023+6e87b7c; HotReloadRumble, Raylib-cs 8.1.0, Linux Hyprland.
+Do not disrupt recording or run heavy tests before owner clears freeze. This is an explicit high-priority product reliability issue, not an instruction to publish an untested patch.</p>
+<ol>
+<li>SDK10.0.404 FCS plus project's FSharp.Core 11.0.100 caused MissingMethodException RunSynchronouslyImmediate on startup, host overlay core hash 3882d154d637. Project SDK pin aligned to 11.0.100, solution builds clean and actual FSI eval minTimeScale returns 0.05f. SDK10/FSharp.Core11 must receive compatibility diagnostic or compatible supported pairing before FSI launch. Test cross-SDK matrix, exact method ABI and deterministic diagnostics; do not silently rewrite customer project.</li>
+<li>Original systemd user daemon PID1567 lacked DISPLAY and WAYLAND_DISPLAY, while desktop session had DISPLAY=:0 and WAYLAND_DISPLAY=wayland-1. Native game startup repeatedly SIGSEGV (coredumps 3171175,3174381,3196758,3322369,3331672,3334234). GUI-aware separate daemon on 37759 launched game successfully 11:17:23 but worker connection lost 11:18:05, no corresponding coredump; separate unexplained exit/restart not proven to be display-related. Normal daemon restarted at 11:43 only after confirming sole session was non-running game; new PID3344726 inherits desktop environment, same binary. User's normal port37749 available again. Need reliable supported launch with correct desktop environment, preflight for missing GUI context when known native graphical workload, safe diagnostic rather than segfault, no arbitrary display guessing or global environment mutation. Test headless service, graphical login after service launch, stale/unavailable display, CLI/editor launch, Raylib sample.</li>
+<li>ValueReadTracking.readerIdOf throws InvalidOperationException on reflection caller MetadataToken during discoverLeafTests (seven Expecto bindings); dynamic methods need explicit identity handling or evidence-bearing conservative fallback, no loss of discovered test coverage. Reproduce with real Expecto discovery fixture.</li>
+<li>A worker disappeared after successful graphical launch; session later Ready but app absent. Need durable session event containing worker PID, exit reason/status, watchdog decisions, app loss and recovery, including when no coredump. Do not mark app running based on Ready. Verify actual game window and sustained stability beyond watchdog bounds; then demonstrate real hot patch. No weakening watchdog based on conjecture.
+Evidence: ~/.SageFs/workers/{0931234d,1b3bf64a,f30ff5c0,6d522156}.log; ~/.local/state/sagefs-fsadvent-recording-20261211/desktop-daemon/workers/c8ab25cb.log and mcp-server20261211.log; systemd journal and coredump metadata. Original project SDK backup ~/.local/state/sagefs-fsadvent-recording-20261211/HotReloadRumble.global.json.original.</li>
+</ol>
+<h2 id="additional-release-blocking-reproduction-12011203-cst">Additional release-blocking reproduction — 12:01–12:03 CST</h2>
+<p>Disposable copies of HotReloadRumble on desktop-aware daemon 37759, same released binary, Game.fsproj only, actual Hyprland window title read via hyprctl:</p>
+<ul>
+<li>Private toScreen helper retained. In Render.draw, add SetWindowTitle with literal A, then save B. Build clean, app opens, but watcher reports &ldquo;draw uses toScreen, which is not public, so it cannot be patched in place; restarting the app&rdquo;. Original PID 3438101; state transitions Starting, worker replaced. This is deliberate restart rather than native crash. Expose specific unsupported dependency + restart consequence + remedy in user-facing status, before destructive fallback where feasible. Fixture ~/.local/state/sagefs-fsadvent-recording-20261211/rumble-patch-proof.W2sR1d; worker 52a49114.log.</li>
+<li>Public helper control: change only helper accessibility and title; A-&gt;B-&gt;C applied in actual game window with same PID3440169; worker log confirms both metadata deltas and then automatic FSI hard resets (&ldquo;Nothing in the FSI host would be lost: bringing it up to the patched build&rdquo;). At 18:02:31.825Z daemon loses worker connection; after 5s window missing, stop-app returned 502, replacement worker 3445437 Ready/NotRunning. No coredump. Reproduce this specifically rather than assume missing desktop context is sufficient. Suspect automatic REPL leveling/lifecycle interactions, not yet proven causal. Fixture ~/.local/state/sagefs-fsadvent-recording-20261211/rumble-public-helper-proof.mNA0yz/{verify.py,patch-proof.log}; worker a169ab05.log. Both test sessions cleaned up through stop_session.</li>
+<li>Retained REPL control: same public helper, eval let recordingMarker = 42 before run-app. ReplLeveling.HostHolds.afterEvalStarted counts normal evals and should defer automatic leveling. Same PID3452940 observed A-&gt;B-&gt;C. Sustained stability check pending at this entry; see final fixture log ~/.local/state/sagefs-fsadvent-recording-20261211/rumble-retained-repl-proof.I8RuMu/patch-proof.log and worker 2e7b8361.log. This is a diagnostic/recording workaround, not product acceptance.</li>
+</ul>
+<p>Owner requirement: real application verification AND actionable feedback on failures before recording. Prioritize resolving post-patch process loss and private dependency restart feedback next; use true visible behavior, unchanged process, retained application state, multiple edits, sustained runtime beyond watchdog bounds, and accurate REPL freshness. If patch impossible, provide exact reason, what will be lost, and supported recovery/action in editor/dashboard/MCP, not generic Ready or a worker-log-only reason. Do not weaken monitoring or force public helpers in customer code as product fix. Current independent worker slice addresses dynamic caller test discovery; do not mistake review receipts for the runtime fix.</p>
+<p>Retained REPL control completed: both A-&gt;B and B-&gt;C verified same game PID3452940, six 5-second checks afterward all Ready/Running with unchanged PID and title C (30s post-patch). This is strong differential evidence implicating automatic leveling, not proof of its exact internal failure. Explicit stop-app returned HTTP500; record as separate unverified shutdown issue, inspect reason and fix with repeated launch/stop acceptance. Retained REPL binding is only a temporary diagnostic/workaround; REPL and live tests may intentionally remain behind app. Do not promote release based on this control alone.</p>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

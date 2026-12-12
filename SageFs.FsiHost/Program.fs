@@ -148,7 +148,7 @@ let installNativeResolution () : NativeFacts =
   let facts, problems = NativeAssets.currentFacts files
   for problem in problems do
     eprintfn "[fsihost] native assets: %s" problem
-  NativeResolution.install (fun message -> eprintfn "[fsihost] %s" message) (NativeAssets.directories facts.Compatible facts.Packages)
+  NativeResolution.install ignore (fun message -> eprintfn "[fsihost] %s" message) (NativeAssets.directories facts.Compatible facts.Packages)
   facts
 
 /// A native library that will not load can end the process from a thread no eval is waiting on (a finalizer, a timer):

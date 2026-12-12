@@ -325,4 +325,36 @@ let reflectionReadTrackingTests =
       let app2, tracker2, _ = started ReflectionReadMode.ProbeCallers quiet
       app2.ReadAndKeep.Invoke app2.Greeting
       orFailClosed app2 tracker2 (fun () -> (verdictFor app2 tracker2 |> held).Reader |> Expect.stringContains "seen again" "Callers.ReadAndKeep")
+
+    testCase "WHY — a patch-shaped caller (an owner-typed dynamic method) reads as unknown instead of throwing out of the getter" <| fun _ ->
+      // Hot-reload patch code reaches the getter as a generated method with a declaring type and no
+      // metadata token. Naming it used to throw inside the getter, and discovery dropped the binding.
+      let app = emitApp ()
+      let tracker = Tracker({ Mode = ReflectionReadMode.ProbeCallers; HotLoop = quiet; Tiering = TieringChoice.TieringOffWhileWatching }, ReflectionClock.system)
+      tracker.Track [ app.Assembly ]
+      let getter = app.Greeting.GetGetMethod()
+      let patchCaller (name: string) : Func<string> =
+        let dm = DynamicMethod(name, typeof<string>, [||], getter.DeclaringType, true)
+        let il = dm.GetILGenerator()
+        il.Emit(OpCodes.Call, getter)
+        il.Emit(OpCodes.Ret)
+        dm.CreateDelegate(typeof<Func<string>>) :?> Func<string>
+      let first = patchCaller "get_greeting_Patch1"
+      let second = patchCaller "get_other_Patch1"
+      first.Invoke() |> Expect.equal "the patch-shaped caller still gets the value" "hello"
+      second.Invoke() |> Expect.equal "a second distinct patch caller gets the same value" "hello"
+      let ledger = tracker.Ledger
+      // A DynamicMethod's DeclaringType is null at runtime, so its displayName is the bare method name.
+      let display (name: string) = name
+      let unknown = ledger.UnknownReads |> Map.tryFind app.ValueKey |> Option.defaultValue []
+      unknown |> List.contains (display "get_greeting_Patch1")
+      |> Expect.isTrue "filed unknown under its own display name"
+      unknown |> List.contains (display "get_other_Patch1")
+      |> Expect.isTrue "the second caller filed under its own display name"
+      ledger.Readers.Keys
+      |> Seq.forall (fun k -> not ((k : string).StartsWith "generated:"))
+      |> Expect.isTrue "no fallback entry in Readers"
+      ledger.Status.Keys
+      |> Seq.forall (fun k -> not ((k : string).StartsWith "generated:"))
+      |> Expect.isTrue "no ReaderRan sighting under a generated key"
   ]

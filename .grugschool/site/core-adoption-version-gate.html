@@ -1,50 +1,31 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="night">
+<html lang="en" data-theme="day">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>core adoption happens before the worker exists</title>
     <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="tokens.css">
+    <link rel="stylesheet" href="layout.css">
     <link rel="stylesheet" href="grug.css">
     <link rel="stylesheet" href="art/art.css">
-    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
     <script src="quiz-titles.js"></script>
   </head>
   <body data-page="core-adoption-version-gate">
     <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a><nav class="here" aria-label="where you are"><ol><li><a href="core-adoption-version-gate.html" data-page="core-adoption-version-gate" aria-current="page">core adoption happens before the worker exists</a></li></ol></nav></aside>
       <main id="main">
-        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <div class="page-lesson">
 <div class="lesson">
 <h1 id="core-adoption-happens-before-the-worker-exists">core adoption happens before the worker exists</h1>
-<p class="meta"><strong class="tag">staff grug (level 4 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: native-binder-boundary, three-fact-adoption, stale-copy-repair, private-host-root</strong><strong class="tag">needs: daemon-worker-model</strong></p>
 <section class="lesson-context">
 <p class="already"><strong class="context-label">already</strong>You know each session's worker spawns from the daemon's shared host directory.</p>
 <p class="learns"><strong class="context-label">here</strong>This page reads HostCoreAdoption, so you can say which project FSharp.Core a host adopts, why a stale same-version copy is removed, and what a refusal names.</p>
 </section>
-          <div class="page-facts">
-          <p><b>Page:</b> core adoption happens before the worker exists</p>
-          <p><b>Job:</b> explanation</p>
-          <p><b>Level:</b> staff grug (level 4 of 6)</p>
-          <p><b>Source lines:</b></p><ul>
-            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L32"><code>SageFs.Core/HostCoreAdoption.fs:32#launched</code></a></li>
-            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L118"><code>SageFs.Core/HostCoreAdoption.fs:118#SHA256.HashData</code></a></li>
-            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L145"><code>SageFs.Core/HostCoreAdoption.fs:145#CLOCK</code></a></li>
-            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L189"><code>SageFs.Core/HostCoreAdoption.fs:189#STALE</code></a></li>
-            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L257"><code>SageFs.Core/HostCoreAdoption.fs:257#removeStaleCopiesFor</code></a></li>
-            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L271"><code>SageFs.Core/HostCoreAdoption.fs:271#substitutes</code></a></li>
-          </ul>
-          </div>
-<details class="tool-notes">
-          <summary>why grug give these 5 tool notes</summary>
-<a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
-<a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
-<a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
-<a class="tool-note again" href="why-grug-tools.html#tool-demon-watch">why grug give the demon watch</a>
-<a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
-        </details>
-<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<p class="meta"><strong class="tag">staff grug (level 4 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: native-binder-boundary, three-fact-adoption, stale-copy-repair, private-host-root</strong><strong class="tag">needs: daemon-worker-model</strong></p>
 <div class="callout demon"><strong class="callout-label">demon watch: complexity spirit demon may lurk here</strong><p>grug measure <code>SageFs.Core/HostCoreAdoption.fs</code>:</p><ul><li>reflection in 1 place (line 5): reflection reads types while the program runs, so the compiler does not check what it does</li></ul><p>this sign only tells grug where to look. open the file and look before grug says the demon is there.</p></div>
 
 <h2 id="why">why</h2>
@@ -85,6 +66,28 @@
 <p>The cited file <code>SageFs.Core/HostCoreAdoption.fs</code> ships with this site at the same path. Run the command from the school folder, or <a href="SageFs.Core/HostCoreAdoption.fs">open SageFs.Core/HostCoreAdoption.fs</a>.</p>
 </div>
 <p>The build widens the definition to the three-part condition. Read it beside the three arms of <code>decide</code>. The stale predicate exists so the daemon can repair the copy before spawn instead of merely refusing it.</p>
+<div class="callout kind-explanation"><strong class="callout-label">explanation</strong><p>this page says why the code has this shape and what a reader must be careful of.</p></div>
+<details class="tool-notes">
+          <summary>why grug give these 5 tool notes</summary>
+<a class="tool-note again" href="why-grug-tools.html#tool-proof">why grug give the proof</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-grill">why grug give the grill</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-quiz-why">why grug give the why under an answer</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-demon-watch">why grug give the demon watch</a>
+<a class="tool-note again" href="why-grug-tools.html#tool-fit-map">why grug give the fit map</a>
+        </details>
+          <div class="page-facts">
+          <p><b>Page:</b> core adoption happens before the worker exists</p>
+          <p><b>Job:</b> explanation</p>
+          <p><b>Level:</b> staff grug (level 4 of 6)</p>
+          <p><b>Source lines:</b></p><ul>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L32"><code>SageFs.Core/HostCoreAdoption.fs:32#launched</code></a></li>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L118"><code>SageFs.Core/HostCoreAdoption.fs:118#SHA256.HashData</code></a></li>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L145"><code>SageFs.Core/HostCoreAdoption.fs:145#CLOCK</code></a></li>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L189"><code>SageFs.Core/HostCoreAdoption.fs:189#STALE</code></a></li>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L257"><code>SageFs.Core/HostCoreAdoption.fs:257#removeStaleCopiesFor</code></a></li>
+            <li><a href="SageFs.Core/HostCoreAdoption.fs.html#L271"><code>SageFs.Core/HostCoreAdoption.fs:271#substitutes</code></a></li>
+          </ul>
+          </div>
         </div>
 <details class="fit">
           <summary>reference: every connection to this page</summary>
@@ -103,8 +106,7 @@ flowchart LR
 </div>
         </details>
         </div>
-        <p class="rung" data-rung></p>
-        <p class="rung-note">this badge records quiz answers with a difficulty from 1 to 6. it does not measure independence or responsibility.</p>
+        <p class="rung" data-rung-state="pending">Pending</p>
 <h2 id="grill">grill: check what you know</h2>
 <p class="why-next">Grug asks. Say the answer out loud, then tap. Grug remembers what you miss and asks again in the pop quiz.</p>
 <p class="tag-legend">the number is a question's difficulty from 1 to 6. a coloured chip marks a question that asks for a change, an effect or a judgment, declared in the quiz row. the rung badge records quiz answers: two right at a level and the levels below it, with a declared transfer question at level 5 or 6. it does not certify independence or responsibility. the questions are <strong class="tag lv skim lv1">level 1 of 6</strong> recall a fact; <strong class="tag lv skim lv2">level 2 of 6</strong> recall a detail; <strong class="tag lv nice lv3">level 3 of 6</strong> trace a path; <strong class="tag lv nice lv4">level 4 of 6</strong> trace a longer path; <strong class="tag lv must lv5">level 5 of 6</strong> predict or judge; <strong class="tag lv must lv6">level 6 of 6</strong> judge a transfer.</p>
@@ -139,6 +141,7 @@ flowchart LR
           </div>
         </section>
 <p class="done-row"><button id="mark-done" class="pill-btn" type="button">grug knows this one now</button></p>
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <nav class="next" id="next-mount" aria-label="neighbouring pages" data-page="core-adoption-version-gate"><span class="path-position">step 18 of 46</span> </nav>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>

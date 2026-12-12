@@ -4,6 +4,11 @@
 
 @font-face { font-family: "Source Serif 4"; src: url("source-serif-4-latin-wght-normal.woff2") format("woff2"); font-weight: 200 900; font-display: swap; }
 @font-face { font-family: "Public Sans";   src: url("public-sans-latin-wght-normal.woff2") format("woff2");   font-weight: 100 900; font-display: swap; }
+/* The deployed landing page's own lettering (Fredoka display, Nunito body), shipped with the site so a
+   generated school reads as the same product from its first paint. */
+@font-face { font-family: "Fredoka";       src: url("fredoka-var.woff2") format("woff2");                   font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "Nunito";        src: url("nunito-var.woff2") format("woff2");                    font-weight: 400 800; font-display: swap; }
+@font-face { font-family: "Nunito";        src: url("nunito-italic-var.woff2") format("woff2");            font-weight: 400; font-style: italic; font-display: swap; }
 
 :root {
   --cave:    #16120e;
@@ -12,6 +17,7 @@
   --rock-2:  #342920;
   --line:    #4a3b2c;
   --bone:    #f0e6d2;
+  --bone-night: #f0e6d2;
   --bone-2:  #cdbfa6;
   --ember:   #f2a33a;
   --ember-2: #ffc46b;
@@ -23,31 +29,33 @@
   --code-bg: #0f0c09;
   --shadow:  0 2px 0 #0008, 0 10px 30px #0006;
   --serif: "Source Serif 4", "Iowan Old Style", Georgia, serif;
-  --display: var(--serif);
-  --sans:  "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Headings are carved-sign heavy sans (the boards' hewn lettering), not the serif prose voice. */
+  --display: "Fredoka", "Trebuchet MS", Verdana, sans-serif;
+  --sans:  "Nunito", "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --on-ember: #1a1208;
   --mono:  ui-monospace, "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
   --stone: 14px 6px 12px 8px;       /* a rock is never a rectangle */
   --stone-2: 6px 14px 8px 12px;
 }
 :root[data-theme="day"] {
-  --cave:    #f4ecda;
-  --cave-2:  #efe5cf;
-  --rock:    #e8dcc0;
-  --rock-2:  #dccfae;
-  --line:    #c3b18a;
-  --bone:    #2a2017;
-  --bone-2:  #5a4a38;
-  --ember:   #8a4600;
-  --ember-2: #8a4600;
-  --on-ember: #fffaf0;
-  --fire:    #9c3417;
-  --moss:    #2f631f;
+  /* The landing page's warm paper world: paper ground, stone panels, ink-brown text. */
+  --cave:    #f2e3c4;
+  --cave-2:  #fbf2de;
+  --rock:    #f8ecd2;
+  --rock-2:  #ecd9b4;
+  --line:    #c8ad80;
+  --bone:    #3a2a1b;
+  --bone-2:  #68513a;
+  --ember:   #b9652a;
+  --ember-2: #a8501f;
+  --on-ember: #fff8e9;
+  --fire:    #b34e3a;
+  --moss:    #5c7139;
   --sky:     #1a5b78;
   --clay:    #a8362b;
   --plum:    #7a3d96;
-  --code-bg: #fbf6ea;
-  --shadow:  0 1px 0 #0002, 0 8px 24px #0001;
+  --code-bg: #fff8e9;
+  --shadow:  0 2px 0 rgba(58,42,27,.16), 0 10px 24px rgba(58,42,27,.18);
 }
 
 * { box-sizing: border-box; }
@@ -61,25 +69,48 @@ body {
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
 }
+/* Day is the boards' bright sandstone world, not night with the lights on: a warm paper ground
+   under the same ember glow, so the stone panels sit in daylight. */
+:root[data-theme="day"] body {
+  background-image:
+    url("art/rock-paper-texture.png"),
+    url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .25 0 0 0 0 .12 0 0 0 .10 0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23g)'/%3E%3C/svg%3E"),
+    radial-gradient(rgba(58,42,27,.10) 1px, transparent 1.2px),
+    radial-gradient(1200px 500px at 85% -10%, #f2a33a26, transparent 60%),
+    linear-gradient(#f7ecd2, #eee0c0);
+  background-size: 320px 320px, 140px 140px, 90px 90px, auto, auto;
+  background-blend-mode: soft-light, multiply, normal, normal, normal;
+}
 a { color: var(--ember-2); text-underline-offset: 3px; text-decoration-thickness: 1px; }
 a:hover { color: var(--fire); }
 ::selection { background: var(--ember); color: var(--on-ember); }
 :focus-visible { outline: 3px solid var(--ember); outline-offset: 2px; border-radius: 4px; }
 
 /* ───────── frame ───────── */
-.frame { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr) 15rem; min-height: 100vh; }
-/* A page with no headings has no table of contents. Do not hold an empty 15rem rail open beside its copy. */
-.frame:where(.no-toc) { grid-template-columns: 17.5rem minmax(0, 1fr); }
-.side { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; scrollbar-gutter: stable; padding: 1.2rem 1rem 3rem; border-right: 2px dashed var(--line); background: var(--cave-2); }
-.toc  { position: sticky; top: 4.6rem; align-self: start; max-height: calc(100vh - 5.5rem); overflow: auto; padding: 0 1.2rem 2rem 0.4rem; font-size: 0.86rem; }
+.frame { min-height: 100vh; }
+/* No permanent documentation rail: navigation is a drawer the reader opens on demand from the
+   schoolbar, at every width. The outline and the on-this-page list are drawers, never columns. */
+.schoolbar { position: sticky; top: 0; z-index: 70; display: flex; align-items: center; gap: .6rem; padding: .5rem .9rem; background: var(--cave-2); border-bottom: 2px dashed var(--line); }
+.schoolbar .brand { margin: 0; }
+.schoolbar .brand svg { width: 2.2rem; height: 2.2rem; }
+.schoolbar .spacer { flex: 1; }
+.schoolbar button { font: 600 .8rem var(--sans); color: var(--bone); background: var(--rock); border: 1.5px solid var(--line); border-radius: var(--stone); padding: .3rem .65rem; cursor: pointer; }
+.schoolbar button:hover { background: var(--rock-2); border-color: var(--ember); }
+@media (max-width: 480px) { .schoolbar { flex-wrap: wrap; } .schoolbar .spacer { flex-basis: 100%; height: 0; } }
+.side { position: fixed; top: 0; left: 0; bottom: 0; width: min(20rem, 86vw); z-index: 80; transform: translateX(-105%); transition: transform .18s ease-out; overflow: auto; scrollbar-gutter: stable; padding: 1.2rem 1rem 3rem; border-right: 2px dashed var(--line); background: var(--cave-2); }
+.side.open { transform: none; box-shadow: var(--shadow); }
+.toc  { position: fixed; top: 0; right: 0; bottom: 0; width: min(18rem, 86vw); z-index: 80; transform: translateX(105%); transition: transform .18s ease-out; overflow: auto; padding: 4.5rem 1rem 2rem 1.2rem; background: var(--cave-2); border-left: 2px dashed var(--line); font-size: 0.86rem; }
+.toc.open { transform: none; box-shadow: var(--shadow); }
+.scrim { display: none; position: fixed; inset: 0; z-index: 79; background: rgba(40, 25, 10, .35); }
+body:has(.side.open) .scrim, body:has(.toc.open) .scrim { display: block; }
+@media (scripting: none) { .side, .toc { position: static; transform: none; width: auto; } .scrim { display: none; } }
 main  { padding: 1.5rem 2.2rem 6rem; max-width: 56rem; width: 100%; margin-inline: auto; }
 main h1, main p, main li, main blockquote, main td, main th, .card { overflow-wrap: anywhere; }
-@media (max-width: 1200px) { .frame { grid-template-columns: 16rem minmax(0, 1fr); } .toc { display: none; } }
-@media (max-width: 800px) { .frame { grid-template-columns: minmax(0, 1fr); } .side { position: static; height: auto; border-right: 0; border-bottom: 2px dashed var(--line); } main { padding: 1rem 1rem 5rem; } }
+@media (max-width: 800px) { main { padding: 1rem 1rem 5rem; } }
 
 .brand { display: flex; gap: .7rem; align-items: center; text-decoration: none; color: var(--bone); margin-bottom: 1rem; }
 .brand svg { width: 3rem; height: 3rem; flex: none; }
-.brand strong, .brand b { font: 800 1.25rem/1.1 var(--serif); letter-spacing: -.01em; display: block; }
+.brand strong, .brand b { font: 700 1.35rem/1.1 var(--display); letter-spacing: -.01em; display: block; }
 .brand small { color: var(--bone-2); font-size: .78rem; }
 .side nav ol { list-style: none; margin: 0; padding: 0; counter-reset: ch; }
 .side nav li { margin: .1rem 0; }
@@ -99,7 +130,7 @@ main h1, main p, main li, main blockquote, main td, main th, .card { overflow-wr
 .tools button, .copy, .pill-btn { font: 600 .78rem var(--sans); color: var(--bone); background: var(--rock); border: 1.5px solid var(--line); border-radius: var(--stone); padding: .25rem .6rem; cursor: pointer; }
 .tools button:hover, .copy:hover, .pill-btn:hover { background: var(--rock-2); border-color: var(--ember); }
 
-.top { position: sticky; top: 0; z-index: 5; display: flex; gap: .8rem; align-items: center; padding: .6rem 0 .7rem; margin: -1.5rem 0 1rem; background: var(--cave); box-shadow: 0 12px 12px -10px var(--cave); }
+.top { display: flex; gap: .8rem; align-items: center; padding: .6rem 0 .7rem; margin: 0 0 1rem; }
 .search { flex: 1; position: relative; }
 .search input { width: 100%; font: 500 .95rem var(--sans); color: var(--bone); background: var(--rock); border: 2px solid var(--line); border-radius: var(--stone); padding: .5rem .8rem; }
 .search input::placeholder { color: var(--bone-2); }
@@ -117,7 +148,9 @@ main h1, main p, main li, main blockquote, main td, main th, .card { overflow-wr
 
 /* ───────── headings and prose ───────── */
 h1, h2, h3, h4 { font-family: var(--display); line-height: 1.15; letter-spacing: -.012em; }
-h1 { font-weight: 850; font-size: clamp(2.2rem, 5vw, 3.3rem); margin: .2rem 0 .4rem; }
+h1 { font-weight: 700; font-size: var(--gs-title-size, clamp(2.2rem, 5vw, 3.3rem)); margin: .2rem 0 .4rem; text-wrap: balance; }
+/* Carved relief in day: a pale lower edge under the dark letters, the cut-stone sign treatment. */
+:root[data-theme="day"] h1 { text-shadow: 0 2px 0 #ffffff80; }
 h1 + .lede { font-size: 1.2rem; color: var(--bone-2); max-width: 44rem; margin: 0 0 1.4rem; }
 h2 { font-weight: 800; font-size: 1.85rem; margin: 3.2rem 0 .8rem; padding-bottom: .35rem; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='9' viewBox='0 0 260 9'%3E%3Cpath d='M2 6 C 40 2, 80 8, 130 4 S 220 7, 258 3' stroke='%23f2a33a' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E") left bottom / 15rem 9px no-repeat; }
 :root[data-theme="day"] h2 { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='9' viewBox='0 0 260 9'%3E%3Cpath d='M2 6 C 40 2, 80 8, 130 4 S 220 7, 258 3' stroke='%238a4600' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"); }
@@ -151,6 +184,9 @@ a.src:hover { background: var(--rock-2); border-color: var(--ember); color: var(
 .say { display: grid; grid-template-columns: 4.2rem 1fr; gap: .9rem; margin: 1.3rem 0; align-items: start; }
 .say .who { display: grid; justify-items: center; gap: .15rem; font: 700 .68rem var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--bone-2); text-align: center; }
 .say .who svg { width: 3.6rem; height: 3.6rem; }
+.say .who .face { width: 3.6rem; height: 3.6rem; border-radius: 46% 54% 52% 48%; background-size: cover; background-position: top center; border: 2px solid var(--line); box-shadow: var(--shadow); display: block; }
+.say .who .face-sage { background-image: url("art/grug-sage.png"); }
+.say .who .face-learner { background-image: url("art/grug-learner.png"); }
 .say .bubble { position: relative; background: var(--rock); border: 2px solid var(--line); border-radius: var(--stone); padding: .2rem 1.1rem; box-shadow: var(--shadow); }
 .say .bubble::before { content: ""; position: absolute; left: -11px; top: 1.2rem; width: 18px; height: 18px; background: inherit; border-left: 2px solid var(--line); border-bottom: 2px solid var(--line); transform: rotate(45deg); }
 .say.junior .bubble { background: var(--cave-2); border-style: dashed; }
@@ -180,8 +216,18 @@ a.src:hover { background: var(--rock-2); border-color: var(--ember); color: var(
 .callout.kind-explanation { border-color: var(--plum); } .callout.kind-explanation > .callout-label { color: var(--plum); }
 
 /* the front door: a short box above the welcome, built only from data the school already holds */
-.front-door { margin: 1rem 0 1.6rem; padding: 1rem 1.2rem; background: var(--cave-2); border: 2px solid var(--ember); border-radius: var(--stone-2); }
+/* Stone strata edge, token-driven: a band-colour cut face with a gold seam line inside it.
+   The same treatment on every panel is what makes the page read as one rock system. */
+.front-door { margin: 1rem 0 1.6rem; padding: 1rem 1.2rem; background: var(--cave-2); border: 3px solid var(--gs-stone-edge, #8f6c42); border-radius: var(--stone-2); box-shadow: inset 0 -7px 0 color-mix(in srgb, var(--gs-accent, #c98a2d) 28%, transparent), inset 0 3px 0 color-mix(in srgb, var(--gs-gold, #c98a2d) 35%, transparent), var(--shadow); }
 .front-door h2 { color: var(--ember-2); margin: .2rem 0 .5rem; font: 700 .95rem/1.5 var(--sans); }
+.resume-note { color: var(--ember-2); font: 700 .95rem/1.5 var(--sans); margin: 0 0 .6rem; }
+.journey { list-style: none; margin: .8rem 0 1rem; padding: 0; max-width: 44rem; }
+.journey-step { display: flex; gap: .6rem; align-items: baseline; padding: .28rem 0; border-bottom: 1px dashed var(--line); }
+.journey-step .journey-state { font: 700 .68rem var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--bone-2); min-width: 6.2rem; }
+.journey-step.done .journey-state { color: var(--moss); }
+.journey-more { color: var(--bone-2); font-size: .9rem; padding-top: .3rem; }
+.journey-title { color: var(--ember-2); font: 700 .9rem/1.4 var(--sans); margin: 1rem 0 .2rem; }
+.journey-scope { color: var(--bone-2); font: .88rem/1.5 var(--sans); margin: 0 0 .4rem; max-width: 44rem; }
 .front-door q { color: var(--bone); }
 .front-door p.front-nomachine { color: var(--bone-2); font: .88rem/1.5 var(--sans); margin: .2rem 0 .5rem; }
 .front-door p.front-nomachine a { color: var(--ember-2); }
@@ -208,7 +254,7 @@ a.src:hover { background: var(--rock-2); border-color: var(--ember); color: var(
 .front-vocab { color: var(--bone-2); font-size: .85rem; }
 .front-vocab span { color: var(--bone-2); }
 /* one voice: a small facts card above the lesson, with no switch and no hidden twin */
-.page-facts { margin: .6rem 0 1rem; padding: .7rem .9rem; border: 2px solid var(--line); border-radius: var(--stone); background: var(--rock); }
+.page-facts { margin: .8rem 0 1.2rem; padding: .7rem .9rem; border: 3px solid var(--gs-stone-edge, #8f6c42); border-radius: var(--stone); background: var(--rock); box-shadow: inset 0 -7px 0 color-mix(in srgb, var(--gs-accent, #c98a2d) 28%, transparent), inset 0 3px 0 color-mix(in srgb, var(--gs-gold, #c98a2d) 35%, transparent), var(--shadow); }
 .page-facts p { margin: .3rem 0; color: var(--bone); font: .92rem/1.45 var(--sans); }
 .page-facts b { color: var(--ember-2); }
 .page-facts ul { margin: .3rem 0 .2rem; padding-left: 1.2rem; }
@@ -250,7 +296,7 @@ details.path-band figure.diagram { max-height: 24rem; }
 figure.diagram { margin: 1.6rem 0; padding: 1rem; background: var(--cave-2); border: 2px solid var(--line); border-radius: var(--stone-2); overflow: auto; }
 figure.diagram figcaption { font: 600 .84rem var(--sans); color: var(--bone-2); margin-top: .6rem; text-align: center; }
 figure.diagram .mermaid { display: block; text-align: center; }
-figure.diagram svg { height: auto; min-width: min(40rem, 100%); margin-inline: auto; }
+figure.diagram svg { height: auto; max-width: 100%; margin-inline: auto; display: block; }
 details.path-band figure.diagram { max-width: 27rem; margin-inline: auto; }
 details.path-band figure.diagram svg { min-width: 0; max-width: 25rem; }
 /* the band figure already draws the border, so the pre inside it must not draw a second one */
@@ -292,7 +338,7 @@ figure.diagram figcaption .scroll-cue-text::before { content: " ↔ "; }
 
 /* ───────── cards, steps, quiz ───────── */
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; margin: 1.4rem 0; }
-.card { background: var(--rock); border: 2px solid var(--line); border-radius: var(--stone); padding: .2rem 1rem .6rem; box-shadow: var(--shadow); }
+.card { background: var(--rock); border: 3px solid var(--gs-stone-edge, #8f6c42); border-radius: var(--stone); padding: .2rem 1rem .6rem; box-shadow: inset 0 -7px 0 color-mix(in srgb, var(--gs-accent, #c98a2d) 28%, transparent), inset 0 3px 0 color-mix(in srgb, var(--gs-gold, #c98a2d) 35%, transparent), var(--shadow); }
 .card h4 { margin: .8rem 0 .2rem; color: var(--ember-2); }
 .card p { font-size: .94rem; margin: .4rem 0; }
 .steps { counter-reset: step; list-style: none; padding: 0; }
@@ -399,18 +445,14 @@ body.source-viewer h1 { font: 700 1.1rem var(--mono); color: var(--ember-2); mar
 
 /* the line under a topic's heading: level, what it teaches, what it needs */
 .meta { display: flex; gap: .4rem; flex-wrap: wrap; margin: 0 0 1rem; }
+.meta .tag { max-width: 100%; overflow-wrap: anywhere; border-radius: 12px; }
 a.card { display: block; min-width: 0; overflow-wrap: anywhere; text-decoration: none; color: var(--bone); }
 li code, p code, td code, th code, blockquote code { overflow-wrap: anywhere; }
 a.card:hover { border-color: var(--ember); }
 a.card h4 { margin: .8rem 0 .2rem; }
 a.card small { color: var(--bone-2); font-family: var(--mono); font-size: .78rem; overflow-wrap: anywhere; }
 .side nav a .lv { display: none; }
-.menu { display: none; }
-@media (max-width: 800px) {
-  .menu { display: inline-block; }
-  .side nav { display: none; }
-  .side.open nav { display: block; }
-}
+.menu { display: inline-block; }
 .done-row { margin-top: 3rem; }
 
 /* ───────── answering a question on the page ───────── */
@@ -496,7 +538,7 @@ svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
 .callout.proof { border-color: var(--moss); background: color-mix(in srgb, var(--moss) 10%, var(--rock)); }
 .callout.proof > .callout-label { color: var(--moss); }
 .callout.proof > .callout-label::before { content: "✓ "; }
-.callout.proof pre { margin: .3rem 0 .6rem; }
+.callout.proof pre { margin: .3rem 0 .6rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .illustration-tag { display: inline-block; margin: 1rem 0 .2rem; padding: .05rem .6rem; font: 700 .72rem var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--plum); border: 1.5px dashed var(--plum); border-radius: 999px; }
 
 /* The risk ledger: the verdict a school gives each failure mode, as a badge. Colour carries it, and the word does too. */
@@ -602,23 +644,21 @@ svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
 .tool-entry .tool-why b { color: var(--ember-2); }
 
 /* ───────── the visual thesis, and the mutation a lesson shows ─────────
-   The thesis figure frames the one drawing a lesson opens with: generous space and a stone frame. A drawing wider
-   than the frame scrolls inside its own box, with a fading edge and a short hint so the cut is visible. The
+   The thesis figure frames the one drawing a lesson opens with: generous space and a stone frame. The primary
+   diagram stacks into the column at every width; only an authored detail-wide drawing scrolls. The
    mutation contrast puts the line as it was beside the line as the mutant carried it, with the declared
    expectation beside the recorded observation, in the cave's own colours. Day rules follow the night ones. */
-.thesis-diagram { max-width: 62rem; margin: 2rem 0 1.6rem; padding: 1.2rem 1.4rem 1.1rem; background: var(--cave-2); border: 2px solid var(--line); border-bottom: 4px solid var(--ember); border-radius: var(--stone-2); box-shadow: var(--shadow); }
-.thesis-frame { position: relative; display: flex; flex-direction: column; }
-.thesis-scroll { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-color: var(--ember) var(--rock); scrollbar-width: thin; }
-.thesis-scroll img { display: block; width: 100%; min-width: 46rem; max-width: 58rem; height: auto; margin-inline: auto; }
+.thesis-diagram { max-width: 62rem; margin: 2rem 0 1.6rem; padding: 1.2rem 1.4rem 1.1rem; background: var(--cave-2); border: 3px solid var(--gs-stone-edge, #8f6c42); border-bottom: 5px solid var(--ember); border-radius: var(--stone-2); box-shadow: inset 0 -7px 0 color-mix(in srgb, var(--gs-accent, #c98a2d) 22%, transparent), var(--shadow); }
 .thesis-diagram > img { display: block; max-width: 100%; height: auto; }
-.thesis-diagram figcaption { margin-top: .8rem; font: 600 .84rem var(--sans); color: var(--bone-2); text-align: center; }
-.thesis-hint { display: none; order: -1; margin: 0 0 .6rem; text-align: center; font: 600 .8rem var(--sans); color: var(--ember-2); }
-.thesis-hint::before { content: "↔ "; }
-@media (max-width: 86rem) {
-  .thesis-frame::after { content: ""; position: absolute; top: 1.9rem; right: 0; bottom: 0; width: 3.5rem; background: linear-gradient(to right, transparent, var(--cave-2)); pointer-events: none; }
-  .thesis-hint { display: block; }
+/* Primary teaching diagrams stack into the column at phone width (layout.css, generated from the
+   typed variant list). Only a diagram an author marks detail-wide may scroll sideways, inside
+   its own figure, where the frame — not the page — does the scrolling. */
+@media (max-width: 30rem) {
+  .page-lesson figure:has(> img.detail-wide) { overflow-x: auto; }
+  .page-lesson figure:has(> img.detail-wide) > img { min-width: 34rem; max-width: none; }
 }
-:root[data-theme="day"] .thesis-diagram { border-color: var(--line); border-bottom-color: var(--ember); box-shadow: 0 1px 0 #0002, 0 8px 24px #0001; }
+.thesis-diagram figcaption { margin-top: .8rem; font: 600 .84rem var(--sans); color: var(--bone-2); text-align: center; }
+:root[data-theme="day"] .thesis-diagram { border-color: var(--gs-stone-edge, #8f6c42); border-bottom-color: var(--ember); box-shadow: inset 0 -7px 0 color-mix(in srgb, var(--gs-accent, #c98a2d) 22%, transparent), 0 1px 0 #0002, 0 8px 24px #0001; }
 :root[data-theme="day"] .thesis-diagram figcaption { color: var(--bone-2); }
 
 .mutation-contrast { max-width: 72ch; margin: 2rem 0 1.6rem; padding: 1rem 1.3rem 1.1rem; background: var(--rock); border: 2px solid var(--line); border-bottom: 4px solid var(--fire); border-radius: var(--stone-2); box-shadow: var(--shadow); }
@@ -667,12 +707,8 @@ svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
 :root[data-theme="day"] .standing-inferred, :root[data-theme="day"] .standing-recommended { color: var(--ember); }
 :root[data-theme="day"] .standing-hypothetical, :root[data-theme="day"] .standing-unknown { color: var(--fire); }
 
-/* A declared hero sits in the same cave frame as the shared drawing, with its own words below the picture. The edge runs all the way round, and the colours are the cave's existing variables. */
-figure.art-hero.art-hero-declared { margin: 1.2rem 0 1.6rem; padding: 1rem; background: var(--cave-2); border: 2px solid var(--line); border-radius: var(--stone-2); }
-figure.art-hero.art-hero-declared img { display: block; width: 100%; max-height: 34rem; object-fit: contain; background: var(--cave); border: 2px solid var(--line); border-radius: var(--stone); }
-figure.art-hero.art-hero-declared .hero-copy { position: static; max-width: none; margin: 1rem 0 .4rem; color: var(--bone); }
-figure.art-hero.art-hero-declared .hero-copy h1 { color: var(--bone); }
-figure.art-hero.art-hero-declared figcaption { margin-top: .6rem; text-align: right; font: .78rem var(--serif); color: var(--bone-2); }
+/* A declared hero takes the same staged rock face as the shared drawing (art.css): the drawing in
+   its stone frame, the copy on its paper sign over it. No second staging with the words below. */
 
 /* ───────── the cave as a document ─────────
    The nested sections and lists already carry the structure. These rules only place them: six depth bands in a

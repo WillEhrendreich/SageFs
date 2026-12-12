@@ -1,20 +1,23 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="night">
+<html lang="en" data-theme="day">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>How SageFs hot reloads F#</title>
     <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../tokens.css">
+    <link rel="stylesheet" href="../layout.css">
     <link rel="stylesheet" href="../grug.css">
     <link rel="stylesheet" href="../art/art.css">
-    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
     <script src="../quiz-titles.js"></script>
   </head>
   <body data-page="">
     <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
-        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
 <div class="doc-page"><h1 id="how-sagefs-hot-reloads-f">How SageFs hot reloads F#</h1>
 <p>You save an F# file while your app is running, and the app starts running your new function bodies in the same process, with the counter you bumped and the cache you filled still where they were. When a save can't be patched in place, SageFs says so and names the reason, and it only says &ldquo;patched&rdquo; after it has watched the new code run.</p>
 <p>This page describes the tree at <code>e47b355b</code>, which is master on 2026-10-01, and every source link is a permalink to that commit. The section on a <code>run_app</code> app and metadata deltas describes later work, so it names files and links them relative to the tree. Release v0.6.870, the last one when I wrote this, predates the work on closures, instance members, added, removed and re-signed declarations, and the generic refusal that this page describes. That work was merged on 2026-10-01 and is in v0.6.875. The generics section describes a later change than that commit (the code that re-points a generic function), so it names files and functions and does not link them. The same goes for the metadata-delta route for <code>run_app</code> apps and the latency measurements: all of it merged on 2026-10-01 after v0.6.875 was tagged, and it is in v0.6.882 (tagged 2026-10-02) and every release since (the latest is v0.6.909; I checked the tags on 2026-10-18). In v0.6.875 a generic function restarts (<code>GenericFunction</code>) and a save to a <code>run_app</code> app restarts the app. Statements about Microsoft's tools are dated 2026-10-01, because that's the day I checked and they're moving.</p>
@@ -295,7 +298,8 @@
 <li><code>set_reflection_read_mode</code> switches the reflection watch on a running app.</li>
 </ul>
 
-</div>      </main>
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>
     <script src="../nav.js"></script>

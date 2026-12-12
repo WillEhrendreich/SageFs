@@ -1,6 +1,6 @@
 /// How current the pane's values are, said in the pane's bar in a real browser with the real shell, stylesheet and Datastar bundle, served
 /// from memory (docs/plans/live-bindings-watch-view.md, step 10). One page per freshness the test loop can give (updating, current, held
-/// back by compile errors, rebuild failed) and one with no chip, each at 1400, 900 and 400 wide:
+/// back by compile errors, rebuild failed, buffer ahead) and one with no chip, each at 1400, 900 and 400 wide:
 ///
 ///   1. the chip says its state in a word, and its dot takes the semantic colour of that state (pass, info, warn, fail) and no other
 ///   2. red is for the failed rebuild only
@@ -130,7 +130,8 @@ let private journey () : Task<unit> = task {
           [ Freshness.Updating
             Freshness.Current
             Freshness.HeldByErrors("Game.fs", 2)
-            Freshness.HeldByRebuild "build failed" ] do
+            Freshness.HeldByRebuild "build failed"
+            Freshness.BufferAhead ] do
           yield (word freshness).Replace(' ', '-'), Some { Word = word freshness; Detail = detail freshness; Tone = tone freshness } ]
     for (name, chip) in cases do
       for width in [ 1400; 900; 400 ] do

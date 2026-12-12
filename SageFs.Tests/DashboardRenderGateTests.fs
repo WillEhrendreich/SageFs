@@ -51,6 +51,7 @@ let mkQueries (getAllSessionsCount: int ref) (sessions: WorkerProtocol.SessionIn
     GetLiveTestingStatus = fun _ -> ""
     GetLiveTestActivity = fun _ -> SageFs.Features.LiveTestActivity.LiveTestActivity.Off
     GetSinceGreen = fun _ -> SageFs.Features.Tweak.SinceGreen.Green.NoGreenYet
+    GetBufferStanding = fun _ -> SageFs.Features.Tweak.LoopFreshness.BufferStanding.Unknown
     GetEvalTimeline =
       fun () -> SageFs.Features.EvalTimeline.TimelineState.empty |> SageFs.Features.EvalTimeline.timelineStats 20
     GetDaemonHealth = fun () -> None

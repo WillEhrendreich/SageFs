@@ -334,6 +334,20 @@ let accessTests =
       |> restartChanges
       |> Expect.equal "answer uses secret" [ ReloadChange.UsesNonPublicMember ("answer", "secret") ]
 
+    testAsync "WHY — PatchRoute.plan — an in-assembly delta can call an unchanged private helper; an FSI detour still cannot" {
+      let baseline = declsOf source
+      let current = declsOf (replace "secret () + 1" "secret () + 2" source)
+      let! delta = SageFs.Features.PatchRoute.plan AppPlacement.InWorkerProcess SageFs.Features.MetadataDelta.MetadataDeltaMode.On baseline current
+      match SageFs.Features.PatchRoute.choose AppPlacement.InWorkerProcess SageFs.Features.MetadataDelta.MetadataDeltaMode.On delta with
+      | SageFs.Features.SaveRoute.ByMetadataDelta functions ->
+        functions |> List.map _.Name |> Expect.equal "the changed public caller is patched" [ "answer" ]
+      | other -> failtestf "expected an in-assembly delta, got %A" other
+      let! detour = SageFs.Features.PatchRoute.plan AppPlacement.InAgentProcess SageFs.Features.MetadataDelta.MetadataDeltaMode.On baseline current
+      detour |> restartChanges |> Expect.equal "FSI visibility rule remains" [ ReloadChange.UsesNonPublicMember ("answer", "secret") ]
+      let! disabled = SageFs.Features.PatchRoute.plan AppPlacement.InWorkerProcess SageFs.Features.MetadataDelta.MetadataDeltaMode.Off baseline current
+      disabled |> restartChanges |> Expect.equal "disabled delta retains the old restriction" [ ReloadChange.UsesNonPublicMember ("answer", "secret") ]
+    }
+
     testCase "WHY — ReloadPlanning.planReload — a changed function that uses only public members is patched because FSI can compile it" <| fun _ ->
       planReload (declsOf source) (declsOf (replace "s.ToUpper()" "s.ToLower()" source))
       |> patchedNames

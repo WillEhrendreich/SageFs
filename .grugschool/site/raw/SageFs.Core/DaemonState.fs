@@ -1,14 +1,53 @@
 namespace SageFs
 
 open System
+open System.Globalization
 open System.IO
 open System.Text.Json
+
+/// Why a daemon gave no start time. Each case says which, so a reader can tell "no daemon here" from
+/// "a daemon that will not say", and so the reason survives to the command output instead of being dropped.
+[<RequireQualifiedAccess>]
+type UnreportedStart =
+  /// The daemon-info page answered, but the daemon is too old to send the field.
+  | NoField
+  /// The field was there and would not parse.
+  | Unparseable of raw: string
+  /// There was no daemon-info document at all, so nothing could be read from it.
+  | NoDocument
+
+/// When the daemon process started, as it reported it. The daemon is a persistent identity: the stdio bridge
+/// scopes the sessions it holds to the incarnation that minted them, and that identity is the pid plus this
+/// start time. So an unknown start has to be SAID to be unknown rather than filled in with the reader's own
+/// clock — a synthesized "now" makes the same daemon read as a new process on every read.
+[<RequireQualifiedAccess>]
+type DaemonStart =
+  /// The daemon sent a start time and it parsed.
+  | Reported of at: DateTime
+  /// The daemon predates the field, sent something that did not parse, or there was no document to read.
+  | NotReported of UnreportedStart
+
+[<RequireQualifiedAccess>]
+module DaemonStart =
+  /// One line for a person: the time, or the reason there is none.
+  let describe (start: DaemonStart) : string =
+    match start with
+    | DaemonStart.Reported at -> at.ToString("o")
+    | DaemonStart.NotReported UnreportedStart.NoField -> "unknown (the daemon did not report a start time)"
+    | DaemonStart.NotReported(UnreportedStart.Unparseable raw) ->
+      // %A quotes and escapes it: the value is whatever the daemon sent, and it must not reshape the line.
+      sprintf "unknown ('startedAt' %A did not parse as a date)" raw
+    | DaemonStart.NotReported UnreportedStart.NoDocument -> "unknown (no daemon-info document was readable)"
 
 type DaemonInfo = {
   Pid: int
   Port: int
   DashboardPort: int
-  StartedAt: DateTime
+  /// When the daemon process started, as it reported it. `NotReported` when
+  /// the daemon sent nothing usable: an unknown start is said to be unknown,
+  /// never filled in with the reader's own clock, because that makes the same
+  /// daemon look like a new process on every read.
+  StartedAt: DaemonStart
   WorkingDirectory: string
   Version: string
   ApiVersion: int option
@@ -198,16 +237,18 @@ module DaemonState =
   let private parseStartedAt (root: JsonElement) =
     match tryGetStringProperty "startedAt" root with
     | Some value ->
-      match DateTime.TryParse value with
-      | true, dt -> dt.ToUniversalTime()
-      | _ -> DateTime.UtcNow
-    | None -> DateTime.UtcNow
+      // The daemon writes this with the round-trip "o" format, so parse it the same way regardless of the
+      // machine's culture (a comma decimal separator must not turn a valid timestamp into "unknown").
+      match DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind) with
+      | true, dt -> DaemonStart.Reported(dt.ToUniversalTime())
+      | _ -> DaemonStart.NotReported(UnreportedStart.Unparseable value)
+    | None -> DaemonStart.NotReported UnreportedStart.NoField
 
   let private fallbackInfo mcpPort dashboardPort =
     { Pid = 0
       Port = mcpPort
       DashboardPort = dashboardPort
-      StartedAt = DateTime.UtcNow
+      StartedAt = DaemonStart.NotReported UnreportedStart.NoDocument
       WorkingDirectory = Environment.CurrentDirectory
       Version = "unknown"
       ApiVersion = None

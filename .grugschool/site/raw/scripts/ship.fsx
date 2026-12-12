@@ -166,7 +166,10 @@ let reuse, withSupersede =
 // and leaves the other gate alone.
 let supersede, shipArguments = ReleaseRules.splitSupersede withSupersede
 
-let private given = shipArguments |> List.tryHead
+let private given =
+  match ReleaseRules.parseShipArgs shipArguments with
+  | ReleaseRules.ShipGate commit -> commit
+  | ReleaseRules.ShipUsage message -> die [ sprintf "ship: %s" message ]
 
 match reuse with
 | ReleaseRules.ForceFresh -> Environment.SetEnvironmentVariable("SAGEFS_FRESH", "1")
@@ -187,13 +190,15 @@ let private bumpAndCommit () : unit =
       | Some v -> v
       | None -> die [ sprintf "ship: bump-version printed no version: %s" (text.Trim()) ]
     | { Output = text } -> die [ sprintf "ship: bump-version failed: %s" (text.Trim()) ]
-  git [ "commit"; "--quiet"; "--no-verify"; "-m"; ReleaseRules.releaseSubject version; "--"; "Directory.Build.props"; "sagefs-vscode/package.json" ] |> ignore
+  // VERSION is the plain mirror that tools outside the build read. bump-version.fsx writes it, so it has to ride
+  // in this commit: left behind it is a dirty tree the gate does not see and the ratchet it must mirror goes red.
+  git [ "commit"; "--quiet"; "--no-verify"; "-m"; ReleaseRules.releaseSubject version; "--"; "Directory.Build.props"; "sagefs-vscode/package.json"; "VERSION" ] |> ignore
   printfn "ship: bumped to %s" version
 
 /// What a plain ship does about the version, from the release commits already waiting in origin/master..HEAD.
 /// A failed gate leaves its bump commit there; the rule (ReleaseRules.planBump) reuses one and refuses several.
 /// The fetch keeps a release somebody else pushed meanwhile out of the range.
-let private planTheBump () : ReleaseRules.BumpPlan =
+let private planTheBump () : ReleaseRules.BumpPlan * string list =
   match (start repo "git" [ "-C"; repo; "fetch"; "--quiet"; "origin"; "master" ] true).Code with
   | 0 -> ()
   | _ -> eprintfn "ship: could not fetch origin/master, so the unpushed range is read against the last fetch."
@@ -205,7 +210,20 @@ let private planTheBump () : ReleaseRules.BumpPlan =
       | None -> ReleaseRules.Unreadable
     | _ -> ReleaseRules.Unreadable
   let waiting = git [ "log"; "--reverse"; "--format=%H %s"; "origin/master..HEAD" ] |> ReleaseRules.releaseShasIn
-  ReleaseRules.planBump waiting versionAt (versionAt "origin/master")
+  (ReleaseRules.planBump waiting versionAt (versionAt "origin/master"), waiting)
+
+/// Whether the tip carries a release commit that is already published. A gate that publishes re-gates the commit its
+/// predecessor gated, so the version at the tip is the one origin/master already has: bumping again would put two
+/// release commits in one push, and the first is a version that never reached NuGet. The green tiers and pass
+/// records are kept, only the tier that was red runs again.
+let private regatesTheSameVersion (waiting: string list) : bool =
+  let at (rev: string) =
+    match start repo "git" [ "-C"; repo; "show"; rev + ":Directory.Build.props" ] true with
+    | { Code = 0; Output = props } -> ReleaseRules.versionIn props
+    | _ -> None
+  match waiting with
+  | [] -> false
+  | _ -> at "HEAD" <> None && at "HEAD" = at "origin/master"
 
 let private sha : string =
   match given with
@@ -216,7 +234,7 @@ let private sha : string =
     resolved
   | None ->
     // STEP plan: before the roadmap refresh, the ratchets or any gate, so a stack is refused in seconds.
-    let plan = planTheBump ()
+    let plan, waiting = planTheBump ()
     let said = ReleaseRules.bumpPlanMessages plan
     match plan with
     | ReleaseRules.BumpAnew
@@ -224,11 +242,11 @@ let private sha : string =
     | ReleaseRules.RefuseStacked _
     | ReleaseRules.RefuseNotRaised _
     | ReleaseRules.RefuseUnreadable _ -> die said
-    match git [ "status"; "--porcelain"; "--"; "Directory.Build.props"; "sagefs-vscode/package.json" ] with
+    match git [ "status"; "--porcelain"; "--"; "Directory.Build.props"; "sagefs-vscode/package.json"; "VERSION" ] with
     | "" -> ()
     | _ ->
       die
-        [ "ship: Directory.Build.props or sagefs-vscode/package.json has uncommitted changes."
+        [ "ship: Directory.Build.props, sagefs-vscode/package.json or VERSION has uncommitted changes."
           "      commit or revert them first, so the bump lands on a clean version." ]
     // The roadmap page moves items to Built when their landmark is in the tree, so a ship refreshes it.
     // RoadmapDocTests (a ratchet) fails on a stale page, which is why it is regenerated here and committed
@@ -243,6 +261,8 @@ let private sha : string =
     runRatchets (git [ "rev-parse"; "HEAD" ])
     // STEP bump
     match plan with
+    | ReleaseRules.BumpAnew when regatesTheSameVersion waiting ->
+      printfn "ship: re-gating %s, the version the last release attempt bumped and never published" (git [ "rev-parse"; "--short=8"; "HEAD" ])
     | ReleaseRules.BumpAnew -> bumpAndCommit ()
     | ReleaseRules.ReuseBump _ -> ()
     | ReleaseRules.RefuseStacked _
@@ -288,9 +308,62 @@ match (start repo "dotnet" (fsiScript "local-gate.fsx" gateArguments) false).Cod
 // SageFs is always the right call). A version-skewed daemon costs signal, so this is not optional.
 mustRun "the local install" repo "dotnet" (fsiScript "install-local.fsx" [ "--"; sha; "--force" ])
 
+// A push only becomes a release if the self-hosted runner picks it up. On 2026-12-05 the runner's listener exited
+// cleanly and its unit, which restarted only failures, stayed down eighteen hours; a push in that window would
+// have queued forever while every step above this one reported success. Ask first, and refuse rather than push into
+// a queue nothing is draining. The gate and the local install are already done at this point, so the commit is
+// still the one to push once the runner is back.
+match start repo "dotnet" (fsiScript "runner-health.fsx" []) true with
+  | { Code = 0; Output = report } -> printfn "%s" (report.TrimEnd())
+  | { Code = code; Output = report } ->
+    die
+      [ report.TrimEnd()
+        sprintf "ship: the self-hosted runner cannot take a job (exit %d), so nothing was pushed and no release was queued." code
+        "      the commit above is gated and installed on this machine: fix the runner, then run ship again with the same commit." ]
+
 mustRun "the push" repo "git" [ "-C"; repo; "push"; "origin"; sprintf "%s:refs/heads/master" sha ]
 let pushedAt = DateTimeOffset.UtcNow
 printfn "ship: pushed %s; the self-hosted runner promotes its bundle to publish" (sha.Substring(0, 8))
+
+// The pre-push check saw a runner online. This one asks whether a run actually took the commit, because a runner can
+// die in the seconds between the two checks: on 2026-12-05 its listener exited cleanly and nothing in the release path
+// noticed. GitHub creates the run object the moment the push lands even when no runner is listening, and leaves it
+// queued, so the question is whether a run has STARTED; that takes a few seconds past the push. Ask, look again after
+// twenty seconds, then once more after forty-five: a runner that is up takes the job well inside that.
+let runFor (what: string) = start repo "dotnet" (fsiScript "runner-health.fsx" [ "--"; "--commit"; what ]) true
+let commitCheck =
+  match runFor sha with
+  | { Code = 3 } ->
+    System.Threading.Thread.Sleep(TimeSpan.FromSeconds 20.)
+    match runFor sha with
+    | { Code = 3 } ->
+      System.Threading.Thread.Sleep(TimeSpan.FromSeconds 45.)
+      runFor sha
+    | other -> other
+  | other -> other
+
+match commitCheck with
+| { Code = 0; Output = runs } -> printfn "%s" (runs.TrimEnd())
+| { Code = 4; Output = report } ->
+  die
+    [ report.TrimEnd()
+      "ship: the push succeeded, and the run for it finished without publishing the version."
+      sprintf "      the run:      gh run list --commit %s" sha
+      "      nothing below ran; a failed build is a red gate, and a cancelled run was superseded by a newer push." ]
+| { Code = 3; Output = report } ->
+  die
+    [ report.TrimEnd()
+      "ship: the push succeeded, but no workflow run has taken it, so nothing is publishing this version."
+      "      start the runner: systemctl --user start github-runner-sagefs.service"
+      "      the queued run starts by itself once a runner is back, and no step below ran because the release is not out."
+      "      the version this push carried stays unpublished; the next push bumps it again." ]
+| { Code = code; Output = report } ->
+  die
+    [ report.TrimEnd()
+      sprintf "ship: the push succeeded, and GitHub could not be asked whether a run took the commit (exit %d), so this" code
+      "      ship cannot say the version is out. The run list is the source of truth:"
+      sprintf "      gh run list --commit %s" sha
+      "      nothing below ran; re-run ship once that command answers, and the next push bumps the version again." ]
 
 // sagefs.nvim is part of SageFs and its version always matches the release. This bumps, tests and
 // pushes the plugin once the SageFs push has gone through. It never blocks a release: a plugin repo

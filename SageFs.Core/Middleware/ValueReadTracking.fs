@@ -91,7 +91,7 @@ let private displayName (m: MethodBase) =
   | false -> sprintf "%s.%s" (m.DeclaringType.FullName |> Option.ofObj |> Option.defaultValue m.DeclaringType.Name) m.Name
 
 let private readerIdOf (m: MethodBase) : ReaderId =
-  sprintf "%O:%08x" m.Module.ModuleVersionId m.MetadataToken
+  try sprintf "%O:%08x" m.Module.ModuleVersionId m.MetadataToken with :? System.InvalidOperationException -> sprintf "generated:%s" (displayName m)
 
 // ── what's a module value ────────────────────────────────────────────────────
 

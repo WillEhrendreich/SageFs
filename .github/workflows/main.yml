@@ -94,17 +94,24 @@ jobs:
     # dotnet-host (a runtime, no SDKs). A gated commit never notices, because
     # the gate is then only a file lookup, but an ungated one runs the whole
     # pipeline and needs a real SDK.
-    - name: Use this machine's .NET SDK
+    - name: Use dotnetup SDK
       shell: bash
       run: |
-        root="${DOTNET_ROOT:-$HOME/.dotnet}"
+        set -euo pipefail
+        runner_home=$(getent passwd "$(id -u)" | cut -d: -f6)
+        root="$runner_home/.local/share/dotnetup/dotnet"
         if [ ! -x "$root/dotnet" ]; then
-          echo "::error::No dotnet at $root. Set DOTNET_ROOT in the runner's .env, or install the SDK there."
+          echo "::error::dotnetup-managed SDK missing at $root; provision it with dotnetup on the runner." >&2
           exit 1
         fi
+        export DOTNET_ROOT="$root"
+        export PATH="$root:$PATH"
+        "$root/dotnet" --list-sdks
+        (cd . && "$root/dotnet" --version) || { echo "::error::SDK pin cannot resolve in .; inspect global.json and provision with dotnetup." >&2; exit 1; }
         echo "$root" >> "$GITHUB_PATH"
         echo "DOTNET_ROOT=$root" >> "$GITHUB_ENV"
-        "$root/dotnet" --list-sdks
+        echo "DOTNET_ROOT_X64=$root" >> "$GITHUB_ENV"
+        echo "DOTNET_HOST_PATH=$root/dotnet" >> "$GITHUB_ENV"
 
     # Node for the VS Code extension stages. This is here because the runner's
     # PATH does NOT contain a usable npm, and the failure is unreadable without
@@ -142,8 +149,7 @@ jobs:
     # resolved 26.8.2 correctly. The directory was present, world-readable and
     # two weeks old, so the filesystem was not the difference. A self-hosted
     # runner can execute a step with a different HOME than its listener, and
-    # the DOTNET_ROOT step only survives that because its default happens to
-    # resolve on this machine.
+    # the dotnetup SDK step uses the runner account's actual home directory.
     #
     # So: probe the known roots explicitly, and print what was searched. A
     # discovery step that fails silently is a discovery step that gets guessed
@@ -280,11 +286,26 @@ jobs:
         repository: WillEhrendreich/ModelContextProtocolSdk
         path: mcp-sdk
 
-    - name: Install Dotnet
-      uses: actions/setup-dotnet@v5
-      with:
-        global-json-file: global.json
-        dotnet-version: '10.0.x'
+    # Ephemeral hosted runners use Microsoft's dotnetup automation bootstrap.
+    - name: Install dotnetup
+      run: |
+        set -euo pipefail
+        curl -fsSL https://aka.ms/dotnetup/get-dotnetup.sh | bash
+        echo "$HOME/.dotnetup" >> "$GITHUB_PATH"
+
+    - name: Install dotnetup SDKs
+      run: |
+        set -euo pipefail
+        root="$RUNNER_TEMP/dotnetup-sdk"
+        dotnetup sdk install --install-path "$root" --no-progress --interactive false
+        dotnetup sdk install 10 --install-path "$root" --no-progress --interactive false
+        test -x "$root/dotnet"
+        "$root/dotnet" --list-sdks
+        "$root/dotnet" --version
+        echo "$root" >> "$GITHUB_PATH"
+        echo "DOTNET_ROOT=$root" >> "$GITHUB_ENV"
+        echo "DOTNET_ROOT_X64=$root" >> "$GITHUB_ENV"
+        echo "DOTNET_HOST_PATH=$root/dotnet" >> "$GITHUB_ENV"
 
     - name: Setup Node.js
       uses: actions/setup-node@v4

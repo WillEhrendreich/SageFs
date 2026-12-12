@@ -33,6 +33,12 @@ type DynamicTests =
   | Absent
   | Defined
 
+/// Whether an app without a cooperative host is currently running in the worker.
+[<RequireQualifiedAccess>]
+type HostlessApp =
+  | Running
+  | NotRunning
+
 /// How many test runs execute in the host right now.
 [<RequireQualifiedAccess>]
 type TestRuns =
@@ -60,6 +66,7 @@ type LevelBlocker =
   | TestsRunning of count: int
   /// Another leveling of this host is already under way.
   | LevelAlreadyRunning
+  | HostlessAppRunning
   /// A replacement worker is starting; it will be built from the current build anyway.
   | SwapInProgress
   /// The cohort's landing gate drives this session, and a reset in the middle of a verification would disturb it.
@@ -180,6 +187,7 @@ module LevelBlocker =
     | LevelBlocker.LiveTestsDefined -> "LiveTestsDefined"
     | LevelBlocker.TestsRunning _ -> "TestsRunning"
     | LevelBlocker.LevelAlreadyRunning -> "LevelAlreadyRunning"
+    | LevelBlocker.HostlessAppRunning -> "HostlessAppRunning"
     | LevelBlocker.SwapInProgress -> "SwapInProgress"
     | LevelBlocker.GateDriven -> "GateDriven"
     | LevelBlocker.LevelWouldTakeTooLong _ -> "LevelWouldTakeTooLong"
@@ -197,6 +205,7 @@ module LevelBlocker =
     | LevelBlocker.TestsRunning 1 -> "a test run is in flight"
     | LevelBlocker.TestsRunning count -> sprintf "%d test runs are in flight" count
     | LevelBlocker.LevelAlreadyRunning -> "the REPL is already being brought level"
+    | LevelBlocker.HostlessAppRunning -> "a hostless app is running in this worker; close it normally, or reset/end the session knowing that the app will end"
     | LevelBlocker.SwapInProgress -> "a replacement worker is starting"
     | LevelBlocker.GateDriven -> "the cohort's landing gate drives this session"
     | LevelBlocker.LevelWouldTakeTooLong took ->

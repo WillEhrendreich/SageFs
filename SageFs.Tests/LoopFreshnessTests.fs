@@ -5,6 +5,7 @@ module SageFs.Tests.LoopFreshnessTests
 open Expecto
 open Expecto.Flip
 open SageFs.Features.LiveTestActivity
+open SageFs.Features.LiveTesting
 open SageFs.Features.Tweak.LoopFreshness
 
 let private tally : TestTally = { TestTally.empty with Passed = 3; Failed = 1 }
@@ -76,6 +77,78 @@ let tests =
         chip.Detail |> Expect.equal "the detail" (detail Freshness.Current)
         chip.Tone |> Expect.equal "the tone" (tone Freshness.Current)
       | None -> failtest "a settled loop has a chip"
+
+    testCase "WHY — the buffer standing is decided from the basis, which carries the preserved identity, against the latest identity" <| fun _ ->
+      // The preserved identity lives in the basis now, so the old synthetic Evaluated-with-no-preserved
+      // cell is unrepresentable and gone; every basis that carries one compares against the latest.
+      let content = AnalysisIdentity.ofContent "let x = 1"
+      let other = AnalysisIdentity.ofContent "let x = 2"
+      let cycle basis latest : LiveTestCycleState =
+        { LiveTestCycleState.empty with RunBasis = basis; LatestAnalysisIdentity = latest }
+      BufferStanding.ofCycle (cycle RunBasis.Compiled (Some content))
+      |> Expect.equal "a compiled basis carries no preserved identity" BufferStanding.Unknown
+      BufferStanding.ofCycle (cycle RunBasis.Compiled (Some other))
+      |> Expect.equal "a compiled basis is unknown whatever the latest identity" BufferStanding.Unknown
+      BufferStanding.ofCycle (cycle RunBasis.Compiled None)
+      |> Expect.equal "a compiled basis with no latest identity is unknown" BufferStanding.Unknown
+      BufferStanding.ofCycle (cycle (RunBasis.Evaluated(content, [])) (Some content))
+      |> Expect.equal "an evaluated basis at its own content is at the last eval" BufferStanding.AtLastEval
+      BufferStanding.ofCycle (cycle (RunBasis.Evaluated(content, [])) (Some other))
+      |> Expect.equal "an evaluated basis behind the buffer is ahead" BufferStanding.Ahead
+      BufferStanding.ofCycle (cycle (RunBasis.Evaluated(content, [])) None)
+      |> Expect.equal "an evaluated basis with no latest identity is unknown" BufferStanding.Unknown
+      BufferStanding.ofCycle (cycle (RunBasis.FinishedEvaluated content) (Some content))
+      |> Expect.equal "a finished-evaluated basis at its content is at the last eval" BufferStanding.AtLastEval
+      BufferStanding.ofCycle (cycle (RunBasis.FinishedEvaluated content) (Some other))
+      |> Expect.equal "a finished-evaluated basis behind the buffer is ahead" BufferStanding.Ahead
+      BufferStanding.ofCycle (cycle (RunBasis.FinishedEvaluated content) None)
+      |> Expect.equal "a finished-evaluated basis with no latest identity is unknown" BufferStanding.Unknown
+      BufferStanding.ofCycle (cycle (RunBasis.ConfirmingBuild(3L, content)) (Some content))
+      |> Expect.equal "a confirming basis carrying the content is at the last eval" BufferStanding.AtLastEval
+      BufferStanding.ofCycle (cycle (RunBasis.ConfirmingBuild(3L, content)) (Some other))
+      |> Expect.equal "a confirming basis behind the buffer is ahead" BufferStanding.Ahead
+      BufferStanding.ofCycle (cycle (RunBasis.ConfirmingBuild(3L, content)) None)
+      |> Expect.equal "a confirming basis with no latest identity is unknown" BufferStanding.Unknown
+
+    testCase "WHY — buffer ahead has its own word, the last-eval sentence, and the moving tone" <| fun _ ->
+      word Freshness.BufferAhead |> Expect.equal "the word" "buffer ahead"
+      detail Freshness.BufferAhead
+      |> Expect.stringContains "the sentence" "as of the last eval, buffer ahead"
+      tone Freshness.BufferAhead |> Expect.equal "the tone is moving, shared with updating" FreshnessTone.Moving
+      let words =
+        [ Freshness.Updating
+          Freshness.Current
+          Freshness.HeldByErrors("Game.fs", 2)
+          Freshness.HeldByRebuild "build failed"
+          Freshness.BufferAhead ]
+        |> List.map word
+      (words |> List.distinct).Length |> Expect.equal "one word each, all five" words.Length
+
+    testCase "WHY — the chip is decided for every activity crossed with every buffer standing" <| fun _ ->
+      let standings = [ BufferStanding.AtLastEval; BufferStanding.Ahead; BufferStanding.Unknown ]
+      for activity in everyActivity do
+        for standing in standings do
+          let actual = chip activity standing
+          match activity with
+          | LiveTestActivity.Settled _ ->
+            match standing with
+            | BufferStanding.Ahead ->
+              match actual with
+              | Some c ->
+                c.Word |> Expect.equal "settled ahead of the buffer: the word" "buffer ahead"
+                c.Detail |> Expect.stringContains "settled ahead of the buffer: the sentence" "as of the last eval, buffer ahead"
+                c.Tone |> Expect.equal "settled ahead of the buffer: the tone" FreshnessTone.Moving
+              | None -> failtest "a settled loop ahead of its buffer has a chip"
+            | BufferStanding.AtLastEval
+            | BufferStanding.Unknown ->
+              actual |> Expect.equal "settled at or unknown buffer stays current" (chipOf activity)
+          | LiveTestActivity.Off
+          | LiveTestActivity.Discovering
+          | LiveTestActivity.DiscoveryFailed _
+          | LiveTestActivity.NoTestsFound _ ->
+            actual |> Expect.isNone "an activity with no say has no chip whatever the buffer"
+          | _ ->
+            actual |> Expect.equal "a non-settled activity answers as before whatever the buffer" (chipOf activity)
   ]
 
 module private PaneDrawing =
@@ -119,7 +192,8 @@ let drawingTests =
         [ Freshness.Updating
           Freshness.Current
           Freshness.HeldByErrors("Game.fs", 2)
-          Freshness.HeldByRebuild "build failed" ] do
+          Freshness.HeldByRebuild "build failed"
+          Freshness.BufferAhead ] do
         let chip = { Word = word freshness; Detail = detail freshness; Tone = tone freshness }
         let html = PaneDrawing.dockWith (Some chip)
         html |> Expect.stringContains "the chip" "data-testid=\"live-freshness\""

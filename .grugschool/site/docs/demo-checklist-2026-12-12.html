@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FS Advent demo: the rehearsal and the recovery</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../tokens.css">
+    <link rel="stylesheet" href="../layout.css">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="fs-advent-demo-the-rehearsal-and-the-recovery">FS Advent demo: the rehearsal and the recovery</h1>
+<p>FS Advent is 2026-12-12. This is the checklist I run against the version the audience
+can install (<code>dotnet tool install --global SageFs</code>), not against this tree, and it names
+the command that gets me back on stage when a step fails. Everything here was run on
+2026-12-06 against 0.6.1021 from nuget.org. A second isolated rehearsal on 2026-12-09 verified 0.6.1023; see the <a href="handoffs/fsadvent-rehearsal-2026-12-09.md">rehearsal report</a>.</p>
+<h2 id="the-rehearsal-from-cold">The rehearsal, from cold</h2>
+<p>Each step has the answer that means it worked. If an answer differs, stop and use the
+recovery table below rather than carrying on.</p>
+<ol>
+<li><p><strong>Install as a user does.</strong></p>
+<pre><code>dotnet tool install --global SageFs --version 0.6.1023
+sagefs --version
+</code></pre>
+<p>A good answer is one line: <code>SageFs version 0.6.1023.0 (net11.0, .NET 11.0.0)</code>. The
+version matters on the day: the demo must be the published one, so a <code>-preview</code> or a
+local build is the wrong tool.</p>
+</li>
+<li><p><strong>Check the machine before the room is full.</strong></p>
+<pre><code>sagefs check
+</code></pre>
+<p>Read every line. <code>Client path</code> (added 2026-12-06) says whether a client launched from a
+desktop icon can find <code>sagefs</code>: if it warns, the editor's config needs the absolute path
+(<code>~/.dotnet/tools/sagefs mcp</code>) instead of the bare command.</p>
+</li>
+<li><p><strong>Start the daemon and read where it is.</strong></p>
+<pre><code>sagefs
+sagefs status
+</code></pre>
+<p>A good answer names a PID, the MCP port (37749), the dashboard URL on 37750 and the
+version it runs.</p>
+</li>
+<li><p><strong>Create a session for the demo project.</strong></p>
+<pre><code>sagefs call create_project_session --project &lt;demo&gt;.fsproj --working_directory &lt;dir&gt;
+sagefs call get_session_status --session_id &lt;id&gt; --wait_seconds 90
+</code></pre>
+<p>A good answer reaches <code>&quot;lifecycle&quot;:&quot;Ready&quot;</code> with <code>loadedProjects</code> naming the project. On a
+three-file sample that took 6.7 s; the warmup message already says minutes on a large
+repo, which is why the demo project is small. If copying the demo project outside the repository, include the required target framework and package version properties from its build configuration.</p>
+</li>
+<li><p><strong>Evaluate something and see the value come back.</strong></p>
+<pre><code>sagefs call send_fsharp_code --agentName demo --session_id &lt;id&gt; --code '[1..5] |&gt; List.map (fun x -&gt; x * 2) |&gt; List.sum'
+</code></pre>
+<p>A good answer is <code>val it: int = 30</code>.</p>
+</li>
+<li><p><strong>Run the tests.</strong></p>
+<pre><code>sagefs call run_tests --session_id &lt;id&gt;
+</code></pre>
+<p>A good answer is one line: <code>15 passed, 0 failed, 0 skipped, 0 did not report (session …, run 1).</code></p>
+</li>
+<li><p><strong>Break the worker on purpose and watch it come back.</strong></p>
+<pre><code>kill -9 &lt;workerPid from get_session_status&gt;
+sagefs call get_session_status --session_id &lt;id&gt; --wait_seconds 90
+</code></pre>
+<p>A good answer is <code>Ready</code> again with a new <code>workerPid</code>; on 2026-12-06 that took under ten
+seconds. If this is slow on the day, the machine is busy and the demo will stall.</p>
+</li>
+<li><p><strong>Stop and leave nothing behind.</strong></p>
+<pre><code>sagefs stop
+</code></pre>
+</li>
+</ol>
+<h2 id="the-rehearsal-timed">The rehearsal, timed</h2>
+<p>Run on 2026-12-06 against 0.6.1021 from nuget.org, in an isolated home (<code>DOTNET_CLI_HOME</code>,
+<code>NUGET_PACKAGES</code>, <code>HOME</code> and <code>SAGEFS_DATA_DIR</code> all under <code>/tmp/rehearsal</code>), on a daemon of its
+own port pair (39749/39750) so the shared daemon was not the thing under test.</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Measured</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dotnet tool install --global SageFs --version 0.6.1021</code>, packages cached</td>
+<td>5 s</td>
+</tr>
+<tr>
+<td><code>create_project_session</code> on <code>SageFs.Samples.DemoEnv.Tests</code> until it returns an id</td>
+<td>1 s</td>
+</tr>
+<tr>
+<td>the same session until <code>lifecycle</code> is <code>Ready</code></td>
+<td>one <code>get_session_status --wait_seconds</code> call, no polling</td>
+</tr>
+<tr>
+<td>three evaluations (<code>1 + 1</code>, a list pipeline, <code>List.length [1..1000]</code>)</td>
+<td>538 ms, 409 ms, 284 ms</td>
+</tr>
+<tr>
+<td><code>run_tests</code></td>
+<td>258 ms, 15 passed, 0 failed</td>
+</tr>
+<tr>
+<td>a save on a test file until <code>get_session_status</code> reports it</td>
+<td>14 s of one <code>get_session_status</code> per half second: the payload said <code>sourceState.state = Stale</code> with the file and the edit time</td>
+</tr>
+</tbody>
+</table>
+<p>The save did not rebuild, and the reason was in the payload rather than in a log: <code>health.status</code>
+was <code>Degraded</code> because the sample was built with optimizations, and the message named the command
+that fixes it (<code>hard_reset_fsi_session</code> with <code>rebuild=true</code>). <code>run_tests</code> on that session answered
+<code>15 passed</code> and then <code>Every requested test passed, but on STALE source: they ran the build, not the files. This is not green.</code> A stale answer cannot be mistaken for a green one.</p>
+<p>That reset was then refused, correctly: the session belonged to another member (<code>mcp:m-95e97ad199983100</code>),
+and the message named the maker, the conductor and the operator as the three callers allowed, plus the
+next step. A rehearsal run from a shell creates each call on a new anonymous connection, so its own
+sessions are not its own to reset. A member token makes the connection stable, and that is what the
+demo has to use.</p>
+<p>One member token was minted for the isolated daemon, and with it the daemon listed exactly one tool,
+<code>credential_status</code>. An <code>Implementer</code> cannot create a session, evaluate, or run tests. That is an
+open question rather than a demo blocker: either the role allowlist is wrong, or the roles are meant
+to be added to a session somebody else made.</p>
+<h3 id="the-stop-that-took-the-shared-daemon-down">The stop that took the shared daemon down</h3>
+<p><code>sagefs stop --port 39749</code> stopped the daemon on 37749: <code>--port</code> is the spelling <code>sagefs call</code> uses,
+and <code>stop</code> read only <code>--mcp-port</code>, ignored the flag it did not know, and acted on the default port.
+The message it printed named the PID it killed, so the evidence was there after the fact and not
+before it. The daemon came back by itself when the next bridge asked for it, and a deliberate start
+put it back on <code>~/Work/SageTech</code>, but the sessions that were open on it were gone.</p>
+<p><code>stop</code> and <code>status</code> now read <code>--port</code> as a second spelling of <code>--mcp-port</code>, and both refuse a flag
+they do not know with exit 2 and the flag list, so a command that names a daemon cannot silently act
+on a different one.</p>
+<h2 id="the-ten-minutes-before-the-talk">The ten minutes before the talk</h2>
+<ul>
+<li><code>sagefs --version</code> is the published version.</li>
+<li><code>sagefs check</code> has no <code>✗</code> line, and I have read the <code>⚠</code> lines out loud so they cannot
+surprise me.</li>
+<li>The demo project builds from cold once (<code>dotnet build</code>), so the first session is warm.</li>
+<li>The editor is already open on the project, with the MCP server registered by absolute
+path, and it has listed the tools once.</li>
+<li>Nothing of the release machinery is running: no gate, no <code>ship</code>, no poller.</li>
+</ul>
+<h2 id="the-fallback-when-the-live-one-stalls">The fallback, when the live one stalls</h2>
+<p>If the session will not come up or the editor's tools will not answer, the talk continues on a
+terminal against a session that was warmed before the room filled:</p>
+<pre><code>sagefs call list_sessions
+sagefs call send_fsharp_code --session_id &lt;id&gt; --agentName demo --code 'let doubled = [1..5] |&gt; List.map (fun x -&gt; x * 2)'
+sagefs call run_tests --session_id &lt;id&gt;
+sagefs call get_recent_fsi_events --count 5 --working_directory &lt;demo dir&gt;
+</code></pre>
+<p>Each one answers in under a second on the sample project, so the narrative holds without the
+editor. If there is no session at all, <code>sagefs --ttl 30m</code> in one terminal and
+<code>sagefs call create_project_session</code> in another gets one in about a minute, and
+<code>docs/demo-checklist-2026-12-12.md</code> is the script I read aloud while it warms.</p>
+<h2 id="what-has-failed-before-and-the-command-that-recovers-it">What has failed before, and the command that recovers it</h2>
+<table>
+<thead>
+<tr>
+<th>What I see</th>
+<th>What it is</th>
+<th>What to run</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sagefs: command not found</code> in an editor's log</td>
+<td>the editor was launched from a desktop icon, whose PATH never read a shell rc file</td>
+<td>register <code>~/.dotnet/tools/sagefs mcp</code> in that client, then <code>sagefs check</code></td>
+</tr>
+<tr>
+<td><code>sagefs status</code> says no daemon, but <code>sagefs</code> was started</td>
+<td>two different data directories or ports</td>
+<td><code>sagefs check</code> names the port it probed; kill strays with <code>sagefs stop</code> and start once</td>
+</tr>
+<tr>
+<td>a session stuck in <code>Starting</code> past a minute</td>
+<td>a worker that never attached, or a stale <code>bin</code> copy of the core</td>
+<td><code>sagefs call list_sessions</code>, then <code>sagefs stop</code> and start again; the session is not the demo</td>
+</tr>
+<tr>
+<td>a tool answers <code>404 Session not found</code></td>
+<td>the session died with a daemon restart</td>
+<td>create a session again; the bridge keeps working</td>
+</tr>
+<tr>
+<td><code>sagefs call &lt;tool&gt; </code> says <code>No active session</code></td>
+<td>the call carried no token, so the daemon saw a new anonymous connection</td>
+<td>pass <code>--session_id</code>, or mint a token and pass <code>--token</code></td>
+</tr>
+<tr>
+<td>the dashboard is blank</td>
+<td>the page loaded before the daemon settled</td>
+<td>reload; the page is server-rendered and needs no session to show its shell</td>
+</tr>
+<tr>
+<td>an edit does not reload</td>
+<td>the session is in REPL workflow (<code>lastReload</code> null is normal there)</td>
+<td>switch the session's workflow to <code>hotreload</code>/<code>live</code> before the demo</td>
+</tr>
+<tr>
+<td>tests run green but nothing changed on screen</td>
+<td>live testing is off for the session</td>
+<td><code>switch_workflow --target live</code> as the session's maker</td>
+</tr>
+</tbody>
+</table>
+<h2 id="what-is-not-covered-here">What is not covered here</h2>
+<ul>
+<li>VS Code and Neovim journeys are exercised by the release gate's own stages, not by this
+checklist; on the day I open both once and read their panels.</li>
+<li>The MCP-from-a-fresh-process case is covered by <code>sagefs check</code>'s <code>Client path</code> row, which
+checks PATH membership, not a real client's spawn.</li>
+<li>Hot reload was observed as <code>sourceState: Stale</code> with <code>changedFiles: EditedAfterBuild</code> after
+a shell edit; the workflow switch that applies it needs a member token, which the CLI
+could not mint against a non-default port on 2026-12-06. Rehearse that step in the editor,
+which holds its own connection.</li>
+</ul>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

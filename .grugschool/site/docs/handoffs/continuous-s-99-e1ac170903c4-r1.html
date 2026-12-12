@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>S-99 e1ac1709 r1: token-less patch callers no longer throw out of the getter, 2026-12-11</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="s-99-e1ac1709-r1-token-less-patch-callers-no-longer-throw-out-of-the-getter-2026-12-11">S-99 e1ac1709 r1: token-less patch callers no longer throw out of the getter, 2026-12-11</h1>
+<p>Defect (docs/handoffs/fsadvent-native-gui-runtime-failures-2026-12-11.md, defect 3): when live
+discovery reads a test binding through hot-reload patch code while startup tracking is on,
+naming the caller threw from <code>readerIdOf</code>, discovery dropped the binding, and a healthy project
+showed missing tests. This slice makes the one identity function total. No claim of objective
+or owner acceptance.</p>
+<h2 id="actual-sagefs-operations-this-slice">Actual SageFS operations this slice</h2>
+<p>Via MCP, only build-lease coordination on the shared daemon: <code>acquire_full_build_lease</code>
+(granted, <code>ee0d8a29…</code>, agent <code>muse-s99-e1ac</code>) before building, and <code>release_work_lease</code> at the
+end (returned <code>released</code>). No session was created, switched, reset or stopped, and no code was
+evaluated in a session: the recording freeze bars heavy work on the shared daemon, and the
+defect's journey is a test-process Tracker over an emitted assembly (no daemon involved), so a
+session would have added load without covering the path. That is the specific reason, recorded
+per OWNER-EMPOWERMENT.md rather than claimed as use.</p>
+<h2 id="red-first-stack-matched-to-production-before-any-product-edit">RED first (stack matched to production before any product edit)</h2>
+<p>New case in <code>SageFs.Tests/ReflectionReadTrackingTests.fs</code>: real <code>Tracker</code> over the emitted app,
+window left open (no <code>EvalFinished</code>), invoking the tracked getter through an owner-typed
+<code>DynamicMethod(&quot;get_greeting_Patch1&quot;, …, getter.DeclaringType)</code>.
+Pre-fix result: 1 errored, exception escaping the getter with stack
+<code>MemberInfo.get_MetadataToken &lt;- readerIdOf (ValueReadTracking.fs:94) &lt;- knownReader (:1101) &lt;- onGetterRead (:1109) &lt;- GetterEntered (:388) &lt;- get_greeting_Patch1</code> — the production chain
+from <code>~/.SageFs/workers/1b3bf64a.log</code> (77 frames). Log: <code>${TMPDIR:-/tmp}/s99-e1ac/red2.log</code>
+(TMPDIR was unset in the shell, so <code>/tmp/s99-e1ac/red2.log</code>). Baseline ratchets before the
+product edit: <strong>Trusted 593/593</strong> (<code>${TMPDIR:-/tmp}/s99-e1ac/ratchets-baseline.log</code>).</p>
+<h2 id="fix-one-product-line-line-neutral">Fix (one product line, line-neutral)</h2>
+<p><code>SageFs.Core/Middleware/ValueReadTracking.fs:93-94</code> — <code>readerIdOf</code> now:</p>
+<pre><code class="language-fsharp">let private readerIdOf (m: MethodBase) : ReaderId =
+  try sprintf &quot;%O:%08x&quot; m.Module.ModuleVersionId m.MetadataToken with :? System.InvalidOperationException -&gt; sprintf &quot;generated:%s&quot; (displayName m)
+</code></pre>
+<ul>
+<li>File stays exactly <strong>1650 lines</strong>; <code>RatchetBudgets.fs</code> untouched (hash <code>5983b82f…</code>).</li>
+<li>The catch is typed, not a wildcard: the thrown type is exactly
+<code>System.InvalidOperationException</code> (RED log), and a with-wildcard form was tried first and
+measured over budget (<code>with wildcard has 199, budget 198</code>, post-change ratchets 592/593) —
+the typed form keeps every DomainBudgets metric unchanged (post-change ratchets Trusted,
+below). <em>Unknown:</em> whether a different token-less shape could throw a different type; none
+is evidenced in the worker logs (277 frames, same type/chain).</li>
+<li>Fallback format <code>generated:&lt;displayName&gt;</code> is disjoint from real <code>GUID:token</code> ids,
+deterministic per method, distinct per display name. Note: a <code>DynamicMethod</code>'s
+<code>DeclaringType</code> is null at runtime, so its displayName is the bare method name — measured
+in the GREEN run (<code>unknown=[&quot;get_greeting_Patch1&quot;; &quot;get_other_Patch1&quot;]</code>), and the test
+expectation was corrected to that actual semantics.</li>
+</ul>
+<h2 id="green-evidence-verbatim-trust-lines">GREEN evidence (verbatim TRUST lines)</h2>
+<ul>
+<li>Reflection list: <code>registered=17308 ran=14 passed=14 failed=0 errored=0</code> — new case plus all
+pre-existing cases, including second distinct caller filed Unknown under its own name,
+no <code>generated:</code> entry in <code>Readers</code>, no generated key in <code>Status</code> (no ReaderRan sighting).</li>
+<li>HarmonyCanary lists: <code>HarmonyCanary integration</code> 3/3 and
+<code>user code that ends in a call to a function value</code> 3/3 (real scanned readers still filed
+known and probes still fire).</li>
+<li>Ratchets post-change (unfiltered): <code>registered=593 ran=593 passed=593 failed=0 errored=0 verdict=Trusted</code> — identical outcome to baseline. Log <code>${TMPDIR:-/tmp}/s99-e1ac/ratchets-post2.log</code>.</li>
+<li>Scan/probe/registration safety: <code>readerIdOf</code> uses at :1439/:1450 and direct <code>MetadataToken</code>
+reads at :1405/:1409 run only over loaded-assembly populations via <code>typesOf</code>/<code>bodiesOf</code>/
+<code>moduleValuesOf</code> (<code>Track</code> :1489-1491, <code>ScanEval</code> :1506, :1528-1529) — no DynamicMethod
+there, exercised by the emitted-app cases above passing unchanged.</li>
+</ul>
+<h2 id="lenses">Lenses</h2>
+<ul>
+<li><strong>core.outcome:</strong> a healthy project's bindings no longer vanish when discovery reads through
+patch code; the read is filed Unknown under the caller's name and the getter still returns.</li>
+<li><strong>core.regression:</strong> known-reader filing, probes, rewiring and tail-call cases all green;
+ratchets identical to baseline.</li>
+<li><strong>engineering.design:</strong> one identity home made total; no new types/flags/effects; the typed
+catch follows the file's existing try-fallback identities (:442, :827) without spending budget.</li>
+<li><strong>engineering.evidence:</strong> RED stack matched to production logs before editing; GREEN counts
+above are whole-list runs (ran=registered within each list), not single-case filters.</li>
+<li><strong>sagefs.workflow:</strong> the journey exercised is the production one (Tracker → GetterEntered →
+knownReader during discovery) in-process; the shared daemon/sessions untouched (lease ops
+only, recorded above).</li>
+</ul>
+<h2 id="scope-and-limits">Scope and limits</h2>
+<p>Only the three scoped paths changed (<code>ValueReadTracking.fs</code> 1 line, <code>ReflectionReadTrackingTests.fs</code>
++32 lines, this handoff). No wire surface, no Dashboard hot-reload-off workaround removal
+(that browser re-proof is a named follow-on), no default-tier run (recording freeze).
+Still unproven, in canonical priority order: desktop context, unexplained worker disappearance,
+compiler pairing, and the default tier. Next action: re-prove the browser journey with hot
+reload on (removing the workaround only then), in its own slice.</p>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

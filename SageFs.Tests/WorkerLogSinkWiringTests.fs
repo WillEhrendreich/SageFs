@@ -63,6 +63,33 @@ let workerLogSinkWiringTests =
         WorkerLogFile.restore saved
         try Directory.Delete(dir, true) with _ -> ()
 
+    testCase "WHY — worker diagnostics must not enter the app stderr capture after Run App" <| fun _ ->
+      let dir = Path.Combine(Path.GetTempPath(), "sagefs-workerlog-isolation-" + Guid.NewGuid().ToString("N"))
+      let saved = WorkerLogFile.currentSinks ()
+      let original = Console.Error
+      use diagnostics = new StringWriter()
+      use appOutput = new StringWriter()
+      try
+        Console.SetError diagnostics
+        match WorkerLogFile.tryInstall dir "cafe0002" with
+        | Error err -> failtestf "install should succeed, got %A" err
+        | Ok writer ->
+          use _writer = writer :> IDisposable
+          use appCapture = new AppOutput.AppOutputWriter(appOutput, AppOutput.Stream.Stderr)
+          Console.SetError appCapture
+          Log.debug "resolved native dependency"
+          Log.warn "worker warning"
+          Console.Error.WriteLine "actual app stderr"
+          diagnostics.ToString() |> Expect.stringContains "debug retained" "[DBG] resolved native dependency"
+          diagnostics.ToString() |> Expect.stringContains "warning retained" "[WRN] worker warning"
+          appOutput.ToString() |> Expect.equal "only app output is tagged" ("APP_ERROR=actual app stderr\n")
+          File.ReadAllText(Path.Combine(dir, "workers", "cafe0002.log"))
+          |> Expect.stringContains "worker log retained" "[DBG] resolved native dependency"
+      finally
+        Console.SetError original
+        WorkerLogFile.restore saved
+        try Directory.Delete(dir, true) with _ -> ()
+
     testCase "WHY — tryInstall — a hostile session id is an error and leaves the Log sinks exactly as they were" <| fun _ ->
       let saved = WorkerLogFile.currentSinks ()
       match WorkerLogFile.tryInstall (Path.GetTempPath()) "../escape" with

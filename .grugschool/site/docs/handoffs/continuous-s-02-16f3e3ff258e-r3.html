@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Continuous S-02 (adaptive-s-02-16f3e3ff258e-r3): live-testing docs rewrite, 2026-12-10</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="continuous-s-02-adaptive-s-02-16f3e3ff258e-r3-live-testing-docs-rewrite-2026-12-10">Continuous S-02 (adaptive-s-02-16f3e3ff258e-r3): live-testing docs rewrite, 2026-12-10</h1>
+<p>Implementation of the admitted local work package in
+<code>adaptive-s-02-16f3e3ff258e-r3/plan.json</code>, as reviewed in <code>critique.json</code> (verdict: admit).
+This handoff records what was actually done and measured. It makes <strong>no claim of objective or
+owner acceptance</strong>.</p>
+<h2 id="scope-and-preconditions-checked">Scope and preconditions checked</h2>
+<ul>
+<li>Approved scope ceiling: <code>docs/how-live-testing-works.md</code> only.</li>
+<li>Before editing: <code>sha256sum docs/how-live-testing-works.md</code> =
+<code>db152309821e5d8ac2e338cf32877d6e5470d3010ea1bb0741803a4f1f2f26d2</code>, matching the plan scope
+hash; the file was clean in <code>git status</code>.</li>
+<li>Cited sources re-read before rewriting: <code>docs/LIVE_TESTING_GUIDE.md</code> (debug verdict on the row
+with provenance and no duration; VS Code pauses while holding and resumes however the run ends;
+VS Code attaches once and takes several in turn while the host holds one; Neovim one at a time;
+eval code has no PDB; Microsoft adapter hand-checked, netcoredbg shim in the extension-host case),
+<code>docs/roadmap.md</code> lines 16-22 (VS Code item, verdict recording, several under one client-driven
+attach, Microsoft adapter still unproven) and the Built Neovim item, <code>docs/decisions.md</code>
+(pause-while-debugging is the editor's; battery and memory cap left out daemon-side), and
+<code>SageFs.Tests/ParityClaimsTests.fs:63-86</code> (<code>hasPlanMarker</code> over row text; roadmap link counts
+only in the row itself, a dated Plan marker counts via the opener).</li>
+</ul>
+<h2 id="change-made-only-docshow-live-testing-works.md-6-lines-replaced">Change made (only <code>docs/how-live-testing-works.md</code>, 6 lines replaced)</h2>
+<ol>
+<li><strong>Debugging section (former line 135):</strong> removed &ldquo;I haven't run a full attach from this repo's
+tests, for Neovim or for VS Code&rdquo;. Now states the attach is proven in this repo's own tests
+(<code>DebugAttachJourneyTests.fs</code>, <code>--integration-lt</code> tier), the Neovim item is Built, Neovim debugs
+one test at a time, and Neovim does not pause live testing around its debug run.</li>
+<li><strong>Comparison table, Pause row (former line 149):</strong> replaced the unqualified &ldquo;No battery or
+debugger detection, no memory cap&rdquo; with the bounded form: on the daemon side no battery
+detection and no memory cap, and no pause-while-debugging of its own because a debug session is
+the editor's to pause (VS Code client pauses while holding and resumes however the run ends;
+Neovim does not pause), per <code>decisions.md</code>.</li>
+<li><strong>Comparison table, Debugging row (former line 150):</strong> replaced blanket &ldquo;VS Code and Neovim, one
+test at a time&rdquo; with: VS Code attaches once and takes several tests one after another while the
+host holds one at a time; Neovim through nvim-dap, one test at a time.</li>
+<li><strong>Still-ahead Debugging bullet (former line 159):</strong> rewritten. Removed the &ldquo;only the host side
+against a real isolated host, plus contract tests that run without VS Code&rdquo; enumeration, the
+&ldquo;debug run isn't recorded in the live-testing state&rdquo; claim, &ldquo;several tests ... further out&rdquo;, and
+the queued Neovim item. Now states: the single-test extension-host case passing in a real VS Code
+with netcoredbg as the <code>coreclr</code> adapter; the debug verdict on the row with provenance, no
+duration, no normal run in between; the three-test extension-host run still unproved (the
+unwritten first step of the VS Code plan); Microsoft's adapter hand-checked per release rather
+than proved by the shim; breakpoints in evaluated code do not bind for lack of a PDB; no
+compiled-copy offer claimed. A <code>roadmap.md</code> link is retained <strong>in the bullet's own text</strong>, per
+the <code>hasPlanMarker</code> rule.</li>
+<li><strong>Still-ahead Scale bullet (former line 161):</strong> replaced the unqualified &ldquo;pausing on battery or
+while debugging ... left out on purpose&rdquo; with the same bounded daemon-side wording as the table
+(battery and memory cap left out daemon-side; pause-while-debugging is the editor's, VS Code
+pauses/resumes, Neovim does not pause). Its dated Plan marker is untouched.</li>
+<li><strong>&ldquo;What's still rough&rdquo; (former line 185):</strong> replaced &ldquo;Debugging is one test at a time in VS Code
+and in Neovim&rdquo; with the bounded form (VS Code several in turn under one client-driven attach,
+host holds one; three-test proof still unproved; Neovim one at a time), keeping the PDB limit.</li>
+</ol>
+<p>After: <code>sha256sum</code> = <code>24ae37e9de819c3033e92fdde60595f4bb12a6dd6443bbdc3510bc5ccf7fcf13</code>;
+<code>git diff --stat</code> = 1 file, 6 insertions, 6 deletions. Nothing else was edited for this task:
+<code>docs/roadmap.md</code>, <code>docs/plans/debug-failing-tests-in-vscode.md</code>, <code>docs/LIVE_TESTING_GUIDE.md</code>, all
+code, daemon, sessions and wire surface untouched. Step 1 (sagefs-vscode/, outside scope) and the
+owner-gated step 2 were not taken, per plan.</p>
+<h2 id="commands-and-results">Commands and results</h2>
+<ul>
+<li>File-wide stale-phrase grep (<code>haven't run a full attach</code>, <code>isn't recorded in the live-testing</code>,
+<code>further out</code>, <code>left out on purpose</code>, <code>No battery or debugger detection</code>, <code>only the host side</code>,
+the blanket one-at-a-time rows): <strong>none found</strong>.</li>
+<li>Required-fact grep (attaches once; single-test/three-test extension-host; no normal run in
+between; Neovim does not pause; <code>Compiled</code>-style provenance wording; compiled-copy not claimed):
+all present at lines 135, 149, 150, 159, 161, 185 as shown in the diff above.</li>
+<li><code>dotnet build SageFs.Tests -c Release</code> (serial, no other jobs): <strong>Build succeeded</strong>, 0 errors.</li>
+<li><code>dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --ratchets</code> (unfiltered):
+<code>TRUST tier=--ratchets registered=593 ran=593 passed=593 failed=0 errored=0 verdict=Trusted</code>.
+The Parity claims cases are registered in this lane (<code>ParityClaimsTests.fs:407</code>), so the
+retained roadmap link in the rewritten bullet is covered by this Trusted run.</li>
+</ul>
+<h2 id="unknowns-and-limits">Unknowns and limits</h2>
+<ul>
+<li><em>Unknown:</em> whether the plan's cited line numbers in <code>docs/LIVE_TESTING_GUIDE.md</code> /
+<code>docs/roadmap.md</code> are still exact at some future date; they were verified at implementation time
+(file hash above) and quoted by content, not only by line.</li>
+<li>The three-test extension-host proof and the Microsoft-adapter proof remain unproved by design;
+this slice states them as unproved and does not change that.</li>
+<li>No interactive editor run was made for this docs slice; the claim-level evidence is the
+already-green <code>--integration-lt</code>/extension-host receipts cited in the sources above, not a new run.</li>
+</ul>
+<h2 id="next-action">Next action</h2>
+<p>When <code>sagefs-vscode/</code> is in scope for a future cycle: step 1 (three ids in one <code>sagefs.debugTest</code>
+command, three rows at <code>00:00:00</code>), then the owner venue decision gating step 2. Neither is taken here.</p>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

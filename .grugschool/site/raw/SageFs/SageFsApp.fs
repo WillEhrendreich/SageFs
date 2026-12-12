@@ -891,7 +891,7 @@ module SageFsUpdate =
               let toRun = cycle.TestState.DiscoveredTests |> Array.filter (fun tc -> wanted.Contains tc.Id)
               let sessionMaps =
                 cycle.InstrumentationMaps |> Map.tryFind sessionId |> Option.defaultValue [||]
-              { cycle with RunBasis = Features.LiveTesting.RunBasis.ConfirmingBuild generation },
+              { cycle with RunBasis = (match cycle.Confirmation.Phase with | Features.LiveTesting.ConfirmationPhase.RunningBuilt(confirmation, runningGeneration) when runningGeneration = generation -> Features.LiveTesting.RunBasis.ConfirmingBuild(generation, confirmation.Content) | Features.LiveTesting.ConfirmationPhase.Idle | Features.LiveTesting.ConfirmationPhase.Quiet _ | Features.LiveTesting.ConfirmationPhase.Building _ | Features.LiveTesting.ConfirmationPhase.RunningBuilt _ -> cycle.RunBasis) },
               (toRun, sessionMaps)) current
           let toRun, sessionMaps = planned |> Option.defaultValue ([||], [||])
           // A throwaway worker instrumented its own copy, so its run carries no maps and reports no coverage.
@@ -920,7 +920,7 @@ module SageFsUpdate =
           |> Option.defaultValue ""
         let event =
           match cycle.RunBasis with
-          | Features.LiveTesting.RunBasis.Compiled -> ValueNone
+          | Features.LiveTesting.RunBasis.Compiled | Features.LiveTesting.RunBasis.FinishedEvaluated _ -> ValueNone
           // A session the landing gate drives is never confirmed by a build of its own: the gate runs its files itself.
           | Features.LiveTesting.RunBasis.Evaluated _ when Set.contains owner model.VerifyingSessions -> ValueNone
           | Features.LiveTesting.RunBasis.Evaluated (content, tests) ->
@@ -929,7 +929,7 @@ module SageFsUpdate =
                 { Content = content
                   File = cycle.ActiveFile |> Option.defaultValue ""
                   Evaluated = Features.LiveTesting.RunVerdict.ofTests tests cycle.TestState })
-          | Features.LiveTesting.RunBasis.ConfirmingBuild generation ->
+          | Features.LiveTesting.RunBasis.ConfirmingBuild(generation, _) ->
             match cycle.Confirmation.Phase with
             | Features.LiveTesting.ConfirmationPhase.RunningBuilt (confirmation, running) when running = generation ->
               ValueSome (
@@ -937,10 +937,10 @@ module SageFsUpdate =
                   (generation, Features.LiveTesting.RunVerdict.ofTests (Map.keys confirmation.Evaluated) cycle.TestState))
             | _ -> ValueNone
         match event with
-        | ValueNone -> { cycle with RunBasis = Features.LiveTesting.RunBasis.Compiled }, ([], owner)
+        | ValueNone -> Features.LiveTesting.LiveTestCycleState.finishRun cycle, ([], owner)
         | ValueSome event ->
           let machine, effects = Features.LiveTesting.BuildConfirmation.step cycle.Confirmation event
-          { cycle with Confirmation = machine; RunBasis = Features.LiveTesting.RunBasis.Compiled }, (effects, owner)) model
+          { Features.LiveTesting.LiveTestCycleState.finishRun cycle with Confirmation = machine }, (effects, owner)) model
     match outcome with
     | Some (effects, owner) -> applyConfirmation owner effects stepped
     | None -> model, []

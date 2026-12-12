@@ -106,7 +106,7 @@ let decideTests =
       let all =
         [ LevelBlocker.NotServing; LevelBlocker.EvalRunning; LevelBlocker.HostGone; LevelBlocker.ReplHoldsDefinitions 2
           LevelBlocker.InitScriptDefined "init.fsx"; LevelBlocker.LiveTestsDefined; LevelBlocker.TestsRunning 2
-          LevelBlocker.LevelAlreadyRunning; LevelBlocker.SwapInProgress; LevelBlocker.GateDriven
+          LevelBlocker.LevelAlreadyRunning; LevelBlocker.HostlessAppRunning; LevelBlocker.SwapInProgress; LevelBlocker.GateDriven
           LevelBlocker.LevelWouldTakeTooLong (FixtureDurations.largeProjectReset) ]
       all |> List.map LevelBlocker.token |> List.distinct |> List.length |> Expect.equal "one token each" all.Length
       for blocker in all do

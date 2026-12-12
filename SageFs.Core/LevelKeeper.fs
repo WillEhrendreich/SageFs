@@ -28,7 +28,7 @@ type DebugHold =
 /// for test runs, which the actor cannot see.
 ///
 /// Nothing here waits on a clock: a held run waits for the level's end, a pending level waits for the last run's exit.
-type LevelKeeper(actor: AppActor, dynamicTests: unit -> DynamicTests) =
+type LevelKeeper(actor: AppActor, dynamicTests: unit -> DynamicTests, hostlessApp: unit -> Async<HostlessApp>) =
   let sync = obj ()
   let mutable standing = GateStanding.Idle
   let mutable debugHold = DebugHold.HoldsNothing
@@ -111,21 +111,24 @@ type LevelKeeper(actor: AppActor, dynamicTests: unit -> DynamicTests) =
       | GateLevelRequest.WaitFor _ ->
         try
           do! mayAct.Task |> Async.AwaitTask
-          // A test held for a debugger is a run in flight that the level does not wait for: the editor may take as long as it likes,
-          // and a level waiting for it would hold every other run behind it. The actor refuses on it instead.
-          let outside : OutsideFacts =
-            lock sync (fun () ->
-              let runs =
-                match debugHold, TestRunGate.runsOf standing with
-                | DebugHold.HoldsATest, TestRuns.Idle -> TestRuns.InFlight 1
-                | DebugHold.HoldsATest, TestRuns.InFlight count -> TestRuns.InFlight(count + 1)
-                | DebugHold.HoldsNothing, running -> running
-              { DynamicTests = dynamicTests (); TestRuns = runs })
-          // A failure of the actor is a value here, so the gate below is always opened and a held run is never left behind it.
-          let! asked = actor.PostAndAsyncReply(fun reply -> LevelSession(outside, reply)) |> Async.Catch
-          match asked with
-          | Choice1Of2 answer -> return answer
+          match! async { return! hostlessApp () } |> Async.Catch with
           | Choice2Of2 error -> return LevelAnswer.LevelFailed error.Message
+          | Choice1Of2 HostlessApp.Running ->
+            return LevelAnswer.LevelDeferred [ LevelBlocker.HostlessAppRunning ]
+          | Choice1Of2 HostlessApp.NotRunning ->
+            // A debugger hold is not awaited: it can last indefinitely, so the actor refuses on it instead.
+            let outside : OutsideFacts =
+              lock sync (fun () ->
+                let runs =
+                  match debugHold, TestRunGate.runsOf standing with
+                  | DebugHold.HoldsATest, TestRuns.Idle -> TestRuns.InFlight 1
+                  | DebugHold.HoldsATest, TestRuns.InFlight count -> TestRuns.InFlight(count + 1)
+                  | DebugHold.HoldsNothing, running -> running
+                { DynamicTests = dynamicTests (); TestRuns = runs })
+            let! asked = actor.PostAndAsyncReply(fun reply -> LevelSession(outside, reply)) |> Async.Catch
+            match asked with
+            | Choice1Of2 answer -> return answer
+            | Choice2Of2 error -> return LevelAnswer.LevelFailed error.Message
         finally
           lock sync (fun () -> standing <- TestRunGate.finishLevel standing)
           ended.TrySetResult() |> ignore

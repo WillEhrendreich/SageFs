@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FSAdvent remaining editor journeys: hot reload and live values, 2026-12-10</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="fsadvent-remaining-editor-journeys-hot-reload-and-live-values-2026-12-10">FSAdvent remaining editor journeys: hot reload and live values, 2026-12-10</h1>
+<p>Rehearsal of the two remaining Neovim journeys against the installed SageFs, with the existing
+disposable <code>sagefs.nvim</code> e2e fixtures. One bounded run per spec (plus one rerun after the fixture
+correction below). No downloads, no process-kill drills, no shared-daemon contact beyond reading
+its status.</p>
+<h2 id="versions">Versions</h2>
+<ul>
+<li>SageFs (installed tool): <code>SageFs version 0.6.1023.0 (net11.0, .NET 11.0.0)</code>; core <code>0.6.1023+6e87b7c</code>, apiVersion 5.</li>
+<li>Plugin: <code>sagefs.nvim v0.5.249-474-gfe2e182</code>, <code>lua/sagefs/version.lua</code> = <code>&quot;0.6.1023&quot;</code>, api range 3..5.</li>
+<li>Neovim: <code>NVIM v0.12.6</code>.</li>
+</ul>
+<h2 id="isolation-verified-before-each-run">Isolation (verified before each run)</h2>
+<ul>
+<li>Hot reload: ports 47753/47754. Live values: ports 47811/47812. Both pairs free before and after.</li>
+<li>Each run's daemon is the harness's own: temp <code>SAGEFS_DATA_DIR</code>, <code>--mcp-port &lt;n&gt; --no-resume --owner-pid &lt;nvim pid&gt; --ttl 4h</code> (<code>spec/e2e/daemon_launch.lua</code>); stopped by the harness, temp
+project and data dirs removed.</li>
+<li>Samples are harness copies in temp dirs (<code>MultiFile</code> for hot reload, <code>Minimal</code> for live values);
+the hot-reload spec edits only its temp copy and restores it.</li>
+<li>Shared daemon untouched: PID 1567, port 37749, <code>0.6.1023+6e87b7c</code>, 1 active session, before and after.</li>
+</ul>
+<h2 id="hot-reload-spece2ee2e_hotreload_spec.lua">Hot reload (<code>spec/e2e/e2e_hotreload_spec.lua</code>)</h2>
+<p>Unmodified first run (<code>nvim --headless --clean -u NONE -l spec/e2e/e2e_hotreload_spec.lua</code>, exit 1,
+raw output <code>/tmp/opencode/sagefs-nvim-e2e-hotreload-raw-20261210-080858.log</code>): <strong>0 passed, 5 failed.</strong>
+Exact first failure: <code>initial eval with project modules &gt; can use Domain types</code> at
+<code>e2e_hotreload_spec.lua:21</code>: <code>exec status: expected 200, got 404</code>, after
+<code>FSI warmup did not succeed within 30s</code>. Same cause as the eval spec: the bare <code>--no-resume</code> daemon
+has no session for <code>/exec</code> to resolve.</p>
+<p>Smallest fixture-only correction (one file, <code>spec/e2e/e2e_hotreload_spec.lua</code>, +23 lines): create
+the fixture's project session (<code>POST /api/sessions/create</code>, <code>projectSelection = &quot;these&quot;</code>,
+<code>projects = { &lt;MultiFile.fsproj&gt; }</code>, <code>workingDirectory = &lt;temp project&gt;</code>) and wait for <code>Ready</code>,
+before the original cases. No daemon code, no plugin source changed.</p>
+<p>Rerun (exit 0, raw output <code>/tmp/opencode/sagefs-nvim-e2e-hotreload-fixed-20261210-080940.log</code>):
+<strong>6 passed, 0 failed</strong> — session Ready; <code>Domain</code> types, <code>Logic.toFahrenheit</code> and <code>Api.formatTemperature</code>
+evaluate from the project; a file modification is written and the daemon stays responsive;
+evaluation still works after the change (<code>1 + 1</code>).</p>
+<p><strong>Limitation, recorded in the spec itself:</strong> the file-modification case asserts only that the daemon
+still answers 200 after the edit (its comment says whether the new type binds depends on hot-reload
+timing). So this journey proves the daemon survives an edit cycle and keeps evaluating; it does not
+prove the reload had been applied when the eval ran. On stage, after editing, wait for the session
+status to report the reload before evaluating something that depends on the new code.</p>
+<p>The <code>FSI warmup did not succeed</code> warning still appears on the hot-reload run: the harness warmup
+probes <code>/exec</code> before any session exists. It is expected and harmless here; the spec's own session
+creation follows it.</p>
+<h2 id="live-values-spece2ee2e_live_values_spec.lua">Live values (<code>spec/e2e/e2e_live_values_spec.lua</code>)</h2>
+<p>Run as-is (exit 0, raw output <code>/tmp/opencode/sagefs-nvim-e2e-livevalues-20261210-081037.log</code>):
+<strong>11 passed, 0 failed.</strong> No fixture change was needed: this suite already creates its own bare
+session (<code>warmup = false</code>). Covered: session Ready; plugin follows the session and an eval binds a
+class with getters; <code>:SageFsBindings</code> in Safe mode lists held getters and says they run only on a
+click; <code>&lt;CR&gt;</code> on a <code>RunsCode</code> getter runs that one getter and shows its value; a throwing getter
+shows unknown with the reason; cursor position survives; <code>m</code> toggles Off/Safe; <code>:SageFsWorkflow</code>
+rejects an unknown name in the daemon's words; switching to Hot Reload restarts the session in
+place (<code>[SageFs] Session a06b75bb is now Hot Reload … Hard reset accepted — replacement worker spawning … Warmup complete!</code>);
+the plugin's held session id is still the same session afterwards.</p>
+<h2 id="state-after">State after</h2>
+<ul>
+<li>Both isolated daemons stopped by the harness; all 477xx/478xx ports free.</li>
+<li>Shared daemon unchanged (PID 1567).</li>
+<li>In <code>~/Work/sagefs.nvim</code>: two modified fixture files, both uncommitted —
+<code>spec/e2e/e2e_eval_spec.lua</code> (2026-12-10 eval correction) and <code>spec/e2e/e2e_hotreload_spec.lua</code>
+(+23 lines, this task). No plugin source (<code>lua/</code>) modified.</li>
+<li>In this repo: nothing modified for this task except this handoff.</li>
+</ul>
+<h2 id="remaining-demo-limitation-next-step">Remaining demo limitation / next step</h2>
+<p>The hot-reload spec is a responsiveness check, not a reload-applied check. For the talk, rehearse the
+edit step by hand once (edit, watch the session status report the reload, then eval the new thing),
+because that is the beat the audience will notice. Everything else in the two journeys is green on
+0.6.1023.</p>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

@@ -1,20 +1,23 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="night">
+<html lang="en" data-theme="day">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>evidence: what this school checked</title>
     <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="tokens.css">
+    <link rel="stylesheet" href="layout.css">
     <link rel="stylesheet" href="grug.css">
     <link rel="stylesheet" href="art/art.css">
-    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
     <script src="quiz-titles.js"></script>
   </head>
   <body data-page="evidence">
     <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a><nav class="here" aria-label="where you are"><ol><li><a href="evidence.html" data-page="evidence" aria-current="page">evidence: what this school checked</a></li></ol></nav></aside>
       <main id="main">
-        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
         <h1>evidence: what this school checked</h1>
         <p class="lede">This page separates a source anchor from a recorded run. A citation shows where a claim comes from. A recorded output shows what a command printed.</p>
         <p>No recorded machine output ships with this school. The gate still checks citations and proof commands against the shipped source.</p>
@@ -31,14 +34,14 @@
           <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;301,316p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;48,62p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/binary-persistence-contract.md</td><td><code>sed -n &#39;341,348p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td><td>held</td></tr>
-          <tr><td>proof</td><td>.grugschool/topics/buffer-vs-disk-freshness.md</td><td><code>grep -n &quot;let evalLiveTestFile&quot; SageFs.Host/WorkerMain.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/buffer-vs-disk-freshness.md</td><td><code>grep -n &quot;let evalLiveTestFile&quot; SageFs.Host/WorkerMain.fs</code></td><td>failed</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/cohort-gate-proves-a-negative.md</td><td><code>grep -n &#39;let! baseline = getLiveSnapshot&#39; scripts/demos/cohort-orchestrator/Program.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/cohort-gate-proves-a-negative.md</td><td><code>grep -n &#39;let! failedSnapshot =&#39; scripts/demos/cohort-orchestrator/Program.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/cohort-state-and-veto-proofs.md</td><td><code>grep -n &quot;let vetoNeedsStanding&quot; SageFs.Simulation/CohortVetoSpec.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/core-adoption-version-gate.md</td><td><code>grep -n &quot;let isStaleCopy&quot; SageFs.Core/HostCoreAdoption.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/coverage-drill-state.md</td><td><code>sed -n &#39;1636,1650p&#39; SageFs/DashboardFragments.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/coverage-drill-state.md</td><td><code>sed -n &#39;1713,1732p&#39; SageFs/DashboardFragments.fs</code></td><td>held</td></tr>
-          <tr><td>proof</td><td>.grugschool/topics/daemon-port-ownership-ttl.md</td><td><code>grep -n &quot;let hasOwnPortWith&quot; SageFs.Core/DaemonPort.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/daemon-port-ownership-ttl.md</td><td><code>grep -n &quot;let hasOwnPortWith&quot; SageFs.Core/DaemonPort.fs</code></td><td>failed</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/daemon-worker-process-model.md</td><td><code>grep -n &quot;let main args&quot; SageFs.Host/Program.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/daemon-worker-process-model.md</td><td><code>grep -n &quot;let psi = ProcessStartInfo&quot; SageFs.Core/FsiHostClient.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/daemon-worker-process-model.md</td><td><code>grep -n &quot;Isolated FSI host started&quot; SageFs.Core/IsolatedFsiSession.fs</code></td><td>held</td></tr>
@@ -86,8 +89,8 @@
           <tr><td>proof</td><td>.grugschool/topics/run-app-delta-serialization.md</td><td><code>grep -n &quot;let answerFaults&quot; SageFs.Host/RunAppDelta.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/sagefs-boot.md</td><td><code>sed -n &#39;20,38p&#39; SageFs/Program.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/sagefs-boot.md</td><td><code>sed -n &#39;61,67p&#39; SageFs.Core/OrphanTempDirSweep.fs</code></td><td>held</td></tr>
-          <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-owner.md</td><td><code>sed -n &#39;3736,3751p&#39; SageFs/DaemonMode.fs</code></td><td>held</td></tr>
-          <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-owner.md</td><td><code>sed -n &#39;3712,3724p&#39; SageFs/DaemonMode.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-owner.md</td><td><code>sed -n &#39;3736,3751p&#39; SageFs/DaemonMode.fs</code></td><td>failed</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-owner.md</td><td><code>sed -n &#39;3712,3724p&#39; SageFs/DaemonMode.fs</code></td><td>failed</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-rows.md</td><td><code>sed -n &#39;18,26p&#39; SageFs.Core/Features/CohortBoundedView.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-rows.md</td><td><code>sed -n &#39;129,145p&#39; SageFs.Tests/CohortPanelTests.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/sagefs-cohort-seats.md</td><td><code>sed -n &#39;3302,3317p&#39; SageFs/DashboardFragments.fs</code></td><td>held</td></tr>
@@ -103,7 +106,7 @@
           <tr><td>proof</td><td>.grugschool/topics/sagefs-loop.md</td><td><code>sed -n &#39;370,380p&#39; SageFs/SageFsApp.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/sagefs-loop.md</td><td><code>sed -n &#39;94,111p&#39; SageFs/SageFsApp.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/sagefs-mcp.md</td><td><code>sed -n &#39;39,46p&#39; SageFs/McpTools.fs</code></td><td>held</td></tr>
-          <tr><td>proof</td><td>.grugschool/topics/sagefs-mcp.md</td><td><code>grep -n -E &#39;let private requireToolFor|GateProbe.Answered state when|GateProbe.Answered state -&gt;|GateProbe.HostCrashed crash|GateProbe.TimedOut waited|AwaitReady \(toSessionId sessionId\)|Affordances.checkToolAvailability|SageFsError.FsiHostCrashed crash|SageFsError.WorkerTimeout&#39; SageFs/Mcp.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/sagefs-mcp.md</td><td><code>grep -n -E &#39;let private requireToolFor|GateProbe.Answered state when|GateProbe.Answered state -&gt;|GateProbe.HostCrashed crash|GateProbe.TimedOut waited|AwaitReady \(toSessionId sessionId\)|Affordances.checkToolAvailability|SageFsError.FsiHostCrashed crash|SageFsError.WorkerTimeout&#39; SageFs/Mcp.fs</code></td><td>failed</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/sagefs-route-refusal.md</td><td><code>sed -n &#39;94,105p&#39; SageFs/DashboardTypes.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/sagefs-route-refusal.md</td><td><code>sed -n &#39;41,51p&#39; SageFs/DashboardRequests.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/sagefs-session-target.md</td><td><code>sed -n &#39;1674,1684p&#39; SageFs/Dashboard.fs</code></td><td>held</td></tr>
@@ -124,8 +127,8 @@
           <tr><td>proof</td><td>.grugschool/topics/sse-snapshot-contract.md</td><td><code>grep -n &quot;let vscodeHandledEventsDerived&quot; SageFs.Tests/SseParityTests.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/suite-proof-needs-a-summary.md</td><td><code>sed -n &#39;75,82p&#39; scripts/lemmings/LemRun/Oracles.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/suite-proof-needs-a-summary.md</td><td><code>sed -n &#39;61,78p&#39; scripts/lemmings/LemScore.Tests/OracleTests.fs</code></td><td>held</td></tr>
-          <tr><td>proof</td><td>.grugschool/topics/watcher-mailbox.md</td><td><code>grep -n &quot;let startWatcher&quot; SageFs/DaemonMode.fs</code></td><td>held</td></tr>
-          <tr><td>proof</td><td>.grugschool/topics/watcher-mailbox.md</td><td><code>grep -n &quot;fi.Length &gt;= 1_048_576L&quot; SageFs/DaemonMode.fs</code></td><td>held</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/watcher-mailbox.md</td><td><code>grep -n &quot;let startWatcher&quot; SageFs/DaemonMode.fs</code></td><td>failed</td></tr>
+          <tr><td>proof</td><td>.grugschool/topics/watcher-mailbox.md</td><td><code>grep -n &quot;fi.Length &gt;= 1_048_576L&quot; SageFs/DaemonMode.fs</code></td><td>failed</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/wire-contract.md</td><td><code>sed -n &#39;269,284p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/wire-contract.md</td><td><code>sed -n &#39;419,430p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td><td>held</td></tr>
           <tr><td>proof</td><td>.grugschool/topics/wire-contract.md</td><td><code>sed -n &#39;3,8p&#39; SageFs.Tests/FsiProtocolThroughputTests.fs</code></td><td>held</td></tr>
@@ -144,14 +147,12 @@
           <tr><td>proof .grugschool/topics/binary-persistence-contract.md</td><td>held</td><td><code>sed -n &#39;301,316p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/binary-persistence-contract.md</td><td>held</td><td><code>sed -n &#39;48,62p&#39; SageFs.Core/Features/DaemonPersistence.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/binary-persistence-contract.md</td><td>held</td><td><code>sed -n &#39;341,348p&#39; SageFs.Core/Features/ManifestPersistence.fs</code></td></tr>
-          <tr><td>proof .grugschool/topics/buffer-vs-disk-freshness.md</td><td>held</td><td><code>grep -n &quot;let evalLiveTestFile&quot; SageFs.Host/WorkerMain.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/cohort-gate-proves-a-negative.md</td><td>held</td><td><code>grep -n &#39;let! baseline = getLiveSnapshot&#39; scripts/demos/cohort-orchestrator/Program.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/cohort-gate-proves-a-negative.md</td><td>held</td><td><code>grep -n &#39;let! failedSnapshot =&#39; scripts/demos/cohort-orchestrator/Program.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/cohort-state-and-veto-proofs.md</td><td>held</td><td><code>grep -n &quot;let vetoNeedsStanding&quot; SageFs.Simulation/CohortVetoSpec.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/core-adoption-version-gate.md</td><td>held</td><td><code>grep -n &quot;let isStaleCopy&quot; SageFs.Core/HostCoreAdoption.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/coverage-drill-state.md</td><td>held</td><td><code>sed -n &#39;1636,1650p&#39; SageFs/DashboardFragments.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/coverage-drill-state.md</td><td>held</td><td><code>sed -n &#39;1713,1732p&#39; SageFs/DashboardFragments.fs</code></td></tr>
-          <tr><td>proof .grugschool/topics/daemon-port-ownership-ttl.md</td><td>held</td><td><code>grep -n &quot;let hasOwnPortWith&quot; SageFs.Core/DaemonPort.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/daemon-worker-process-model.md</td><td>held</td><td><code>grep -n &quot;let main args&quot; SageFs.Host/Program.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/daemon-worker-process-model.md</td><td>held</td><td><code>grep -n &quot;let psi = ProcessStartInfo&quot; SageFs.Core/FsiHostClient.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/daemon-worker-process-model.md</td><td>held</td><td><code>grep -n &quot;Isolated FSI host started&quot; SageFs.Core/IsolatedFsiSession.fs</code></td></tr>
@@ -199,8 +200,6 @@
           <tr><td>proof .grugschool/topics/run-app-delta-serialization.md</td><td>held</td><td><code>grep -n &quot;let answerFaults&quot; SageFs.Host/RunAppDelta.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/sagefs-boot.md</td><td>held</td><td><code>sed -n &#39;20,38p&#39; SageFs/Program.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/sagefs-boot.md</td><td>held</td><td><code>sed -n &#39;61,67p&#39; SageFs.Core/OrphanTempDirSweep.fs</code></td></tr>
-          <tr><td>proof .grugschool/topics/sagefs-cohort-owner.md</td><td>held</td><td><code>sed -n &#39;3736,3751p&#39; SageFs/DaemonMode.fs</code></td></tr>
-          <tr><td>proof .grugschool/topics/sagefs-cohort-owner.md</td><td>held</td><td><code>sed -n &#39;3712,3724p&#39; SageFs/DaemonMode.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/sagefs-cohort-rows.md</td><td>held</td><td><code>sed -n &#39;18,26p&#39; SageFs.Core/Features/CohortBoundedView.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/sagefs-cohort-rows.md</td><td>held</td><td><code>sed -n &#39;129,145p&#39; SageFs.Tests/CohortPanelTests.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/sagefs-cohort-seats.md</td><td>held</td><td><code>sed -n &#39;3302,3317p&#39; SageFs/DashboardFragments.fs</code></td></tr>
@@ -216,7 +215,6 @@
           <tr><td>proof .grugschool/topics/sagefs-loop.md</td><td>held</td><td><code>sed -n &#39;370,380p&#39; SageFs/SageFsApp.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/sagefs-loop.md</td><td>held</td><td><code>sed -n &#39;94,111p&#39; SageFs/SageFsApp.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/sagefs-mcp.md</td><td>held</td><td><code>sed -n &#39;39,46p&#39; SageFs/McpTools.fs</code></td></tr>
-          <tr><td>proof .grugschool/topics/sagefs-mcp.md</td><td>held</td><td><code>grep -n -E &#39;let private requireToolFor|GateProbe.Answered state when|GateProbe.Answered state -&gt;|GateProbe.HostCrashed crash|GateProbe.TimedOut waited|AwaitReady \(toSessionId sessionId\)|Affordances.checkToolAvailability|SageFsError.FsiHostCrashed crash|SageFsError.WorkerTimeout&#39; SageFs/Mcp.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/sagefs-route-refusal.md</td><td>held</td><td><code>sed -n &#39;94,105p&#39; SageFs/DashboardTypes.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/sagefs-route-refusal.md</td><td>held</td><td><code>sed -n &#39;41,51p&#39; SageFs/DashboardRequests.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/sagefs-session-target.md</td><td>held</td><td><code>sed -n &#39;1674,1684p&#39; SageFs/Dashboard.fs</code></td></tr>
@@ -237,8 +235,6 @@
           <tr><td>proof .grugschool/topics/sse-snapshot-contract.md</td><td>held</td><td><code>grep -n &quot;let vscodeHandledEventsDerived&quot; SageFs.Tests/SseParityTests.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/suite-proof-needs-a-summary.md</td><td>held</td><td><code>sed -n &#39;75,82p&#39; scripts/lemmings/LemRun/Oracles.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/suite-proof-needs-a-summary.md</td><td>held</td><td><code>sed -n &#39;61,78p&#39; scripts/lemmings/LemScore.Tests/OracleTests.fs</code></td></tr>
-          <tr><td>proof .grugschool/topics/watcher-mailbox.md</td><td>held</td><td><code>grep -n &quot;let startWatcher&quot; SageFs/DaemonMode.fs</code></td></tr>
-          <tr><td>proof .grugschool/topics/watcher-mailbox.md</td><td>held</td><td><code>grep -n &quot;fi.Length &gt;= 1_048_576L&quot; SageFs/DaemonMode.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/wire-contract.md</td><td>held</td><td><code>sed -n &#39;269,284p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/wire-contract.md</td><td>held</td><td><code>sed -n &#39;419,430p&#39; SageFs.FsiHost/FsiProtocol.fs</code></td></tr>
           <tr><td>proof .grugschool/topics/wire-contract.md</td><td>held</td><td><code>sed -n &#39;3,8p&#39; SageFs.Tests/FsiProtocolThroughputTests.fs</code></td></tr>
@@ -255,6 +251,7 @@
           <tr><td>topic daemon-worker-process-model</td><td>interpretation</td><td><code>the topic declares class architectural-interpretation</code></td></tr>
         </tbody></table>
         <p>Read the <a href="risks.html">risk ledger</a> for the current verdicts, then open a lesson's source anchor to inspect the line behind its claim.</p>
+        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
       </main>
       <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
     </div>

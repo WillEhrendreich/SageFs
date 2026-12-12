@@ -6,10 +6,7 @@ license: MIT
 
 # Working in F# with SageFs
 
-SageFs gives you a live F# REPL with the project already loaded. An eval takes
-milliseconds, a `dotnet build` minutes. So the REPL is the inner loop, and
-`dotnet build` / `test` / `run` is the final gate, never to probe what an API
-looks like.
+SageFs gives you a live F# REPL. Use it as the inner loop; reserve `dotnet build` / `test` / `run` for the final gate, not API exploration.
 
 ## Before you design anything
 
@@ -73,10 +70,9 @@ can still be the wrong code.
   you started, by exact PID. The daemon also stops an abandoned agent session
   (connection gone, idle 12 hours); stop yours yourself.
 
-## Orchestrator hygiene
+## Multi-agent cohorts
 
-Tidy up after sub-agents: `get_workspace_hygiene` before you spawn, `tidy_workspace` (`confirm=true` plus its
-plan id) once their work merges. Brief them: remove nothing you do not own, report your worktree path and branch.
+**Read `agents.md` before delegation, including the Hermes persistent-MCP section when using Hermes.** Cohorts, not worktrees, govern identity, fenced claims, test-gated landings, vetoes and recovery. Workers join, claim, prove RED/GREEN and land through SageFs. Never bypass failed gates. Claims do not sandbox shell writes. Use `get_workspace_hygiene` before spawning; `tidy_workspace` afterward.
 
 ## Read more only when you need it
 
@@ -92,4 +88,5 @@ plan id) once their work merges. Brief them: remove nothing you do not own, repo
 | leases.md | starting a build/test/app run yourself, or a lease was denied |
 | troubleshooting.md | a tool errors, or SageFs seems broken |
 | claude-code.md | shell commands hit permission prompts |
-| agents.md | writing a brief for a sub-agent |
+| agents.md | briefing sub-agents |
+| doc.md | when adding documents to a generated school |

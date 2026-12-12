@@ -59,17 +59,24 @@ jobs:
     # /usr/bin/dotnet on this machine is the distro's dotnet-host: a runtime,
     # no SDKs, so `dotnet fsi` dies with "No .NET SDKs were found". The SDKs
     # live in DOTNET_ROOT. Put that first and say so, loudly, if it isn't there.
-    - name: Use this machine's .NET SDK
+    - name: Use dotnetup SDK
       shell: bash
       run: |
-        root="${DOTNET_ROOT:-$HOME/.dotnet}"
+        set -euo pipefail
+        runner_home=$(getent passwd "$(id -u)" | cut -d: -f6)
+        root="$runner_home/.local/share/dotnetup/dotnet"
         if [ ! -x "$root/dotnet" ]; then
-          echo "::error::No dotnet at $root. Set DOTNET_ROOT in the runner's .env, or install the SDK there."
+          echo "::error::dotnetup-managed SDK missing at $root; provision it with dotnetup on the runner." >&2
           exit 1
         fi
+        export DOTNET_ROOT="$root"
+        export PATH="$root:$PATH"
+        "$root/dotnet" --list-sdks
+        (cd . && "$root/dotnet" --version) || { echo "::error::SDK pin cannot resolve in .; inspect global.json and provision with dotnetup." >&2; exit 1; }
         echo "$root" >> "$GITHUB_PATH"
         echo "DOTNET_ROOT=$root" >> "$GITHUB_ENV"
-        "$root/dotnet" --list-sdks
+        echo "DOTNET_ROOT_X64=$root" >> "$GITHUB_ENV"
+        echo "DOTNET_HOST_PATH=$root/dotnet" >> "$GITHUB_ENV"
     # Skipped for an emergency build two ways: an explicit bypass_dod dispatch, or
     # simply being chained from a build that was dispatched with bypass_tests. An
     # emergency release is one action — dispatch the build, it publishes — so the

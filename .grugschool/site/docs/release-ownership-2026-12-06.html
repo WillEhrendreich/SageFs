@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Release ownership: what is now measured, and what is still open</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../tokens.css">
+    <link rel="stylesheet" href="../layout.css">
+    <link rel="stylesheet" href="../grug.css">
+    <link rel="stylesheet" href="../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="release-ownership-what-is-now-measured-and-what-is-still-open">Release ownership: what is now measured, and what is still open</h1>
+<p>2026-12-06. 0.6.1021 is published and verified (NuGet, GitHub release, tag, plugin
+bump). This page records the work that followed: gates that survive an interruption,
+a budget derived from the real deadlines, a runner that says when it cannot publish,
+one version authority, and an installed-user run against the public artifact.
+Every receipt below is a line of output from the machine.</p>
+<h2 id="gates-that-survive-an-interruption">Gates that survive an interruption</h2>
+<p>A tier's pass record holds the inputs digest, the commit, the ledger row and an end
+line. It is written with a temp file, <code>FileStream</code> with <code>Flush(true)</code> and a rename, so a
+reader sees a whole record or none. Reuse asks, in this order: is a store configured,
+is the checkout dirty, does a record exist, was the run cancelled, was the verdict
+Trusted, is the commit the same, is there a ledger row, and are the inputs the same.
+Any <code>no</code> runs the tier.</p>
+<p><strong>The proof, on 4257a53b (the commit that made the hook read the tier's own ledger).</strong></p>
+<ul>
+<li>A gate started at 12:10. <code>--ratchets</code> went green in 18 s (no inputs, so no record),
+<code>--integration-hr</code> went green in 837 s, and its record appeared <em>during</em> the stage:
+<code>tier-passes/4257a53bf8da…/integration-hr.pass</code>.</li>
+<li>The pipeline was killed with the host shards running. The log ends with
+<code>no failure report was written by this pass</code>, which is what an interruption looks like.</li>
+<li>The tier-passes directory held <code>integration-hr.pass</code> and <code>partition.json</code> after the kill.</li>
+<li>A resume of the same commit printed:
+<code>── tier --integration-hr  reused: green in 837s on 2026-12-06T12:26:35-06:00, the same commit and the same bytes (record 013b7f9135b3)</code>. The 14 minutes were not spent twice.</li>
+</ul>
+<p><strong>A record that is not whole does not authorize a release.</strong> The same record was cut back
+to its header and key line, the gate was killed and resumed again, and it printed:
+<code>pass records: --integration-hr  runs (record unreadable (cut short: no end line))</code>. The
+tier ran.</p>
+<p>Changed inputs, a stale record, a cancelled run, a non-Trusted verdict, a mismatched
+commit and a dirty checkout are unit cases in <code>PassRecordTests</code> (32 green), and the
+authorize order is asserted there in the same order the gate relies on.</p>
+<p><strong>A defect this proof found.</strong> The hook added in 9f46d8f7 read the <em>merged</em> trust ledger,
+which the stage writes only after the last tier exits, so every tier found no row, kept
+nothing and said nothing: the 9f46d8f7 run had <code>--ratchets</code> green in 18 s and an empty
+tier-passes directory. The fix (4257a53b) reads the tier's own ledger file first and now
+prints the reason whenever it keeps nothing.</p>
+<h2 id="the-budget-comes-from-one-deadline">The budget comes from one deadline</h2>
+<p><code>TierPlan</code> now derives every ceiling from the workflow's own kill: a 7200 s workflow, a
+300 s publish handoff, so the pipeline gets 6900 s, the pass 6840 s, and each tier stage
+<code>pipeline - elapsed - 120 s</code> with a ten-minute floor.</p>
+<p>The defect this replaces: on 2026-12-06 a gate died at
+<code>── STAGE #12 test tiers finished. 5400403ms</code> with 9 of 18 tiers green and ~35 minutes
+of pipeline unused, because the step cap was a flat 5400 s. 5,400,403 ms is the
+measurement that names it.</p>
+<p>Measured on the last green gate: analyzers 141.7 s, test tiers 4,480.9 s (74.7 min),
+classify and report under a second, package and pack 9.1 s, packaged tool smoke 32.8 s,
+so the post-test work is about 42 s, well inside the 120 s reserve. Tier peaks: host
+shards 3.6–5.8 GiB, browser 6.6 GiB, defaults 5.4–5.9 GiB, ratchets 0.9 GiB against a
+3 GiB reserve and 30 GiB of RAM.</p>
+<h2 id="the-runner-says-when-it-cannot-publish">The runner says when it cannot publish</h2>
+<ul>
+<li><code>scripts/github-runner-sagefs.service</code> restarts on any exit (<code>Restart=always</code>), kills
+its whole cgroup (<code>KillMode=control-group</code>), and bounds a start loop at six tries in
+ten minutes. The old <code>Restart=on-failure</code> is what left it down eighteen hours after a
+clean exit on 2026-12-05.</li>
+<li><code>scripts/runner-health.fsx</code> exits 1 when no <code>sagefs-local</code> runner is online, 2 when a
+recent job has queued past the threshold, and 3 when <code>--commit &lt;sha&gt;</code> finds no run for
+a pushed commit. <code>ship</code> runs it before the push and again after it, so a push nobody
+takes is reported as a queued release instead of a published one.</li>
+<li>The abandoned 2026-10-01 run 36803869097 was cancelled on 2026-12-06.</li>
+<li>The same script silently ignored every documented <code>--flag</code> until this work: FSI drops
+the <code>--</code> separator, and the parser that skipped to it consumed the whole argument list.</li>
+</ul>
+<h2 id="one-version-authority">One version authority</h2>
+<p><code>Directory.Build.props</code> is the version. The root <code>VERSION</code> file said 0.6.1016 while the
+release was 0.6.1021; <code>scripts/bump-version.fsx</code> now writes it from <code>ReleaseRules.versionFileText</code>,
+and a test reads both and fails when they differ (proved red at 0.6.1016, green at 0.6.1021).</p>
+<h2 id="the-installed-users-run-against-nuget.org">The installed user's run, against nuget.org</h2>
+<p>All of this ran in a throwaway <code>DOTNET_CLI_HOME</code>, <code>NUGET_PACKAGES</code> and <code>SAGEFS_DATA_DIR</code>,
+so the machine's own daemon was never touched.</p>
+<ul>
+<li><code>dotnet tool install --global SageFs --version 0.6.1021</code> →
+<code>SageFs version 0.6.1021.0 (net11.0, .NET 11.0.0)</code>.</li>
+<li>Upgrade: install 0.6.1016, then <code>dotnet tool update --global SageFs</code> → 0.6.1021.</li>
+<li>Uninstall removes the command; reinstall restores it.</li>
+<li><code>sagefs check</code> runs every row, and <code>sagefs</code> starts a daemon on its own port pair;
+<code>sagefs status</code> names the PID, versions and both URLs.</li>
+<li>A session on a three-file sample reached Ready in 6.7 s with the project loaded; an eval
+returned <code>val it: int = 30</code>; <code>run_tests</code> returned <code>15 passed, 0 failed, 0 skipped, 0 did not report</code>.</li>
+<li>A worker killed with <code>kill -9</code> came back in under ten seconds with a new <code>workerPid</code> and
+<code>lifecycle: Ready</code>.</li>
+<li>An edit from a shell turned the session's <code>sourceState</code> to <code>Stale</code> with
+<code>changedFiles: [{because: EditedAfterBuild}]</code>, so file watching does not depend on an
+editor.</li>
+</ul>
+<p><strong>The PATH defect this found.</strong> <code>sagefs setup</code> writes <code>&quot;command&quot;: &quot;sagefs&quot;</code>, and a client
+launched from a desktop icon never reads a shell rc file: <code>env -i PATH=/usr/bin:/bin sagefs mcp</code> answers <code>command not found</code> while the same editor started from a terminal works.
+<code>sagefs check</code> gained a <code>Client path</code> row that names the absolute path to register. Both
+states were verified against the built CLI.</p>
+<p><strong>Two limits worth knowing.</strong> A <code>sagefs call</code> carries no member token, so tools that take
+no session id (<code>list_tests</code>, <code>switch_workflow</code>) cannot reach another process's session, and
+say so with the token command; <code>sagefs member mint</code> cannot be pointed at a daemon on a
+non-default port and answers <code>HTTP 400 with a body this command cannot read</code> when tried.</p>
+<h2 id="the-independent-review-and-what-it-changed">The independent review, and what it changed</h2>
+<p>An independent reviewer audited the five commits against the doctrine and returned <code>Needs rework</code> with two critical findings. Both were real, both are fixed below.</p>
+<p><strong>The post-push check measured the wrong thing.</strong> GitHub creates a workflow run object the
+moment a push lands, even with no runner listening, and leaves it <code>queued</code>; run 36803869097
+is that shape, queued since 2026-10-01. The check counted the object, so it reported a
+healthy release during exactly the outage it was written for. <code>runner-health --commit</code> now
+exits 3 unless a run has started (<code>in_progress</code>) or finished (<code>completed</code>), and <code>ship</code> asks
+at once, then after 20 s, then after 45 s. Proven against a queued commit
+(5750ac4e, exit 3) and a released one (23af073c, exit 0).</p>
+<p><strong><code>sagefs check</code> could hand a user a command that starts nothing.</strong> Run as <code>dotnet SageFs.dll check</code>, <code>Environment.ProcessPath</code> is the dotnet host, and the row told the user
+to register <code>/usr/share/dotnet/dotnet mcp</code>. The row now stands aside unless the process is
+named <code>sagefs</code>, with a test for the host case.</p>
+<p>Also from the review: <code>ship</code> exits non-zero when GitHub cannot be asked (it used to print a
+warning and exit 0, which reads as released); <code>runner-health</code> refuses unknown or valueless
+arguments instead of silently checking nothing; a tier's ledger file is cleared at the start
+of a run, and a tier's own row outranks the merged copy of an older one; the <code>Client path</code>
+property now generates a PATH that may lack the tool.</p>
+<p>Round two found the check still passing on a run that was cancelled by a later push, and
+<code>ship</code> treating a finished-but-failed run as published. Both are closed: only an
+<code>in_progress</code> run or a <code>completed</code> run whose conclusion is <code>success</code> counts as taken, a
+run that finished any other way exits 4 and stops <code>ship</code> with the run's URL. A flag in a
+value position (<code>--repo --commit</code>) is refused as usage.</p>
+<p>One round-two finding is wrong and is recorded as such rather than patched: it read the
+own-file ledger preference as certifying two runs, when a record is kept by the tier process
+that just finished, on a clean tree, with its own ledger row and a <code>Trusted</code> verdict, and a
+reused tier is refused a record by the <code>reused</code> branch of <code>authorize</code>.
+Queued and not fixed here: a ledger row that fails to parse is reported as a missing row
+(<code>PassRecord.tierOfRow</code> swallows the reason, so <code>authorize</code> says &ldquo;wrote no ledger row&rdquo;);
+the tier stage keeps a ten-minute floor past the pipeline ceiling, which a stage that
+starts after 113 minutes can hand out past the run's own deadline; <code>postTestReserveSeconds</code>
+is 120 s while the pass ceiling reserves 60 s, and the two sentences describing the same
+post-test work should be one number.</p>
+<h2 id="still-open">Still open</h2>
+<ul>
+<li>The tip of this work (through eaffc91f) has not had a full 18-tier gate. Each slice was
+built and its own suites were run unfiltered at tier scope; the whole-gate confirmation
+is the next run.</li>
+<li><code>sagefs member mint</code> on a non-default port, and the session-scoped tools reachable from
+<code>sagefs call</code>, are open usability defects with the receipts above.</li>
+<li>The plugin's <code>api_range</code> and the daemon's <code>apiVersion</code> were not touched by these commits;
+no wire surface changed.</li>
+</ul>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../nav.js"></script>
+    <script src="../highlight.min.js"></script>
+    <script src="../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../grug.js"></script>
+  </body>
+</html>

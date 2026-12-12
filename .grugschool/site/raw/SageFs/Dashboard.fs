@@ -1326,7 +1326,7 @@ let buildDashboardSnapshotWithSessions (input: SnapshotInput) : System.Threading
             match walk with
             | Some snapshot -> LiveBindingsSinceGreen.said (q.GetSinceGreen (WorkerProtocol.SessionId.value sessionId)) snapshot
             | None -> LiveBindingsViewPanel.GreenSaid.NoGreenSettleYet
-          Some { viewControls with Watch = LiveBindingsWatch.partsFor (WorkerProtocol.SessionId.value sessionId) (liveBindingsViewPaths workingDir) mode walk; Formats = look.Formats; Freshness = LiveBindingsViewPanel.LoopSaid.ofActivity (q.GetLiveTestActivity (WorkerProtocol.SessionId.value sessionId)); SinceGreen = sinceGreen }
+          Some { viewControls with Watch = LiveBindingsWatch.partsFor (WorkerProtocol.SessionId.value sessionId) (liveBindingsViewPaths workingDir) mode walk; Formats = look.Formats; Freshness = LiveBindingsViewPanel.LoopSaid.ofActivity (q.GetLiveTestActivity (WorkerProtocol.SessionId.value sessionId)) (q.GetBufferStanding (WorkerProtocol.SessionId.value sessionId)); SinceGreen = sinceGreen }
         | DockPanes.NoSessionInView -> None
       LiveBindingsDock.renderDockWithRemedy
         (RebuildRemedy.paneNote remedy)

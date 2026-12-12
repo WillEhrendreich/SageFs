@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Final FSAdvent rehearsal, 2026-12-09 (task fb4f614037dc)</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="final-fsadvent-rehearsal-2026-12-09-task-fb4f614037dc">Final FSAdvent rehearsal, 2026-12-09 (task fb4f614037dc)</h1>
+<p>Rehearsal of the corrected <a href="../demo-checklist-2026-12-12.md">demo checklist</a> against the installed
+<strong>SageFs 0.6.1023</strong>, on a disposable copy of the demo sample. FSAdvent is 2026-12-12.</p>
+<h2 id="scope-and-isolation">Scope and isolation</h2>
+<ul>
+<li>Tool: <code>sagefs --version</code> -&gt; <code>SageFs version 0.6.1023.0 (net11.0, .NET 11.0.0)</code>. Nothing was installed.</li>
+<li>Isolated environment: <code>HOME</code>, <code>DOTNET_CLI_HOME</code>, <code>NUGET_PACKAGES</code> and <code>SAGEFS_DATA_DIR</code> under
+<code>/tmp/opencode/fsadvent-final-1796864992/</code>; its own daemon on port pair <strong>39570/39571</strong>
+(<code>sagefs --mcp-port 39570 --ttl 30m</code>).</li>
+<li>Disposable sample: <code>samples/DemoEnv.fs</code> and <code>samples/SageFs.Samples.DemoEnv.Tests</code> copied out of the
+repo into the temp dir, with minimal <code>Directory.Build.props</code> (<code>net11.0</code>) and
+<code>Directory.Packages.props</code> (<code>Expecto 11.0.0-alpha8</code>), because the sample relies on the repo root's.</li>
+<li>Shared daemon (37749) was not addressed, stopped or restarted. No process was killed, no package
+installed, no production configuration changed, no worktree created, nothing pushed or published.</li>
+<li>The only process stopped was the isolated daemon this rehearsal started.</li>
+</ul>
+<h2 id="actual-commands-and-outcomes">Actual commands and outcomes</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Command (as run)</th>
+<th>Outcome</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td><code>sagefs --version</code></td>
+<td><strong>PASS</strong>: <code>SageFs version 0.6.1023.0 (net11.0, .NET 11.0.0)</code></td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>sagefs --mcp-port 39570 --ttl 30m</code> then <code>sagefs status</code></td>
+<td><strong>PASS</strong>: isolated daemon PID 1213147, port 39570, dashboard 39571, <code>0.6.1023+6e87b7c</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>sagefs call create_project_session --project &lt;tmp&gt;/.../SageFs.Samples.DemoEnv.Tests.fsproj --working_directory &lt;tmp&gt;/...</code></td>
+<td><strong>PASS</strong>: session <code>cb083f41</code>, call 4205 ms</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>sagefs call get_session_status --session_id cb083f41 --wait_seconds 90</code></td>
+<td><strong>PASS</strong>: <code>&quot;lifecycle&quot;:&quot;Ready&quot;</code> in 8437 ms, <code>loadedProjects</code> named the temp sample</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>sagefs call send_fsharp_code --agentName demo --session_id cb083f41 --code '[1..5] \|&gt; List.map (fun x -&gt; x * 2) \|&gt; List.sum'</code></td>
+<td><strong>PASS</strong>: <code>val it: int = 30</code>, 553 ms</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>sagefs call run_tests --session_id cb083f41</code></td>
+<td><strong>PASS</strong>: <code>15 passed, 0 failed, 0 skipped, 0 did not report (session cb083f41, run 1).</code>, 271 ms</td>
+</tr>
+<tr>
+<td>6</td>
+<td>the fallback block, below</td>
+<td><strong>PASS</strong> after one correction (see the documentation error)</td>
+</tr>
+<tr>
+<td>7</td>
+<td><code>sagefs stop</code> (isolated daemon only)</td>
+<td><strong>PASS</strong>: <code>Daemon stopped (PID 1213147)</code>, port 39570 free</td>
+</tr>
+</tbody>
+</table>
+<p>The one-line expression in step 4 is the checklist's corrected step 5, and it returned exactly
+<code>val it: int = 30</code>. The demo tests in step 5 are the checklist's step 6, and all fifteen pass.</p>
+<h2 id="the-exact-fallback-as-documented-verified">The exact fallback (as documented, verified)</h2>
+<pre><code>sagefs call list_sessions
+sagefs call send_fsharp_code --session_id &lt;id&gt; --agentName demo --code 'let doubled = [1..5] |&gt; List.map (fun x -&gt; x * 2)'
+sagefs call run_tests --session_id &lt;id&gt;
+sagefs call get_recent_fsi_events --count 5 --working_directory &lt;demo dir&gt;
+</code></pre>
+<p>Measured against the warmed session above:</p>
+<ul>
+<li><code>list_sessions</code> -&gt; <code>1 active session:</code> and the line <code>cb083f41  SageFs.Samples.DemoEnv.Tests … Ready (PID 1213455)</code>.</li>
+<li><code>send_fsharp_code …</code> -&gt; <code>val doubled: int list = [2; 4; 6; 8; 10]</code>.</li>
+<li><code>run_tests</code> -&gt; <code>15 passed, 0 failed, 0 skipped, 0 did not report (session cb083f41, run 2).</code></li>
+<li><code>get_recent_fsi_events --count 5 --working_directory &lt;dir&gt;</code> -&gt; <code>Recent events (1, oldest first):</code> with the eval line. <code>--count 5</code> alone also works.</li>
+</ul>
+<h2 id="documentation-error-found-and-corrected">Documentation error found and corrected</h2>
+<p>The checklist's fallback said <code>get_recent_fsi_events --session_id &lt;id&gt; --limit 5</code>. That tool takes
+<code>count</code> and <code>working_directory</code>, not <code>session_id</code> or <code>limit</code>; the call answers
+<code>'--session_id' is not a parameter of get_recent_fsi_events</code>. The line was corrected to
+<code>--count 5 --working_directory &lt;demo dir&gt;</code> after verifying both forms against 0.6.1023. This was the
+only checklist line changed by this rehearsal; the rest of the file, including another worker's
+uncommitted edits, was left as it was. <code>--count 5</code> alone was also verified and works (it uses the
+default session).</p>
+<h2 id="what-remains-unproven">What remains unproven</h2>
+<ul>
+<li>The editor journeys (VS Code and Neovim panels) were not rehearsed; the checklist says the release gate covers them.</li>
+<li>The hot-reload save step and the worker-recovery drill were not re-run: this task forbids process-kill drills, and the 2026-12-09 rehearsal report recorded recovery at 4.0 s.</li>
+<li>The install step (checklist step 1) was not repeated, because this task forbids installing packages; it was verified on 2026-12-09 from nuget.org (see <a href="fsadvent-rehearsal-2026-12-09.md">the rehearsal report</a>).</li>
+<li>macOS and Windows are untested here; this is Linux only.</li>
+</ul>
+<h2 id="next-step">Next step</h2>
+<p>Rehearse the editor journeys once on the talk machine (open the project, list the MCP tools, press the keybinding), then the checklist is fully covered on the installed 0.6.1023.</p>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

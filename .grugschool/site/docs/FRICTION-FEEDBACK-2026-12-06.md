@@ -1,0 +1,18 @@
+# Owner priority: close the SageFS friction feedback loop
+
+2026-12-06. Follow the active MCP reconnect repair; do not interrupt it or expand dashboard chrome. This is a reliability work order, not a new feature campaign.
+
+## Evidence
+- Read-only audit of four active OpenCode sessions (SageTech, two GrugSchool lanes, SageFS repair): zero direct friction-tool calls in each. Shipped `skills/sagefs/SKILL.md` and sub-agent guidance do not mention the tools.
+- Local `~/.SageFs/friction.db`: 14,378 historical aggregate events across 20 versions, five current detailed events, zero current explicit feedback and sent-report rows. Historical project-session creation: 378 clean, 371 blockers; hard reset: 1,404 clean, 96 blockers. Blockers are not necessarily defects; resets need causal classification.
+- `McpTools.fs` filters summary/report to current version; `LocalDataRetention.fs` drops detailed rows from other versions on pruning, retaining counts. `DashboardPanelContext.fs` keeps friction panel quiet until opt-in. These are real barriers to discovery and cross-release diagnosis.
+
+## Required outcomes
+1. Make the packaged skill, troubleshooting guidance, sub-agent briefs and MCP tool descriptions explicitly teach when and how to report unexpected behavior, refusals, repeated retries, resets and shell fallbacks; make the tool discoverable in startup guidance. Normal expected refusals are not bugs. Verify the installed skill, not just source.
+2. Make reporting available when MCP/daemon connection is broken via a local, durable, bounded fallback; preserve privacy and redact secrets/source. Ensure diagnostic reports distinguish observed facts from guesses and include version, client, operation, reproduction, error and recovery. No automatic external submission.
+3. Keep a compact, always discoverable Friction/Feedback entry in the existing dashboard Panels or diagnostics/header menu. Reuse the existing opt-in pane; no permanent new panel, noisy badge, or dashboard redesign. Local review must work without a configured external endpoint. Show current and historical counts, ranked blockers, version/time scope, actual retained report details, and explain missing detail/retention honestly. Separate review from consent to send. Test desktop/mobile and empty/populated states.
+4. Preserve a bounded, sanitized diagnostic history across upgrades so recurring failures can be compared; investigate retention tradeoffs, do not retain secrets or unbounded raw logs. Distinguish aggregates from individual reports and expose both through local read tools.
+5. Maintenance workflow: start from actual friction evidence; reproduce the failure at the real boundary, record causal hypothesis and observations, write a failing regression, repair the cause, verify with the actual installed client and compare post-release friction. Avoid guess-and-check patches or declaring success from isolated tests. Use the existing deterministic simulation infrastructure where useful.
+6. Acceptance: fresh agent using shipped guidance discovers and reports a deliberately induced non-destructive friction case, report survives restart/upgrade, dashboard and repair worker can retrieve it, and a disconnected client can record evidence locally. Prove a real feedback-to-fix journey with receipts and commit the coherent slice. No restart of shared daemon, no isolated worktrees; coordinate with active workers.
+
+Priority: finish the active MCP reconnect defect first, then close this feedback loop before unrelated features. No live deployment or external report submission is authorized by this work order.

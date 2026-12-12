@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Recovery handoff: adaptive-s-99-af0cf0039c7a-r1 (work-order step 5 edge wiring), 2026-12-10</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="recovery-handoff-adaptive-s-99-af0cf0039c7a-r1-work-order-step-5-edge-wiring-2026-12-10">Recovery handoff: adaptive-s-99-af0cf0039c7a-r1 (work-order step 5 edge wiring), 2026-12-10</h1>
+<p><strong>Status: reconstruction only.</strong> Written after the task it describes, from this session's history,
+the current diffs, and the artifacts still on disk. Nothing was re-run for this recovery except
+reading those artifacts. <strong>It is not product acceptance.</strong> The two unfiltered tiers required by
+the plan were not finished when this recovery was dispatched; their results are recorded below as
+<em>unknown</em>, not inferred.</p>
+<h2 id="original-objective">Original objective</h2>
+<p>Implement only the admitted S-99 r1 package: work-order step 5 of the live-bindings item, wiring
+the already-verified pure <code>BufferStanding</code> step 4 slice into the dashboard, within exactly eight
+paths: <code>SageFs/DashboardTypes.fs</code>, <code>SageFs/DaemonMode.fs</code>, <code>SageFs/Dashboard.fs</code>,
+<code>SageFs/LiveBindingsViewPanel.fs</code>, <code>SageFs.Tests/DashboardSnapshotTests.fs</code>,
+<code>SageFs.Tests/DashboardRenderGateTests.fs</code>, <code>SageFs.Tests/LiveBindingsFreshnessBrowserTests.fs</code>,
+<code>docs/plans/live-bindings-watch-view.md</code>. Line-neutral edits in the three budget-capped files
+(DaemonMode 5501, Dashboard 4259, DashboardTypes 2159). Plan and critique:
+<code>adaptive-s-99-af0cf0039c7a-r1/plan.json</code> (verdict local-work, 8 checks) and <code>critique.json</code>
+(verdict admit). Before editing, all eight scope sha256 hashes were verified to match the plan
+exactly; the plan file itself hashes to the post-S-99-r2 value named in the plan.</p>
+<h2 id="observed-changes-verified-at-recovery-all-still-uncommitted">Observed changes (verified at recovery; all still uncommitted)</h2>
+<p><code>git diff --stat</code> over the eight scoped paths: <strong>35 insertions, 10 deletions</strong>, and
+<code>wc -l</code> still reads exactly <strong>5501 / 4259 / 2159</strong> for DaemonMode/Dashboard/DashboardTypes.</p>
+<ul>
+<li><code>SageFs/DashboardTypes.fs</code> (1 line changed): <code>GetBufferStanding</code> semicolon-joined onto the
+<code>GetSinceGreen</code> field line (<code>string -&gt; Features.Tweak.LoopFreshness.BufferStanding</code>).</li>
+<li><code>SageFs/DaemonMode.fs</code> (1 line changed): <code>GetBufferStanding</code> semicolon-joined onto the
+<code>GetSinceGreen</code> assignment, implemented as <code>BufferStanding.ofCycle</code> over
+<code>SageFsModel.cycleForSession sessionId (elmRuntime.GetModel())</code> (unresolvable id → empty cycle
+→ <code>Unknown</code>, verified by reading <code>cycleForSession</code>, <code>SageFs/SageFsApp.fs:365-368</code>).</li>
+<li><code>SageFs/Dashboard.fs</code> (1 line changed): the single chip call site now passes
+<code>q.GetBufferStanding (SessionId.value sessionId)</code> into <code>LoopSaid.ofActivity</code>, on the same line.</li>
+<li><code>SageFs/LiveBindingsViewPanel.fs</code>: <code>LoopSaid.ofActivity</code> gains the buffer parameter and calls
+<code>LoopFreshness.chip activity buffer</code> instead of <code>chipOf</code>. No <code>chipOf</code> call remains under <code>SageFs/</code>
+(grep verified at implementation time).</li>
+<li><code>SageFs.Tests/DashboardSnapshotTests.fs</code> (+23): <code>mkQueries</code> gains
+<code>GetBufferStanding = Unknown</code>; new behavioral test builds snapshots through the real dashboard
+path with Ahead (asserts exactly one <code>live-freshness</code> chip, <code>&gt;buffer ahead&lt;</code>, BufferAhead detail
+as title) and an Unknown control (current chip and detail).</li>
+<li><code>SageFs.Tests/DashboardRenderGateTests.fs</code> (+1): <code>mkQueries</code> gains <code>GetBufferStanding = Unknown</code>.</li>
+<li><code>SageFs.Tests/LiveBindingsFreshnessBrowserTests.fs</code> (+3/−2): header enumeration includes
+buffer ahead; <code>Freshness.BufferAhead</code> added to the journey cases (screenshot names derive
+mechanically as <code>freshness-buffer-ahead-&lt;width&gt;.png</code>).</li>
+<li><code>docs/plans/live-bindings-watch-view.md</code> (Resume-here): Status records step 5 done with the chip
+visible from the dashboard; Next action names step 6 (<code>--integration-lt</code> case) then spies;
+item not marked Done.</li>
+</ul>
+<p>Unrelated working-tree edits by others (<code>.github/workflows/*</code>, the verified r2 files
+<code>LoopFreshness.fs</code>/<code>LoopFreshnessTests.fs</code>, checklist and ship.fsx changes) were preserved and are
+not part of this slice. No commit was made by this task, so the plan's check-7 requirement that the
+carrying commit bear a <code>Plugin: n/a</code> trailer (DashboardTypes.fs is on the wire-surface list) is
+<strong>pending for whoever commits</strong>; the plugin repo itself was not touched.</p>
+<h2 id="commands-and-results-from-session-history">Commands and results (from session history)</h2>
+<p>Build lease: <code>acquire_full_build_lease {agent_name: &quot;muse-s99-r1&quot;}</code> → granted,
+leaseId <code>b5c75f7c8ddd47aebffcb29d678bd827</code>, expires <code>2026-12-10T18:14:12Z</code>.
+<em>Unknown:</em> whether it was released (no release appears in the history; this recovery did not release it).</p>
+<p>All builds used <code>~/.local/share/dotnetup/dotnet/dotnet</code> from the repo root, serially.</p>
+<ol>
+<li><strong>RED:</strong> snapshot behavioral test added first (with-update over <code>mkQueries</code> setting
+<code>GetBufferStanding</code>); build failed with exactly one error: <code>FS1129: The record type 'DashboardQueries' does not contain a label 'GetBufferStanding'</code>.</li>
+<li><strong>GREEN (filtered):</strong> after wiring, build succeeded. <code>--filter-test-list &quot;live testing visibility&quot;</code>
+→ <strong>10 passed</strong> (includes the new Ahead/Unknown snapshot test);
+<code>--filter-test-list &quot;the pane's freshness follows the test loop&quot;</code> → <strong>8 passed</strong>.
+Filtered runs are inner-loop evidence only.</li>
+<li><strong>Browser, filtered:</strong> after adding <code>Freshness.BufferAhead</code> to the journey,
+<code>--integration-browser --filter-test-list &quot;Live bindings freshness&quot;</code> → <strong>1 passed</strong>, and
+<code>freshness-buffer-ahead-1400/900/400.png</code> appeared under <code>/tmp/sagefs-browser-screenshots/</code>.</li>
+<li><strong>Ratchets (unfiltered):</strong> <code>TRUST tier=--ratchets registered=593 ran=593 passed=593 failed=0 errored=0 verdict=Trusted</code>, with line counts verified 5501/4259/2159 in the same run. This
+satisfies plan check 6's size half and check 5's ratchet half.</li>
+</ol>
+<h2 id="incomplete-checks-insufficient-evidence-recorded-as-such">Incomplete checks (insufficient evidence, recorded as such)</h2>
+<p>Plan check 5 requires two <strong>unfiltered</strong> tiers. At recovery:</p>
+<ul>
+<li><strong>Browser tier:</strong> launched in the background (shell PID 2923368,
+log <code>/tmp/opencode/s99r1-browser.log</code>), with the three buffer-ahead screenshots deleted first so
+the unfiltered run would have to regenerate them. At recovery check it was <strong>still running</strong>
+(03:28 elapsed, log 7249 bytes, no TRUST line, no regenerated screenshots on disk). It has since
+completed, exit 0: <code>TRUST tier=--integration-browser registered=83 ran=83 passed=83 failed=0 errored=0 verdict=Trusted</code>, and all three screenshots were regenerated
+(<code>freshness-buffer-ahead-1400.png</code> 49451 B, <code>-900.png</code> 39425 B, <code>-400.png</code> 35019 B).</li>
+<li><strong>Default tier:</strong> not yet started (serial after the browser tier, per the plan's single-job
+discipline). Result: <em>unknown</em>, not inferred from the filtered runs.</li>
+</ul>
+<p>Filtered evidence (items 2–3 above) does not substitute for either unfiltered tier.</p>
+<h2 id="unknowns">Unknowns</h2>
+<ul>
+<li>Default-tier unfiltered result (above). The browser tier completed Trusted as recorded above.</li>
+<li>Lease release state (above).</li>
+<li>Exact durations of the builds/runs (only results and timeouts were recorded).</li>
+<li>Whether the <code>Plugin: n/a</code> trailer will be present on the eventual commit (no commit exists yet).</li>
+</ul>
+<h2 id="next-bounded-action">Next bounded action</h2>
+<p>Run the unfiltered default tier once, serially (the browser tier is done, Trusted 83/83 with
+screenshots regenerated); release/confirm the lease; commit the eight paths with the
+<code>Plugin: n/a</code> trailer.
+Step 6 (<code>--integration-lt</code> case) stays out of this slice. The shared daemon was read-only
+throughout (PID 1567, <code>0.6.1023+6e87b7c</code> at last check in the preceding task).</p>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

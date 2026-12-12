@@ -44,7 +44,7 @@ module CoverageReading =
         match Map.tryFind tid acc with
         | Some old when old.Count = reading.Count -> Map.add tid (CoverageBitmap.union old reading) acc
         | _ -> acc) stored
-    | _, (RunBasis.Compiled | RunBasis.ConfirmingBuild _) -> testIds |> Array.fold (fun acc tid -> Map.add tid reading acc) stored
+    | _, (RunBasis.Compiled | RunBasis.FinishedEvaluated _ | RunBasis.ConfirmingBuild(_, _)) -> testIds |> Array.fold (fun acc tid -> Map.add tid reading acc) stored
 
 /// What a type-check decided, and which of four things that was. Every case but `Inactive` carries the decision
 /// the cycle records as the last one, so "nothing was judged" and "nothing was selected" are different answers.
@@ -722,6 +722,16 @@ module LiveTestCycleState =
     RunBasis = RunBasis.Compiled
     DebugTickets = DebugTicketLog.empty
   }
+
+  /// A run finished. The basis is the one home for the preserved identity: an evaluated run
+  /// lands on `FinishedEvaluated` carrying its content, and every other finish lands on
+  /// `Compiled`, clearing it.
+  let finishRun (cycle: LiveTestCycleState) : LiveTestCycleState =
+    match cycle.RunBasis with
+    | RunBasis.Evaluated(content, _) -> { cycle with RunBasis = RunBasis.FinishedEvaluated content }
+    | RunBasis.Compiled
+    | RunBasis.FinishedEvaluated _
+    | RunBasis.ConfirmingBuild(_, _) -> { cycle with RunBasis = RunBasis.Compiled }
 
   let liveTestingStatusBarForSession (activeSessionId: string) (state: LiveTestCycleState) : string =
     let rebuilding =

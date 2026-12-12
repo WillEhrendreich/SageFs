@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FSAdvent edit-to-reload-applied beat rehearsal, 2026-12-10</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="fsadvent-edit-to-reload-applied-beat-rehearsal-2026-12-10">FSAdvent edit-to-reload-applied beat rehearsal, 2026-12-10</h1>
+<p>The one beat the earlier checklists left unproven: edit a file on disk, watch the session report
+the reload applied, then evaluate code that uses the new definition. Rehearsed on the <strong>installed
+SageFs 0.6.1023</strong> (<code>sagefs --version</code> → <code>0.6.1023.0 (net11.0, .NET 11.0.0)</code>), each attempt on its
+own isolated daemon (temp <code>SAGEFS_DATA_DIR</code>, own port pair 39620/39630/39640/39660, disposable
+sample copies under <code>/tmp/opencode/fsadvent-editbeat*/</code>). The shared daemon (PID 1567) was only
+read; the repo sample was never edited (verified: <code>Hello.fs</code> line 49 still <code>let add a b = a + b</code>).
+Logs: <code>/tmp/opencode/edit-beat.log</code>, <code>edit-beat2.log</code>, <code>edit-beat3.log</code>, <code>edit-beat-bridge2.log</code>;
+scripts in <code>/tmp/opencode/rehearse-edit-beat*.sh</code>, <code>edit-beat-bridge.fsx</code>.</p>
+<h2 id="what-happened-attempt-by-attempt">What happened, attempt by attempt</h2>
+<ol>
+<li><strong>CLI, linked parent-dir file (DemoEnv sample).</strong> Session in <code>hotreload</code> workflow;
+<code>parseSeed (Some &quot;21&quot;)</code> → <code>Some 21</code>. Edited the temp <code>DemoEnv.fs</code> to double the value.
+Status: <code>Stale</code> immediately, one <code>Restarting</code>/<code>Starting</code> cycle at ~20 s, then <code>Ready</code> but
+<code>sourceState</code> stayed <code>Stale</code>, <code>lastReload</code> stayed null for 90 s. Eval after: still <code>Some 21</code>.</li>
+<li><strong>CLI, in-project file (FromCSharp <code>Hello.fs</code>).</strong> <code>Hello.add 2 3</code> → <code>5</code>. Edited temp <code>Hello.fs</code>
+to <code>a + b + 1</code>. Status: <code>Stale</code> at once (<code>EditedAfterBuild</code>, file and times named), never
+returned to <code>InSync</code> in 90 s; a <code>reloaded Hello.fs</code> event appeared, but eval still returned <code>5</code>.
+Full status reason: <code>STALE SOURCE: 1 file changed on disk after the build ...</code>.
+<code>hard_reset_fsi_session --rebuild true</code> via <code>sagefs call</code> was <strong>refused</strong>: the session was made
+by another member (each <code>sagefs call</code> is a new anonymous connection; the error names the maker
+and the token route).</li>
+<li><strong>One bridge connection (the editor shape), in-project file.</strong> Same edit sequence over a single
+<code>sagefs mcp</code> connection that created the session:
+eval <code>5</code> → disk edit → <code>Stale</code>, one <code>Starting</code> cycle, never <code>InSync</code> in 90 s, eval still <code>5</code> →
+<strong>maker <code>hard_reset_fsi_session</code> with <code>rebuild: true</code> on that same connection: accepted</strong>
+(&ldquo;Hard reset initiated — building first; the current worker keeps serving until the new build
+is ready&rdquo;), wait Ready → eval <code>add 2 3</code> → <strong><code>val it: int = 6</code></strong>.</li>
+</ol>
+<h2 id="conclusion-for-the-demo">Conclusion for the demo</h2>
+<ul>
+<li>The watcher detects the edit instantly and says so (<code>sourceState: Stale</code>, <code>EditedAfterBuild</code>,
+file + edit time vs build time). That part is presentable as-is.</li>
+<li>On installed 0.6.1023 the watcher reload did <strong>not</strong> apply the new code in either sample shape:
+the session went through a restart, <code>lastReload</code> stayed null, <code>sourceState</code> stayed <code>Stale</code>, and
+evaluation kept returning the old result. Do not demo &ldquo;edit and it just reloads&rdquo; expecting the
+new value to appear by itself.</li>
+<li>The <strong>fallback beat works and is now proven end to end</strong>: from the same connection that owns the
+session (editor or bridge), <code>hard_reset_fsi_session</code> with <code>rebuild: true</code>, wait for Ready, then
+evaluate — the new code answers (<code>5 → 6</code> above). Via anonymous <code>sagefs call</code> shells this reset
+is refused by design; use the editor's own connection, which is the connection that made the session.</li>
+</ul>
+<h2 id="fallback-demo-sequence-for-the-talk">Fallback demo sequence (for the talk)</h2>
+<ol>
+<li>Warm a session before the room fills; eval the unedited code once (e.g. <code>add 2 3</code> → <code>5</code>).</li>
+<li>Edit the file on disk in the editor. Point at the status: it says <code>Stale</code> and names the file
+and both times — that detection beat works live.</li>
+<li>If the eval still shows the old value, hard-reset with rebuild <strong>from the editor's connection</strong>
+(<code>:SageFsHardReset</code> / the MCP <code>hard_reset_fsi_session</code> tool with <code>rebuild: true</code>), wait for
+Ready, eval again → new value. Narrate this as &ldquo;rebuild the worker onto the new text&rdquo;.</li>
+<li>If even that stalls, drop to the terminal fallback in
+<code>docs/handoffs/fsadvent-final-checklist-2026-12-10.md</code> (warmed-session <code>list_sessions</code> /
+<code>send_fsharp_code</code> / <code>run_tests</code> / <code>get_recent_fsi_events --count 5</code>).</li>
+</ol>
+<h2 id="remaining-limitation">Remaining limitation</h2>
+<p>Why the watcher reload does not apply (restart without <code>lastReload</code>, source stays <code>Stale</code>) is
+<em>unknown</em> from these receipts — the daemon logs from the isolated runs contain no reload error
+line. That is a product question for after FSAdvent, not a demo blocker as long as step 3 above
+is rehearsed. VS Code's interactive journey remains unrehearsed here; Neovim was exercised
+headless by the e2e specs, and this beat was exercised over a bridge connection.</p>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

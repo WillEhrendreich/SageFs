@@ -149,13 +149,15 @@ module NativeResolution =
   /// Adds `roots` to the search set. The callback is fail-closed: on any miss or
   /// error it returns `IntPtr.Zero`, letting the runtime fall back to its default
   /// probe (the pre-existing DllNotFoundException), never crashing or throwing.
-  let install (log: string -> unit) (roots: string seq) : unit =
+  let install (debug: string -> unit) (warn: string -> unit) (roots: string seq) : unit =
     addRoots roots
     match System.Threading.Interlocked.CompareExchange(registered, 1, 0) = 0 with
     | false -> ()
     | true ->
       let platform = HostPlatform.current ()
       let rids = currentRids ()
+      // Deduplicate diagnostics, not library loading or lifetime.
+      let reported = System.Collections.Concurrent.ConcurrentDictionary<string * string, byte>()
       let handler =
         Func<Assembly, string, IntPtr>(fun (asm: Assembly) (name: string) ->
           try
@@ -180,13 +182,14 @@ module NativeResolution =
                 | true ->
                   match NativeLibrary.TryLoad path with
                   | true, handle ->
-                    log (sprintf "[NativeResolution] resolved '%s' -> %s" name path)
+                    if reported.TryAdd((name, path), 0uy) then
+                      debug (sprintf "[NativeResolution] resolved '%s' -> %s" name path)
                     handle
                   | false, _ -> tryLoad rest
             tryLoad candidates
           with ex ->
             // Fail closed: never let the resolver itself become the crash.
-            log (sprintf "[NativeResolution] resolver error for '%s': %s" name ex.Message)
+            warn (sprintf "[NativeResolution] resolver error for '%s': %s" name ex.Message)
             IntPtr.Zero)
       AssemblyLoadContext.Default.add_ResolvingUnmanagedDll handler
 

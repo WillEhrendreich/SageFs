@@ -1,0 +1,75 @@
+@layer gs.tokens, gs.components;
+
+@layer gs.tokens {
+  :root {
+/* primitive: sampled from the shipped palette and board 06 */
+    --gs-cream: #f6ead2;
+    --gs-cream-shade: #ecd6ae;
+    --gs-gold: #c98a2d;
+    --gs-rust: #a6532f;
+    --gs-band: #8f6c42;
+    --gs-band-dark: #2e1a0c;
+    --gs-ink: #2e1a0c;
+    --gs-moss: #9cc27f;
+    --gs-moss-dark: #8aa874;
+    --gs-moss-deep: #5f7d4a;
+    --gs-slate: #66726b;
+/* semantic: meaning, resolved through primitives */
+    --gs-stone-face: var(--gs-cream);
+    --gs-stone-face-shade: var(--gs-cream-shade);
+    --gs-stone-edge: var(--gs-band);
+    --gs-stone-shadow: var(--gs-band-dark);
+    --gs-text-ink: var(--gs-ink);
+    --gs-moss-growth: var(--gs-moss);
+    --gs-moss-growth-deep: var(--gs-moss-deep);
+    --gs-accent: var(--gs-gold);
+/* component: the stone and moss primitives consumers place */
+    --gs-stone-band-width: 14px;
+    --gs-stone-radius: 6px;
+    --gs-sign-radius: 10px;
+    --gs-title-size: clamp(2rem, 4.5vw, 3.2rem);
+    --gs-page-pad: clamp(1rem, 3vw, 2.2rem);
+    --gs-stone-face-tint: color-mix(in srgb, var(--gs-stone-face) 85%, var(--gs-accent));
+    --gs-moss-contact-shadow: color-mix(in srgb, var(--gs-text-ink) 35%, transparent);
+  }
+}
+
+@property --gs-moss-growth {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #9cc27f;
+}
+
+@property --gs-stone-band-width {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 14px;
+}
+
+@layer gs.components {
+  .gs-specimen { container-type: inline-size; margin: 0; }
+  .gs-specimen svg { display: block; width: 100%; height: auto; }
+  .gs-specimen__caption {
+    color: var(--gs-text-ink);
+    font-size: clamp(0.85rem, 2.5cqi, 1rem);
+    line-height: 1.45;
+  }
+  .gs-stone {
+    position: relative;
+    display: grid;
+    place-items: center;
+    border-radius: var(--gs-stone-radius);
+    background: linear-gradient(165deg, var(--gs-stone-face-tint), var(--gs-stone-face-shade));
+    color: var(--gs-text-ink);
+    transition: filter 160ms ease;
+  }
+  /* The contact shadow a tuft casts on its host: part of the attachment, never decoration. */
+  .gs-stone__contact { box-shadow: 0 0.3em 0 var(--gs-moss-contact-shadow); }
+  .gs-moss { color: var(--gs-moss-growth); }
+  @container (max-width: 30rem) {
+    .gs-specimen__caption { font-size: 0.85rem; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .gs-stone { transition: none; }
+  }
+}

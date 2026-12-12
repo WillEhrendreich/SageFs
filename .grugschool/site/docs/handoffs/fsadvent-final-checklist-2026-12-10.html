@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="day">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FSAdvent final rehearsal checklist and fallback, assembled 2026-12-10</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="../../tokens.css">
+    <link rel="stylesheet" href="../../layout.css">
+    <link rel="stylesheet" href="../../grug.css">
+    <link rel="stylesheet" href="../../art/art.css">
+    <script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
+    <script src="../../quiz-titles.js"></script>
+  </head>
+  <body data-page="">
+    <div class="frame">
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <div class="scrim" aria-hidden="true"></div>
+      <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
+      <main id="main">
+<div class="doc-page"><h1 id="fsadvent-final-rehearsal-checklist-and-fallback-assembled-2026-12-10">FSAdvent final rehearsal checklist and fallback, assembled 2026-12-10</h1>
+<p>Final practical checklist for the Dec 12 FSAdvent demo, assembled by inspecting the actual
+receipts (handoffs, raw logs, diffs) rather than re-running anything. The talk script remains
+<code>docs/demo-checklist-2026-12-12.md</code>; this file adds only what the evidence now proves and what it
+does not. Installed version throughout: <strong>SageFs 0.6.1023</strong> (<code>0.6.1023+6e87b7c</code>, apiVersion 5).</p>
+<h2 id="evidence-index-inspected-for-this-assembly">Evidence index (inspected for this assembly)</h2>
+<table>
+<thead>
+<tr>
+<th>Receipt</th>
+<th>Path</th>
+<th>What it shows</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Terminal rehearsal, Dec 9</td>
+<td><code>docs/handoffs/fsadvent-rehearsal-2026-12-09.md</code>; <code>/tmp/opencode/rehearsal2.log</code></td>
+<td>Cold isolated run: session Ready 7.9 s, tests 15 passed, worker kill → Ready 4.0 s</td>
+</tr>
+<tr>
+<td>Final terminal rehearsals, Dec 9</td>
+<td><code>docs/handoffs/fsadvent-final-rehearsal-fb4f614037dc.md</code>, <code>...-c361aba290dc.md</code>; <code>/tmp/opencode/final-rehearsal-2.log</code></td>
+<td>One-line eval <code>val it: int = 30</code> (549 ms), tests 15 passed (267 ms), fallback sequence answers</td>
+</tr>
+<tr>
+<td>Clean-environment checks, Dec 9</td>
+<td>session record (no single file)</td>
+<td><code>dotnet tool install sagefs --version 0.6.1023</code> from nuget.org in fresh HOME/NuGet/tool dirs; <code>sagefs check</code> clean in isolated env; <code>scripts/smoke-test.fsx</code> <strong>PASS</strong> (all 8 steps) with the published tool</td>
+</tr>
+<tr>
+<td>MCP restart recovery, Dec 8–9</td>
+<td><code>scripts/prove-mcp-self-heal.fsx</code>; session timing probe <code>/tmp/opencode/restart-timing-check.fsx</code></td>
+<td>One bridge healed across 3 daemon restarts, no session-id errors. Timing: in-flight call failed fast (8 ms), next call ok after ~60 s</td>
+</tr>
+<tr>
+<td>Neovim eval journey</td>
+<td><code>docs/handoffs/fsadvent-editor-muse-2026-12-10.md</code>; <code>/tmp/opencode/sagefs-nvim-e2e-eval-fixed2-20261210-005014.log</code></td>
+<td><strong>9 passed, 0 failed</strong> (headless) after the fixture session-creation correction</td>
+</tr>
+<tr>
+<td>Neovim hot reload</td>
+<td><code>docs/handoffs/fsadvent-hotreload-livevalues-2026-12-10.md</code>, <code>fsadvent-hot-reload-muse-2026-12-10.md</code>; <code>/tmp/opencode/sagefs-nvim-e2e-hotreload-fixed-20261210-080940.log</code></td>
+<td><strong>6 passed, 0 failed</strong> (headless) after the same fixture correction; unmodified run was 0/5</td>
+</tr>
+<tr>
+<td>Neovim live values</td>
+<td>same handoffs; <code>/tmp/opencode/sagefs-nvim-e2e-livevalues-20261210-081037.log</code></td>
+<td><strong>11 passed, 0 failed</strong> as-is, incl. <code>:SageFsWorkflow</code> → Hot Reload in place</td>
+</tr>
+<tr>
+<td>Live OpenCode MCP</td>
+<td>read-only <code>get_daemon_status</code> calls on Dec 9 and again at this assembly</td>
+<td>Succeeds on core <code>0.6.1023+6e87b7c</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="proved-paths-do-not-re-prove-on-the-day">Proved paths (do not re-prove on the day)</h2>
+<ol>
+<li><strong>Install and first run:</strong> <code>dotnet tool install --global SageFs --version 0.6.1023</code> from nuget.org in a clean environment; <code>sagefs --version</code> → <code>0.6.1023.0 (net11.0, .NET 11.0.0)</code>; <code>sagefs check</code> has no <code>✗</code> and names any missing skill/PATH problem.</li>
+<li><strong>Terminal demo, cold:</strong> isolated daemon → <code>create_project_session</code> → <code>get_session_status --wait_seconds 90</code> → <code>&quot;lifecycle&quot;:&quot;Ready&quot;</code> with <code>loadedProjects</code> correct (~8 s on the sample).</li>
+<li><strong>Evaluate:</strong> the one-line <code>'[1..5] |&gt; List.map (fun x -&gt; x * 2) |&gt; List.sum'</code> → <code>val it: int = 30</code>.</li>
+<li><strong>Tests:</strong> <code>run_tests</code> → <code>15 passed, 0 failed</code>.</li>
+<li><strong>Worker recovery:</strong> killing the session worker returned to Ready with a new worker pid in ~4 s (terminal rehearsal, Dec 9).</li>
+<li><strong>Packed-tool smoke:</strong> <code>scripts/smoke-test.fsx</code> PASS (daemon start, api version, session warmup, 50 completions, discovery, run accepted, mark-all-stale, clean stop) against the published tool.</li>
+<li><strong>Neovim headless eval journey:</strong> session creation, health/version, four <code>/exec</code> cases (incl. project modules), status, reset — 9/9, once the fixture creates its session.</li>
+<li><strong>Neovim headless live-values journey:</strong> 11/11 as-is, including Safe-mode bindings (run-on-click, error shown with reason) and workflow switch to Hot Reload keeping the session id.</li>
+<li><strong>Neovim headless hot-reload journey:</strong> 6/6 after the fixture correction — project evals before and after a temp-file edit.</li>
+<li><strong>MCP across daemon restarts:</strong> bridge heals with no session-id errors; expect one fast failure, then a retry that can take ~60 s on this machine.</li>
+</ol>
+<h2 id="untested-not-proved-say-so-on-stage-rather-than-discovering-it">Untested / not proved (say so on stage rather than discovering it)</h2>
+<ul>
+<li><strong>The interactive edit beat:</strong> edit a file in a live editor → reload applied → evaluate the <em>new</em> code. The watcher-applied path is now proved only with the file watched (<code>:SageFsWatchAll</code> before editing, verified 2026-12-10 in headless Neovim through the plugin; unwatched, the watcher detects <code>Stale</code> but never applies). The human-keyboard loop at a real terminal remains unrehearsed — do that once on the talk machine.</li>
+<li><strong>VS Code journey:</strong> covered by the release gate's stages, not rehearsed here. Open it once on the day and read its panels (per the checklist).</li>
+<li><strong>Interactive (non-headless) Neovim:</strong> all Neovim receipts are <code>--headless</code> spec runs.</li>
+<li><strong>Fresh OpenCode registration on a clean machine:</strong> docs snippet exists (<code>docs/mcp-tools.md</code>, OpenCode section) but names <code>~/.opencode.json</code>; current global config is <code>~/.config/opencode/opencode.json</code>, and <code>sagefs setup</code> does not print an OpenCode entry. Preconfigure the talk machine.</li>
+<li><strong>macOS / Windows:</strong> untested (README says so). Demo on Linux.</li>
+<li><strong>Fixture corrections are uncommitted</strong> in <code>~/Work/sagefs.nvim</code> (<code>spec/e2e/e2e_eval_spec.lua</code>, <code>spec/e2e/e2e_hotreload_spec.lua</code>). They affect only the test harness, not the demo, but commit them before relying on the specs elsewhere.</li>
+</ul>
+<h2 id="final-checklist">Final checklist</h2>
+<h3 id="before-the-room-fills-about-10-minutes">Before the room fills (about 10 minutes)</h3>
+<pre><code class="language-bash">sagefs --version                                        # 0.6.1023.0 (net11.0, ...)
+sagefs check                                            # no ✗; read every ⚠ aloud
+dotnet build &lt;demo&gt;.fsproj                              # cold build once, so the first session is warm
+sagefs status                                           # daemon up, version 0.6.1023+6e87b7c
+sagefs call list_sessions                               # then warm the demo session:
+sagefs call create_project_session --project &lt;demo&gt;.fsproj --working_directory &lt;dir&gt;
+sagefs call get_session_status --session_id &lt;id&gt; --wait_seconds 90   # &quot;lifecycle&quot;:&quot;Ready&quot;
+</code></pre>
+<ul>
+<li>Editor already open on the demo project, MCP registered by absolute path
+(<code>~/.dotnet/tools/sagefs mcp</code>), tools listed once. Skill installed
+(<code>sagefs install-skill</code>) if an agent will drive.</li>
+<li>Nothing heavy running: no gate, no <code>ship</code>, no other build/test jobs (memory pressure has
+flaked suites before; the machine is the demo).</li>
+</ul>
+<h3 id="on-stage-in-order">On stage, in order</h3>
+<ol>
+<li>Evaluate the one-liner → <code>val it: int = 30</code>.</li>
+<li><code>run_tests</code> → <code>15 passed, 0 failed</code>.</li>
+<li>Switch the session to Hot Reload (<code>:SageFsWorkflow hotreload</code>), then <strong>watch the demo files</strong>
+(<code>:SageFsWatchAll</code> — without this the watcher detects the edit as <code>Stale</code> but never applies it;
+verified 2026-12-10 on installed 0.6.1023, <code>docs/handoffs/delivery-sagefs-1210-correct.md</code>).
+Edit a demo file in the editor and evaluate something that uses the new code; with the file
+watched, the new value answers within seconds. If the eval still shows the old value, hard-reset
+with rebuild from the editor's own connection (<code>:SageFsHardReset</code>) and poll the eval until the
+new value answers — that fallback is proven, the unwatched watcher path is not.</li>
+<li>Optional, only if rehearsed that morning: live values pane (<code>:SageFsBindings</code>).</li>
+</ol>
+<h3 id="fallback-ladder-each-rung-was-exercised-in-the-receipts">Fallback ladder (each rung was exercised in the receipts)</h3>
+<p><strong>Rung 1 — editor tools stall; stay on the terminal against the warmed session:</strong></p>
+<pre><code class="language-bash">sagefs call list_sessions
+sagefs call send_fsharp_code --session_id &lt;id&gt; --agentName demo --code 'let doubled = [1..5] |&gt; List.map (fun x -&gt; x * 2)'
+sagefs call run_tests --session_id &lt;id&gt;
+sagefs call get_recent_fsi_events --count 5 --working_directory &lt;demo dir&gt;
+</code></pre>
+<p><strong>Rung 2 — no session at all:</strong> <code>sagefs --ttl 30m</code> in one terminal,
+<code>sagefs call create_project_session --project &lt;demo&gt;.fsproj --working_directory &lt;dir&gt;</code> in another,
+wait with <code>get_session_status --wait_seconds 90</code>. About a minute; read the checklist aloud meanwhile.</p>
+<p><strong>Rung 3 — daemon restarted under you (e.g. an upgrade):</strong> expect the in-flight call to fail fast and
+the <em>next</em> call to take up to ~60 s; then it recovers with no session-id errors. Do not restart-loop:
+one retry, then rung 2.</p>
+<p><strong>Rung 4 — session stuck in Starting / stale answers:</strong> follow the recovery table in
+<code>docs/demo-checklist-2026-12-12.md</code> (<code>sagefs check</code> names the probed port; pass <code>--session_id</code> or a
+token; switch workflow as the session's maker). If the editor's <code>sagefs</code> is not found, register the
+absolute path above and re-run <code>sagefs check</code>.</p>
+<h2 id="next-bounded-action">Next bounded action</h2>
+<p>Rehearse the single unproven beat — interactive edit → reload applied → eval new code — once on the
+talk machine, and commit the two fixture specs in <code>sagefs.nvim</code>. Everything else on this list has a
+receipt.</p>
+
+</div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
+      </main>
+      <aside class="toc" aria-label="on this page"><h2>on this page</h2><ol id="toc-list"></ol></aside>
+    </div>
+    <script src="../../nav.js"></script>
+    <script src="../../highlight.min.js"></script>
+    <script src="../../fsharp.min.js"></script>
+    <script>hljs.highlightAll()</script>
+    <script src="../../grug.js"></script>
+  </body>
+</html>

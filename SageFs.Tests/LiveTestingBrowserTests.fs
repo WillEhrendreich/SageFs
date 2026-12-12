@@ -221,4 +221,77 @@ let tests =
       do! PlaywrightExpect.waitForText BrowserWaits.liveTestsRerun panel "11✓"
       do! PlaywrightExpect.waitForSelectorText BrowserWaits.daemonWork page "[data-testid=live-tab-empty-since-green]" "Nothing has moved"
     })
+
+    ltPlaywrightTest "the bindings pane chip reads buffer ahead for a trivia-only buffer move and current again when the buffer matches the last eval" (fun page -> task {
+      do! PlaywrightExpect.waitForSelectorText BrowserWaits.daemonWork page "#session-status" "Ready"
+      do! ensureLiveTestingOn page
+      let panel = page.Locator("#live-testing-panel")
+      do! PlaywrightExpect.waitForText BrowserWaits.liveTestsReport panel "11✓"
+      let evaluate (code: string) (echoed: string) = task {
+        let! isOpen = page.EvaluateAsync<bool>("() => document.querySelector('#evaluate-section').open")
+        if not isOpen then do! page.Locator("[data-testid=evaluate-toggle]").ClickAsync()
+        do! page.Locator("#eval-textarea").FillAsync code
+        do! page.Locator("#evaluate-section .eval-btn").First.ClickAsync()
+        do! PlaywrightExpect.waitForSelectorText BrowserWaits.daemonWork page "#output-panel" echoed
+        do! page.Locator("[data-testid=evaluate-close]").ClickAsync()
+      }
+      let chip = page.Locator("[data-testid=live-freshness]")
+      do! evaluate "let marker = 1;;" "marker: int = 1"
+      do! PlaywrightExpect.waitForSelectorText BrowserWaits.daemonWork page "#bindings-panel" "marker"
+      do! PlaywrightExpect.waitForText BrowserWaits.liveTestsReport chip "current"
+      use http = new Net.Http.HttpClient()
+      let mcpBase = sprintf "http://localhost:%d" PlaywrightFixture.mcpPort
+      let status () = task {
+        let! text = http.GetStringAsync(sprintf "%s/api/live-testing/status" mcpBase)
+        use doc = Text.Json.JsonDocument.Parse text
+        let generation = doc.RootElement.GetProperty("Generation").GetInt32()
+        let failed =
+          match Text.RegularExpressions.Regex.Match(text, "\"[Ff]ailed\"\\s*:\\s*(\\d+)") with
+          | m when m.Success -> int m.Groups.[1].Value
+          | _ -> -1
+        return generation, failed
+      }
+      let waitForRun (after: int) (failedTests: int) = task {
+        let mutable settled = false
+        let sw = Diagnostics.Stopwatch.StartNew()
+        while not settled && sw.ElapsedMilliseconds < int64 BrowserWaits.liveTestsRerun do
+          let! generation, failed = status ()
+          settled <- generation > after && failed = failedTests
+          if not settled then do! Task.Delay(TestTimeouts.pollInterval)
+        Expect.isTrue settled (sprintf "a run with %d failed tests should settle after generation %d" failedTests after)
+      }
+      let sid = task {
+        let! text = http.GetStringAsync(sprintf "%s/api/sessions" mcpBase)
+        use doc = Text.Json.JsonDocument.Parse text
+        return doc.RootElement.GetProperty("sessions").EnumerateArray() |> Seq.head |> fun s -> s.GetProperty("id").GetString()
+      }
+      let postBuffer (sessionId: string) (content: string) = task {
+        let payload = Text.Json.JsonSerializer.Serialize {| filePath = LtEnv.helloFile.Value; content = content |}
+        use body = new Net.Http.StringContent(payload, Text.Encoding.UTF8, "application/json")
+        let! response = http.PostAsync(sprintf "%s/api/sessions/%s/buffer-changed" mcpBase sessionId, body)
+        response.EnsureSuccessStatusCode() |> ignore
+      }
+      let original = readHello ()
+      Expect.stringContains original canonicalAdd "fixture should contain the editable add"
+      let! sessionId = sid
+      let! generation0, _ = status ()
+      // A semantic buffer move (never written to disk): the loop evaluates it and settles, so the chip is current.
+      let semantic = original.Replace(canonicalAdd, canonicalAdd + " + 0")
+      do! postBuffer sessionId semantic
+      do! waitForRun generation0 0
+      do! PlaywrightExpect.waitForText BrowserWaits.daemonWork chip "current"
+      // A trivia-only move: no test run, but the buffer is now ahead of the last eval, so the chip says so.
+      do! postBuffer sessionId (semantic + "\n// buffer ahead probe\n")
+      do! PlaywrightExpect.waitForText BrowserWaits.daemonWork chip "buffer ahead"
+      let! title = chip.GetAttributeAsync("title")
+      Expect.isTrue
+        (title = SageFs.Features.Tweak.LoopFreshness.detail SageFs.Features.Tweak.LoopFreshness.Freshness.BufferAhead)
+        "the chip's sentence is the buffer-ahead detail"
+      // Posting the evaluated content back: the chip is current again.
+      do! postBuffer sessionId semantic
+      do! PlaywrightExpect.waitForText BrowserWaits.daemonWork chip "current"
+      do! PlaywrightExpect.waitForText BrowserWaits.liveTestsRerun panel "11✓"
+      // Nothing was written to disk by this case.
+      Expect.isTrue (readHello () = original) "Hello.fs on disk is byte-identical to before"
+    })
   ]
