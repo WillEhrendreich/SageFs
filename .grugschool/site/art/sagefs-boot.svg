@@ -101,7 +101,7 @@
     <path d="M1130 108 L1560 108 L1572 176 L1142 176 Z" fill="#1a120c" transform="translate(8 9)"/>
     <path d="M1130 108 L1560 108 L1572 176 L1142 176 Z" fill="#ee7048"/>
   </g>
-  <text x="1348" y="155" fill="#1a120c" font-family="sans-serif" font-size="32.84" font-weight="700" text-anchor="middle">help / version skip the probe</text>
+  <text x="1348" y="155" fill="#1a120c" font-family="sans-serif" font-size="24.00" font-weight="700" text-anchor="middle">help / version skip the probe</text>
 
   <text x="800" y="852" fill="#9cc27f" font-family="sans-serif" font-size="29.05" text-anchor="middle">saved settings, machine tier and one port answer are fixed before a wait can start</text>
 </svg>

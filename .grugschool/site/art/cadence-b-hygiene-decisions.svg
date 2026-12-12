@@ -19,7 +19,7 @@
     <path d="M86 238 L392 230 L408 470 L102 478 Z" fill="#1a120c" transform="translate(10 12)"/>
     <path d="M86 238 L392 230 L408 470 L102 478 Z" fill="#f0e6d2"/>
   </g>
-  <text x="247" y="282" fill="#1a120c" font-family="sans-serif" font-size="41.60" font-weight="700" text-anchor="middle">facts at the edge</text>
+  <text x="247" y="282" fill="#1a120c" font-family="sans-serif" font-size="32.00" font-weight="700" text-anchor="middle">facts at the edge</text>
   <g fill="#cdbfa6" stroke="#1a120c" stroke-width="5" stroke-linejoin="round" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="27.20">
     <rect x="118" y="308" width="252" height="40" transform="rotate(-1 244 328)"/>
     <rect x="120" y="356" width="252" height="40" transform="rotate(1 246 376)"/>
@@ -30,7 +30,7 @@
     <text x="246" y="382" transform="rotate(1 246 376)">process table</text>
     <text x="248" y="430" transform="rotate(-1 248 424)">size · owner liveness</text>
   </g>
-  <text x="247" y="462" fill="#ee7048" font-family="sans-serif" font-size="27.20" text-anchor="middle">the file decides nothing</text>
+  <text x="247" y="462" fill="#ee7048" font-family="sans-serif" font-size="23.00" text-anchor="middle">decides nothing</text>
   <path d="M408 352 L474 352" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
   <path d="M474 352 L446 326 L446 378 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
 
@@ -40,13 +40,13 @@
     <path d="M500 224 L846 224 L830 480 L516 480 Z" fill="#6e4c30"/>
   </g>
   <text x="673" y="278" fill="#f0e6d2" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="44.80" font-weight="700" text-anchor="middle">standingOf</text>
-  <text x="673" y="310" fill="#cdbfa6" font-family="sans-serif" font-size="28.80" text-anchor="middle">total · deterministic · no disk</text>
+  <text x="673" y="310" fill="#cdbfa6" font-family="sans-serif" font-size="28.80" text-anchor="middle">total · no disk</text>
   <g fill="none" stroke="#1a120c" stroke-width="8">
     <circle cx="673" cy="390" r="54" fill="#3d2c1e"/>
     <circle cx="673" cy="390" r="54" stroke="#f2a33a" stroke-width="5" stroke-dasharray="10 12"/>
   </g>
   <path d="M673 390 L673 352 M673 390 L704 406" stroke="#f0e6d2" stroke-width="8" stroke-linecap="round"/>
-  <text x="673" y="466" fill="#f0e6d2" font-family="sans-serif" font-size="28.80" text-anchor="middle">same facts and clock, same answer</text>
+  <text x="673" y="466" fill="#f0e6d2" font-family="sans-serif" font-size="24.00" text-anchor="middle">same facts, same answer</text>
   <path d="M846 352 L936 352" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
   <path d="M936 352 L908 326 L908 378 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
 
@@ -57,7 +57,7 @@
     <path d="M1116 486 L1116 306 Q1178 272 1240 306 L1240 486 Z" fill="#f2a33a"/>
     <path d="M1284 486 L1284 306 Q1346 272 1408 306 L1408 486 Z" fill="#3d2c1e"/>
   </g>
-  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" font-weight="700" text-anchor="middle">
+  <g fill="#1a120c" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="17.00" font-weight="700" text-anchor="middle">
     <text x="1010" y="372">Reclaimable</text>
     <text x="1010" y="396">one confirm</text>
     <text x="1178" y="372">NeedsReview</text>
@@ -74,7 +74,7 @@
     <path d="M92 548 L520 542 L536 726 L108 732 Z" fill="#1a120c" transform="translate(9 11)"/>
     <path d="M92 548 L520 542 L536 726 L108 732 Z" fill="#f0e6d2"/>
   </g>
-  <text x="314" y="590" fill="#1a120c" font-family="sans-serif" font-size="38.40" font-weight="700" text-anchor="middle">plan: a description, no disk</text>
+  <text x="314" y="590" fill="#1a120c" font-family="sans-serif" font-size="26.00" font-weight="700" text-anchor="middle">plan: description, no disk</text>
   <g stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
     <path d="M126 616 L504 612 L508 668 L130 672 Z" fill="#f2a33a"/>
   </g>
@@ -92,10 +92,10 @@
   </g>
   <text x="802" y="580" fill="#f0e6d2" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="38.40" font-weight="700" text-anchor="middle">afterLook</text>
   <g fill="#f0e6d2" stroke="#1a120c" stroke-width="6" stroke-linejoin="round">
-    <rect x="650" y="606" width="300" height="44" transform="rotate(-1 800 628)"/>
-    <rect x="650" y="660" width="300" height="44" transform="rotate(1 800 682)"/>
+    <rect x="632" y="606" width="340" height="44" transform="rotate(-1 800 628)"/>
+    <rect x="632" y="660" width="340" height="44" transform="rotate(1 800 682)"/>
   </g>
-  <g fill="#1a120c" font-family="sans-serif" font-size="28.80" font-weight="700" text-anchor="middle">
+  <g fill="#1a120c" font-family="sans-serif" font-size="22.00" font-weight="700" text-anchor="middle">
     <text x="800" y="635" transform="rotate(-1 800 628)">identity still the same?</text>
     <text x="800" y="689" transform="rotate(1 800 682)">fresh standing reclaimable?</text>
   </g>
