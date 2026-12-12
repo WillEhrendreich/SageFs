@@ -50,6 +50,43 @@ let TestCycleTimingTests = testList "TestCycleTiming" [
 ]
 
 [<Tests>]
+let AnalysisIdentityTests = testList "AnalysisIdentity.ofContent" [
+  test "WHY — a trailing newline does not change identity, because an editor buffer posted without the file's final newline must confirm against the disk text" {
+    AnalysisIdentity.ofContent "let x = 1\n"
+    |> Expect.equal "trailing LF is not meaning" (AnalysisIdentity.ofContent "let x = 1")
+  }
+
+  test "WHY — a trailing CRLF does not change identity, because Windows disk text carries CRLF where editor buffers carry LF" {
+    AnalysisIdentity.ofContent "let x = 1\r\n"
+    |> Expect.equal "trailing CRLF is not meaning" (AnalysisIdentity.ofContent "let x = 1")
+  }
+
+  test "WHY — trailing blank lines do not change identity, because they carry no tokens an editor or the disk could disagree about" {
+    AnalysisIdentity.ofContent "let x = 1\n\n\n"
+    |> Expect.equal "trailing blank lines are not meaning" (AnalysisIdentity.ofContent "let x = 1")
+  }
+
+  test "WHY — interior CRLF carries the LF identity, because a buffer joined with LF must confirm against CRLF disk text" {
+    AnalysisIdentity.ofContent "let a = 1\r\nlet b = 2"
+    |> Expect.equal "CRLF and LF spellings of the same lines share identity" (AnalysisIdentity.ofContent "let a = 1\nlet b = 2")
+  }
+
+  test "WHY — an interior blank line does change identity, because canonicalization stops at the last token" {
+    AnalysisIdentity.ofContent "let a = 1\n\nlet b = 2"
+    |> Expect.notEqual "interior blank line is meaning" (AnalysisIdentity.ofContent "let a = 1\nlet b = 2")
+  }
+
+  test "WHY — different code keeps a different identity, because the trim must never swallow a token" {
+    AnalysisIdentity.ofContent "let x = 1"
+    |> Expect.notEqual "different code, different identity" (AnalysisIdentity.ofContent "let x = 2")
+  }
+
+  testProperty "WHY — appending a trailing newline to any text keeps its identity, because the canonical form ends at the last non-newline character" <|
+    fun (content: string) ->
+      AnalysisIdentity.ofContent (content + "\n") = AnalysisIdentity.ofContent content
+]
+
+[<Tests>]
 let TestCycleTimingExtendedTests = testList "TestCycleTiming extended" [
   test "fcsMs returns 0 for tree-sitter only" {
     let t = {

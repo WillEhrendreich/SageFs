@@ -85,7 +85,7 @@ type AnalysisIdentity = AnalysisIdentity of string
 
 module AnalysisIdentity =
   let ofContent (content: string) =
-    let bytes = Encoding.UTF8.GetBytes content
+    let bytes = Encoding.UTF8.GetBytes ((content.Replace("\r\n", "\n")).TrimEnd([| '\r'; '\n' |])) // line-ending style and trailing newlines are not meaning: editor buffers post LF text without the file's final newline
     let hash = SHA256.HashData bytes
     AnalysisIdentity.AnalysisIdentity(Convert.ToHexString(hash).Substring(0, 16))
 
