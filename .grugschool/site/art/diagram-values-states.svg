@@ -32,7 +32,7 @@
   <!-- the fifth and sixth facts in a folded-over corner -->
   <path d="M358 404 L430 396 L436 458 L364 466 Z" fill="#cdbfa6" stroke="#1a120c" stroke-width="5" stroke-linejoin="round"/>
   <text x="396" y="438" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="25.71" fill="#1a120c" text-anchor="middle">EndLine</text>
-  <text x="290" y="510" font-family="Georgia, serif" font-size="34.29" fill="#f0e6d2" text-anchor="middle">one record, one field per fact</text>
+  <text x="290" y="510" font-family="Georgia, serif" font-size="34.29" fill="#f0e6d2" text-anchor="middle">one field per fact</text>
   <text x="290" y="534" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.FsiHost/FsiProtocol.fs</text>
 </g>
 
@@ -72,8 +72,8 @@
       <path d="M1036 502 L1058 500 M1040 510 L1054 509" stroke="#1a120c" stroke-width="4"/>
     </g>
   </g>
-  <text x="800" y="540" font-family="Georgia, serif" font-size="34.29" fill="#f0e6d2" text-anchor="middle">a new case must open on this wall, and every match must answer it</text>
-  <text x="800" y="564" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">FsiProtocol.fs:47 · EvalNeverRan is not an interrupted eval: no code ran</text>
+  <text x="800" y="540" font-family="Georgia, serif" font-size="34.29" fill="#f0e6d2" text-anchor="middle">a new case must open on this wall</text>
+  <text x="760" y="578" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">FsiProtocol.fs:47 · EvalNeverRan ran no code</text>
 </g>
 
 <!-- ============ band 3: the Result parcel ============ -->
