@@ -1,0 +1,2 @@
+path	alt	caption
+art/diagram-daemon-worker.svg	One daemon owns every session: one worker per session and an isolated FSI host for the user's code	daemon, sessions and workers
