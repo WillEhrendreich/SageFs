@@ -124,7 +124,8 @@ let private expectCleanWarmup (phase: string) (sessionId: string) (frame: string
   | true, sid ->
     sid.GetString()
     |> Expect.equal (sprintf "%s: warmup snapshot belongs to the fixture session" phase) sessionId
-  | false, _ -> ()
+  | false, _ ->
+    failwithf "%s: warmup snapshot frame carries no sessionId; freshness cannot be proven. Frame: %s" phase frame
   let context = doc.RootElement.GetProperty "context"
   let failed =
     [ for f in context.GetProperty("failedOpens").EnumerateArray() -> f.GetProperty("name").GetString() ]
@@ -186,9 +187,12 @@ let private body (client: McpClient) (http: Net.Http.HttpClient) (editedGlobalSh
     expectEval "nested public module reachable fully qualified" nested "probeNested: int = 30"
     let! deepQualified = evalIn client sessionId "let probeDeep = FixtureNs.Deep.DeepPublic.deepPublicValue;;"
     expectEval "depth-2 public module reachable qualified (its bare open dropped: enclosing namespace never opened)" deepQualified "deep-public"
-    let! deepBare = evalIn client sessionId "let probeDeepBare = deepPublicValue;;"
-    deepBare
-    |> Expect.stringContains "depth-2 bare member is not in scope, exactly as the drop predicts" "is not defined"
+    // The BARE depth-2 open dropped (EnclosingNamespaceNotOpened), but the
+    // relative accessible open `open Deep.DeepPublic` in Users.fs replays and
+    // resolves once the root namespace FixtureNs is opened — so the member
+    // IS in scope through that kept relative form.
+    let! deepBare = evalIn client sessionId "let probeDeepRel = deepPublicValue;;"
+    expectEval "kept relative accessible open brings the depth-2 member into scope" deepBare "deep-public"
     let! clashQualified = evalIn client sessionId "let probeClashNs = FixtureNs.ClashMod.clashNsValue;;"
     expectEval "public namespaced clash module reachable qualified" clashQualified "ns-clash"
     let! clashGlobalBare = evalIn client sessionId "let probeClashGlobal = clashGlobalValue;;"
@@ -229,7 +233,11 @@ let private body (client: McpClient) (http: Net.Http.HttpClient) (editedGlobalSh
     expectEval "cached warmup still opens the global module" cached "41"
 
     // Source change: the fingerprint moves, discovery reruns against the
-    // rebuilt assembly, and the new value is what the REPL sees.
+    // rebuilt assembly, and the new value is what the REPL sees. The daemon's
+    // watcher is live during this phase, so a watcher-triggered rebuild may
+    // be the actor that surfaces 43 rather than the hard reset below; the
+    // asserted invariant is the end state (43 visible, clean warmup), not
+    // which mechanism got there.
     File.WriteAllText(globalSharedPath, editedGlobalShared, Http.utf8NoBom)
     Http.runProcessExpectSuccess "dotnet" fixtureDir [ "build"; fixtureProject; "--nologo"; "-v:q" ]
     let! _ =

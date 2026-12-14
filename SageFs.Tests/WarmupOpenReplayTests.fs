@@ -428,6 +428,30 @@ let resolveWarmupOpensScopeTests =
       result.Dropped |> Expect.isEmpty "nothing dropped"
     }
 
+    test "WHY — exact dotted matches take precedence over suffix matches: an exact internal module drops even when an accessible namesake exists under a longer prefix" {
+      let facts: ReflectedModuleFact list = [
+        { BareName = "AmbShared"; DottedFullName = "AmbOne.AmbShared"; IsNested = false; Accessibility = NotVisibleOutsideAssembly }
+        { BareName = "AmbShared"; DottedFullName = "Other.AmbOne.AmbShared"; IsNested = false; Accessibility = AccessibleOutsideAssembly }
+      ]
+      let result = resolveWarmupOpens [ "AmbOne.AmbShared" ] facts
+      result.Replayable |> Expect.isEmpty "the exact (internal) module is the target; the accessible suffix namesake must not rescue it"
+      match result.Dropped with
+      | [ "AmbOne.AmbShared", InternalTopLevelModule "AmbOne.AmbShared" ] -> ()
+      | other -> failtestf "expected exact-match InternalTopLevelModule drop, got %A" other
+    }
+
+    test "WHY — several accessible suffix candidates for one relative name drop as ambiguous (measured: FSI merges both modules' members and binds shared names silently)" {
+      let facts: ReflectedModuleFact list = [
+        { BareName = "Clash"; DottedFullName = "RootA.Sub.Clash"; IsNested = false; Accessibility = AccessibleOutsideAssembly }
+        { BareName = "Clash"; DottedFullName = "RootB.Sub.Clash"; IsNested = false; Accessibility = AccessibleOutsideAssembly }
+      ]
+      let result = resolveWarmupOpens [ "Sub.Clash" ] facts
+      result.Replayable |> Expect.isEmpty "multi-candidate relative name must not replay"
+      match result.Dropped with
+      | [ "Sub.Clash", AmbiguousBareModuleReference [ "RootA.Sub.Clash"; "RootB.Sub.Clash" ] ] -> ()
+      | other -> failtestf "expected AmbiguousBareModuleReference naming both suffix candidates, got %A" other
+    }
+
     test "WHY — RQ reflection is real: reflecting SageFs.Core reports RepoPaths (a genuine [<RequireQualifiedAccess>] module) as RequireQualifiedAccessOutsideAssembly, and its bare open drops" {
       let coreAssembly =
         System.AppDomain.CurrentDomain.GetAssemblies()
@@ -536,7 +560,7 @@ let resolveWarmupOpensPropertyTests =
     // compiler behavior is the real-daemon fixture in
     // WarmupOpenReplayIntegrationTests; these properties check the decision
     // never violates the probed rules on generated shapes.
-    testProperty
+    testPropertyWithConfig propConfig
       "INVARIANT — a bare name with candidate facts is never replayed when none of its accessible candidates is in scope (global, or enclosing namespace among the opened names); a bare name with no facts at all still replays (no evidence, no drop)" <|
       Prop.forAll (Arb.fromGen genFactsAndNames) (fun (facts, names) ->
         let openSet = Set.ofList names
@@ -556,7 +580,7 @@ let resolveWarmupOpensPropertyTests =
               | -1 -> true
               | i -> Set.contains (f.DottedFullName.Substring(0, i)) openSet)))
 
-    testProperty
+    testPropertyWithConfig propConfig
       "INVARIANT — a bare name with accessible candidates but none in scope is always dropped" <|
       Prop.forAll (Arb.fromGen genFactsAndNames) (fun (facts, names) ->
         let openSet = Set.ofList names
@@ -581,7 +605,7 @@ let resolveWarmupOpensPropertyTests =
             | false, true -> true
             | false, false -> List.contains name (result.Dropped |> List.map fst)))
 
-    testProperty
+    testPropertyWithConfig propConfig
       "INVARIANT — a dotted name whose every suffix candidate is inaccessible (invisible or RQ) is always dropped" <|
       Prop.forAll (Arb.fromGen genFactsAndNames) (fun (facts, names) ->
         let result = resolveWarmupOpens names facts
@@ -603,7 +627,7 @@ let resolveWarmupOpensPropertyTests =
             | _, true -> true
             | false, false -> List.contains name (result.Dropped |> List.map fst)))
 
-    testProperty
+    testPropertyWithConfig propConfig
       "INVARIANT — a bare name carried only by nested modules is always dropped" <|
       Prop.forAll (Arb.fromGen genFactsAndNames) (fun (facts, names) ->
         let result = resolveWarmupOpens names facts
@@ -619,6 +643,35 @@ let resolveWarmupOpensPropertyTests =
             with
             | true, true -> List.contains name (result.Dropped |> List.map fst)
             | _ -> true))
+
+    testPropertyWithConfig propConfig
+      "INVARIANT — a bare name with more than one in-scope accessible candidate is always dropped ambiguous (the compiler would bind one silently)" <|
+      (Prop.forAll (Arb.fromGen genFactsAndNames) (fun (facts, names) ->
+        let openSet = Set.ofList names
+        let result = resolveWarmupOpens names facts
+        names
+        |> List.forall (fun name ->
+          match name.Contains '.' with
+          | true -> true
+          | false ->
+            let inScopeCount =
+              facts
+              |> List.filter (fun f ->
+                f.BareName = name && f.Accessibility = AccessibleOutsideAssembly && not f.IsNested)
+              |> List.filter (fun f ->
+                match f.DottedFullName.LastIndexOf '.' with
+                | -1 -> true
+                | i -> Set.contains (f.DottedFullName.Substring(0, i)) openSet)
+              |> List.map (fun f -> f.DottedFullName)
+              |> List.distinct
+              |> List.length
+            match inScopeCount > 1 with
+            | false -> true
+            | true ->
+              result.Dropped
+              |> List.exists (fun (droppedName, reason) ->
+                droppedName = name
+                && (match reason with AmbiguousBareModuleReference _ -> true | _ -> false)))))
 
     testPropertyWithConfig propConfig
       "reversing the fact list (reflection order) never changes the decision" <|

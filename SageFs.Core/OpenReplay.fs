@@ -85,7 +85,7 @@ module DroppedOpenReason =
     | RequireQualifiedAccessModule dottedFullName ->
       sprintf "module '%s' is marked RequireQualifiedAccess — opening it is an error anywhere, including the FSI session" dottedFullName
     | AmbiguousBareModuleReference dottedFullNames ->
-      sprintf "bare name is shared by several public modules (%s) — the source file's enclosing scope picked one, and FSI's top-level scope cannot tell which" (String.concat ", " dottedFullNames)
+      sprintf "name is shared by several public modules (%s) — the source file's enclosing scope picked one, and FSI's top-level scope cannot tell which" (String.concat ", " dottedFullNames)
     | EnclosingNamespaceNotOpened dottedFullName ->
       let enclosing =
         match dottedFullName.LastIndexOf '.' with
@@ -271,16 +271,37 @@ let resolveWarmupOpens
         // `open DeepNs` then `open Sub.Clash` binds DeepNs.Sub.Clash); when
         // every candidate is inaccessible the relative form drops with that
         // candidate's reason instead of failing in FSI on every start.
+        // Exact matches take precedence over suffix matches: a fully
+        // qualified scraped name means the module it names, even when a
+        // public namesake exists under a longer prefix (replaying on the
+        // suffix candidate's accessibility would let FSI bind the exact —
+        // possibly internal — one and fail, or bind the wrong one).
         let suffix = "." + name
+        let exactCandidates =
+          moduleFacts |> List.filter (fun m -> m.DottedFullName = name)
         let candidates =
-          moduleFacts
-          |> List.filter (fun m ->
-            m.DottedFullName = name
-            || m.DottedFullName.EndsWith(suffix, System.StringComparison.Ordinal))
-        match candidates with
-        | [] -> Choice1Of2 name
-        | candidates when candidates |> List.exists isAccessible -> Choice1Of2 name
-        | candidates -> Choice2Of2 (name, dropReasonOf candidates)
+          match exactCandidates with
+          | [] ->
+            moduleFacts
+            |> List.filter (fun m ->
+              m.DottedFullName.EndsWith(suffix, System.StringComparison.Ordinal))
+          | _ -> exactCandidates
+        let accessibleDottedNames =
+          candidates
+          |> List.filter isAccessible
+          |> List.map (fun m -> m.DottedFullName)
+          |> List.distinct
+          |> List.sort
+        match candidates, accessibleDottedNames.Length with
+        | [], _ -> Choice1Of2 name
+        | _, 1 -> Choice1Of2 name
+        | _, 0 -> Choice2Of2 (name, dropReasonOf candidates)
+        | _ ->
+          // Several accessible modules match this (relative) name. Measured:
+          // FSI tolerates the open and merges both modules' members, so a
+          // shared member name binds one of them silently — the same
+          // misbinding hazard the bare branch drops. Drop naming all.
+          Choice2Of2 (name, AmbiguousBareModuleReference accessibleDottedNames)
       | false ->
         // A bare name is matched against EVERY module with that simple name.
         // This is the lookup the pre-fix code got wrong for a module declared

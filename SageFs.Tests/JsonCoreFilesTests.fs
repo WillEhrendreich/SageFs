@@ -55,7 +55,7 @@ let private sessionInfo (branchDir: string) : SessionInfo =
 let private expectedCacheLines =
   [ "{"
     "  \"fingerprint\": {"
-    "    \"schemaVersion\": 5,"
+    "    \"schemaVersion\": 6,"
     "    \"autoOpenNamespaces\": true,"
     "    \"fsiArgs\": ["
     "      \"--multiemit-\""

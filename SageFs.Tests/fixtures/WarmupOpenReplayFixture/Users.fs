@@ -12,12 +12,14 @@ module Users =
   open PublicHelper
   open ClashMod
   open Deep.DeepSecret
+  open Deep.DeepPublic
 
   let secret = secretValue
   let hidden = hiddenValue
   let helped = helperValue
   let clashNs = clashNsValue
   let deepSecret = deepSecretValue
+  let deepPublicRel = deepPublicValue
   let ambOne = AmbOne.AmbShared.aValue
   let qualified = QualifiedOnly.qualifiedValue
   let piApprox = PI
