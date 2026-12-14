@@ -458,6 +458,35 @@ agent X, which is gone&rdquo;. The connection is the identity; the name an agent
 <li>One push to master is one release. The pipeline publishes the version at the tip, so a push carrying two release bumps loses the first one silently: 0.6.920, 0.6.921 and 0.6.922 were committed and pushed this way and never reached NuGet. The pre-push hook refuses a range that carries more than one release commit</li>
 <li>Do not add Version attributes to PackageReference elements</li>
 </ul>
+<h2 id="mandatory-roast-and-sign-off-gate">Mandatory roast and sign-off gate</h2>
+<p>Owner instruction (2026-12-05): Before signing off on every completed work package, load and follow the actual <code>roast-me</code> skill at <code>~/Work/skills/roast-me/SKILL.md</code> (or invoke <code>/roast-me</code> if supported). Audit the changed slice and its integration boundaries, preferably through an independent reviewer. Record file:line evidence, verdict, risks and fix queue. Do not modify code during the roast itself. Afterward fix critical findings, rerun relevant validation and repeat the roast until approved; document unresolved blockers honestly. Do not claim completion without this gate. Continue to the next independent task after sign-off. Re-read this instruction before every sign-off.</p>
+<h2 id="engineering-trade-offs-2026-12-13">Engineering trade-offs - 2026-12-13</h2>
+<p>Source: <a href="https://youtu.be/vwCx2FraWYg">https://youtu.be/vwCx2FraWYg</a>. The job is immediate, correct feedback
+during real development. Measure edit/evaluation/affected-test/hot-reload
+latency and resource usage on representative real F# code, warm and cold;
+record baseline, actual workload and observed correctness. Investigate
+unexplained stalls and unnecessary work. Favor externally meaningful
+editor/CLI/MCP behavior and fault tests over implementation coupling or
+test totals. Preserve user workflows, and record consequential decisions,
+prior art, trade-offs and incident lessons in existing project documents.</p>
+<h2 id="bounded-tool-evolution-2026-12-13">Bounded tool evolution - 2026-12-13</h2>
+<p>Source: <a href="https://youtu.be/yDLnn9OAHbE">https://youtu.be/yDLnn9OAHbE</a>. Apply bounded self-evolution through
+the existing friction-feedback loop: reproduce actual blocked workflows,
+improve the smallest tool contract, and compare real task performance.
+Prefer live, source-linked explanations of changes and affected tests.
+Preserve compact tool discovery, user workflows and authority boundaries.
+No separate feedback subsystem or speculative protocol adoption.</p>
+<h2 id="semantic-compression-and-internal-contracts">Semantic compression and internal contracts</h2>
+<p>Use Muratori's <a href="https://caseymuratori.com/blog_0015">https://caseymuratori.com/blog_0015</a> and
+<a href="https://caseymuratori.com/blog_0016">https://caseymuratori.com/blog_0016</a> with Seemann's
+<a href="https://blog.ploeh.dk/2026/02/02/code-that-fits-in-a-context-window/">https://blog.ploeh.dk/2026/02/02/code-that-fits-in-a-context-window/</a>.
+Compress real recurring domain operations, not syntax or speculative
+patterns. Callers should know a small set of meaningful concepts;
+prefer composable operations, typed invariants and one canonical policy
+over duplicated decisions, temporal coupling or generic frameworks.
+Keep lower-level operations available when genuinely useful and safe.
+Never disguise complexity to satisfy a metric or expose an authority
+bypass. Preserve behavioral contracts and existing priorities.</p>
 
 </div>        <div class="top"><div class="search"><input id="q" type="search" placeholder="search every topic (press /)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="results" aria-label="search every topic"><ul id="results" role="listbox" hidden></ul><div class="kinds" id="q-kinds" role="group" aria-label="what to search"><button type="button" data-kind="all" class="on" aria-pressed="true">all</button><button type="button" data-kind="topic" aria-pressed="false">topics</button><button type="button" data-kind="doc" aria-pressed="false">docs</button><button type="button" data-kind="chapter" aria-pressed="false">chapters</button></div></div></div>
       </main>

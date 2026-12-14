@@ -327,11 +327,11 @@
 <a id="L316"></a><span class="ln"> 316</span>  ## Project Structure
 <a id="L317"></a><span class="ln"> 317</span>  
 <a id="L318"></a><span class="ln"> 318</span>  ```
-<a id="L319"></a><span class="ln"> 319</span>  SageFs.Core/       — Shared engine, session, testing, persistence, and protocol logic
-<a id="L320"></a><span class="ln"> 320</span>  SageFs/            — CLI tool, daemon, MCP server, dashboard, and retained deprecated TUI source
-<a id="L321"></a><span class="ln"> 321</span>  SageFs.Tests/      — Expecto test project
-<a id="L322"></a><span class="ln"> 322</span>  sagefs-vscode/     — VS Code extension (Fable F#→JS)
-<a id="L323"></a><span class="ln"> 323</span>  docs/              — Markdown docs, linked from Readme.md and shown on sagetech.dev/sagefs (that site is the SageTech repo; GitHub Pages is retired)
+<a id="L319"></a><span class="ln"> 319</span>  SageFs.Core/       - Shared engine, session, testing, persistence, and protocol logic
+<a id="L320"></a><span class="ln"> 320</span>  SageFs/            - CLI tool, daemon, MCP server, dashboard, and retained deprecated TUI source
+<a id="L321"></a><span class="ln"> 321</span>  SageFs.Tests/      - Expecto test project
+<a id="L322"></a><span class="ln"> 322</span>  sagefs-vscode/     - VS Code extension (Fable F#→JS)
+<a id="L323"></a><span class="ln"> 323</span>  docs/              - Markdown docs, linked from Readme.md and shown on sagetech.dev/sagefs (that site is the SageTech repo; GitHub Pages is retired)
 <a id="L324"></a><span class="ln"> 324</span>  ```
 <a id="L325"></a><span class="ln"> 325</span>  
 <a id="L326"></a><span class="ln"> 326</span>  The Neovim plugin lives in a separate repo, `WillEhrendreich/sagefs.nvim` (checked out at `~/Work/sagefs.nvim`), only so Neovim distribution works. It is a first-class part of SageFs: when a need shows up there, fix and improve it like any other project (busted spec first, verified in real Neovim against the daemon), push it once it is verified, and keep it from falling behind. Its version always equals the SageFs release: `scripts/ship.fsx` runs `scripts/sync-nvim-version.fsx` after each release push, which bumps, tests and pushes the plugin. The version is only a marker, because the plugin reaches users commit by commit. What decides compatibility is the daemon&#39;s `apiVersion` against the `api_range` in the plugin&#39;s `lua/sagefs/compat.lua`, and `scripts/ship.fsx` refuses to release (`scripts/sync-nvim-version.fsx -- --compat`) when the daemon speaks a version the plugin does not declare. A wire change lands in the plugin first.
@@ -342,7 +342,7 @@
 <a id="L331"></a><span class="ln"> 331</span>  
 <a id="L332"></a><span class="ln"> 332</span>  ```bash
 <a id="L333"></a><span class="ln"> 333</span>  dotnet build           # Build all projects
-<a id="L334"></a><span class="ln"> 334</span>  dotnet test            # Run tests (CI only — prefer SageFs REPL locally)
+<a id="L334"></a><span class="ln"> 334</span>  dotnet test            # Run tests (CI only - prefer SageFs REPL locally)
 <a id="L335"></a><span class="ln"> 335</span>  dotnet pack SageFs -o nupkg  # Package the CLI tool
 <a id="L336"></a><span class="ln"> 336</span>  ```
 <a id="L337"></a><span class="ln"> 337</span>  
