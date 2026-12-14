@@ -913,6 +913,34 @@ let versionConsistencyTests =
       bump |> Expect.stringContains "the bump writes it through the one function that formats it" "ReleaseRules.versionFileText"
       bump |> Expect.stringContains "the file it writes is the root VERSION file" "\"VERSION\""
 
+    testCase "WHY — the school evidence files name the release version, because downstream schools pin this revision by the version its evidence claims" <| fun _ ->
+      let propsVersion =
+        match versionIn (read "Directory.Build.props") with
+        | Some v -> v
+        | None -> failtest "Directory.Build.props carries no <Version>"
+      (versionFileIn (read ".grugschool/version-evidence.txt"))
+      |> Expect.equal "version-evidence.txt names the release version" (Some propsVersion)
+      let sourceVersions = read ".grugschool/source-versions.tsv"
+      sourceVersions
+      |> Expect.stringContains "source-versions.tsv names the release version in its sagefs row" (sprintf "sagefs\t%s\t" propsVersion)
+      // The bump must move the evidence with the version (0.6.1025 shipped evidence claiming
+      // 0.6.1023 while VERSION said 0.6.1025, blocking the SageTech school pin), and ship
+      // must commit the evidence files in the bump commit or the gated tree still drifts.
+      let bump = read "scripts/bump-version.fsx"
+      bump |> Expect.stringContains "the bump rewrites the school evidence file" "version-evidence.txt"
+      bump |> Expect.stringContains "the bump rewrites the source-versions table" "source-versions.tsv"
+      let ship = read "scripts/ship.fsx"
+      ship |> Expect.stringContains "ship commits the evidence file in the bump commit" ".grugschool/version-evidence.txt"
+      ship |> Expect.stringContains "ship commits the source-versions table in the bump commit" ".grugschool/source-versions.tsv"
+
+    testCase "WHY — the source-versions rewrite moves only the sagefs row, and a table with no sagefs row is refused" <| fun _ ->
+      let text = "project\tversion\tevidence\nsagefs\t0.6.1023\tVERSION:1\nother\t1.0.0\tVERSION:1\n"
+      (withSourceVersionsVersion "0.6.1025" text)
+      |> Expect.equal "sagefs row moved, header and other rows untouched"
+        (Some "project\tversion\tevidence\nsagefs\t0.6.1025\tVERSION:1\nother\t1.0.0\tVERSION:1\n")
+      (withSourceVersionsVersion "0.6.1025" "project\tversion\tevidence\nother\t1.0.0\tVERSION:1\n")
+      |> Expect.equal "no sagefs row, no rewrite" None
+
     testProperty "PROPERTY: the VERSION file text is read back as the version that wrote it" <|
       prop versionGen (fun (major, minor, patch) ->
         let version = show (major, minor, patch)

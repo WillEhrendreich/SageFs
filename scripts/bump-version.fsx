@@ -99,6 +99,18 @@ let bump () : string =
   // release was 0.6.1021 because the bump never wrote it, so the same bump that moves the props file moves it.
   let versionFile = Path.Combine(repo, versionFileName)
   if File.Exists versionFile then File.WriteAllText(versionFile, ReleaseRules.versionFileText next)
+  // The school evidence files name the version for downstream school pins, in the same plain
+  // format as VERSION. They drifted the same way (0.6.1025 shipped evidence claiming 0.6.1023),
+  // so the bump moves them too; a source-versions table with no sagefs row stops the bump
+  // rather than leaving the pin pointing at a version this revision does not claim.
+  let schoolDir = Path.Combine(repo, ".grugschool")
+  let evidenceFile = Path.Combine(schoolDir, "version-evidence.txt")
+  if File.Exists evidenceFile then File.WriteAllText(evidenceFile, ReleaseRules.versionFileText next)
+  let sourceVersions = Path.Combine(schoolDir, "source-versions.tsv")
+  if File.Exists sourceVersions then
+    match ReleaseRules.withSourceVersionsVersion next (File.ReadAllText sourceVersions) with
+    | Some text -> File.WriteAllText(sourceVersions, text)
+    | None -> failwithf "bump-version: %s has no sagefs row; refusing to leave the school pin stale" sourceVersions
   next
 
 let code =
