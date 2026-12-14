@@ -16,8 +16,14 @@ module internal WarmupReplayCache =
   // which then failed to open on every replay ("namespace not defined") — a
   // non-fatal but user-visible warmup error. Bumping invalidates those stale
   // plans so fresh, correct discovery runs (roast-7 dogfood finding F7).
+  // v5→v6: `resolveWarmupOpens` now drops bare opens of internal/private
+  // modules declared inside a namespace (the Nehemiah `open Wire` shape),
+  // RequireQualifiedAccess modules, and ambiguous bare module names, and no
+  // longer collapses same-name candidates to whichever fact came last. Plans
+  // written by v5 replayed several of those names into FSI, where each failed
+  // on every session start, so a v5 plan must never be served again.
   [<Literal>]
-  let SchemaVersion = 5
+  let SchemaVersion = 6
 
   type FileStamp = {
     Path: string
