@@ -18,7 +18,8 @@
 /// The expected accessibility of every shape is established by the F#
 // compiler/FSI actually resolving (or refusing) it in the session below —
 /// evals of the accessible values must succeed, an eval through the internal
-/// module must fail with the compiler's own "is not defined", and the warmup
+/// module must fail with the compiler's own "not accessible from this code
+/// location", and the warmup
 /// snapshot (read back over the daemon's SSE replay, the same
 /// `warmup_context_snapshot` frame the dashboard consumes) must report zero
 /// failed opens in every phase: cold discovery, hard reset, recreation
@@ -178,7 +179,7 @@ let private body (client: McpClient) (http: Net.Http.HttpClient) (editedGlobalSh
     // and that refusal stays visible — and the session keeps working after it.
     let! secret = evalIn client sessionId "let probeSecret = FixtureNs.SecretWire.secretValue;;"
     secret
-    |> Expect.stringContains "internal module access fails with the compiler's own refusal, not a suppressed error" "is not defined"
+    |> Expect.stringContains "internal module access fails with the compiler's own refusal, not a suppressed error" "not accessible from this code location"
     let! afterSecret = evalIn client sessionId "let probeStillAlive = sharedValue + 1;;"
     expectEval "session usable after the refused internal access" afterSecret "42"
 
