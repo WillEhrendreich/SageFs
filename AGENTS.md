@@ -431,3 +431,36 @@ the workspace tidy is the orchestrator's job, and these are the calls that do it
 
 ## Mandatory roast and sign-off gate
 Owner instruction (2026-12-05): Before signing off on every completed work package, load and follow the actual `roast-me` skill at `~/Work/skills/roast-me/SKILL.md` (or invoke `/roast-me` if supported). Audit the changed slice and its integration boundaries, preferably through an independent reviewer. Record file:line evidence, verdict, risks and fix queue. Do not modify code during the roast itself. Afterward fix critical findings, rerun relevant validation and repeat the roast until approved; document unresolved blockers honestly. Do not claim completion without this gate. Continue to the next independent task after sign-off. Re-read this instruction before every sign-off.
+
+## Engineering trade-offs - 2026-12-13
+
+Source: https://youtu.be/vwCx2FraWYg. The job is immediate, correct feedback
+during real development. Measure edit/evaluation/affected-test/hot-reload
+latency and resource usage on representative real F# code, warm and cold;
+record baseline, actual workload and observed correctness. Investigate
+unexplained stalls and unnecessary work. Favor externally meaningful
+editor/CLI/MCP behavior and fault tests over implementation coupling or
+test totals. Preserve user workflows, and record consequential decisions,
+prior art, trade-offs and incident lessons in existing project documents.
+
+## Bounded tool evolution - 2026-12-13
+
+Source: https://youtu.be/yDLnn9OAHbE. Apply bounded self-evolution through
+the existing friction-feedback loop: reproduce actual blocked workflows,
+improve the smallest tool contract, and compare real task performance.
+Prefer live, source-linked explanations of changes and affected tests.
+Preserve compact tool discovery, user workflows and authority boundaries.
+No separate feedback subsystem or speculative protocol adoption.
+
+## Semantic compression and internal contracts
+
+Use Muratori's https://caseymuratori.com/blog_0015 and
+https://caseymuratori.com/blog_0016 with Seemann's
+https://blog.ploeh.dk/2026/02/02/code-that-fits-in-a-context-window/.
+Compress real recurring domain operations, not syntax or speculative
+patterns. Callers should know a small set of meaningful concepts;
+prefer composable operations, typed invariants and one canonical policy
+over duplicated decisions, temporal coupling or generic frameworks.
+Keep lower-level operations available when genuinely useful and safe.
+Never disguise complexity to satisfy a metric or expose an authority
+bypass. Preserve behavioral contracts and existing priorities.
