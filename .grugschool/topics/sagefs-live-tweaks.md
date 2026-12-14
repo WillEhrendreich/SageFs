@@ -21,28 +21,33 @@ A write checks the address it was drawn from. The row carries the text it showed
 
 Panel presence has three answers. `Shown` draws the panel. `Hidden` keeps a reason and a next step in its place. `Quiet` keeps an empty node with a stable id when something else may look it up (`SageFs/DashboardPanelContext.fs:151#Nothing`). The renderer applies that pure decision to seven panels in one snapshot (`SageFs/DashboardTypes.fs:1847#apply`). Facts are read fresh on every push, so a mode change or the last cohort member leaving changes the next morph.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-live-tweaks.svg" alt="One live row carries its state in one exhaustive label, tone and sentence; a drag value lives in a client signal.">
+  <figcaption>Each row states what it knows; a panel with no safe control says why.</figcaption>
+</figure>
+
 Rectangles must stay readable at the data volume SageFs sees. A duration-scaled treemap packed 14,360 tests into about 2x2 px cells and left no labelable cell (`SageFs.Tests/DashboardTestStatusGridTests.fs:2#squarified`). The replacement uses uniform cells, a 320 px width, a 420 px scroll height and label thresholds (`SageFs/DashboardFragments.fs:1569#TestStatusGrid.layout`). Status also has a word in the filter and accessible label, so colour carries no lone verdict.
 
 ## what breaks
 
-A fallback that prints a new state's case name hides the missing decision. The exhaustive match is the reminder that a person must write the label and the next action.
+A fallback printing a new state's case name hides the missing decision; the exhaustive match reminds a person to write the label and next action.
 
-A drag value kept only on the server is overwritten by the next morph. The knob jumps back while the pointer is still down. Keep the in-flight count in the row's signal.
+A drag value kept only on the server is overwritten by the next morph, and the knob jumps back under the pointer. Keep the in-flight count in the row's signal.
 
-A remembered line number can point at different text after an edit. Writing there changes a line the person never saw. Compare the saved text first and refuse the stale address.
+A remembered line number can point at different text after an edit, and writing there changes a line the person never saw. Compare saved text first and refuse the stale address.
 
-An omitted panel leaves the reader guessing whether the feature is absent, broken or irrelevant. A hidden panel keeps its name, reason and next step. A quiet panel keeps the id that a later morph may need.
+An omitted panel leaves the reader guessing whether the feature is absent, broken or irrelevant; a hidden panel keeps its name, reason and next step; a quiet panel keeps the id a later morph may need.
 
 
-Area-scaled cells shrink as the test count grows. Thousands of tiny specks encode duration and hide status. Uniform cells, size floors and scrolling keep each test visible and the failure ordered first.
+Area-scaled cells shrink as tests grow: thousands of specks encode duration and hide status. Uniform cells, size floors and scrolling keep each test visible, failures first.
 
 ## where it fits
 
-Read `sagefs-dashboard-shell` first for the shell, `#main` morph and per-tab signals. This page covers the controls and panels inside that shell. Read `SageFs/LiveBindingsTweakView.fs` for row state and stale writes, then `SageFs/DashboardPanelContext.fs` for presence and `SageFs/DashboardFragments.fs` for the rectangle renderers. `sagefs-cohort-seats` applies the same presence rules to cohort history, and `coverage-drill-state` contrasts the packed coverage renderer with the uniform test grid.
+Read `sagefs-dashboard-shell` for the shell, `#main` morph and per-tab signals; this page covers controls and panels inside it. Read `SageFs/LiveBindingsTweakView.fs` for row state and stale writes, `SageFs/DashboardPanelContext.fs` for presence, and `SageFs/DashboardFragments.fs` for the rectangle renderers. `sagefs-cohort-seats` applies the same presence rules to cohort history, and `coverage-drill-state` contrasts the packed coverage renderer with the uniform grid.
 
 ## try it
 
-The stale branch covers edited text, a moved expression and a missing expression. Every branch returns the same refusal shape.
+Every stale branch returns the same refusal shape, for edited text, a moved expression and a missing one.
 
 the decisive line is SageFs/LiveBindingsTweakView.fs:241#stale.Seen.Text.
 

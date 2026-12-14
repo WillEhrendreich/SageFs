@@ -17,7 +17,7 @@ Every MCP tool routes through the session manager. SageFs keeps no local embedde
 
 Failures keep their type. `blockerKindOf` maps each `SageFsError` case to a friction `BlockerKind` with an exhaustive match. The old classifier scanned rendered text and let a broad substring beat a narrower rule. The typed map makes a wording edit harmless and a new error case a compile error (`SageFs/McpTools.fs:29#compiler-checked`, `SageFs/McpTools.fs:110#re-parses`).
 
-ADR-6 separates the full tool catalog from the call-time state gate. A caller without a member token sees every tool in `tools/list`, even while a session is warming. `requireToolFor` probes the target worker and checks availability against live state (`SageFs/Mcp.fs:641#requireToolFor`). A warming or timed-out probe parks on `AwaitReady`; a successful wait checks the tool against Ready. A crashed host checks the tools that remain valid in Faulted, so reset can pass while other tools receive the crash. `enforceToolCallGate` composes identity, route, authority and state checks by intersection (`SageFs/Mcp.fs:840#enforceToolCallGate`).
+ADR-6 separates the full tool catalog from the call-time state gate. A caller without a member token sees every tool in `tools/list`, even while a session is warming. `requireToolFor` probes the target worker and checks availability against live state (`SageFs/Mcp.fs:639#requireToolFor`). A warming or timed-out probe parks on `AwaitReady`; a successful wait checks the tool against Ready. A crashed host checks the tools that remain valid in Faulted, so reset can pass while other tools receive the crash. `enforceToolCallGate` composes identity, route, authority and state checks by intersection (`SageFs/Mcp.fs:838#enforceToolCallGate`).
 
 
 Caller identity comes from the bound connection. A member token names the member, a stdio client key survives reconnects, and the transport session id names an ordinary MCP connection. The self-declared agent name is the fallback for an unbound direct call (`SageFs/McpAmbientCaller.fs:28#BOUND`, `SageFs.Core/MemberTable.fs:160#ConnectionIdentity`). `SessionMap` uses that resolved key, so two connections can claim the same label without sharing a session.
@@ -71,24 +71,24 @@ sed -n '39,46p' SageFs/McpTools.fs
 
 The gate probes the worker before it admits a state-gated tool. Warming and timed-out probes wait for Ready. A crashed host keeps only the tools available in Faulted, and a failed wait reports the timeout that actually happened.
 
-the decisive line is SageFs/Mcp.fs:641#requireToolFor.
+the decisive line is SageFs/Mcp.fs:639#requireToolFor.
 
 ```proof
 grep -n -E 'let private requireToolFor|GateProbe.Answered state when|GateProbe.Answered state ->|GateProbe.HostCrashed crash|GateProbe.TimedOut waited|AwaitReady \(toSessionId sessionId\)|Affordances.checkToolAvailability|SageFsError.FsiHostCrashed crash|SageFsError.WorkerTimeout' SageFs/Mcp.fs
 ---
-623:            GateProbe.HostCrashed crash
-641:  let private requireToolFor (ctx: McpContext) (sessionId: string) (toolName: string) (bound: TimeSpan) : Task<Result<unit, string>> =
-645:      | GateProbe.Answered state when state = SessionState.WarmingUp ->
-646:        match! ctx.SessionOps.AwaitReady (toSessionId sessionId) Timeouts.rebuildReadyWait with
-649:            Affordances.checkToolAvailability SessionState.Ready toolName
-656:            Affordances.checkToolAvailability state toolName
-658:      | GateProbe.Answered state ->
-660:          Affordances.checkToolAvailability state toolName
-664:      | GateProbe.HostCrashed crash ->
-666:          Affordances.checkToolAvailability SessionState.Faulted toolName
-667:          |> Result.mapError (fun _ -> SageFsError.describeForAgent (SageFsError.FsiHostCrashed crash))
-668:      | GateProbe.TimedOut waited ->
-671:        match! ctx.SessionOps.AwaitReady (toSessionId sessionId) Timeouts.rebuildReadyWait with
-674:            Affordances.checkToolAvailability SessionState.Ready toolName
-679:          return Error (SageFsError.describeForAgent (SageFsError.WorkerTimeout (sessionId, "status check", waited.TotalSeconds)))
+621:            GateProbe.HostCrashed crash
+639:  let private requireToolFor (ctx: McpContext) (sessionId: string) (toolName: string) (bound: TimeSpan) : Task<Result<unit, string>> =
+643:      | GateProbe.Answered state when state = SessionState.WarmingUp ->
+644:        match! ctx.SessionOps.AwaitReady (toSessionId sessionId) Timeouts.rebuildReadyWait with
+647:            Affordances.checkToolAvailability SessionState.Ready toolName
+654:            Affordances.checkToolAvailability state toolName
+656:      | GateProbe.Answered state ->
+658:          Affordances.checkToolAvailability state toolName
+662:      | GateProbe.HostCrashed crash ->
+664:          Affordances.checkToolAvailability SessionState.Faulted toolName
+665:          |> Result.mapError (fun _ -> SageFsError.describeForAgent (SageFsError.FsiHostCrashed crash))
+666:      | GateProbe.TimedOut waited ->
+669:        match! ctx.SessionOps.AwaitReady (toSessionId sessionId) Timeouts.rebuildReadyWait with
+672:            Affordances.checkToolAvailability SessionState.Ready toolName
+677:          return Error (SageFsError.describeForAgent (SageFsError.WorkerTimeout (sessionId, "status check", waited.TotalSeconds)))
 ```

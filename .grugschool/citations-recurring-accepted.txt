@@ -4,4 +4,5 @@ scripts/lemmings/LemScore/Classify.fs:326#oraclePassed
 # These pointers were written before the recurring-token rule; each token still names the code its sentence claims.
 SageFs.Core/Timeouts.fs:535#agentActivityFresh
 SageFs.Core/IsolatedFsiSession.fs:190#hostLen
-SageFs/Mcp.fs:641#requireToolFor
+SageFs/McpStdioBridge.fs:87#body.Contains
+SageFs/Mcp.fs:639#requireToolFor

@@ -12,26 +12,26 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-Computed text crosses named encoding sinks. `UserText` marks outside text, and the sinks take it in that type, so a raw string has to be named as text before it reaches one (`SageFs/DashboardSinks.fs:24#private`). `Sink.signal` applies JavaScript-string encoding before attribute encoding (`SageFs/DashboardSinks.fs:139#Encode.jsInner`). HTML text, attributes and expressions need different escapes, so one raw Falco call cannot serve all three.
+Computed text crosses named encoding sinks. `UserText` marks outside text and the sinks take that type, so a raw string must be named before it reaches one (`SageFs/DashboardSinks.fs:24#private`). `Sink.signal` applies JavaScript-string encoding before attribute encoding (`SageFs/DashboardSinks.fs:139#Encode.jsInner`). HTML text, attributes and expressions need different escapes, and one raw Falco call cannot serve all three.
 
-The page origin runs F#, so an unescaped value is not a layout bug: a quote that ends a quoted attribute value, or a string that ends a JavaScript literal, becomes code execution in the user's session. The sink order matters as much as the sinks themselves. A value encoded for HTML but dropped into a script context is still live code.
+The page origin runs F#, so an unescaped value is no layout bug: a quote ending a quoted attribute, or a string ending a JavaScript literal, becomes code execution in the user's session. Sink order matters. A value encoded for HTML but dropped into a script context is live code.
 
 
 ## what breaks
 
-A raw computed attribute can end a quoted value. A raw computed signal can end a JavaScript string. Both mistakes become code execution in the user's session, so the sinks refuse raw strings by type.
+A raw attribute can end a quoted value; a raw signal can end a JavaScript string. Both mistakes become code execution, so the sinks refuse raw strings by type.
 
-An encoding done once and reused in another context re-escapes in the wrong grammar. A value that is safe as HTML text can still close a script string. Each context gets its own sink call at the place the value enters it.
+Reusing one encoding in another context re-escapes in the wrong grammar: safe HTML text can still close a script string. Each context gets its own sink call where the value enters.
 
-A helper that takes a plain string invites the next caller to skip the type. `UserText` makes the outside text explicit at every call site, and a source scan refuses computed values in raw renderer calls.
+A helper taking a plain string invites the next caller to skip the type. `UserText` makes outside text explicit at every call site, and a source scan refuses computed values in raw calls.
 
 ## where it fits
 
-Read `sagefs-dashboard-shell` for the render this text enters, and `sagefs-route-refusal` for the refusal sentences that are themselves outside text once they name a session. `sagefs-theme-vars` shows the one kind of value that is allowed to be raw, because a theme is code the school wrote, not text a session named.
+Read `sagefs-dashboard-shell` for the render this text enters, and `sagefs-route-refusal` for the refusal sentences that are themselves outside text once they name a session. `sagefs-theme-vars` shows the one value allowed raw: a theme is school code, not session text.
 
 ## try it
 
-The signal sink encodes outside text for a JavaScript string and then for the attribute that carries it. The type stops a raw string from reaching either call.
+The signal sink encodes outside text for a JavaScript string, then for its attribute. The type stops a raw string reaching either call.
 
 the decisive line is SageFs/DashboardSinks.fs:139#Encode.jsInner.
 

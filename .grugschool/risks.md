@@ -115,7 +115,7 @@ SageFs.Core/ExpensiveWorkLease.fs:254#everything maxConcurrentFor
 SageFs.Core/ExpensiveWorkLease.fs:269#concurrency maxPerHolder
 SageFs.Core/ExpensiveWorkLease.fs:263#deliberately
 SageFs.Core/SessionManager.fs:658#DuplicateSession
-SageFs/Program.fs:1430#Args.UnimplementedFlag.text daemon already running
+SageFs/Program.fs:1440#Args.UnimplementedFlag.text daemon already running
 
 ## clocks-and-time-zones
 
@@ -123,7 +123,7 @@ verdict: partial
 
 Most code reads UTC. Counts in this tree: `DateTime.UtcNow` 154, `DateTimeOffset.UtcNow` 75, `DateTime.Now` 1 real code use (plus one comment). `DateTime.Now` real use is log-file rollover by local calendar day. No `TimeProvider` is injected. No global clock. `RestartPolicy.decide` takes `now` as a pure argument. `RestartPolicyTests` pass fixed time. `SeatNonces.Store` takes `clock`. Tests use a movable test clock. `EvalCost` uses monotonic `Stopwatch.GetTimestamp`, `Stopwatch.GetElapsedTime`. A reading that went backwards (clock stepped or counter restarted) is clamped to zero. Never negative. `measured` is pure. `EvalCost` prints invariant culture. `TweakLog` uses caller clock / virtual sim clock ticks. `TweakLog` never uses `DateTime.Now`. **what is missing:** no global injectable clock. One local-time log rollover. Dashboard compares browser `Date.now()` on both sides. Server heartbeat value is never compared with client clock. Server heartbeat seed uses `DateTimeOffset.UtcNow`. Boundary: tests can fix clock per pure call or per store. Not globally. "today" for logs is local. Everything else is UTC.
 
-SageFs.Core/DaemonState.fs:154#DateTime.Now
+SageFs.Core/DaemonState.fs:193#DateTime.Now
 SageFs.Core/Features/Tweak/TweakLog.fs:67#DateTime.Now COUNT
 SageFs.Core/EvalCost.fs:92#Stopwatch.GetTimestamp
 SageFs.Core/EvalCost.fs:101#Stopwatch.GetElapsedTime
@@ -369,7 +369,7 @@ SageFs/UpdateCheckService.fs:132#timed out contacting NuGet
 SageFs/UpdateCheckService.fs:133#HttpRequestException not reach NuGet
 SageFs/UpdateCheckService.fs:111#becomes `Error`, never
 SageFs/UpdateCheckService.fs:139#UpdateOutcome.CheckSkipped SkipReason.TooSoonSinceLastCheck
-SageFs/DaemonMode.fs:455#MemoryPressureRefused
+SageFs/DaemonMode.fs:447#MemoryPressureRefused
 
 ## data-retention-and-privacy
 
@@ -384,8 +384,8 @@ SageFs.Core/Timeouts.fs:1070#versions =
 SageFs.Core/Timeouts.fs:1074#7.0 =
 SageFs.Core/Features/ManifestPersistence.fs:385#DateTimeOffset.UtcNow.AddDays
 SageFs.Core/Features/ManifestPersistence.fs:391#Option.exists |> Option.exists
-SageFs.Core/DaemonState.fs:163#owner-only on Unix
-SageFs.Core/DaemonState.fs:173#SetUnixFileMode
+SageFs.Core/DaemonState.fs:202#owner-only on Unix
+SageFs.Core/DaemonState.fs:212#SetUnixFileMode
 SageFs.Core/DataDirChoice.fs:34#process#~/.SageFs
 SageFs.Core/DataDirChoice.fs:21#Literal envVar
 SageFs.Core/Features/FrictionSanitize.fs:3#Sanitization they leave the user's machine
@@ -400,7 +400,7 @@ verdict: partial
 
 Releases are versioned and gated before push. `Directory.Build.props` `<Version>0.6.1016</Version>`. No bump on commit. `scripts/ship.fsx` bumps once. `ReleaseRules`. Ratchet lane. Full gate on exact commit. Pushes gated sha. `origin/master`. `main build` publishes + promotes release bundle. `--skip-duplicate`. `scripts/pre-push.fsx` refuses master not gated + must RAISE version + one release commit. `SAGEFS_SKIP_GATE=1` logged override. `scripts/install-local.fsx`. `scripts/sync-nvim-version.fsx`. `scripts/sync-plugin-impact`. `Plugin:` trailer. **what is missing:** no script rolls a published version back. Rollback = re-pin/reinstall previous version or `SAGEFS_SKIP_GATE` + re-ship a fix. No automated NuGet unlist. No deployment rollback. Boundary: deployment partial. `SAGEFS_SKIP_GATE` is not rollback.
 
-Directory.Build.props:29#0.6.1016#<Version>0.6.1016
+Directory.Build.props:29#0.6.1025#<Version>0.6.1025
 scripts/pre-push.fsx:11#skip-duplicate master push must also RAISE
 scripts/pre-push.fsx:15#Emergency override
 scripts/pre-push.fsx:36#overrides.log skipGate

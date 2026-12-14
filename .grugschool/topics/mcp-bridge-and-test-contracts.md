@@ -11,15 +11,20 @@ tools: proof, grill, quiz-why, demon-watch
 
 ## why
 
-Grug heals one narrow bridge failure. A daemon restart destroys the in-memory MCP session id, and the bridge recognizes only a 404 that carries both `-32001` and `Session not found` (SageFs/McpStdioBridge.fs:77#halves). Every other rejection belongs to the request and reaches the client. `HealGate` lets one request mint the replacement while the others reuse it (SageFs/McpStdioBridge.fs:89#reuse).
+Grug heals one narrow bridge failure. A daemon restart destroys the in-memory MCP session id, and the bridge recognizes only a 404 that carries both `-32001` and `Session not found` (SageFs/McpStdioBridge.fs:77#halves). Every other rejection belongs to the request and reaches the client. `HealGate` lets one request mint the replacement while the others reuse it (SageFs/McpStdioBridge.fs:112#others).
 
 `run_tests` opens the existing live-testing engine. It dispatches `RunTestsRequested` with a request id, then reads the engine's own record (SageFs/McpRunTests.fs:11#run_tests, SageFs/McpRunTests.fs:206#TuiEvent.RunTestsRequested). Grug gets a receipt from the same runner that serves the dashboard and editors. The daemon adds disk source readings at dispatch and when the run first settles (SageFs/McpRunTests.fs:187#Whether).
 
 The receipt uses closed verdict tokens. `RunVerdict.token` spells each case, and `verdictOf` reserves `AllPassed` for a complete pass over an in-sync source (SageFs.Core/Features/TestRunReceipt.fs:96#Stable, SageFs.Core/Features/TestRunReceipt.fs:157#needs). `McpTools` puts that receipt in `StructuredContent` beside the human summary (SageFs/McpTools.fs:596#node.ToJsonString).
 
+<figure class="thesis-diagram">
+  <img src="art/diagram-daemon-worker.svg" alt="One daemon owns every session through a registry and one mailbox, in front of isolated FSI hosts.">
+  <figcaption>The daemon's own runner serves the receipt through the same registry.</figcaption>
+</figure>
+
 Some absences are contracts too. The description tests refuse a redirect to `get_live_test_status`, and the discovery tests refuse text that advertises it as a registered MCP tool (SageFs.Tests/ToolDescriptionTests.fs:237#get_live_test_status, SageFs.Tests/LiveTestingDiscoveryStateTests.fs:205#daemon). Live-testing status stays on HTTP and SSE.
 
-A green process exit can still hide an empty test run. `TrustSignal` reads Expecto's summary, prints registered and ran counts, and gives `NothingRan` a failing exit (SageFs.Tests/TestInfrastructure.fs:972#outranks, SageFs.Tests/TestInfrastructure.fs:1007#Print).
+A green process exit can still hide an empty test run. `TrustSignal` reads Expecto's summary, prints registered and ran counts, and gives `NothingRan` a failing exit (SageFs.Tests/TestInfrastructure.fs:976#outranks, SageFs.Tests/TestInfrastructure.fs:1011#Print).
 
 
 ## what breaks

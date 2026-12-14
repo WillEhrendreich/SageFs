@@ -16,7 +16,7 @@ Editor text and disk state answer separate questions. `EvalLiveTestFile` carries
 
 `SourceStateProbe.probe` reads source and output write times to judge whether the disk is ahead of the loaded build (SageFs/SourceStateProbe.fs:93#runs). `SourceState.decide` turns that evidence into `InSync`, `Stale`, `Rebuilding` or `Unknown` (SageFs.Core/Features/SourceState.fs:149#decide). A run can use fresh buffer text while its source verdict says the build is stale.
 
-A failed buffer eval keeps the last good view. The worker leaves both dynamic slots and the compilation cache untouched when parsing or evaluation fails (SageFs.Host/WorkerMain.fs:376#FAIL, SageFs.Host/WorkerMain.fs:427#slots). A broken intermediate keystroke cannot erase a useful test result.
+A failed buffer eval keeps the last good view. The worker leaves both dynamic slots and the compilation cache untouched when parsing or evaluation fails (SageFs.Host/WorkerMain.fs:359#FAIL, SageFs.Host/WorkerMain.fs:410#slots). A broken intermediate keystroke cannot erase a useful test result.
 
 <figure class="thesis-diagram">
   <img src="art/cadence-b-loop-seam.svg" alt="A message enters a pure update press; a side path carries browser signals, and a bounded summary sack keeps counts while a source-bound tag hashes the exact buffer bytes.">
@@ -40,12 +40,12 @@ Read SageFs.Core/WorkerProtocol.fs first, then the worker handler in SageFs.Host
 
 Open a test file and change one assertion without saving. Send the buffer to `EvalLiveTestFile`. The worker evaluates the supplied text and keeps the file on disk unchanged. Ask for the session source state next. The probe reads disk timestamps and can still report that the build is behind the saved files.
 
-The decisive line is SageFs.Host/WorkerMain.fs:408#cacheState.FileCache.
+The decisive line is SageFs.Host/WorkerMain.fs:391#cacheState.FileCache.
 
 ```proof
 grep -n "let evalLiveTestFile" SageFs.Host/WorkerMain.fs
 ---
-402:  let evalLiveTestFile (filePath: string) (content: string)
+385:  let evalLiveTestFile (filePath: string) (content: string)
 ```
 
 The build widens the handler to the parse and preprocess calls. Both receive the supplied `content`. Then open `SourceStateProbe.probe` and follow its disk reads.

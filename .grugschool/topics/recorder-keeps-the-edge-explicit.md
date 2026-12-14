@@ -22,6 +22,11 @@ The domain model takes data and returns data. `DemoRuntime` gathers process spaw
 
 The browser boundary uses live evidence. The dashboard actor waits for `LoadState.Load` and never waits for `NetworkIdle` because its SSE `EventSource` stays open (`SageFs.Demos/Actors/Dashboard.fs:36#NEVER`). It resolves a target through Playwright's live `BoundingBoxAsync()` read (`SageFs.Demos/Actors/Dashboard.fs:75#Resolves`). `PageShows` checks selector presence. A claim about rendered text uses `PageTextContains` (`SageFs.Demos/Domain.fs:711#PageTextContains`).
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-hygiene-decisions.svg" alt="Facts are gathered at the edge from git status, the process table and size and owner liveness; the gatherer decides nothing.">
+  <figcaption>Facts are gathered at the edge; the planner decides nothing about the machine.</figcaption>
+</figure>
+
 The record command fails only on a step whose outcome is `Failed`. A beat with no expectation stays `Skipped`, remains visible in the step log and does not fail the record (`SageFs.Demos/Program.fs:92#Skipped`, `SageFs.Demos/Program.fs:95#forall`). The cell agent catches an unhandled exception, writes a Failed step log and returns a nonzero exit (`SageFs.Demos/Program.fs:118#serializeStepLog`).
 
 

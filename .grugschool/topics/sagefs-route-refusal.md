@@ -12,9 +12,9 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-A mutating route takes an explicit session id. One live session and no id still works. Several sessions and no id returns `AmbiguousSessions` with the candidates, because the ambient pointer can move between a second client's clicks (`SageFs/DashboardTypes.fs:101#unambiguous`). No sessions at all is its own refusal, and an unknown id says so by name.
+A mutating route takes an explicit session id. One live session and no id still works. Several sessions and no id returns `AmbiguousSessions` with the candidates, because the ambient pointer can move (`SageFs/DashboardTypes.fs:101#unambiguous`). No sessions at all is its own refusal, and an unknown id says so by name.
 
-The Evaluate click makes the same choice before it runs code, and each refusal keeps the code in the box (`SageFs/DashboardRequests.fs:45#String.IsNullOrWhiteSpace`). A blank code, a missing session and an invalid id are three separate reasons, so the reader can fix the one that fired without guessing.
+The Evaluate click makes the same choice before it runs code, and each refusal keeps the code in the box (`SageFs/DashboardRequests.fs:45#String.IsNullOrWhiteSpace`). A blank code, a missing session and an invalid id are three separate reasons, so the reader can fix the one that fired.
 
 ## what breaks
 
@@ -27,7 +27,7 @@ An Evaluate that drops the typed code on a refusal makes the person retype it. E
 
 ## where it fits
 
-Read `sagefs-session-target` for the per-connection signal that names a session when the caller does. `sagefs-encoding-sinks` renders the refusal text safely once it crosses to the page. `sagefs-mcp` applies the same typed-refusal habit to tool calls.
+Read `sagefs-session-target` for the per-connection signal that names a session when the caller does. `sagefs-encoding-sinks` renders refusal text safely. `sagefs-mcp` applies the same typed-refusal habit to tool calls.
 
 ## try it
 

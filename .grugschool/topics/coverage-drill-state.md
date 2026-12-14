@@ -12,29 +12,29 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-Coverage is not the test grid. The test grid draws one uniform chip per test inside a fixed box and a scroll bound (`SageFs/DashboardFragments.fs:1561#320x180`, `SageFs/DashboardFragments.fs:1536#420.0`). Coverage draws a solution, project, file and symbol hierarchy as packed rectangles at the current level, laid out by weight, with label floors that keep names readable (`SageFs.Core/Features/Treemap.fs:250#c.Weight`, `SageFs/DashboardFragments.fs:1696#26.0`). The two data shapes get two renderers, and generalizing "use uniform cells" to coverage loses the hierarchy the rectangles exist to show.
+Coverage is not the test grid. The test grid draws one uniform chip per test in a fixed box with a scroll bound (`SageFs/DashboardFragments.fs:1561#320x180`, `SageFs/DashboardFragments.fs:1536#420.0`). Coverage draws the solution, project, file and symbol hierarchy as packed rectangles laid out by weight, with label floors keeping names readable (`SageFs.Core/Features/Treemap.fs:250#c.Weight`, `SageFs/DashboardFragments.fs:1696#26.0`). Two data shapes get two renderers; uniform cells on coverage would lose the hierarchy the rectangles show.
 
-The drill is one mechanism. Every drill level is rendered into the DOM, gated by the per-session drill signal: the root shows by default, every other level shows only on an exact id match, and a click sets the signal, so switching levels is a client-side update with no round trip (`SageFs/DashboardFragments.fs:1644#zero-round-trip`, `SageFs/DashboardFragments.fs:1703#child.Id`). A server morph does not reset the level, because the show expression is re-evaluated from the client signal store on every render (`SageFs/DashboardFragments.fs:1648#morph-survive`, `SageFs/DashboardFragments.fs:1649#re-evaluated`).
+The drill is one mechanism. Every drill level renders into the DOM, gated by the per-session signal: the root shows by default, others show only on an exact id match, and a click sets the signal, so switching needs no round trip (`SageFs/DashboardFragments.fs:1644#zero-round-trip`, `SageFs/DashboardFragments.fs:1703#child.Id`). A server morph never resets the level, because the show expression re-evaluates from the client signal store per render (`SageFs/DashboardFragments.fs:1648#morph-survive`, `SageFs/DashboardFragments.fs:1649#re-evaluated`).
 
-The signal is scoped by session id, so several open session cards never fight over one drill position (`SageFs/DashboardFragments.fs:1717#scopes`, `SageFs/DashboardFragments.fs:1724#coverageDrill_`).
+The signal scopes by session id, so open cards never fight over one drill position (`SageFs/DashboardFragments.fs:1717#scopes`, `SageFs/DashboardFragments.fs:1724#coverageDrill_`).
 
 
 ## what breaks
 
 One shared drill signal makes two open cards steal each other's level. The signal name carries the session id, so each card drills alone.
 
-Uniform cells on the hierarchy throw away the area the treemap spends on weight. Packed rectangles on 14,360 tests collapse to specks that label nothing. The renderer follows the data shape.
+Uniform cells on the hierarchy waste the treemap's weight area; packed rectangles on 14,360 tests collapse to specks that label nothing. The renderer follows the data shape.
 
-A drill position stored in the server's snapshot resets on every morph and needs a round trip per click. The signal keeps the position client-side, and the morph leaves it alone.
+A drill position stored server-side resets on every morph and needs a round trip per click; the signal keeps it client-side, and the morph leaves it alone.
 
 
 ## where it fits
 
-Read `sagefs-live-tweaks` for the uniform test grid this renderer is contrasted against, and `sagefs-dashboard-shell` for the region both render into. `sagefs-dashboard-stream` carries the morphs this signal survives.
+Read `sagefs-live-tweaks` for the uniform grid this renderer contrasts with, and `sagefs-dashboard-shell` for the region both render into. `sagefs-dashboard-stream` carries the morphs this signal survives.
 
 ## try it
 
-Every drill level is built once, shown by the signal, and re-evaluated after a morph without a round trip.
+Every drill level is built once, shown by the signal, and re-evaluated after a morph, no round trip.
 
 the decisive line is SageFs/DashboardFragments.fs:1649#re-evaluated.
 

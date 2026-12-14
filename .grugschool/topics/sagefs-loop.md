@@ -20,24 +20,24 @@ Effects stay as data until the impure edge interprets them. `EffectDeps` carries
   <figcaption>One message in, effects out at one edge, and state kept per session inside bounds.</figcaption>
 </figure>
 
-Live-testing state belongs to a session. A write to a named background session creates its own cycle when the map has no entry yet. A read falls back to an empty cycle and never borrows Primary (`SageFs/SageFsApp.fs:345#WRITE-path`). The active pointer can move while Primary still carries another session's discovery, so ownership reads the discovery map itself (`SageFs/SageFsApp.fs:374#cycleOwnedBySession`). Primary also refuses a second owner while it still carries discovery, run phases or a rebuild (`SageFs/SageFsApp.fs:317#SessionDiscovery.IsEmpty`).
+Live-testing state belongs to a session. A write to a named background session creates its own cycle when the map has no entry. A read falls back to an empty cycle, never borrowing Primary (`SageFs/SageFsApp.fs:345#WRITE-path`). The active pointer can move while Primary carries another session's discovery, so ownership reads the discovery map (`SageFs/SageFsApp.fs:374#cycleOwnedBySession`). Primary also refuses a second owner while it still carries discovery, run phases or a rebuild (`SageFs/SageFsApp.fs:317#SessionDiscovery.IsEmpty`).
 
-Streamed results need two bounds. `PendingRunSummary` keeps counts and a capped reason list because its only consumer is the final summary line. The old retained result array grew without bound when completion never arrived (`SageFs/SageFsApp.fs:68#GB`, `SageFs/SageFsApp.fs:87#retained`). The queue holds at most 400 raw results before the drain, and it never merges batches across sessions or a run start (`SageFs/SageFsApp.fs:404#400`).
+Streamed results need two bounds. `PendingRunSummary` keeps counts and capped reasons because only the final summary line consumes them. The old retained array grew without bound when completion never arrived (`SageFs/SageFsApp.fs:68#GB`, `SageFs/SageFsApp.fs:87#retained`). The queue holds at most 400 raw results before draining and never merges batches across sessions or a run start (`SageFs/SageFsApp.fs:404#400`).
 
 
-A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (`SageFs/SageFsEffectHandler.fs:54#computed`, `SageFs/SageFsEffectHandler.fs:62#chars`). Every source-binding path announces that same fact through `SourceBound`.
+A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (`SageFs/SageFsEffectHandler.fs:54#computed`, `SageFs/SageFsEffectHandler.fs:62#chars`). Every source-binding path announces the same fact through `SourceBound`.
 
 ## what breaks
 
-A view that writes model fields splits event ordering across two places. Two messages can land in a different order on another run, and replay stops producing the same state.
+A view writing model fields splits ordering across two places. Two messages can land in a different order on another run, and replay diverges.
 
-A worker callback that mutates the model runs beside the update loop. Its write can interleave with a user action. Effects and reply messages keep that work outside the pure step.
+A worker callback mutating the model runs beside the update loop, and its write can interleave with a user action. Effects and reply messages keep that work outside the pure step.
 
-A read through the active pointer can attribute tests to the wrong session after a stop moves the pointer. `cycleOwnedBySession` follows discovery ownership, so a landing verdict survives the pointer change.
+A read through the active pointer can attribute tests to the wrong session after a stop moves it. `cycleOwnedBySession` follows discovery ownership, so a landing verdict survives the pointer change.
 
-Retaining every result ties memory to run length. A missing completion event leaves no drain. Keep counts, cap distinct reasons and bound the raw queue.
+Retaining every result ties memory to run length; a missing completion leaves no drain. Keep counts, cap reasons, bound the raw queue.
 
-Hashing the file records text the session may never have evaluated. Hash the exact buffer text that crossed the worker boundary.
+Hashing the file records text the session never evaluated. Hash the exact buffer text that crossed the worker boundary.
 
 ## where it fits
 

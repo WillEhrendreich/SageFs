@@ -14,6 +14,11 @@ tools: proof, grill, quiz-why, fit-map
 
 A late heartbeat is a suspicion, never a verdict (`SageFs/DashboardConnection.fs:3#SUSPICION`). A late one starts a probe: the browser timestamps arrival with its own clock (`SageFs/DashboardConnection.fs:4#OWN`), then asks `/api/daemon-info` when the stream is late (`SageFs/DashboardConnection.fs:106#daemon-info`). Any answer proves life, because the dashboard is served by the daemon (`SageFs/DashboardConnection.fs:105#whatever`). A refusal means nothing is listening. A timeout needs two consecutive failures before the hard banner appears (`SageFs/DashboardConnection.fs:108#busy-looking`). A paused page gets a fresh window because its own timer may have been throttled.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="A shell shelf holds a connection monitor and hard and soft banners outside the region a stream replaces.">
+  <figcaption>The shell shows its connection state; a late heartbeat is a suspicion, not a verdict.</figcaption>
+</figure>
+
 Worker answers have a two-second cache (`SageFs/Dashboard.fs:1659#dashboardWorkerDataTtl`). That cache stays safe because each connection compares the whole snapshot before it renders, then compares the serialized `#main` again before it sends (`SageFs/Dashboard.fs:823#monotonic`). The first tick always renders. An identical snapshot skips the renderer, and a real change still reaches the wire (`SageFs.Tests/SnapshotRenderGuardTests.fs:34#identical`).
 
 ## what breaks

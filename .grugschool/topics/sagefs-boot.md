@@ -25,7 +25,7 @@ This is the lifecycle half of the journey. Before any worker exists, boot fixes 
 
 SageFs scales its waits to the machine and fixes each scaled wait on the first read. The top-level `do` in `Program.fs` runs before `main`, reads the saved settings, establishes the machine tier and publishes one settings snapshot. Help and version skip the probe. The order matters because an early module value can read `Timeouts` before the tier exists (`SageFs/Program.fs:36#SettingsSnapshot.add`).
 
-The daemon port has one home for the same reason. The command line wins over the configured port, and the configured port already holds the environment, saved setting and default. The watchdog and stdio bridge call that one rule. A plain `sagefs` reaches the shared daemon even when `SAGEFS_MCP_PORT` names its port (`SageFs.Core/DaemonPort.fs:46#Whether`).
+The daemon port has one home for the same reason. The command line wins over the configured port, and the configured port already holds the environment, saved setting and default. The watchdog and stdio bridge call that one rule. A plain `sagefs` reaches the shared daemon even when `SAGEFS_MCP_PORT` names its port (`SageFs.Core/DaemonPort.fs:69#Whether`).
 
 The command line is a closed set. `Verb.all` reads every union case through reflection, so a new verb reaches the unknown-command refusal without a second hand-written list (`SageFs/Program.fs:203#union`, `SageFs/Program.fs:205#FSharpType.GetUnionCases`). A typo gets a nearby suggestion when one exists. Starting a daemon for an unknown word would leave a terminal attached to a process that keeps running.
 
@@ -34,7 +34,7 @@ The command line is a closed set. `Verb.all` reads every union case through refl
   <figcaption>The daemon's mailbox and registry shelf sit beside its session workers. Boot seats settings and port ownership before those workers start.</figcaption>
 </figure>
 
-Temp cleanup fails closed. A directory needs a recorded owner pid and proof that the owner is gone. A missing marker, a live owner or an owner whose liveness cannot be determined leaves the directory alone (`SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone`, `SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown`). The daemon writes its own marker and runs the sweep at startup and on a timer (`SageFs/DaemonMode.fs:143#daemon.pid`).
+Temp cleanup fails closed. A directory needs a recorded owner pid and proof that the owner is gone. A missing marker, a live owner or an owner whose liveness cannot be determined leaves the directory alone (`SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone`, `SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown`). The daemon writes its own marker and runs the sweep at startup and on a timer (`SageFs/DaemonMode.fs:135#daemon.pid`).
 
 ## what breaks
 

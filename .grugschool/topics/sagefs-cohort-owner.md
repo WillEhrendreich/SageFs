@@ -12,7 +12,7 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-Cohort owners need one subscription each. The daemon's own owner is created before `SetOnOwnerStarted`, so startup subscribes that owner by hand. The hook covers owners created later (`SageFs/DaemonMode.fs:3714#ORDER`, `SageFs/DaemonMode.fs:3822#cohortOwners.SetOnOwnerStarted`).
+Cohort owners need one subscription each. The daemon's own owner is created before `SetOnOwnerStarted`, so startup subscribes that owner by hand. The hook covers owners created later (`SageFs/DaemonMode.fs:3700#ORDER`, `SageFs/DaemonMode.fs:3808#cohortOwners.SetOnOwnerStarted`).
 
 The hook fires when an owner is created, and this owner was created before the hook was registered, so the hook never saw it. The daemon's own cohort would get no subscriber, no `CohortChanged` would ever fire for it, and the dashboard's cohort panel would freeze on the frame it first rendered. A member who joined or left would change nothing on screen, while every later scope kept working.
 
@@ -42,10 +42,10 @@ Read `sagefs-cohort-seats` for the panel this subscription keeps moving, and `sa
 
 The subscription filters lease renewals and raises a scoped change for every visible event. The line after the function subscribes the owner created before the hook.
 
-the decisive line is SageFs/DaemonMode.fs:3736#LeaseRenewed.
+the decisive line is SageFs/DaemonMode.fs:3722#LeaseRenewed.
 
 ```proof
-sed -n '3736,3751p' SageFs/DaemonMode.fs
+sed -n '3722,3737p' SageFs/DaemonMode.fs
 ---
           | SageFs.Cohort.CohortEvent.LeaseRenewed _ -> false
           | _ -> true)
@@ -67,10 +67,10 @@ sed -n '3736,3751p' SageFs/DaemonMode.fs
 
 The order comment records the defect: an owner created before the hook never reached it.
 
-the decisive line is SageFs/DaemonMode.fs:3714#ORDER.
+the decisive line is SageFs/DaemonMode.fs:3700#ORDER.
 
 ```proof
-sed -n '3712,3724p' SageFs/DaemonMode.fs
+sed -n '3698,3710p' SageFs/DaemonMode.fs
 ---
   // refused for want of an owner. Every other scope gets its owner on first use.
   //

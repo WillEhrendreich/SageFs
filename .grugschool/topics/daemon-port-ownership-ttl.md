@@ -11,9 +11,9 @@ tools: proof, grill, quiz-why
 
 ## why
 
-Grug gives the port one home because the daemon, watchdog and stdio bridge must reach the same process. `DaemonPort.resolveWith` applies the command line over the configured port, and the configured port already holds the environment and saved setting (SageFs.Core/DaemonPort.fs:37#invocation). A second resolver gives one client a different answer from the process it supervises.
+Grug gives the port one home because the daemon, watchdog and stdio bridge must reach the same process. `DaemonPort.resolveWith` applies the command line over the configured port, and the configured port already holds the environment and saved setting (SageFs.Core/DaemonPort.fs:60#invocation). A second resolver gives one client a different answer from the process it supervises.
 
-The ownership line comes from the resolved port. `hasOwnPortWith` compares that port with the configured port, so a flag that repeats the configured value still means the shared daemon (SageFs.Core/DaemonPort.fs:49#Stated). A different port refuses startup without an owner or a TTL (SageFs/Program.fs:366#construction). The temporary daemon must name who will miss it or when it may leave.
+The ownership line comes from the resolved port. `hasOwnPortWith` compares that port with the configured port, so a flag that repeats the configured value still means the shared daemon (SageFs.Core/DaemonPort.fs:72#Stated). A different port refuses startup without an owner or a TTL (SageFs/Program.fs:366#construction). The temporary daemon must name who will miss it or when it may leave.
 
 An owner pid can be recycled. `OwnerFence.StartedAtTicks` pins the owner to one process start, and a bad ownership flag returns an error instead of starting an unowned daemon (SageFs.Core/DaemonOwnership.fs:90#recycled, SageFs.Core/DaemonOwnership.fs:219#wrong). Grug wants the refusal at the command line, before the leak exists.
 
@@ -59,12 +59,12 @@ Read SageFs.Core/DaemonPort.fs first, then SageFs.Core/DaemonOwnership.fs, then 
 
 Follow `hasOwnPortWith` from the resolved port to the ownership decision. The saved output names the function that draws the line.
 
-The decisive line is SageFs.Core/DaemonPort.fs:49#Stated.
+The decisive line is SageFs.Core/DaemonPort.fs:72#Stated.
 
 ```proof
 grep -n "let hasOwnPortWith" SageFs.Core/DaemonPort.fs
 ---
-51:  let hasOwnPortWith (configuredPort: int) (args: string list) : bool =
+74:  let hasOwnPortWith (configuredPort: int) (args: string list) : bool =
 ```
 
 The build widens that line to the function body. Compare the result with the configured port, then pass an alternate port with no ownership flags to `decideCustomPortOwnership`. The alternate port is refused. The same port is allowed.

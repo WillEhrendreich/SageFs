@@ -57,6 +57,11 @@ sed -n '76,79p' SageFs/LiveBindingsDock.fs
 
 followPin applies the same rule to the pane. it writes the initial class on the server, binds the hidden class to LivePanePinned, and preserves class through each morph (SageFs/LiveBindingsDock.fs:417#step). the pin button also preserves class and aria-pressed, so its visible state and its accessible name follow the signal (SageFs/LiveBindingsDock.fs:399#undoes).
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-shell-morph.svg" alt="One region morphs by SSE push while the dashboard shell keeps browser-owned signals and banners outside the replaced region.">
+  <figcaption>One region morphs while the shell keeps the browser-owned pin state.</figcaption>
+</figure>
+
 a changed value flashes from the browser's mutation record. flashScript watches replaced text under the dock and starts a Web Animations underline (SageFs/LiveBindingsDock.fs:1193#MutationObserver). a class-driven animation would collide with the morph's class ownership, and polling would spend work when nothing changed (SageFs/LiveBindingsDock.fs:1185#API).
 
 the watch window counts user bindings. names beginning _SageFs belong to the tooling, so ofWalked removes them before presence is counted (SageFs/LiveBindingsDock.fs:102#name.StartsWith, SageFs/LiveBindingsDock.fs:106#binding.Name).
@@ -83,11 +88,11 @@ opening AppOutputView here makes renderCollapsedBar resolve to the other pane's 
   <figcaption>Datastar signals sit outside the message and belong to the browser. The observer reads the preview the server sent before it was replaced.</figcaption>
 </figure>
 
-read `session-seam` for the snapshot this dock consumes. then read LiveBindingsDock.fs from DockSignals and DockIds through signalClasses, followPin and flashScript.
+Read `session-seam` for the snapshot this dock consumes, then LiveBindingsDock.fs from DockSignals and DockIds through signalClasses, followPin and flashScript.
 
 ## try it
 
-1. set a filter and pin one binding, then push a new snapshot.
+1. set a filter, pin a binding, push a snapshot.
 2. find the binding id and the preserved class on that row.
 3. replace one preview value and follow the mutation record into preview.animate.
 

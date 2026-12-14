@@ -16,6 +16,11 @@ Grug moves adoption before process spawn because the native host binder wins bef
 
 The decision reads three facts. Version checks the API contract, SHA-256 checks the bytes, and write time orders two different builds (SageFs.Core/HostCoreAdoption.fs:118#SHA256.HashData, SageFs.Core/HostCoreAdoption.fs:145#CLOCK). Equal bytes are adopted whatever the clock says. Different newer bytes are adopted as the rebuild the person just made. Different older bytes are refused because the worker would die on a method the daemon calls. A different version is refused with remediation.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-core-rewrite.svg" alt="Host core and project core both carry version 13.1; the shorter file is the stale copy.">
+  <figcaption>Same version, different bytes: the write time decides which copy is stale.</figcaption>
+</figure>
+
 The dangerous case has the same version. `isStaleCopy` names equal version, different bytes and an older write time (SageFs.Core/HostCoreAdoption.fs:189#STALE). The daemon removes that copy before session creation so the project rebuild writes back the daemon's Core (SageFs.Core/HostCoreAdoption.fs:257#removeStaleCopiesFor). The refusal remains for a copy the rebuild cannot replace.
 
 `materialize` copies the shared host and substitutes the candidate Core in a fresh per-session root (SageFs.Core/HostCoreAdoption.fs:271#substitutes). Grug leaves the shared directory alone because other workers spawn from it and keep files open.

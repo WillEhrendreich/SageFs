@@ -18,6 +18,11 @@ The current dashboard stream writes its first snapshot before it waits, then pos
 
 Parity comes from the real client source. `SseParityTests` derives the VS Code handled set by parsing `processEvent`, then walks the daemon's own event list (SageFs.Tests/SseParityTests.fs:70#SageFs.Server.SseEvent.sseEventTypeState, SageFs.Tests/SseParityTests.fs:106#ACTUALLY). A hand-copied list cannot catch its own drift.
 
+<figure class="thesis-diagram">
+  <img src="art/cadence-b-loop-seam.svg" alt="One message changes state inside a pure update; effects cross one edge back as data.">
+  <figcaption>State changes cross one edge, and a late client starts from the snapshot, not an empty guess.</figcaption>
+</figure>
+
 A gap stays visible until someone closes it. VS Code names four deferred cohort events, and Neovim names three events it does not route to a handler (SageFs.Tests/SseParityTests.fs:115#This, SageFs.Tests/SseParityTests.fs:228#decoration). The per-event tests accept a daemon event only when the derived handler set contains it or the named gap set contains it.
 
 
