@@ -823,6 +823,16 @@ let pipelineEnvironmentTests =
       publish |> Expect.stringContains "the job can request an OIDC token" "id-token: write"
       // npx resolves its own cache, so a bare `npx @vscode/vsce` used an older CLI that rejected --oidc.
       publish.Contains "npx @vscode/vsce" |> Expect.isFalse "the publish step pins the CLI version"
+      // The Marketplace exchange matches the token's claims against the publisher's Trusted
+      // Publishing policy (repository owner WillEhrendreich, repository SageFs, workflow
+      // publish.yml). The job runs in NO GitHub environment, so the policy's Environment
+      // field must stay empty: adding `environment:` here changes the subject claim and
+      // the exchange fails 401 with no other signal (0.6.1024, run 49354840108). The
+      // publisher name in the exchange body comes from the extension manifest.
+      publish.Contains "environment:" |> Expect.isFalse "the publish job runs in no environment, so the Marketplace policy's Environment field is empty"
+      let manifest = read "sagefs-vscode/package.json"
+      manifest
+      |> Expect.stringContains "the exchange names the publisher the policy was created for" "\"publisher\": \"willehrendreich\""
 
     testCase "WHY — a plugin suite that cannot run locally still publishes the version bump, because the warning says CI runs it on the push" <| fun _ ->
       // sync-nvim-version tells the operator "its CI will run them on the push" when busted is missing. That

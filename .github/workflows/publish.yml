@@ -209,5 +209,5 @@ jobs:
       if: steps.marketplace.outcome == 'failure'
       shell: bash
       run: |
-        echo "::error::NuGet and the GitHub release are published, but the VS Code Marketplace refused the extension. This job publishes with Trusted Publishing (vsce --oidc), so check the Marketplace policy for owner WillEhrendreich, repo SageFs, workflow publish.yml (and the environment, if one is configured), then rerun this job. No PAT is involved."
+        echo "::error::NuGet and the GitHub release are published, but the VS Code Marketplace refused the extension. This job publishes with Trusted Publishing (vsce --oidc). Check the Marketplace Trusted Publishing policy for publisher willehrendreich: repository owner WillEhrendreich, repository SageFs, workflow publish.yml, Environment EMPTY (this job runs in no GitHub environment). Then rerun this job. No PAT is involved."
         exit 1
