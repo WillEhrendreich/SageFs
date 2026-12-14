@@ -32,7 +32,7 @@ Log: `${TMPDIR:-/tmp}/s99r3/red.log` (TMPDIR was unset in the shell; resolved to
   `empty` entry deleted; `CoverageReading.store` gains `FinishedEvaluated` on the
   Compiled/ConfirmingBuild arm; `finishRun` rewritten to the pinned table
   (Evaluated→FinishedEvaluated(content); FinishedEvaluated/Compiled/ConfirmingBuild→Compiled).
-- `SageFs.Core/Features/Tweak/LoopFreshness.fs`: `BufferStanding.ofCycle` re-derived —
+- `SageFs.Core/Features/Tweak/LoopFreshness.fs`: `BufferStanding.ofCycle` re-derived -
   Compiled→Unknown; Evaluated/FinishedEvaluated compare their content vs latest;
   ConfirmingBuild compares its carried preserved. Doc comments updated; no basis claim remains.
 - `SageFs/SageFsApp.fs` (line-neutral, still exactly 2455 lines): `RunAgainstBuild` construction
@@ -60,7 +60,7 @@ Log: `${TMPDIR:-/tmp}/s99r3/red.log` (TMPDIR was unset in the shell; resolved to
 - Filtered: freshness list 8/8; pane-drawing 2/2; provenance lists 16/16 (incl. remodelled case);
   SseDedupKey lists 15/15 (incl. equivalence oracle); DomainBudgets case **passes** filtered
   (was RED 154/153 before edits).
-- **Ratchets unfiltered: Trusted** — `registered=593 ran=593 passed=593 failed=0 errored=0`.
+- **Ratchets unfiltered: Trusted** - `registered=593 ran=593 passed=593 failed=0 errored=0`.
   This is the falsifier: green with `DomainBudgetsTests.fs` byte-identical.
 - **Default tier unfiltered: NOT obtained.** Two serial attempts aborted:
   attempt 1 exit 134 (core dumped) during the run, log `/tmp/opencode/s99r3-default.log`
@@ -78,12 +78,12 @@ Log: `${TMPDIR:-/tmp}/s99r3/red.log` (TMPDIR was unset in the shell; resolved to
 ## Verification lenses
 
 - **core.outcome:** the observable outcomes are the pinned standing table (12 rows), the Elm
-  finish/clearing route through real `SageFsUpdate`, and the budget falsifier — all green
+  finish/clearing route through real `SageFsUpdate`, and the budget falsifier - all green
   filtered; full-tier outcome outstanding (above).
 - **core.regression:** provenance judging unchanged on reachable paths (VerifiedByBuild rows in
   the remodelled case); dedup tokens unchanged through the confirming window (carried payload);
   equivalence oracle green filtered. Full default regression evidence is the missing tier run.
-- **engineering.design:** one home restored — identity lives only in `RunBasis`; illegal
+- **engineering.design:** one home restored - identity lives only in `RunBasis`; illegal
   combinations (Compiled+preserved, Evaluated-without-content) unrepresentable; no new wildcard
   arms (ratchet metrics green in the Trusted lane); SageFsApp net-zero lines.
 - **engineering.evidence:** RED log `/tmp/s99r3/red.log`; filtered TRUST lines quoted above;
@@ -91,7 +91,7 @@ Log: `${TMPDIR:-/tmp}/s99r3/red.log` (TMPDIR was unset in the shell; resolved to
   counted as a pass anywhere in this handoff.
 - **sagefs.workflow:** acceptance rides the shipped suites (ratchets scan the real projects;
   provenance journeys drive the actual Elm finish paths incl. the RunAgainstBuild transition),
-  on the shared tree's own test processes — no daemon, session or wire surface touched.
+  on the shared tree's own test processes - no daemon, session or wire surface touched.
 
 ## Known equivalence caveat (from the r3 critique, recorded honestly)
 
@@ -125,13 +125,13 @@ Full record: `docs/handoffs/continuous-s-99-5d246b6c41d5-r1.md`.
   are now distinct lazy-once values forced only inside `refusedFor` and `gate` respectively,
   preserving today's two separate contexts and their reuse; no per-call creation introduced.
 - **Post-fix sabotage (identical):** completes discovery, `ran=18 passed=11 errored=7`,
-  verdict TestsFailed, exit 2, no abort — the 11 passes are the rule/who-is-calling/
+  verdict TestsFailed, exit 2, no abort - the 11 passes are the rule/who-is-calling/
   five-actions/refusal cases; the 7 errors are exactly the 2 HTTP and 5 tool-gate cases.
   Normal temp: **18/18 passed**. Log: `${TMPDIR:-/tmp}/s99-5d24-sabotage/post.log`.
 - **Scope audit:** every other `sharedCtx`/`sharedCtxWith`/`tempFrictionStore` site in
   `SageFs.Tests` sits in a helper or test body; the only other construction-scope sites are
   `scratchDir`/`reserveLoopbackPort` module lets (different families, unaffected by the
-  sabotage by design). Zero construction-scope sharedCtx-family sites remain — also proven
+  sabotage by design). Zero construction-scope sharedCtx-family sites remain - also proven
   by the sabotaged run completing discovery.
 - **Stage A ratchets:** unfiltered Trusted 593/593
   (log `${TMPDIR:-/tmp}/s99-5d24-ratchets.log`); `DomainBudgetsTests.fs` byte-identical

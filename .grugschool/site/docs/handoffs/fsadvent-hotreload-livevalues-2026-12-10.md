@@ -36,7 +36,7 @@ the fixture's project session (`POST /api/sessions/create`, `projectSelection = 
 before the original cases. No daemon code, no plugin source changed.
 
 Rerun (exit 0, raw output `/tmp/opencode/sagefs-nvim-e2e-hotreload-fixed-20261210-080940.log`):
-**6 passed, 0 failed** — session Ready; `Domain` types, `Logic.toFahrenheit` and `Api.formatTemperature`
+**6 passed, 0 failed** - session Ready; `Domain` types, `Logic.toFahrenheit` and `Api.formatTemperature`
 evaluate from the project; a file modification is written and the daemon stays responsive;
 evaluation still works after the change (`1 + 1`).
 
@@ -66,7 +66,7 @@ the plugin's held session id is still the same session afterwards.
 
 - Both isolated daemons stopped by the harness; all 477xx/478xx ports free.
 - Shared daemon unchanged (PID 1567).
-- In `~/Work/sagefs.nvim`: two modified fixture files, both uncommitted —
+- In `~/Work/sagefs.nvim`: two modified fixture files, both uncommitted -
   `spec/e2e/e2e_eval_spec.lua` (2026-12-10 eval correction) and `spec/e2e/e2e_hotreload_spec.lua`
   (+23 lines, this task). No plugin source (`lua/`) modified.
 - In this repo: nothing modified for this task except this handoff.

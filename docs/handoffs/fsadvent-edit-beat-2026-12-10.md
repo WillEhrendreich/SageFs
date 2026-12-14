@@ -39,14 +39,14 @@ scripts in `/tmp/opencode/rehearse-edit-beat*.sh`, `edit-beat-bridge.fsx`.
   new value to appear by itself.
 - The **fallback beat works and is now proven end to end**: from the same connection that owns the
   session (editor or bridge), `hard_reset_fsi_session` with `rebuild: true`, wait for Ready, then
-  evaluate — the new code answers (`5 → 6` above). Via anonymous `sagefs call` shells this reset
+  evaluate - the new code answers (`5 → 6` above). Via anonymous `sagefs call` shells this reset
   is refused by design; use the editor's own connection, which is the connection that made the session.
 
 ## Fallback demo sequence (for the talk)
 
 1. Warm a session before the room fills; eval the unedited code once (e.g. `add 2 3` → `5`).
 2. Edit the file on disk in the editor. Point at the status: it says `Stale` and names the file
-   and both times — that detection beat works live.
+   and both times - that detection beat works live.
 3. If the eval still shows the old value, hard-reset with rebuild **from the editor's connection**
    (`:SageFsHardReset` / the MCP `hard_reset_fsi_session` tool with `rebuild: true`), wait for
    Ready, eval again → new value. Narrate this as "rebuild the worker onto the new text".
@@ -57,7 +57,7 @@ scripts in `/tmp/opencode/rehearse-edit-beat*.sh`, `edit-beat-bridge.fsx`.
 ## Remaining limitation
 
 Why the watcher reload does not apply (restart without `lastReload`, source stays `Stale`) is
-*unknown* from these receipts — the daemon logs from the isolated runs contain no reload error
+*unknown* from these receipts - the daemon logs from the isolated runs contain no reload error
 line. That is a product question for after FSAdvent, not a demo blocker as long as step 3 above
 is rehearsed. VS Code's interactive journey remains unrehearsed here; Neovim was exercised
 headless by the e2e specs, and this beat was exercised over a bridge connection.

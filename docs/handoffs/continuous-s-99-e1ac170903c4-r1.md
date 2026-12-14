@@ -30,7 +30,7 @@ product edit: **Trusted 593/593** (`${TMPDIR:-/tmp}/s99-e1ac/ratchets-baseline.l
 
 ## Fix (one product line, line-neutral)
 
-`SageFs.Core/Middleware/ValueReadTracking.fs:93-94` — `readerIdOf` now:
+`SageFs.Core/Middleware/ValueReadTracking.fs:93-94` - `readerIdOf` now:
 
 ```fsharp
 let private readerIdOf (m: MethodBase) : ReaderId =
@@ -40,19 +40,19 @@ let private readerIdOf (m: MethodBase) : ReaderId =
 - File stays exactly **1650 lines**; `RatchetBudgets.fs` untouched (hash `5983b82f…`).
 - The catch is typed, not a wildcard: the thrown type is exactly
   `System.InvalidOperationException` (RED log), and a with-wildcard form was tried first and
-  measured over budget (`with wildcard has 199, budget 198`, post-change ratchets 592/593) —
+  measured over budget (`with wildcard has 199, budget 198`, post-change ratchets 592/593) -
   the typed form keeps every DomainBudgets metric unchanged (post-change ratchets Trusted,
   below). *Unknown:* whether a different token-less shape could throw a different type; none
   is evidenced in the worker logs (277 frames, same type/chain).
 - Fallback format `generated:<displayName>` is disjoint from real `GUID:token` ids,
   deterministic per method, distinct per display name. Note: a `DynamicMethod`'s
-  `DeclaringType` is null at runtime, so its displayName is the bare method name — measured
+  `DeclaringType` is null at runtime, so its displayName is the bare method name - measured
   in the GREEN run (`unknown=["get_greeting_Patch1"; "get_other_Patch1"]`), and the test
   expectation was corrected to that actual semantics.
 
 ## GREEN evidence (verbatim TRUST lines)
 
-- Reflection list: `registered=17308 ran=14 passed=14 failed=0 errored=0` — new case plus all
+- Reflection list: `registered=17308 ran=14 passed=14 failed=0 errored=0` - new case plus all
   pre-existing cases, including second distinct caller filed Unknown under its own name,
   no `generated:` entry in `Readers`, no generated key in `Status` (no ReaderRan sighting).
 - HarmonyCanary lists: `HarmonyCanary integration` 3/3 and
@@ -62,7 +62,7 @@ let private readerIdOf (m: MethodBase) : ReaderId =
   verdict=Trusted` — identical outcome to baseline. Log `${TMPDIR:-/tmp}/s99-e1ac/ratchets-post2.log`.
 - Scan/probe/registration safety: `readerIdOf` uses at :1439/:1450 and direct `MetadataToken`
   reads at :1405/:1409 run only over loaded-assembly populations via `typesOf`/`bodiesOf`/
-  `moduleValuesOf` (`Track` :1489-1491, `ScanEval` :1506, :1528-1529) — no DynamicMethod
+  `moduleValuesOf` (`Track` :1489-1491, `ScanEval` :1506, :1528-1529) - no DynamicMethod
   there, exercised by the emitted-app cases above passing unchanged.
 
 ## Lenses

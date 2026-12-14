@@ -30,7 +30,7 @@ Result lines grepped from those files during recovery match the session record:
 Repository changes attributable to that task, still uncommitted:
 
 - `~/Work/sagefs.nvim`: `spec/e2e/e2e_hotreload_spec.lua` modified, **+23 lines, 0 deletions**
-  (`git diff`: one inserted block after line 14 — a "project session" describe that posts
+  (`git diff`: one inserted block after line 14 - a "project session" describe that posts
   `/api/sessions/create` for the temp `MultiFile` project and waits for `Ready`).
   The same repo also shows `spec/e2e/e2e_eval_spec.lua` modified (+29/−4); that change belongs to
   the preceding eval task, not to S-hot-reload-1210.
@@ -44,7 +44,7 @@ Repository changes attributable to that task, still uncommitted:
 Versions at the time: SageFs `0.6.1023.0 (net11.0, .NET 11.0.0)`, core `0.6.1023+6e87b7c`,
 apiVersion 5; plugin `v0.5.249-474-gfe2e182`, `version.lua` = `"0.6.1023"`, api range 3..5;
 Neovim `NVIM v0.12.6`. (Taken from the preceding tasks' recorded output; *unknown* whether any of
-these changed between that task and this recovery — they were not re-queried here.)
+these changed between that task and this recovery - they were not re-queried here.)
 
 Isolation as recorded then: hot-reload ports 47753/47754, live-values ports 47811/47812, free before
 and after; harness daemon from a temp `SAGEFS_DATA_DIR` with `--no-resume --owner-pid <nvim> --ttl 4h`;

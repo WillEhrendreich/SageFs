@@ -9,7 +9,7 @@ unverified claims (tree cleanliness, live state) were re-checked locally below r
 ## Inspected first (no completed manual turn duplicated)
 
 - Installed release: `sagefs --version` → `0.6.1023.0 (net11.0, .NET 11.0.0)`; shared daemon
-  PID 1567, `0.6.1023+6e87b7c`, 1 active session — read only, untouched throughout.
+  PID 1567, `0.6.1023+6e87b7c`, 1 active session - read only, untouched throughout.
 - Receipts re-read: final checklist, edit-beat handoff, delivery-advance handoff, predecessor
   verify. Large remaining defect per all of them: watcher-applied hot reload (eval stayed old,
   `lastReload` null, `sourceState` `Stale`) in unwatched attempts.
@@ -42,7 +42,7 @@ Sequence and verbatim key outcomes:
 
 Contrast with the three unwatched attempts on record: edit detected as `Stale`/`EditedAfterBuild`
 in all of them, but eval never changed and `lastReload` stayed null. With the file watched, the
-same edit applied by the watcher alone. The precondition — watch the demo files before editing —
+same edit applied by the watcher alone. The precondition - watch the demo files before editing -
 is therefore the difference, and it is now a documented demo step rather than a mystery.
 
 ## Documentation corrected (only these)
@@ -57,7 +57,7 @@ unrehearsed. No other checklist text changed; `docs/demo-checklist-2026-12-12.md
 
 If the watched edit still does not apply on the day: maker-connection
 `hard_reset_fsi_session` with `rebuild: true` (editor `:SageFsHardReset`), poll the eval until
-the new value answers — proven twice (bridge `5 -> 6`, plugin poll sequence `5 -> warming -> 6`).
+the new value answers - proven twice (bridge `5 -> 6`, plugin poll sequence `5 -> warming -> 6`).
 Anonymous `sagefs call` cannot reset (maker ownership, proven refusal); editor/bridge connection required.
 
 ## Unknowns

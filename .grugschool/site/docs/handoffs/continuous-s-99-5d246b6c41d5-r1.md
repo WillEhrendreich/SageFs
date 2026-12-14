@@ -45,7 +45,7 @@ Same sabotage, same invocation, rebuilt assembly:
 Every `sharedCtx`/`sharedCtxWith`/`tempFrictionStore` site in `SageFs.Tests` outside
 `TestInfrastructure.fs` was classified by enclosing scope. All sit in helper functions
 (e.g. `mkSqliteCtx`, `ctxWith`, per-case `let ctx = …` inside test bodies) except the two
-fixed sites. Zero construction-scope sharedCtx-family sites remain — independently proven by
+fixed sites. Zero construction-scope sharedCtx-family sites remain - independently proven by
 the sabotaged run completing discovery over the whole assembly. Construction-scope sites in
 the excluded families, recorded and unaffected by design: `scratchDir` module lets
 (MultiClientOutcomeTests:42, SessionBindingIsolationOutcomeTests:47-48,

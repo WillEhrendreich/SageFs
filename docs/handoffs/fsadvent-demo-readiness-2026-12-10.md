@@ -16,7 +16,7 @@ publishing; end after that one task, with evidence rather than inferred success.
 
 Exactly one file was created by S-demo-readiness-1210, verified still present at recovery:
 
-- `docs/handoffs/fsadvent-final-checklist-2026-12-10.md` (8118 bytes, Dec 10 09:56 local) —
+- `docs/handoffs/fsadvent-final-checklist-2026-12-10.md` (8118 bytes, Dec 10 09:56 local) -
   the assembled final checklist: proved-paths table, untested list, pre-talk sequence,
   on-stage order, and a four-rung fallback ladder.
 
@@ -44,7 +44,7 @@ Handoff receipts read by that task (all still present in `docs/handoffs/`):
 `fsadvent-hotreload-livevalues-2026-12-10.md`, `fsadvent-hot-reload-muse-2026-12-10.md`.
 
 Also at recovery: `/tmp/opencode/restart-timing-check.fsx` still exists (the Dec 9 timing probe);
-`/tmp/opencode/prove-mcp-self-heal.fsx` does **not** exist — the proof script lives in the repo at
+`/tmp/opencode/prove-mcp-self-heal.fsx` does **not** exist - the proof script lives in the repo at
 `scripts/prove-mcp-self-heal.fsx`, which is where the checklist cites it from.
 
 ## Test results as assembled by that task
@@ -73,6 +73,6 @@ corrections in `sagefs.nvim` (`spec/e2e/e2e_eval_spec.lua`, `spec/e2e/e2e_hotrel
 
 ## Next bounded action
 
-Rehearse the single unproven beat — interactive edit → session reports reload applied → evaluate
-the new code — once on the talk machine, and commit the two fixture specs in `sagefs.nvim`.
+Rehearse the single unproven beat - interactive edit → session reports reload applied → evaluate
+the new code - once on the talk machine, and commit the two fixture specs in `sagefs.nvim`.
 Everything else in the final checklist has a receipt.

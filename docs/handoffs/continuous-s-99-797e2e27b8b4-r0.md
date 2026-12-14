@@ -1,4 +1,4 @@
-# S-99 corrective slice (adaptive-s-99-797e2e27b8b4-r0): diagnostic result — blocked outside scope
+# S-99 corrective slice (adaptive-s-99-797e2e27b8b4-r0): diagnostic result - blocked outside scope
 
 **Status: stopped at plan check 1 (diagnosis), by the plan's own rule.** The repost failure
 classifies as a dashboard-render problem whose home is outside this slice's seven paths, so per
@@ -21,7 +21,7 @@ stop and report blocked instead of expanding scope.
   after this slice; see hashes at the end). `docs/handoffs/continuous-s-99-301cd66cf9bc-r1.md`
   was absent, as the plan states. `SageFsApp.fs` 2455 lines.
 - Build lease acquired for this slice's builds (`muse-s99-r1-step6`, granted; *unknown* whether
-  released — no release call was made in this slice).
+  released - no release call was made in this slice).
 - Shared daemon untouched: PID 1567, `0.6.1023+6e87b7c`, read only. All runs used the lt
   fixture's own daemon/sample on the harness's ports.
 
@@ -51,17 +51,17 @@ Observed sequence in the diagnostic run:
 
 **Standing correct at the daemon but the DOM never re-renders.**
 
-- *Latest identity never returns*: excluded — a fresh server render after reload reads `current`,
+- *Latest identity never returns*: excluded - a fresh server render after reload reads `current`,
   which requires `LatestAnalysisIdentity` to match the preserved identity (or be absent, see caveat).
-- *Preserved identity cleared or replaced*: excluded as the cause of the visible symptom —
+- *Preserved identity cleared or replaced*: excluded as the cause of the visible symptom -
   clearing would make the daemon standing `Unknown`, which also renders `current`; the pre-reload
   DOM showed `buffer ahead`, i.e. `Settled+Ahead`, so at poll time the daemon was not rendering
   `Unknown` either. Generation stability (2 throughout) also shows no finish ran after the repost
   that could have cleared or replaced it via `finishRun` (`LiveTestingCycle.fs:733-739`).
-- *Activity no longer Settled*: excluded — before reload the chip read exactly the
+- *Activity no longer Settled*: excluded - before reload the chip read exactly the
   `Settled+Ahead` word/detail/tone; a non-Settled activity would have rendered `updating`,
   `held back`, `rebuild failed`, or nothing.
-- *DOM never re-renders on the repost*: consistent with all observations — daemon standing after
+- *DOM never re-renders on the repost*: consistent with all observations - daemon standing after
   the repost is not `Ahead` (reload renders `current` with no intervening writes), yet the live
   page kept the pre-repost `buffer ahead` chip for the full poll window and, in the
   uninstrumented green2 run, for the full 108 s wait.
@@ -73,9 +73,9 @@ not re-render a standing change that a fresh snapshot render reflects immediatel
 
 ## Indicted home and why work stops
 
-The re-render path — dashboard snapshot rebuild/push deciding what changed between the trivia
+The re-render path - dashboard snapshot rebuild/push deciding what changed between the trivia
 post (which *did* update the DOM to `buffer ahead`) and the repost (which did not update it back)
-— lives in `SageFs/Dashboard.fs` (snapshot build and push) and the snapshot/query surface in
+- lives in `SageFs/Dashboard.fs` (snapshot build and push) and the snapshot/query surface in
 `SageFs/DashboardTypes.fs`. **Neither is among this slice's seven paths.** Per check 1, work
 stops here: no fix was attempted in the listed homes, because the diagnostic evidence does not
 point at `LiveTestingCycle.fs`, `BuildConfirmation.fs`, `SageFsApp.fs` (`completeRunBasis`/
@@ -98,8 +98,8 @@ needs a new admitted slice.
   acceptance cannot pass while the lt case fails its repost leg, and running the default tier
   would not change the classification. Recorded as not run, not as pass.
 - **sagefs.workflow:** the diagnostic used the real lt fixture journey (absolute mcpPort URLs,
-  `buffer-changed` posts, generation polling, real DOM chip) — the editor-buffer-to-daemon-to-pane
-  path — isolated to the fixture daemon/sample in every run.
+  `buffer-changed` posts, generation polling, real DOM chip) - the editor-buffer-to-daemon-to-pane
+  path - isolated to the fixture daemon/sample in every run.
 
 ## Unknowns
 

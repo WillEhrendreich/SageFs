@@ -37,7 +37,7 @@ Three attempts this turn, in order (logs `/tmp/opencode/edit-beat.log`, `edit-be
    (eval stayed old), then maker hard-reset with rebuild applied it.
 
 This turn's plugin run (`nvim --headless` driving the real plugin: `create_session`, buffer edit
-+ `:write`, `:SageFsWorkflow hotreload`, `:SageFsHardReset`) — verbatim sequence:
++ `:write`, `:SageFsWorkflow hotreload`, `:SageFsHardReset`) - verbatim sequence:
 
 - `active_session: 5033bea1`, wait Ready true, eval-before `val it: int = 5`.
 - Workflow notice seen: `Session 5033bea1 is now Hot Reload… Hard reset accepted — replacement worker spawning.`
@@ -56,7 +56,7 @@ touched any shared process.
 ## Fallback demo sequence (final)
 
 1. Warm the demo session before the room fills; eval the unedited code once.
-2. Edit on disk/in the editor; point at status naming the file `Stale`/`EditedAfterBuild` — detection works live.
+2. Edit on disk/in the editor; point at status naming the file `Stale`/`EditedAfterBuild` - detection works live.
 3. Eval again; expect the **old** value (watcher reload did not apply in any of the three attempts above).
 4. Hard-reset with rebuild **from the session-owning connection** (editor plugin `:SageFsHardReset`,
    or bridge/MCP `hard_reset_fsi_session` with `rebuild: true`); the old worker serves during the

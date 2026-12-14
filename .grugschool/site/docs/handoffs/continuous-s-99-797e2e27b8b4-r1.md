@@ -24,11 +24,11 @@ five scope hashes matched the plan exactly (SageFsSseDedup `b2f28834…`, SseDed
   mapping `BufferStanding.ofCycle` exhaustively (`AtLastEval 'e'`, `Ahead 'a'`, `Unknown 'u'`),
   and `fromModel` appends `|` + primary-cycle token + `|` + per-session entries
   (length-prefixed session id, `:` token `;`, Map order) after the LastDecision field.
-- `SageFs.Tests/SseDedupKeyTests.fs` (+46 lines; now sha256 `3531218d…`): three new cases —
+- `SageFs.Tests/SseDedupKeyTests.fs` (+46 lines; now sha256 `3531218d…`): three new cases -
   primary-cycle flip both directions, background-cycle flip, and minimality
   (different latest identity against same preserved identity ⇒ same key). Registered count
   for the default tier rose 17304 → 17307 with these cases (recomputed from TRUST lines).
-- `SageFs.Tests/LiveTestingBrowserTests.fs`: **no net change** — hash verified back at the
+- `SageFs.Tests/LiveTestingBrowserTests.fs`: **no net change** - hash verified back at the
   scoped `bb9bc7c9…` after temporary diagnostic instrumentation was removed. Its +73-line diff
   against HEAD is the r1 step-6 case, pre-existing.
 - `docs/plans/live-bindings-watch-view.md`: **unchanged** (hash `eefaa207…`); its Resume-here
@@ -77,7 +77,7 @@ under the lease above. Shared daemon (PID 1567) read-only throughout.
 ## Verification lenses (evidence gathered)
 
 - **core.outcome:** observable acceptance is the live DOM chip flipping `buffer ahead → current`
-  on the repost without reload — demonstrated in the filtered lt run (item 3); unfiltered
+  on the repost without reload - demonstrated in the filtered lt run (item 3); unfiltered
   confirmation outstanding (item 5).
 - **core.regression:** dedup equivalence oracle and all pre-existing SseDedupKey cases pass
   (15/15 filtered); token is constant `Unknown` for the oracle's initial cycles. Full-tier

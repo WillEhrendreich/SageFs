@@ -50,11 +50,11 @@ Builds/tests were run with `~/.local/share/dotnetup/dotnet/dotnet` from the repo
 
 1. **RED:** tests added first; `dotnet build SageFs.Tests -c Release` failed to compile with
    FS0039 errors for missing `Freshness.BufferAhead`, `BufferStanding` and `chip` in
-   `LoopFreshnessTests.fs` — the expected missing-feature failure.
+   `LoopFreshnessTests.fs` - the expected missing-feature failure.
 2. **GREEN (filtered):** after implementing, build succeeded; `--filter-test-list "the pane's
    freshness follows the test loop"` → `ran=8 passed=8`; `--filter-test-list "the pane draws its
    freshness"` → `ran=2 passed=2` (inner-loop evidence only, per house rules).
-3. **Ratchet lane, first attempt:** `593 ran, 592 passed, 1 failed` — Domain budgets:
+3. **Ratchet lane, first attempt:** `593 ran, 592 passed, 1 failed` - Domain budgets:
    `SageFs.Core: wildcard over owned union has 247, budget 246`. Cause: the first `chip`
    implementation used a catch-all arm over `LiveTestActivity`.
 4. **Fix in scope:** `chip` rewritten with all nine activity cases named explicitly, delegating to
