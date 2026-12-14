@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-label="A named record slip, a wall of four named state doors with no fifth slot, and a two-compartment Result parcel; a match bench below turns every merge-evidence slip into a named answer, and a wildcard slip lies torn beside it">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 450" role="img" aria-label="A named record slip, a wall of four named state doors with no fifth slot, and a two-compartment Result parcel; a match bench below turns every merge-evidence slip into a named answer, and a wildcard slip lies torn beside it"><g transform="scale(0.5)">
 <title>Name the fields, name the states, carry the failure: records, closed unions and Result as paper-cutout objects</title>
 <desc>A paper-cutout diagram in three bands. Top left: a bone paper slip titled FsiDiagnostic with four labelled compartments holding Severity, ErrorNumber, Message and StartLine. Top centre: a timber wall with four doors named EvalSucceeded, EvalFailed, EvalInterrupted and EvalNeverRan, and one dashed empty slot with a torn door leaning beside it where no fifth state fits. Top right: a two-compartment parcel named Result whose moss half carries a value and whose fire half carries a typed error. Bottom: a match bench where a stone process block receives merge-evidence slips named UnmergedCommits, MergeNotDecidable and MergedInto and returns answers named CleanButUnmerged, Unknown and Merged; a torn wildcard slip lies beside the bench with a fire cross over it. Each band cites the source file it draws.</desc>
 <defs>
@@ -146,4 +146,4 @@
   <text x="760" y="852" font-family="Georgia, serif" font-size="34.29" fill="#f0e6d2" text-anchor="middle">every evidence slip gets its own named answer</text>
   <text x="760" y="876" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" fill="#cdbfa6" text-anchor="middle" opacity=".85">SageFs.Core/WorkspaceHygiene.fs byGit</text>
 </g>
-</svg>
+</g></svg>

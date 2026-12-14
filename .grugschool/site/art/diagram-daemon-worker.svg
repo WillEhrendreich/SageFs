@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img">
+<!-- School copy of the engine drawing, reviewed in .grugschool/art-review.tsv (no visual change). -->
 <title>One daemon owns every session: one worker per session and an isolated FSI host for the user's code</title>
 <desc>A paper-cutout cave diagram. A stone daemon cave in the middle holds one amber mailbox where every command queues, a shelf of session cards, and a worker process mark. Two worker islands sit apart on their own floor slabs, one for session A and one for session B. Each island has a timber hut with its own port door, a stone worker process block, and a stone kiln labelled FSI host where that session's user code runs. A fire cone marks the process boundary at each island edge. Roads join the daemon to each island: HTTP asks out and SSE streams back. A bottom band says a crash makes the daemon respawn a fresh worker.</desc>
 <defs>

@@ -1,3 +1,3 @@
 # Written by grugschool build: sha256 of the root page as the build wrote it.
 scope: this digest describes the generated page before deployment-time meta injection and before any CDN rewrite of the bytes a visitor receives
-sha256	10fdf35f873329a12cc2af52cf17a3759cc6a2218d31933a2a9601687e3722d7
+sha256	714fba9dd17f538dd8c1ec750439bfdb8e51c0a805e3b761e16e53b131c91783

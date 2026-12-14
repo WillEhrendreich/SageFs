@@ -92,7 +92,7 @@ sed -n '1839,1855p' SageFs/DashboardTypes.fs
 ```
 
 <figure class="thesis-diagram">
-  <img src="art/suite-proof-needs-a-summary.svg" alt="Three slips carry an exit code, a passing summary with zero failed and errored tests, and an untouched DemoEnv.Tests directory into one bench that stamps a SuitePassed seal.">
+  <p><em>Figure omitted: Three slips carry an exit code, a passing summary with zero failed and errored tests, and an untouched DemoEnv.Tests directory into one bench that stamps a SuitePassed seal.</em></p>
   <figcaption>The suite slip carries a passing summary with readable counts. The uniform grid keeps counts and reasons readable instead of shrinking cells.</figcaption>
 </figure>
 

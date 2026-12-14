@@ -19,7 +19,7 @@ The repository then records that state as `lem-baseline` (`scripts/lemmings/LemR
 Harness git commands also pin repository configuration on the command line. A local config file can name programs to run, so the harness disables that route before it asks git for the diff (`scripts/lemmings/LemRun/Workspace.fs:101#beats`).
 
 <figure class="thesis-diagram">
-  <img src="art/diagram-oracle-verdict.svg" alt="An oracle chamber takes a diff slip with one changed file, a stream slip with a tool event and a filesystem slip with a read string, then returns one verdict slip.">
+  <p><em>Figure omitted: An oracle chamber takes a diff slip with one changed file, a stream slip with a tool event and a filesystem slip with a read string, then returns one verdict slip.</em></p>
   <figcaption>The oracle reads a diff slip, so setup edits and build output stay out of it.</figcaption>
 </figure>
 

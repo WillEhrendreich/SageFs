@@ -14,7 +14,7 @@
   </head>
   <body data-page="">
     <div class="frame">
-      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><span class="brand-face" aria-hidden="true"></span><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
       <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
@@ -48,7 +48,7 @@ Log: <code>${TMPDIR:-/tmp}/s99r3/red.log</code> (TMPDIR was unset in the shell; 
 <code>empty</code> entry deleted; <code>CoverageReading.store</code> gains <code>FinishedEvaluated</code> on the
 Compiled/ConfirmingBuild arm; <code>finishRun</code> rewritten to the pinned table
 (Evaluated→FinishedEvaluated(content); FinishedEvaluated/Compiled/ConfirmingBuild→Compiled).</li>
-<li><code>SageFs.Core/Features/Tweak/LoopFreshness.fs</code>: <code>BufferStanding.ofCycle</code> re-derived —
+<li><code>SageFs.Core/Features/Tweak/LoopFreshness.fs</code>: <code>BufferStanding.ofCycle</code> re-derived -
 Compiled→Unknown; Evaluated/FinishedEvaluated compare their content vs latest;
 ConfirmingBuild compares its carried preserved. Doc comments updated; no basis claim remains.</li>
 <li><code>SageFs/SageFsApp.fs</code> (line-neutral, still exactly 2455 lines): <code>RunAgainstBuild</code> construction
@@ -76,7 +76,7 @@ preserved parameter; synthetic Evaluated-no-preserved cell gone, stated in the c
 <li>Filtered: freshness list 8/8; pane-drawing 2/2; provenance lists 16/16 (incl. remodelled case);
 SseDedupKey lists 15/15 (incl. equivalence oracle); DomainBudgets case <strong>passes</strong> filtered
 (was RED 154/153 before edits).</li>
-<li><strong>Ratchets unfiltered: Trusted</strong> — <code>registered=593 ran=593 passed=593 failed=0 errored=0</code>.
+<li><strong>Ratchets unfiltered: Trusted</strong> - <code>registered=593 ran=593 passed=593 failed=0 errored=0</code>.
 This is the falsifier: green with <code>DomainBudgetsTests.fs</code> byte-identical.</li>
 <li><strong>Default tier unfiltered: NOT obtained.</strong> Two serial attempts aborted:
 attempt 1 exit 134 (core dumped) during the run, log <code>/tmp/opencode/s99r3-default.log</code>
@@ -94,12 +94,12 @@ this slice: remodels are assertions-only in existing cases). Default tier result
 <h2 id="verification-lenses">Verification lenses</h2>
 <ul>
 <li><strong>core.outcome:</strong> the observable outcomes are the pinned standing table (12 rows), the Elm
-finish/clearing route through real <code>SageFsUpdate</code>, and the budget falsifier — all green
+finish/clearing route through real <code>SageFsUpdate</code>, and the budget falsifier - all green
 filtered; full-tier outcome outstanding (above).</li>
 <li><strong>core.regression:</strong> provenance judging unchanged on reachable paths (VerifiedByBuild rows in
 the remodelled case); dedup tokens unchanged through the confirming window (carried payload);
 equivalence oracle green filtered. Full default regression evidence is the missing tier run.</li>
-<li><strong>engineering.design:</strong> one home restored — identity lives only in <code>RunBasis</code>; illegal
+<li><strong>engineering.design:</strong> one home restored - identity lives only in <code>RunBasis</code>; illegal
 combinations (Compiled+preserved, Evaluated-without-content) unrepresentable; no new wildcard
 arms (ratchet metrics green in the Trusted lane); SageFsApp net-zero lines.</li>
 <li><strong>engineering.evidence:</strong> RED log <code>/tmp/s99r3/red.log</code>; filtered TRUST lines quoted above;
@@ -107,7 +107,7 @@ ratchets TRUST quoted above; default-tier abort logs quoted above. No skipped/un
 counted as a pass anywhere in this handoff.</li>
 <li><strong>sagefs.workflow:</strong> acceptance rides the shipped suites (ratchets scan the real projects;
 provenance journeys drive the actual Elm finish paths incl. the RunAgainstBuild transition),
-on the shared tree's own test processes — no daemon, session or wire surface touched.</li>
+on the shared tree's own test processes - no daemon, session or wire surface touched.</li>
 </ul>
 <h2 id="known-equivalence-caveat-from-the-r3-critique-recorded-honestly">Known equivalence caveat (from the r3 critique, recorded honestly)</h2>
 <p>In two transient interleavings the confirmation-sourced preserved identity can differ from the
@@ -136,13 +136,13 @@ unmodified build aborted exit 134 at <code>SessionAccessTests.fs:129</code>, no 
 are now distinct lazy-once values forced only inside <code>refusedFor</code> and <code>gate</code> respectively,
 preserving today's two separate contexts and their reuse; no per-call creation introduced.</li>
 <li><strong>Post-fix sabotage (identical):</strong> completes discovery, <code>ran=18 passed=11 errored=7</code>,
-verdict TestsFailed, exit 2, no abort — the 11 passes are the rule/who-is-calling/
+verdict TestsFailed, exit 2, no abort - the 11 passes are the rule/who-is-calling/
 five-actions/refusal cases; the 7 errors are exactly the 2 HTTP and 5 tool-gate cases.
 Normal temp: <strong>18/18 passed</strong>. Log: <code>${TMPDIR:-/tmp}/s99-5d24-sabotage/post.log</code>.</li>
 <li><strong>Scope audit:</strong> every other <code>sharedCtx</code>/<code>sharedCtxWith</code>/<code>tempFrictionStore</code> site in
 <code>SageFs.Tests</code> sits in a helper or test body; the only other construction-scope sites are
 <code>scratchDir</code>/<code>reserveLoopbackPort</code> module lets (different families, unaffected by the
-sabotage by design). Zero construction-scope sharedCtx-family sites remain — also proven
+sabotage by design). Zero construction-scope sharedCtx-family sites remain - also proven
 by the sabotaged run completing discovery.</li>
 <li><strong>Stage A ratchets:</strong> unfiltered Trusted 593/593
 (log <code>${TMPDIR:-/tmp}/s99-5d24-ratchets.log</code>); <code>DomainBudgetsTests.fs</code> byte-identical

@@ -14,7 +14,7 @@
   </head>
   <body data-page="">
     <div class="frame">
-      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><span class="brand-face" aria-hidden="true"></span><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
       <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
@@ -40,11 +40,11 @@ five scope hashes matched the plan exactly (SageFsSseDedup <code>b2f28834…</co
 mapping <code>BufferStanding.ofCycle</code> exhaustively (<code>AtLastEval 'e'</code>, <code>Ahead 'a'</code>, <code>Unknown 'u'</code>),
 and <code>fromModel</code> appends <code>|</code> + primary-cycle token + <code>|</code> + per-session entries
 (length-prefixed session id, <code>:</code> token <code>;</code>, Map order) after the LastDecision field.</li>
-<li><code>SageFs.Tests/SseDedupKeyTests.fs</code> (+46 lines; now sha256 <code>3531218d…</code>): three new cases —
+<li><code>SageFs.Tests/SseDedupKeyTests.fs</code> (+46 lines; now sha256 <code>3531218d…</code>): three new cases -
 primary-cycle flip both directions, background-cycle flip, and minimality
 (different latest identity against same preserved identity ⇒ same key). Registered count
 for the default tier rose 17304 → 17307 with these cases (recomputed from TRUST lines).</li>
-<li><code>SageFs.Tests/LiveTestingBrowserTests.fs</code>: <strong>no net change</strong> — hash verified back at the
+<li><code>SageFs.Tests/LiveTestingBrowserTests.fs</code>: <strong>no net change</strong> - hash verified back at the
 scoped <code>bb9bc7c9…</code> after temporary diagnostic instrumentation was removed. Its +73-line diff
 against HEAD is the r1 step-6 case, pre-existing.</li>
 <li><code>docs/plans/live-bindings-watch-view.md</code>: <strong>unchanged</strong> (hash <code>eefaa207…</code>); its Resume-here
@@ -91,7 +91,7 @@ Given finding 4, the default tier is expected to fail at least the Domain budget
 <h2 id="verification-lenses-evidence-gathered">Verification lenses (evidence gathered)</h2>
 <ul>
 <li><strong>core.outcome:</strong> observable acceptance is the live DOM chip flipping <code>buffer ahead → current</code>
-on the repost without reload — demonstrated in the filtered lt run (item 3); unfiltered
+on the repost without reload - demonstrated in the filtered lt run (item 3); unfiltered
 confirmation outstanding (item 5).</li>
 <li><strong>core.regression:</strong> dedup equivalence oracle and all pre-existing SseDedupKey cases pass
 (15/15 filtered); token is constant <code>Unknown</code> for the oracle's initial cycles. Full-tier

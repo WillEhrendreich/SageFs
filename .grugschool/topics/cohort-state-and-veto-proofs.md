@@ -39,7 +39,7 @@ A veto accepted after a landing settles becomes a silent no-op. A veto left in t
 An empty violation list proves little when the alphabet never reaches the defect. A twin that breaks no named rule shows the checker has no teeth. A bounded proof also cannot claim the whole unbounded cohort core.
 
 <figure class="thesis-diagram">
-  <img src="art/diagram-oracle-verdict.svg" alt="A model report stops at a wall; the oracle reads stream, diff and filesystem slips and returns one sealed verdict.">
+  <p><em>Figure omitted: A model report stops at a wall; the oracle reads stream, diff and filesystem slips and returns one sealed verdict.</em></p>
   <figcaption>The verdict needs evidence the rules can read; a twin that breaks no rule proves nothing.</figcaption>
 </figure>
 

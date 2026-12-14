@@ -178,7 +178,7 @@ match reuse with
 /// The arguments for `dotnet` to run one of the sibling scripts.
 let private fsiScript (name: string) (args: string list) = "fsi" :: Path.Combine(scriptsDir, name) :: args
 
-/// Bump the version (scripts/bump-version.fsx prints it and stages nothing), then commit exactly the two files.
+/// Bump the version (scripts/bump-version.fsx prints it and stages nothing), then commit exactly the files it writes.
 /// The version is the last line of what the script printed that reads as one: fsi may print its own notes
 /// around the script's output, and a note must never become a commit message.
 let private bumpAndCommit () : unit =
@@ -192,7 +192,10 @@ let private bumpAndCommit () : unit =
     | { Output = text } -> die [ sprintf "ship: bump-version failed: %s" (text.Trim()) ]
   // VERSION is the plain mirror that tools outside the build read. bump-version.fsx writes it, so it has to ride
   // in this commit: left behind it is a dirty tree the gate does not see and the ratchet it must mirror goes red.
-  git [ "commit"; "--quiet"; "--no-verify"; "-m"; ReleaseRules.releaseSubject version; "--"; "Directory.Build.props"; "sagefs-vscode/package.json"; "VERSION" ] |> ignore
+  // The school evidence files ride for the same reason: bump-version.fsx rewrites them with the
+  // new version, and a bump commit that left them claiming the old one broke the downstream
+  // school pin (0.6.1025 shipped 0.6.1023 evidence).
+  git [ "commit"; "--quiet"; "--no-verify"; "-m"; ReleaseRules.releaseSubject version; "--"; "Directory.Build.props"; "sagefs-vscode/package.json"; "VERSION"; ".grugschool/version-evidence.txt"; ".grugschool/source-versions.tsv" ] |> ignore
   printfn "ship: bumped to %s" version
 
 /// What a plain ship does about the version, from the release commits already waiting in origin/master..HEAD.

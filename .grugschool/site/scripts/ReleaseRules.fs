@@ -97,6 +97,25 @@ let versionFileIn (text: string) : string option =
   | m when m.Success -> Some m.Groups[1].Value
   | _ -> None
 
+/// `.grugschool/source-versions.tsv` with the `sagefs` row's version set to `next`, the rest of
+/// the text (header, evidence column, other rows) byte for byte as it was. None when the table
+/// has no `sagefs` row — the school pin reads this row, so a missing row is drift the bump must
+/// refuse rather than silently leave behind (0.6.1025 bumped VERSION while this row stayed on
+/// 0.6.1023, and the downstream school pin could not tell which revision it was looking at).
+let withSourceVersionsVersion (next: string) (text: string) : string option =
+  let mutable found = false
+  let rewritten =
+    text.Split('\n')
+    |> Array.map (fun line ->
+      match line.Split('\t') with
+      | [| "sagefs"; _version; evidence |] ->
+        found <- true
+        String.Join("\t", [| "sagefs"; next; evidence |])
+      | _ -> line)
+  match found with
+  | true -> Some(String.Join("\n", rewritten))
+  | false -> None
+
 /// The text of sagefs.nvim's `lua/sagefs/version.lua` for a release. `sync-nvim-version.fsx` is the only writer; the
 /// publish workflow only checks (`sync-nvim-version.fsx -- --check`).
 let pluginVersionFile (version: string) : string = sprintf "return \"%s\"\n" version

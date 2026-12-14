@@ -130,6 +130,25 @@ jobs:
     # and the last one expired here and held back the Marketplace from 0.6.942 to 0.6.946.
     # An editor marketplace that refuses the upload must not hold back the NuGet package and the GitHub release.
     # The step may fail; the last step of the job turns that into a red run, so nothing reads as published that was not.
+    # TEMPORARY DIAGNOSTIC (remove once the 0.6.1024 exchange failure is explained):
+    # print the DECODED CLAIMS of a Marketplace-audience OIDC token. The token
+    # itself is never printed or stored; only its payload fields are logged.
+    - name: Print Marketplace OIDC claims (diagnostic)
+      shell: bash
+      run: |
+        node -e '
+        const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+        url.searchParams.set("audience", "marketplace.visualstudio.com");
+        const res = await fetch(url, { headers: { Accept: "application/json", Authorization: "Bearer " + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN } });
+        const body = await res.json();
+        const payload = JSON.parse(Buffer.from(body.value.split(".")[1], "base64url").toString("utf8"));
+        const picked = {};
+        for (const k of ["iss","aud","sub","repository","repository_owner","repository_id","repository_owner_id","workflow_ref","workflow","event_name","ref","ref_type","run_attempt","runner_environment","environment"]) {
+          if (k in payload) picked[k] = payload[k];
+        }
+        console.log("OIDC claims presented to Marketplace exchange: " + JSON.stringify(picked));
+        '
+
     - name: Publish VS Code extension to Marketplace
       id: marketplace
       continue-on-error: true
@@ -209,5 +228,5 @@ jobs:
       if: steps.marketplace.outcome == 'failure'
       shell: bash
       run: |
-        echo "::error::NuGet and the GitHub release are published, but the VS Code Marketplace refused the extension. This job publishes with Trusted Publishing (vsce --oidc), so check the Marketplace policy for owner WillEhrendreich, repo SageFs, workflow publish.yml (and the environment, if one is configured), then rerun this job. No PAT is involved."
+        echo "::error::NuGet and the GitHub release are published, but the VS Code Marketplace refused the extension. This job publishes with Trusted Publishing (vsce --oidc). Check the Marketplace Trusted Publishing policy for publisher willehrendreich: repository owner WillEhrendreich, repository SageFs, workflow publish.yml, Environment EMPTY (this job runs in no GitHub environment). Then rerun this job. No PAT is involved."
         exit 1

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="The server stamps two pin answers and one Datastar signal picks between them">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 765" width="1360" height="765" role="img" aria-label="The server stamps two pin answers and one Datastar signal picks between them"><g transform="scale(0.85)">
   <title>One pin has two server answers and the browser signal picks one</title>
   <desc>A paper-cutout diagram. On the left the server stamps both answers for a live-bindings pin: a collapsed bar and an open pane. In the middle a LivePanePinned signal points at the answer the browser keeps. On the right a binding carries its own lb underscore hex id so the morph matches by id and never by position, and a mutation observer flashes a changed preview value with a short underline. Grounded in SageFs/LiveBindingsDock.fs: PaneState.decide renders both pin answers, DockIds.binding names each element, followPin binds the hidden class, and flashScript watches replaced text.</desc>
   <defs>
@@ -52,7 +52,7 @@
   </g>
   <path d="M962 502 L962 570" stroke="#f2a33a" stroke-width="10" stroke-linecap="round"/>
   <path d="M962 570 L940 544 L984 544 Z" fill="#f2a33a" stroke="#1a120c" stroke-width="6"/>
-  <text x="803" y="606" fill="#f0e6d2" font-family="sans-serif" font-size="33.00" text-anchor="middle">LivePanePinned keeps the open pane visible</text>
+  <text x="803" y="624" fill="#f0e6d2" font-family="sans-serif" font-size="33.00" text-anchor="middle">LivePanePinned keeps the open pane visible</text>
   <path d="M486 430 L556 432" stroke="#f2a33a" stroke-width="9" stroke-linecap="round"/>
   <path d="M486 560 L556 558" stroke="#9cc27f" stroke-width="9" stroke-linecap="round"/>
 
@@ -81,4 +81,4 @@
 
   <text x="800" y="730" fill="#9cc27f" font-family="sans-serif" font-size="36.00" text-anchor="middle">server facts, browser signals, one id per element that preserves class</text>
   <text x="800" y="770" fill="#cdbfa6" font-family="'DejaVu Sans Mono', 'Courier New', monospace" font-size="24.00" text-anchor="middle" opacity="0.85">SageFs/LiveBindingsDock.fs · decide · DockIds.binding · followPin · flashScript</text>
-</svg>
+</g></svg>

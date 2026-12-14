@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>S-99 corrective slice (adaptive-s-99-797e2e27b8b4-r0): diagnostic result — blocked outside scope</title>
+    <title>S-99 corrective slice (adaptive-s-99-797e2e27b8b4-r0): diagnostic result - blocked outside scope</title>
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="../../tokens.css">
     <link rel="stylesheet" href="../../layout.css">
@@ -14,11 +14,11 @@
   </head>
   <body data-page="">
     <div class="frame">
-      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><span class="brand-face" aria-hidden="true"></span><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
       <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
-<div class="doc-page"><h1 id="s-99-corrective-slice-adaptive-s-99-797e2e27b8b4-r0-diagnostic-result-blocked-outside-scope">S-99 corrective slice (adaptive-s-99-797e2e27b8b4-r0): diagnostic result — blocked outside scope</h1>
+<div class="doc-page"><h1 id="s-99-corrective-slice-adaptive-s-99-797e2e27b8b4-r0-diagnostic-result-blocked-outside-scope">S-99 corrective slice (adaptive-s-99-797e2e27b8b4-r0): diagnostic result - blocked outside scope</h1>
 <p><strong>Status: stopped at plan check 1 (diagnosis), by the plan's own rule.</strong> The repost failure
 classifies as a dashboard-render problem whose home is outside this slice's seven paths, so per
 check 1 work stops here and reports blocked with the diagnostic evidence. No fix was landed, no
@@ -37,7 +37,7 @@ stop and report blocked instead of expanding scope.</p>
 after this slice; see hashes at the end). <code>docs/handoffs/continuous-s-99-301cd66cf9bc-r1.md</code>
 was absent, as the plan states. <code>SageFsApp.fs</code> 2455 lines.</li>
 <li>Build lease acquired for this slice's builds (<code>muse-s99-r1-step6</code>, granted; <em>unknown</em> whether
-released — no release call was made in this slice).</li>
+released - no release call was made in this slice).</li>
 <li>Shared daemon untouched: PID 1567, <code>0.6.1023+6e87b7c</code>, read only. All runs used the lt
 fixture's own daemon/sample on the harness's ports.</li>
 </ul>
@@ -63,17 +63,17 @@ chip renders <code>current</code> with the Current detail title. The case then p
 <h2 id="classification-exactly-one-of-the-plans-four-classes">Classification (exactly one of the plan's four classes)</h2>
 <p><strong>Standing correct at the daemon but the DOM never re-renders.</strong></p>
 <ul>
-<li><em>Latest identity never returns</em>: excluded — a fresh server render after reload reads <code>current</code>,
+<li><em>Latest identity never returns</em>: excluded - a fresh server render after reload reads <code>current</code>,
 which requires <code>LatestAnalysisIdentity</code> to match the preserved identity (or be absent, see caveat).</li>
-<li><em>Preserved identity cleared or replaced</em>: excluded as the cause of the visible symptom —
+<li><em>Preserved identity cleared or replaced</em>: excluded as the cause of the visible symptom -
 clearing would make the daemon standing <code>Unknown</code>, which also renders <code>current</code>; the pre-reload
 DOM showed <code>buffer ahead</code>, i.e. <code>Settled+Ahead</code>, so at poll time the daemon was not rendering
 <code>Unknown</code> either. Generation stability (2 throughout) also shows no finish ran after the repost
 that could have cleared or replaced it via <code>finishRun</code> (<code>LiveTestingCycle.fs:733-739</code>).</li>
-<li><em>Activity no longer Settled</em>: excluded — before reload the chip read exactly the
+<li><em>Activity no longer Settled</em>: excluded - before reload the chip read exactly the
 <code>Settled+Ahead</code> word/detail/tone; a non-Settled activity would have rendered <code>updating</code>,
 <code>held back</code>, <code>rebuild failed</code>, or nothing.</li>
-<li><em>DOM never re-renders on the repost</em>: consistent with all observations — daemon standing after
+<li><em>DOM never re-renders on the repost</em>: consistent with all observations - daemon standing after
 the repost is not <code>Ahead</code> (reload renders <code>current</code> with no intervening writes), yet the live
 page kept the pre-repost <code>buffer ahead</code> chip for the full poll window and, in the
 uninstrumented green2 run, for the full 108 s wait.</li>
@@ -83,14 +83,16 @@ uninstrumented green2 run, for the full 108 s wait.</li>
 <code>Ahead</code>&quot;, not which of the two it is. Either way the failure class is the same: the live DOM did
 not re-render a standing change that a fresh snapshot render reflects immediately.</p>
 <h2 id="indicted-home-and-why-work-stops">Indicted home and why work stops</h2>
-<p>The re-render path — dashboard snapshot rebuild/push deciding what changed between the trivia
-post (which <em>did</em> update the DOM to <code>buffer ahead</code>) and the repost (which did not update it back)
-— lives in <code>SageFs/Dashboard.fs</code> (snapshot build and push) and the snapshot/query surface in
+<p>The re-render path - dashboard snapshot rebuild/push deciding what changed between the trivia
+post (which <em>did</em> update the DOM to <code>buffer ahead</code>) and the repost (which did not update it back)</p>
+<ul>
+<li>lives in <code>SageFs/Dashboard.fs</code> (snapshot build and push) and the snapshot/query surface in
 <code>SageFs/DashboardTypes.fs</code>. <strong>Neither is among this slice's seven paths.</strong> Per check 1, work
 stops here: no fix was attempted in the listed homes, because the diagnostic evidence does not
 point at <code>LiveTestingCycle.fs</code>, <code>BuildConfirmation.fs</code>, <code>SageFsApp.fs</code> (<code>completeRunBasis</code>/
 <code>confirmContentEdited</code> joins), <code>SageFsEffectHandler.fs</code>, or the test. Widening to those files
-needs a new admitted slice.</p>
+needs a new admitted slice.</li>
+</ul>
 <h2 id="verification-lenses-evidence-gathered">Verification lenses (evidence gathered)</h2>
 <ul>
 <li><strong>core.outcome:</strong> the observable browser behaviour is the acceptance unit; diagnostic run
@@ -107,8 +109,8 @@ home is snapshot invalidation, a separate locality. No new store/flag/state adde
 acceptance cannot pass while the lt case fails its repost leg, and running the default tier
 would not change the classification. Recorded as not run, not as pass.</li>
 <li><strong>sagefs.workflow:</strong> the diagnostic used the real lt fixture journey (absolute mcpPort URLs,
-<code>buffer-changed</code> posts, generation polling, real DOM chip) — the editor-buffer-to-daemon-to-pane
-path — isolated to the fixture daemon/sample in every run.</li>
+<code>buffer-changed</code> posts, generation polling, real DOM chip) - the editor-buffer-to-daemon-to-pane
+path - isolated to the fixture daemon/sample in every run.</li>
 </ul>
 <h2 id="unknowns">Unknowns</h2>
 <ul>

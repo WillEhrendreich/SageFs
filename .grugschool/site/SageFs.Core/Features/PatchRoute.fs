@@ -31,7 +31,10 @@ module PatchRoute =
     match placement, mode with
     | AppPlacement.InWorkerProcess, MetadataDeltaMode.On ->
       planReloadThen (fun _ _ _ finish -> async { return finish [] }) baseline current
-    | _ -> planReloadAsync baseline current
+    | AppPlacement.InAgentProcess, MetadataDeltaMode.On
+    | AppPlacement.InAgentProcess, MetadataDeltaMode.Off
+    | AppPlacement.InWorkerProcess, MetadataDeltaMode.Off ->
+      planReloadAsync baseline current
 
   let choose (placement: AppPlacement) (mode: MetadataDeltaMode) (plan: ReloadPlan) : SaveRoute =
     match placement, mode, plan with

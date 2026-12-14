@@ -14,7 +14,7 @@
   </head>
   <body data-page="">
     <div class="frame">
-      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><span class="brand-face" aria-hidden="true"></span><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
       <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
@@ -83,14 +83,14 @@ does not. Installed version throughout: <strong>SageFs 0.6.1023</strong> (<code>
 <li><strong>Tests:</strong> <code>run_tests</code> → <code>15 passed, 0 failed</code>.</li>
 <li><strong>Worker recovery:</strong> killing the session worker returned to Ready with a new worker pid in ~4 s (terminal rehearsal, Dec 9).</li>
 <li><strong>Packed-tool smoke:</strong> <code>scripts/smoke-test.fsx</code> PASS (daemon start, api version, session warmup, 50 completions, discovery, run accepted, mark-all-stale, clean stop) against the published tool.</li>
-<li><strong>Neovim headless eval journey:</strong> session creation, health/version, four <code>/exec</code> cases (incl. project modules), status, reset — 9/9, once the fixture creates its session.</li>
+<li><strong>Neovim headless eval journey:</strong> session creation, health/version, four <code>/exec</code> cases (incl. project modules), status, reset - 9/9, once the fixture creates its session.</li>
 <li><strong>Neovim headless live-values journey:</strong> 11/11 as-is, including Safe-mode bindings (run-on-click, error shown with reason) and workflow switch to Hot Reload keeping the session id.</li>
-<li><strong>Neovim headless hot-reload journey:</strong> 6/6 after the fixture correction — project evals before and after a temp-file edit.</li>
+<li><strong>Neovim headless hot-reload journey:</strong> 6/6 after the fixture correction - project evals before and after a temp-file edit.</li>
 <li><strong>MCP across daemon restarts:</strong> bridge heals with no session-id errors; expect one fast failure, then a retry that can take ~60 s on this machine.</li>
 </ol>
 <h2 id="untested-not-proved-say-so-on-stage-rather-than-discovering-it">Untested / not proved (say so on stage rather than discovering it)</h2>
 <ul>
-<li><strong>The interactive edit beat:</strong> edit a file in a live editor → reload applied → evaluate the <em>new</em> code. The watcher-applied path is now proved only with the file watched (<code>:SageFsWatchAll</code> before editing, verified 2026-12-10 in headless Neovim through the plugin; unwatched, the watcher detects <code>Stale</code> but never applies). The human-keyboard loop at a real terminal remains unrehearsed — do that once on the talk machine.</li>
+<li><strong>The interactive edit beat:</strong> edit a file in a live editor → reload applied → evaluate the <em>new</em> code. The watcher-applied path is now proved only with the file watched (<code>:SageFsWatchAll</code> before editing, verified 2026-12-10 in headless Neovim through the plugin; unwatched, the watcher detects <code>Stale</code> but never applies). The human-keyboard loop at a real terminal remains unrehearsed - do that once on the talk machine.</li>
 <li><strong>VS Code journey:</strong> covered by the release gate's stages, not rehearsed here. Open it once on the day and read its panels (per the checklist).</li>
 <li><strong>Interactive (non-headless) Neovim:</strong> all Neovim receipts are <code>--headless</code> spec runs.</li>
 <li><strong>Fresh OpenCode registration on a clean machine:</strong> docs snippet exists (<code>docs/mcp-tools.md</code>, OpenCode section) but names <code>~/.opencode.json</code>; current global config is <code>~/.config/opencode/opencode.json</code>, and <code>sagefs setup</code> does not print an OpenCode entry. Preconfigure the talk machine.</li>
@@ -119,33 +119,33 @@ flaked suites before; the machine is the demo).</li>
 <li>Evaluate the one-liner → <code>val it: int = 30</code>.</li>
 <li><code>run_tests</code> → <code>15 passed, 0 failed</code>.</li>
 <li>Switch the session to Hot Reload (<code>:SageFsWorkflow hotreload</code>), then <strong>watch the demo files</strong>
-(<code>:SageFsWatchAll</code> — without this the watcher detects the edit as <code>Stale</code> but never applies it;
+(<code>:SageFsWatchAll</code> - without this the watcher detects the edit as <code>Stale</code> but never applies it;
 verified 2026-12-10 on installed 0.6.1023, <code>docs/handoffs/delivery-sagefs-1210-correct.md</code>).
 Edit a demo file in the editor and evaluate something that uses the new code; with the file
 watched, the new value answers within seconds. If the eval still shows the old value, hard-reset
 with rebuild from the editor's own connection (<code>:SageFsHardReset</code>) and poll the eval until the
-new value answers — that fallback is proven, the unwatched watcher path is not.</li>
+new value answers - that fallback is proven, the unwatched watcher path is not.</li>
 <li>Optional, only if rehearsed that morning: live values pane (<code>:SageFsBindings</code>).</li>
 </ol>
 <h3 id="fallback-ladder-each-rung-was-exercised-in-the-receipts">Fallback ladder (each rung was exercised in the receipts)</h3>
-<p><strong>Rung 1 — editor tools stall; stay on the terminal against the warmed session:</strong></p>
+<p><strong>Rung 1 - editor tools stall; stay on the terminal against the warmed session:</strong></p>
 <pre><code class="language-bash">sagefs call list_sessions
 sagefs call send_fsharp_code --session_id &lt;id&gt; --agentName demo --code 'let doubled = [1..5] |&gt; List.map (fun x -&gt; x * 2)'
 sagefs call run_tests --session_id &lt;id&gt;
 sagefs call get_recent_fsi_events --count 5 --working_directory &lt;demo dir&gt;
 </code></pre>
-<p><strong>Rung 2 — no session at all:</strong> <code>sagefs --ttl 30m</code> in one terminal,
+<p><strong>Rung 2 - no session at all:</strong> <code>sagefs --ttl 30m</code> in one terminal,
 <code>sagefs call create_project_session --project &lt;demo&gt;.fsproj --working_directory &lt;dir&gt;</code> in another,
 wait with <code>get_session_status --wait_seconds 90</code>. About a minute; read the checklist aloud meanwhile.</p>
-<p><strong>Rung 3 — daemon restarted under you (e.g. an upgrade):</strong> expect the in-flight call to fail fast and
+<p><strong>Rung 3 - daemon restarted under you (e.g. an upgrade):</strong> expect the in-flight call to fail fast and
 the <em>next</em> call to take up to ~60 s; then it recovers with no session-id errors. Do not restart-loop:
 one retry, then rung 2.</p>
-<p><strong>Rung 4 — session stuck in Starting / stale answers:</strong> follow the recovery table in
+<p><strong>Rung 4 - session stuck in Starting / stale answers:</strong> follow the recovery table in
 <code>docs/demo-checklist-2026-12-12.md</code> (<code>sagefs check</code> names the probed port; pass <code>--session_id</code> or a
 token; switch workflow as the session's maker). If the editor's <code>sagefs</code> is not found, register the
 absolute path above and re-run <code>sagefs check</code>.</p>
 <h2 id="next-bounded-action">Next bounded action</h2>
-<p>Rehearse the single unproven beat — interactive edit → reload applied → eval new code — once on the
+<p>Rehearse the single unproven beat - interactive edit → reload applied → eval new code - once on the
 talk machine, and commit the two fixture specs in <code>sagefs.nvim</code>. Everything else on this list has a
 receipt.</p>
 

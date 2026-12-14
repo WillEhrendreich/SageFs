@@ -32,7 +32,7 @@ Counting every eval error as a product error turns ordinary red steps into recov
 Read `scripts/lemmings/LemScore/Types.fs` for the closed vocabulary, then `scripts/lemmings/LemScore/Classify.fs` for the decision. `scripts/lemmings/LemScore.Tests/ClassifyTests.fs` pins clean passes, recovery, quota, setup blocks and eval errors. `oracle-owns-the-verdict` supplies the verdict that enters `RunFacts`. `sandbox-tripwire-and-version-skew` explains the limits recorded beside the score.
 
 <figure class="thesis-diagram">
-  <img src="art/diagram-oracle-verdict.svg" alt="A paper-cutout diagram: a model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip; one verdict slip passes out through the gate, and a dashed empty slot marks the harness error when no oracle is named.">
+  <p><em>Figure omitted: A paper-cutout diagram: a model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip; one verdict slip passes out through the gate, and a dashed empty slot marks the harness error when no oracle is named.</em></p>
   <figcaption>The oracle's verdict is one input to the score. Provider error, stream, cleanup and recovery still decide the outcome.</figcaption>
 </figure>
 
@@ -68,7 +68,7 @@ let outcomeOf (facts: RunFacts) : Outcome * string * ProviderKind option =
 The guard at `| Some kind when not oraclePassed` holds the provider error back while the oracle stands. With `OraclePassed` the run falls through the `| _ ->` arm and scores `Pass` or `PassWithRecovery`. With `OracleFailed` it also falls through, and the oracle's own branch scores the run. The provider error becomes `ProviderQuota` only while the oracle has not passed.
 
 <figure class="thesis-diagram">
-  <img src="art/suite-proof-needs-a-summary.svg" alt="One exit code, a passing suite summary and an untouched test folder feed a bench where a grug stamps one pass seal.">
+  <p><em>Figure omitted: One exit code, a passing suite summary and an untouched test folder feed a bench where a grug stamps one pass seal.</em></p>
   <figcaption>An exit code, a suite summary and a protected test folder feed one bench that stamps a single pass.</figcaption>
 </figure>
 

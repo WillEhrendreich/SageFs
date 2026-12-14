@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="A recorder keeps its planner pure behind one injected edge and gathers live browser evidence">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360" role="img" aria-label="A recorder keeps its planner pure behind one injected edge and gathers live browser evidence"><g transform="scale(0.4)">
   <title>The recorder's domain is pure and its edges are explicit</title>
   <desc>A paper-cutout diagram. A standalone recorder box, holding only FSharp.Core and Playwright, contains a pure planner. One plugboard named DemoRuntime carries every side effect: process spawning, sandbox, input, Playwright, editor RPC, ffmpeg, clock and filesystem. Outside it a browser card waits for LoadState.Load, crosses out NetworkIdle because the SSE stream stays open, reads a live bounding box, and separates PageShows presence from PageTextContains text. A step log below fails only on Failed while Skipped stays visible, and an exception net writes a Failed step log before returning nonzero. Grounded in SageFs.Demos/Program.fs, SageFs.Demos/Domain.fs, SageFs.Demos/Actors/Dashboard.fs and SageFs.Demos/SageFs.Demos.fsproj.</desc>
   <defs>
@@ -124,4 +124,4 @@
   <text x="808" y="788" fill="#9cc27f" font-family="sans-serif" font-size="32.00" text-anchor="middle">an unhandled exception writes a Failed step log, then returns nonzero</text>
 
   <text x="800" y="852" fill="#9cc27f" font-family="sans-serif" font-size="36.00" text-anchor="middle">one injected edge, live evidence, and a verdict that names what actually failed</text>
-</svg>
+</g></svg>

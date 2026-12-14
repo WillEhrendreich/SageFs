@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="A dispatch desk stamps each call with an id on a pending board, a read loop routes replies by id, and the first host end sweeps every ticket">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1056 594" width="1056" height="594" role="img" aria-label="A dispatch desk stamps each call with an id on a pending board, a read loop routes replies by id, and the first host end sweeps every ticket"><g transform="scale(0.66)">
   <title>One request owns its id, its waiter and its ending</title>
   <desc>A dispatch desk gives each call a fresh id and pins its waiter on a pending board. An admission gate refuses after 256 waiting requests. The read loop matches each reply to its id and lists every Response case, so a new case fails compilation. A silence ceiling reports HostSilent while the ticket stays on the board, and any host line clears the pulse. The first HostEnd completes every waiter with the same value, and a cancel travels with the request's id through a grace check. Grounded in SageFs.Core/FsiHostClient.fs lines 150, 162, 170, 192, 210, 215, 216, 262, 284, 316 and SageFs.FsiHost/FsiProtocol.fs lines 680, 697, 717, 806 and 818.</desc>
   <defs>
@@ -79,4 +79,4 @@
   <text x="1422" y="610" fill="#1a120c" font-family="sans-serif" font-size="25.00" text-anchor="middle">sweeps every waiter</text>
   <text x="1422" y="644" fill="#1a120c" font-family="sans-serif" font-size="19.00" text-anchor="middle">later ends change nothing</text>
   <text x="800" y="752" fill="#9cc27f" font-family="sans-serif" font-size="35.29" font-weight="700" text-anchor="middle">cancel rides the same id; grace decides who settles the ticket</text>
-</svg>
+</g></svg>

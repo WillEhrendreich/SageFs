@@ -92,7 +92,7 @@ a:hover { color: var(--fire); }
    schoolbar, at every width. The outline and the on-this-page list are drawers, never columns. */
 .schoolbar { position: sticky; top: 0; z-index: 70; display: flex; align-items: center; gap: .6rem; padding: .5rem .9rem; background: var(--cave-2); border-bottom: 2px dashed var(--line); }
 .schoolbar .brand { margin: 0; }
-.schoolbar .brand svg { width: 2.2rem; height: 2.2rem; }
+.schoolbar .brand-face { width: 2.2rem; height: 2.2rem; }
 .schoolbar .spacer { flex: 1; }
 .schoolbar button { font: 600 .8rem var(--sans); color: var(--bone); background: var(--rock); border: 1.5px solid var(--line); border-radius: var(--stone); padding: .3rem .65rem; cursor: pointer; }
 .schoolbar button:hover { background: var(--rock-2); border-color: var(--ember); }
@@ -109,7 +109,7 @@ main h1, main p, main li, main blockquote, main td, main th, .card { overflow-wr
 @media (max-width: 800px) { main { padding: 1rem 1rem 5rem; } }
 
 .brand { display: flex; gap: .7rem; align-items: center; text-decoration: none; color: var(--bone); margin-bottom: 1rem; }
-.brand svg { width: 3rem; height: 3rem; flex: none; }
+.brand-face { display: block; width: 3rem; height: 3rem; flex: none; border-radius: 32%; background: url("art/grug-learner.png") 50% 14%/132% auto no-repeat; box-shadow: var(--shadow); }
 .brand strong, .brand b { font: 700 1.35rem/1.1 var(--display); letter-spacing: -.01em; display: block; }
 .brand small { color: var(--bone-2); font-size: .78rem; }
 .side nav ol { list-style: none; margin: 0; padding: 0; counter-reset: ch; }
@@ -225,6 +225,13 @@ a.src:hover { background: var(--rock-2); border-color: var(--ember); color: var(
 .journey-step { display: flex; gap: .6rem; align-items: baseline; padding: .28rem 0; border-bottom: 1px dashed var(--line); }
 .journey-step .journey-state { font: 700 .68rem var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--bone-2); min-width: 6.2rem; }
 .journey-step.done .journey-state { color: var(--moss); }
+/* At phone widths the purpose line stacks under the title. Three flex columns squeezed each word of a
+   lesson title onto its own line at 320 CSS px in the 2026-12-14 Pong entrance capture. */
+@media (max-width: 30rem) {
+  .journey-step { flex-wrap: wrap; }
+  .journey-step .journey-state { min-width: 0; }
+  .journey-step .front-purpose { flex-basis: 100%; }
+}
 .journey-more { color: var(--bone-2); font-size: .9rem; padding-top: .3rem; }
 .journey-title { color: var(--ember-2); font: 700 .9rem/1.4 var(--sans); margin: 1rem 0 .2rem; }
 .journey-scope { color: var(--bone-2); font: .88rem/1.5 var(--sans); margin: 0 0 .4rem; max-width: 44rem; }
@@ -783,7 +790,7 @@ svg.land-diagram #dg-arrow path { fill: var(--bone-2); }
    The nested lists already carry containment, product views and relation evidence. These rules place them in grids
    and draw passages from where an element sits. Kinds, standings and evidence are printed as words by the view, so
    colour never has to explain the structure on its own. */
-.world-side .brand svg { width: 3rem; height: 3rem; }
+.world-side .brand-face { width: 3rem; height: 3rem; }
 .world-side-nav ol { list-style: none; margin: .6rem 0 0; padding: 0; }
 .world-side-nav li { margin: .3rem 0; }
 .world-side-nav a { color: var(--bone-2); text-decoration: none; font: 600 .85rem/1.4 var(--sans); }

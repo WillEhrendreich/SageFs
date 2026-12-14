@@ -1,5 +1,5 @@
 # Written by grugschool build: the engine that made this site, so what ran is never silent. Commit it with the site.
-mode	path
-engine	37769cfa8ebf6b4152aa0c8a4aaf84cb4a589184-dirty
-binary-sha	6fed7659be9ca9b6a2bd1dd448e6080d04c6d37a66cb14f49d73b2c31148c0a7
-portable-identity	e286ab7c0e7431a8ac3f0a66849eeee76ec33fce5773152dfaa3e510372ff664
+mode	pinned
+engine	0.1.0
+binary-sha	9aa62b851067153e483980b0b331ad8448bc3d926659b9c8ef09c9155127df1d
+portable-identity	6ad9613a455798d6d92e5f5f390ab4baa70596bc869ed6b17f5cdd2b28635f06

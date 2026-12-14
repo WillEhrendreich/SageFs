@@ -19,6 +19,12 @@ main { background: var(--cave); }
 .art-hero-declared img { max-height: none; object-fit: contain; }
 .primary-action { display: inline-block; font: 700 1.02rem var(--display); color: var(--on-ember); background: linear-gradient(172deg, var(--ember, #b9652a), var(--ember-2, #a8501f)); border: 2px solid var(--gs-stone-edge, #8f6c42); border-radius: 12px 6px 10px 8px; padding: .55rem 1.1rem; text-decoration: none; box-shadow: 0 3px 0 rgba(58,42,27,.35); }
 .primary-action:hover, .primary-action:focus-visible { filter: brightness(1.07); }
+/* The primary action is carved from the shipped rock slab button, not a generic rounded rectangle: the
+   slab face is pale stone, so its ink is the dark stone ink, and the slab ring carries the edge. */
+.primary-action.rock-button { display: flex; align-items: center; justify-content: center; aspect-ratio: 303 / 136; width: min(17rem, 100%); background: url("amber-button-medium.webp") center/100% 100% no-repeat; color: #3a2408; border: none; border-radius: 0; font: 800 1.05rem var(--display); text-align: center; line-height: 1.25; padding: 0 2.2rem; box-shadow: none; text-decoration: none; }
+@media (max-width: 30rem) {
+  .primary-action.rock-button { padding: 0 1.6rem; font-size: .95rem; }
+}
 .hero-copy { margin: 0 0 1rem; max-width: 44rem; color: var(--gs-text-ink, #2e1a0c); }
 /* No moss ornament hangs off the sign: at reading size the lobes read as detached bumps
    peeking from under the plaque edge, so the sign sits clean on the hero. */
@@ -45,25 +51,14 @@ html[data-theme="day"] .front-door,
 html[data-theme="day"] .art-hero img {
   border: 2px solid #8a6a42;
 }
-/* Lesson titles hang on the same sign grammar as the hero copy in both themes: a dark stone slab
-   with bone letters in the night cave, cream paper with ink letters in day. One grammar, two skins. */
+/* Lesson titles sit on the supplied cream heading slab (art-packs 2026-12-10) at its native aspect
+   (903 by 289): a complete object scaled uniformly, ink on its pale face in both themes. */
 .page-lesson h1 {
-  display: inline-block; padding: .35rem 1rem .5rem;
-  background: var(--rock-2);
-  border: 3px solid var(--gs-stone-edge, #8f6c42);
-  border-radius: var(--gs-sign-radius, 10px) 16px 12px 18px;
-  clip-path: polygon(1.5% 8%, 10% 1%, 90% 0%, 99% 10%, 100% 88%, 94% 100%, 7% 99%, 0% 90%);
-  box-shadow: inset 0 -6px 0 color-mix(in srgb, var(--gs-accent, #c98a2d) 25%, transparent);
-  filter: drop-shadow(0 10px 14px #0006);
-}
-html[data-theme="day"] .page-lesson h1 {
-  display: inline-block; padding: .35rem 1rem .5rem;
-  background: linear-gradient(165deg, var(--gs-stone-face, #f6ead2), var(--gs-stone-face-shade, #ecd6ae));
-  border: 3px solid var(--gs-stone-edge, #8f6c42);
-  border-radius: var(--gs-sign-radius, 10px) 16px 12px 18px;
-  clip-path: polygon(1.5% 8%, 10% 1%, 90% 0%, 99% 10%, 100% 88%, 94% 100%, 7% 99%, 0% 90%);
-  box-shadow: inset 0 -6px 0 color-mix(in srgb, var(--gs-accent, #c98a2d) 30%, transparent);
-  filter: drop-shadow(0 10px 14px #6b4a2424);
+  display: flex; align-items: center; aspect-ratio: 903 / 289; max-width: 44rem;
+  padding: 6% 9%;
+  background: url("cream-heading-wide.webp") center/100% 100% no-repeat;
+  color: #2e1a0c;
+  font-size: clamp(1.5rem, 4.5vw, 2.4rem);
 }
 /* The three chapter landmarks and the pong teacher, sized for a column of prose. */
 .art-chapter-strip { display: block; width: 100%; aspect-ratio: 1600 / 880; background-image: url("chapter-vignettes.png"); background-size: cover; border: 2px solid var(--line); border-radius: 12px 6px 10px 8px; }

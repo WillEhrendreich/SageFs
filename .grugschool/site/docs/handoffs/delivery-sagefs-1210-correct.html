@@ -14,7 +14,7 @@
   </head>
   <body data-page="">
     <div class="frame">
-      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><span class="brand-face" aria-hidden="true"></span><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
       <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
@@ -27,7 +27,7 @@ unverified claims (tree cleanliness, live state) were re-checked locally below r
 <h2 id="inspected-first-no-completed-manual-turn-duplicated">Inspected first (no completed manual turn duplicated)</h2>
 <ul>
 <li>Installed release: <code>sagefs --version</code> → <code>0.6.1023.0 (net11.0, .NET 11.0.0)</code>; shared daemon
-PID 1567, <code>0.6.1023+6e87b7c</code>, 1 active session — read only, untouched throughout.</li>
+PID 1567, <code>0.6.1023+6e87b7c</code>, 1 active session - read only, untouched throughout.</li>
 <li>Receipts re-read: final checklist, edit-beat handoff, delivery-advance handoff, predecessor
 verify. Large remaining defect per all of them: watcher-applied hot reload (eval stayed old,
 <code>lastReload</code> null, <code>sourceState</code> <code>Stale</code>) in unwatched attempts.</li>
@@ -57,7 +57,7 @@ raw log <code>/tmp/opencode/plugin-edit-beat-watch.log</code>.</p>
 </ol>
 <p>Contrast with the three unwatched attempts on record: edit detected as <code>Stale</code>/<code>EditedAfterBuild</code>
 in all of them, but eval never changed and <code>lastReload</code> stayed null. With the file watched, the
-same edit applied by the watcher alone. The precondition — watch the demo files before editing —
+same edit applied by the watcher alone. The precondition - watch the demo files before editing -
 is therefore the difference, and it is now a documented demo step rather than a mystery.</p>
 <h2 id="documentation-corrected-only-these">Documentation corrected (only these)</h2>
 <p><code>docs/handoffs/fsadvent-final-checklist-2026-12-10.md</code>, on-stage step 3 and the untested list:
@@ -68,7 +68,7 @@ unrehearsed. No other checklist text changed; <code>docs/demo-checklist-2026-12-
 <h2 id="tested-fallback-unchanged-already-proven">Tested fallback (unchanged, already proven)</h2>
 <p>If the watched edit still does not apply on the day: maker-connection
 <code>hard_reset_fsi_session</code> with <code>rebuild: true</code> (editor <code>:SageFsHardReset</code>), poll the eval until
-the new value answers — proven twice (bridge <code>5 -&gt; 6</code>, plugin poll sequence <code>5 -&gt; warming -&gt; 6</code>).
+the new value answers - proven twice (bridge <code>5 -&gt; 6</code>, plugin poll sequence <code>5 -&gt; warming -&gt; 6</code>).
 Anonymous <code>sagefs call</code> cannot reset (maker ownership, proven refusal); editor/bridge connection required.</p>
 <h2 id="unknowns">Unknowns</h2>
 <ul>

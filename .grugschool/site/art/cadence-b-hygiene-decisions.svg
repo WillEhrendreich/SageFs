@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" role="img" aria-label="Facts feed a pure standing decision, then a plan, a recheck and a path guard before any effect">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1056 594" width="1056" height="594" role="img" aria-label="Facts feed a pure standing decision, then a plan, a recheck and a path guard before any effect"><g transform="scale(0.66)">
   <title>Hygiene decides from facts before it touches a disk</title>
   <desc>A paper-cutout assembly line. A facts slip gathered at the edge feeds a pure standingOf press, which sorts into three doors: Reclaimable, NeedsReview and Untouchable. A plan ticket holds a plan id and one confirmation clip bound to that id. The afterLook gate stamps identity and fresh standing and skips on a change. A Guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it. Only then do operations reach the disk. Grounded in SageFs.Core/WorkspaceHygiene.fs: standingOf, reclaimability, Confirmation.safeOnly, Planner.execution, afterLook and Guard.accept.</desc>
   <defs>
@@ -120,4 +120,4 @@
   <text x="1468" y="788" fill="#9cc27f" font-family="sans-serif" font-size="27.20" text-anchor="middle">operations run last</text>
 
   <text x="800" y="852" fill="#9cc27f" font-family="sans-serif" font-size="33.60" text-anchor="middle">a decision from facts, a confirmation for one plan, and a path that stays put</text>
-</svg>
+</g></svg>

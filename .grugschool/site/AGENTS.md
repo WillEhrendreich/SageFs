@@ -1,10 +1,10 @@
-<!doctype html><html lang="en" data-theme="night"><head><meta charset="utf-8">
+<!doctype html><html lang="en" data-theme="day"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
 <title>AGENTS.md</title>
 <link rel="stylesheet" href="grug.css">
 <link rel="stylesheet" href="art/art.css">
-<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'day' ? 'day' : 'night'; } catch {}</script>
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('grug.theme')) === 'night' ? 'night' : 'day'; } catch {}</script>
 </head><body class="source-viewer">
 <p class="back"><a href="index.html">back to the school</a></p>
 <h1>AGENTS.md</h1>
@@ -256,7 +256,7 @@
 <a id="L245"></a><span class="ln"> 245</span>  case name, `--filter-test-case` matches **nothing**, and the run still prints
 <a id="L246"></a><span class="ln"> 246</span>  `Failed: 0, Errored: 0` and **exits 0**. This has already happened here: an agent ran
 <a id="L247"></a><span class="ln"> 247</span>  `--filter-test-case &quot;roast-8&quot;` against a list literally named for `roast-8` whose eight
-<a id="L248"></a><span class="ln"> 248</span>  cases all begin `&quot;WHY - &quot;`, read the green result, and concluded the behaviour was
+<a id="L248"></a><span class="ln"> 248</span>  cases all begin `&quot;WHY — &quot;`, read the green result, and concluded the behaviour was
 <a id="L249"></a><span class="ln"> 249</span>  covered. Nothing had executed. Exit 0 means *nothing that ran failed*; it says nothing
 <a id="L250"></a><span class="ln"> 250</span>  about what was excluded.
 <a id="L251"></a><span class="ln"> 251</span>  
@@ -327,11 +327,11 @@
 <a id="L316"></a><span class="ln"> 316</span>  ## Project Structure
 <a id="L317"></a><span class="ln"> 317</span>  
 <a id="L318"></a><span class="ln"> 318</span>  ```
-<a id="L319"></a><span class="ln"> 319</span>  SageFs.Core/       - Shared engine, session, testing, persistence, and protocol logic
-<a id="L320"></a><span class="ln"> 320</span>  SageFs/            - CLI tool, daemon, MCP server, dashboard, and retained deprecated TUI source
-<a id="L321"></a><span class="ln"> 321</span>  SageFs.Tests/      - Expecto test project
-<a id="L322"></a><span class="ln"> 322</span>  sagefs-vscode/     - VS Code extension (Fable F#→JS)
-<a id="L323"></a><span class="ln"> 323</span>  docs/              - Markdown docs, linked from Readme.md and shown on sagetech.dev/sagefs (that site is the SageTech repo; GitHub Pages is retired)
+<a id="L319"></a><span class="ln"> 319</span>  SageFs.Core/       — Shared engine, session, testing, persistence, and protocol logic
+<a id="L320"></a><span class="ln"> 320</span>  SageFs/            — CLI tool, daemon, MCP server, dashboard, and retained deprecated TUI source
+<a id="L321"></a><span class="ln"> 321</span>  SageFs.Tests/      — Expecto test project
+<a id="L322"></a><span class="ln"> 322</span>  sagefs-vscode/     — VS Code extension (Fable F#→JS)
+<a id="L323"></a><span class="ln"> 323</span>  docs/              — Markdown docs, linked from Readme.md and shown on sagetech.dev/sagefs (that site is the SageTech repo; GitHub Pages is retired)
 <a id="L324"></a><span class="ln"> 324</span>  ```
 <a id="L325"></a><span class="ln"> 325</span>  
 <a id="L326"></a><span class="ln"> 326</span>  The Neovim plugin lives in a separate repo, `WillEhrendreich/sagefs.nvim` (checked out at `~/Work/sagefs.nvim`), only so Neovim distribution works. It is a first-class part of SageFs: when a need shows up there, fix and improve it like any other project (busted spec first, verified in real Neovim against the daemon), push it once it is verified, and keep it from falling behind. Its version always equals the SageFs release: `scripts/ship.fsx` runs `scripts/sync-nvim-version.fsx` after each release push, which bumps, tests and pushes the plugin. The version is only a marker, because the plugin reaches users commit by commit. What decides compatibility is the daemon&#39;s `apiVersion` against the `api_range` in the plugin&#39;s `lua/sagefs/compat.lua`, and `scripts/ship.fsx` refuses to release (`scripts/sync-nvim-version.fsx -- --compat`) when the daemon speaks a version the plugin does not declare. A wire change lands in the plugin first.
@@ -342,7 +342,7 @@
 <a id="L331"></a><span class="ln"> 331</span>  
 <a id="L332"></a><span class="ln"> 332</span>  ```bash
 <a id="L333"></a><span class="ln"> 333</span>  dotnet build           # Build all projects
-<a id="L334"></a><span class="ln"> 334</span>  dotnet test            # Run tests (CI only - prefer SageFs REPL locally)
+<a id="L334"></a><span class="ln"> 334</span>  dotnet test            # Run tests (CI only — prefer SageFs REPL locally)
 <a id="L335"></a><span class="ln"> 335</span>  dotnet pack SageFs -o nupkg  # Package the CLI tool
 <a id="L336"></a><span class="ln"> 336</span>  ```
 <a id="L337"></a><span class="ln"> 337</span>  
@@ -440,4 +440,40 @@
 <a id="L429"></a><span class="ln"> 429</span>  - One push to master is one release. The pipeline publishes the version at the tip, so a push carrying two release bumps loses the first one silently: 0.6.920, 0.6.921 and 0.6.922 were committed and pushed this way and never reached NuGet. The pre-push hook refuses a range that carries more than one release commit
 <a id="L430"></a><span class="ln"> 430</span>  - Do not add Version attributes to PackageReference elements
 <a id="L431"></a><span class="ln"> 431</span>  
+<a id="L432"></a><span class="ln"> 432</span>  ## Mandatory roast and sign-off gate
+<a id="L433"></a><span class="ln"> 433</span>  Owner instruction (2026-12-05): Before signing off on every completed work package, load and follow the actual `roast-me` skill at `~/Work/skills/roast-me/SKILL.md` (or invoke `/roast-me` if supported). Audit the changed slice and its integration boundaries, preferably through an independent reviewer. Record file:line evidence, verdict, risks and fix queue. Do not modify code during the roast itself. Afterward fix critical findings, rerun relevant validation and repeat the roast until approved; document unresolved blockers honestly. Do not claim completion without this gate. Continue to the next independent task after sign-off. Re-read this instruction before every sign-off.
+<a id="L434"></a><span class="ln"> 434</span>  
+<a id="L435"></a><span class="ln"> 435</span>  ## Engineering trade-offs - 2026-12-13
+<a id="L436"></a><span class="ln"> 436</span>  
+<a id="L437"></a><span class="ln"> 437</span>  Source: https://youtu.be/vwCx2FraWYg. The job is immediate, correct feedback
+<a id="L438"></a><span class="ln"> 438</span>  during real development. Measure edit/evaluation/affected-test/hot-reload
+<a id="L439"></a><span class="ln"> 439</span>  latency and resource usage on representative real F# code, warm and cold;
+<a id="L440"></a><span class="ln"> 440</span>  record baseline, actual workload and observed correctness. Investigate
+<a id="L441"></a><span class="ln"> 441</span>  unexplained stalls and unnecessary work. Favor externally meaningful
+<a id="L442"></a><span class="ln"> 442</span>  editor/CLI/MCP behavior and fault tests over implementation coupling or
+<a id="L443"></a><span class="ln"> 443</span>  test totals. Preserve user workflows, and record consequential decisions,
+<a id="L444"></a><span class="ln"> 444</span>  prior art, trade-offs and incident lessons in existing project documents.
+<a id="L445"></a><span class="ln"> 445</span>  
+<a id="L446"></a><span class="ln"> 446</span>  ## Bounded tool evolution - 2026-12-13
+<a id="L447"></a><span class="ln"> 447</span>  
+<a id="L448"></a><span class="ln"> 448</span>  Source: https://youtu.be/yDLnn9OAHbE. Apply bounded self-evolution through
+<a id="L449"></a><span class="ln"> 449</span>  the existing friction-feedback loop: reproduce actual blocked workflows,
+<a id="L450"></a><span class="ln"> 450</span>  improve the smallest tool contract, and compare real task performance.
+<a id="L451"></a><span class="ln"> 451</span>  Prefer live, source-linked explanations of changes and affected tests.
+<a id="L452"></a><span class="ln"> 452</span>  Preserve compact tool discovery, user workflows and authority boundaries.
+<a id="L453"></a><span class="ln"> 453</span>  No separate feedback subsystem or speculative protocol adoption.
+<a id="L454"></a><span class="ln"> 454</span>  
+<a id="L455"></a><span class="ln"> 455</span>  ## Semantic compression and internal contracts
+<a id="L456"></a><span class="ln"> 456</span>  
+<a id="L457"></a><span class="ln"> 457</span>  Use Muratori&#39;s https://caseymuratori.com/blog_0015 and
+<a id="L458"></a><span class="ln"> 458</span>  https://caseymuratori.com/blog_0016 with Seemann&#39;s
+<a id="L459"></a><span class="ln"> 459</span>  https://blog.ploeh.dk/2026/02/02/code-that-fits-in-a-context-window/.
+<a id="L460"></a><span class="ln"> 460</span>  Compress real recurring domain operations, not syntax or speculative
+<a id="L461"></a><span class="ln"> 461</span>  patterns. Callers should know a small set of meaningful concepts;
+<a id="L462"></a><span class="ln"> 462</span>  prefer composable operations, typed invariants and one canonical policy
+<a id="L463"></a><span class="ln"> 463</span>  over duplicated decisions, temporal coupling or generic frameworks.
+<a id="L464"></a><span class="ln"> 464</span>  Keep lower-level operations available when genuinely useful and safe.
+<a id="L465"></a><span class="ln"> 465</span>  Never disguise complexity to satisfy a metric or expose an authority
+<a id="L466"></a><span class="ln"> 466</span>  bypass. Preserve behavioral contracts and existing priorities.
+<a id="L467"></a><span class="ln"> 467</span>  
 </pre></body></html>

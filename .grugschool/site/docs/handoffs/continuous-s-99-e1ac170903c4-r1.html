@@ -14,7 +14,7 @@
   </head>
   <body data-page="">
     <div class="frame">
-      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><span class="brand-face" aria-hidden="true"></span><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
       <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
@@ -42,7 +42,7 @@ from <code>~/.SageFs/workers/1b3bf64a.log</code> (77 frames). Log: <code>${TMPDI
 (TMPDIR was unset in the shell, so <code>/tmp/s99-e1ac/red2.log</code>). Baseline ratchets before the
 product edit: <strong>Trusted 593/593</strong> (<code>${TMPDIR:-/tmp}/s99-e1ac/ratchets-baseline.log</code>).</p>
 <h2 id="fix-one-product-line-line-neutral">Fix (one product line, line-neutral)</h2>
-<p><code>SageFs.Core/Middleware/ValueReadTracking.fs:93-94</code> — <code>readerIdOf</code> now:</p>
+<p><code>SageFs.Core/Middleware/ValueReadTracking.fs:93-94</code> - <code>readerIdOf</code> now:</p>
 <pre><code class="language-fsharp">let private readerIdOf (m: MethodBase) : ReaderId =
   try sprintf &quot;%O:%08x&quot; m.Module.ModuleVersionId m.MetadataToken with :? System.InvalidOperationException -&gt; sprintf &quot;generated:%s&quot; (displayName m)
 </code></pre>
@@ -50,19 +50,19 @@ product edit: <strong>Trusted 593/593</strong> (<code>${TMPDIR:-/tmp}/s99-e1ac/r
 <li>File stays exactly <strong>1650 lines</strong>; <code>RatchetBudgets.fs</code> untouched (hash <code>5983b82f…</code>).</li>
 <li>The catch is typed, not a wildcard: the thrown type is exactly
 <code>System.InvalidOperationException</code> (RED log), and a with-wildcard form was tried first and
-measured over budget (<code>with wildcard has 199, budget 198</code>, post-change ratchets 592/593) —
+measured over budget (<code>with wildcard has 199, budget 198</code>, post-change ratchets 592/593) -
 the typed form keeps every DomainBudgets metric unchanged (post-change ratchets Trusted,
 below). <em>Unknown:</em> whether a different token-less shape could throw a different type; none
 is evidenced in the worker logs (277 frames, same type/chain).</li>
 <li>Fallback format <code>generated:&lt;displayName&gt;</code> is disjoint from real <code>GUID:token</code> ids,
 deterministic per method, distinct per display name. Note: a <code>DynamicMethod</code>'s
-<code>DeclaringType</code> is null at runtime, so its displayName is the bare method name — measured
+<code>DeclaringType</code> is null at runtime, so its displayName is the bare method name - measured
 in the GREEN run (<code>unknown=[&quot;get_greeting_Patch1&quot;; &quot;get_other_Patch1&quot;]</code>), and the test
 expectation was corrected to that actual semantics.</li>
 </ul>
 <h2 id="green-evidence-verbatim-trust-lines">GREEN evidence (verbatim TRUST lines)</h2>
 <ul>
-<li>Reflection list: <code>registered=17308 ran=14 passed=14 failed=0 errored=0</code> — new case plus all
+<li>Reflection list: <code>registered=17308 ran=14 passed=14 failed=0 errored=0</code> - new case plus all
 pre-existing cases, including second distinct caller filed Unknown under its own name,
 no <code>generated:</code> entry in <code>Readers</code>, no generated key in <code>Status</code> (no ReaderRan sighting).</li>
 <li>HarmonyCanary lists: <code>HarmonyCanary integration</code> 3/3 and
@@ -71,7 +71,7 @@ known and probes still fire).</li>
 <li>Ratchets post-change (unfiltered): <code>registered=593 ran=593 passed=593 failed=0 errored=0 verdict=Trusted</code> — identical outcome to baseline. Log <code>${TMPDIR:-/tmp}/s99-e1ac/ratchets-post2.log</code>.</li>
 <li>Scan/probe/registration safety: <code>readerIdOf</code> uses at :1439/:1450 and direct <code>MetadataToken</code>
 reads at :1405/:1409 run only over loaded-assembly populations via <code>typesOf</code>/<code>bodiesOf</code>/
-<code>moduleValuesOf</code> (<code>Track</code> :1489-1491, <code>ScanEval</code> :1506, :1528-1529) — no DynamicMethod
+<code>moduleValuesOf</code> (<code>Track</code> :1489-1491, <code>ScanEval</code> :1506, :1528-1529) - no DynamicMethod
 there, exercised by the emitted-app cases above passing unchanged.</li>
 </ul>
 <h2 id="lenses">Lenses</h2>

@@ -14,7 +14,7 @@
   </head>
   <body data-page="">
     <div class="frame">
-      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="../../index.html"><span class="brand-face" aria-hidden="true"></span><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
       <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="../../index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a></aside>
       <main id="main">
@@ -62,9 +62,9 @@ the recovery dispatch; this recovery did not release it).</p>
 <ol>
 <li><strong>RED:</strong> tests added first; <code>dotnet build SageFs.Tests -c Release</code> failed to compile with
 FS0039 errors for missing <code>Freshness.BufferAhead</code>, <code>BufferStanding</code> and <code>chip</code> in
-<code>LoopFreshnessTests.fs</code> — the expected missing-feature failure.</li>
+<code>LoopFreshnessTests.fs</code> - the expected missing-feature failure.</li>
 <li><strong>GREEN (filtered):</strong> after implementing, build succeeded; <code>--filter-test-list &quot;the pane's freshness follows the test loop&quot;</code> → <code>ran=8 passed=8</code>; <code>--filter-test-list &quot;the pane draws its freshness&quot;</code> → <code>ran=2 passed=2</code> (inner-loop evidence only, per house rules).</li>
-<li><strong>Ratchet lane, first attempt:</strong> <code>593 ran, 592 passed, 1 failed</code> — Domain budgets:
+<li><strong>Ratchet lane, first attempt:</strong> <code>593 ran, 592 passed, 1 failed</code> - Domain budgets:
 <code>SageFs.Core: wildcard over owned union has 247, budget 246</code>. Cause: the first <code>chip</code>
 implementation used a catch-all arm over <code>LiveTestActivity</code>.</li>
 <li><strong>Fix in scope:</strong> <code>chip</code> rewritten with all nine activity cases named explicitly, delegating to

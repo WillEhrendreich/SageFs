@@ -16,7 +16,7 @@ claims: suite-summary-gate
 # a green suite needs a real summary
 
 <figure class="thesis-diagram">
-  <img src="art/suite-proof-needs-a-summary.svg" alt="A bare exit code stops at a fire cross; an exit code, a passing summary and an untouched test contract together stamp one SuitePassed seal.">
+  <p><em>Figure omitted: A bare exit code stops at a fire cross; an exit code, a passing summary and an untouched test contract together stamp one SuitePassed seal.</em></p>
   <figcaption>A suite proof needs its exit, its summary and its protected contract.</figcaption>
 </figure>
 
@@ -35,7 +35,7 @@ An exit-code check goes green when a filter matches nothing. A summary check wit
 ## where it fits
 
 <figure class="thesis-diagram">
-  <img src="art/diagram-oracle-verdict.svg" alt="A model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip and sends one verdict slip back.">
+  <p><em>Figure omitted: A model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip and sends one verdict slip back.</em></p>
   <figcaption>The oracle reads three slips and sends one verdict. The suite oracle reads an exit, a summary and a protected test file.</figcaption>
 </figure>
 

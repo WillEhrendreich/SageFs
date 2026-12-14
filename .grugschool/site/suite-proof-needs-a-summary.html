@@ -14,7 +14,7 @@
   </head>
   <body data-page="suite-proof-needs-a-summary">
     <div class="frame">
-      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="index.html"><svg viewBox="0 0 64 64" aria-hidden="true"><g transform="rotate(24 46 30)"><rect x="42" y="4" width="9" height="46" rx="4.5" fill="#8a5a2b"/><ellipse cx="46.5" cy="9" rx="8" ry="9" fill="#a06f3a"/><circle cx="44" cy="6" r="1.6" fill="#6d4520"/><circle cx="49" cy="12" r="1.4" fill="#6d4520"/></g><path d="M12 31C12 13 52 13 52 31L52 46C52 58 12 58 12 46Z" fill="#c9a37a"/><path d="M13 27Q32 17 51 27L51 33Q32 25 13 33Z" fill="#4a3320"/><circle cx="24" cy="37" r="2.8" fill="#1a1208"/><circle cx="40" cy="37" r="2.8" fill="#1a1208"/><path d="M30 40Q32 44 34 40" stroke="#8a6240" stroke-width="2" fill="none" stroke-linecap="round"/><path d="M14 45Q32 66 50 45Q51 56 32 60Q13 56 14 45Z" fill="#6b4a2c"/><path d="M27 49Q32 52 37 49" stroke="#c9a37a" stroke-width="2" fill="none" stroke-linecap="round"/></svg><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
+      <header class="schoolbar"><button id="menu" class="menu" type="button" aria-expanded="false" aria-controls="topics">topics</button><a class="brand" href="index.html"><span class="brand-face" aria-hidden="true"></span><span class="brand-text"><strong>grug school</strong></span></a><span class="spacer"></span><button id="toc-toggle" type="button" aria-expanded="false" aria-controls="toc">this page</button><button id="theme" type="button" aria-label="switch to night theme" aria-pressed="true">night / day</button></header>
       <div class="scrim" aria-hidden="true"></div>
       <aside class="side" id="side-mount"><a class="brand" href="index.html">grug school</a><a class="plain-world" href="/world.html">the world: systems and products</a><a class="plain-map" href="/cave.html">the cave: six levels</a><nav class="here" aria-label="where you are"><ol><li><a href="suite-proof-needs-a-summary.html" data-page="suite-proof-needs-a-summary" aria-current="page">a green suite needs a real summary</a></li></ol></nav></aside>
       <main id="main">
@@ -28,7 +28,7 @@
 <p class="meta"><strong class="tag">senior grug (level 3 of 6)</strong><strong class="tag">explanation</strong><strong class="tag">teaches: passing-summary, protected-tests, unfiltered-run</strong><strong class="tag">needs: oracle-verdict</strong></p>
 
 <figure class="thesis-diagram">
-  <img src="art/suite-proof-needs-a-summary.svg" alt="A bare exit code stops at a fire cross; an exit code, a passing summary and an untouched test contract together stamp one SuitePassed seal.">
+  <p><em>Figure omitted: A bare exit code stops at a fire cross; an exit code, a passing summary and an untouched test contract together stamp one SuitePassed seal.</em></p>
   <figcaption>A suite proof needs its exit, its summary and its protected contract.</figcaption>
 </figure>
 <h2 id="why">why</h2>
@@ -39,7 +39,7 @@
 <p>An exit-code check goes green when a filter matches nothing. A summary check without the exit-code check can accept a run that printed good numbers before crashing. Editing the assertion can make either check meaningless. ANSI colour can hide the summary from a plain regex, so stripping it belongs before the match. The proof needs all three conditions: a real run, a passing summary and an untouched test contract.</p>
 <h2 id="where-it-fits">where it fits</h2>
 <figure class="thesis-diagram">
-  <img src="art/diagram-oracle-verdict.svg" alt="A model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip and sends one verdict slip back.">
+  <p><em>Figure omitted: A model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip and sends one verdict slip back.</em></p>
   <figcaption>The oracle reads three slips and sends one verdict. The suite oracle reads an exit, a summary and a protected test file.</figcaption>
 </figure>
 <p>Read <code>scripts/lemmings/LemRun/Oracles.fs</code> for <code>runSuite</code> and the protected-directory check. Then read <code>scripts/lemmings/oracles/RingBufferOracle/Program.fs</code> for the unfiltered assembly runner. <code>scripts/lemmings/LemScore.Tests/OracleTests.fs</code> carries the failing controls. <a href="oracle-owns-the-verdict.html">measured evidence owns the verdict</a> explains why suite output belongs to the oracle. <a href="seed-before-the-baseline.html">seed the task before the baseline</a> explains how the diff starts clean.</p>
