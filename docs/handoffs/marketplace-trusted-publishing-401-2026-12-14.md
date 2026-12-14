@@ -1,0 +1,78 @@
+# Marketplace Trusted Publishing 401 (0.6.1024) - investigation handoff
+
+Date: 2026-12-14. Run: publish release 49354840108 (for 0.6.1024, main build 49354656550).
+
+## Failure
+
+Step "Publish VS Code extension to Marketplace" (`vsce publish --oidc`, @vscode/vsce@4.1.1):
+
+```
+Marketplace OIDC token exchange failed with 401 Unauthorized:
+{"userMessage":"The token could not be exchanged for the specified publisher.",
+ "publisherName":"willehrendreich"}
+```
+
+NuGet (OIDC, same run, minutes later), the GitHub release, and Open VSX all
+published. Only the Marketplace exchange failed, so 0.6.1024 is not on the
+VS Code Marketplace.
+
+## What is proven
+
+- The identical job shape succeeded for 0.6.1023 on 2026-12-08 (publish run
+  48174748377: "Published willehrendreich.sagefs v0.6.1023") and on
+  2026-12-06 twice. Trusted Publishing was switched in on 2026-11-17
+  (4c793312).
+- Between the Dec 8 success and the Dec 14 failure, the job-relevant lines
+  of `.github/workflows/publish.yml` did not change (diff 6e87b7cb..2c6c4475
+  touches only the dotnetup SDK step). Same vsce pin (4.1.1, still latest),
+  same package.json publisher (`willehrendreich`), same self-hosted runner,
+  same workflow_run trigger on master, repo is PUBLIC.
+- Repo-side claims today: repository owner `WillEhrendreich`, repository
+  `SageFs`, workflow `publish.yml`, job runs in NO GitHub environment,
+  `id-token: write` present, no PAT read anywhere.
+- Therefore the mismatch is not in the workflow file. It is in the
+  Marketplace-side policy (edited, recreated, or expired between Dec 8 and
+  Dec 14) or in upstream Marketplace/GitHub exchange behavior in that
+  window. The policy itself is only visible in the Marketplace UI under the
+  owner's Microsoft account; it was not inspected from here.
+
+## Owner action (exact values)
+
+In https://marketplace.visualstudio.com/manage, open publisher
+`willehrendreich`, select **Trusted Publishing**, and check the policy that
+0.6.1023 published under. Its fields must be exactly:
+
+- Repository owner: `WillEhrendreich`
+- Repository: `SageFs`
+- Workflow: `publish.yml`
+- Environment: EMPTY (the job runs in no GitHub environment; if the policy
+  names an environment, the exchange will keep failing 401)
+
+Also check the policy's status and last-use time on that page. If the
+policy is missing, expired, or shows any field above differently, recreate
+or correct it with exactly those values. Note the lifecycle from the
+official docs: for a private repository the first successful exchange must
+happen within 48 hours or the policy expires; this repository is public,
+so that rule should not apply, but the status shown on the page decides.
+
+After the policy is corrected, rerun publish run 49354840108 (or dispatch
+publish.yml with source_run_id 49354656550). The job is idempotent
+(--skip-duplicate everywhere); NuGet, Open VSX, and the GitHub release
+already carry 0.6.1024 and will skip.
+
+## Repo-side hardening committed locally (not pushed)
+
+03ea60d1 pins the claims above in ReleaseRulesTests (no `environment:` key,
+manifest publisher `willehrendreich`) beside the existing --oidc pin, and
+the failure step now prints the exact expected policy values. Ratchets
+Trusted (593/593) after it. It is deliberately not pushed yet: pushing to
+master would chain main build into a publish attempt before the policy is
+corrected.
+
+## Residuals
+
+- VS Code Marketplace 0.6.1024: unpublished until the policy check above
+  passes and the publish job is rerun.
+- Copilot Setup Steps also failed on this push (NU1403 package hash on the
+  GitHub-hosted runner, twice); the self-hosted main build passed with the
+  same lock files. Unrelated to this failure.
