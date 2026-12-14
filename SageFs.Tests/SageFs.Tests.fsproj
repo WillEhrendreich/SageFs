@@ -460,6 +460,7 @@
          <Compile Include="McpStdioBridgeHealTests.fs" />
          <Compile Include="WarmupContextTests.fs" />
          <Compile Include="WarmupOpenReplayTests.fs" />
+         <Compile Include="WarmupOpenReplayIntegrationTests.fs" />
          <Compile Include="WarmupReplayCacheTests.fs" />
          <Compile Include="WarmupInitBoundaryTests.fs" />
          <Compile Include="SessionHealthTests.fs" />

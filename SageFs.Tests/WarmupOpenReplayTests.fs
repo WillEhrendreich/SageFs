@@ -55,6 +55,25 @@ let private realWaitForGraphFact () =
   |> Option.defaultWith (fun () ->
     failwith "expected reflection to find SageFs.Tests.ArchitectureTests's own WaitForGraph nested module")
 
+/// The REAL internal-namespaced-module fact — `module internal
+/// WarmupReplayCache` inside `namespace SageFs` in SageFs.Core, reflected out
+/// of that assembly. This is the Nehemiah `Wire` shape exactly: a module
+/// declared inside a namespace, `internal`, therefore top-level (not nested)
+/// in CLR terms with dotted full name `SageFs.WarmupReplayCache` while its
+/// bare name is just `WarmupReplayCache`. The pre-fix classifier keyed its
+/// invisible-module map by dotted full name and looked it up by bare name, so
+/// this fact's bare open replayed into FSI and failed there on every start.
+let private realInternalNamespacedFact () =
+  let coreAssembly =
+    System.AppDomain.CurrentDomain.GetAssemblies()
+    |> Array.tryFind (fun a -> a.GetName().Name = "SageFs.Core")
+    |> Option.defaultWith (fun () -> failwith "expected SageFs.Core to be loaded in the test session")
+  coreAssembly.GetTypes()
+  |> reflectedModuleFacts
+  |> List.tryFind (fun f -> f.BareName = "WarmupReplayCache")
+  |> Option.defaultWith (fun () ->
+    failwith "expected reflection to find SageFs.WarmupReplayCache (internal module in a namespace)")
+
 /// The stand-in `MushroomKingdom` fact — reflected out of `PublicNestedSample` above.
 let private sampleMushroomKingdomFact () =
   thisAssemblyTypes ()
@@ -182,7 +201,7 @@ let resolveWarmupOpensRegressionTests =
 
     test "WHY — a public top-level module is still replayed (must not regress the case F7 was careful never to break)" {
       let publicTopLevel: ReflectedModuleFact =
-        { BareName = "Cohort"; DottedFullName = "SageFs.Cohort"; IsNested = false; IsVisibleOutsideAssembly = true }
+        { BareName = "Cohort"; DottedFullName = "SageFs.Cohort"; IsNested = false; IsVisibleOutsideAssembly = true; IsRequireQualifiedAccess = false }
       let result = resolveWarmupOpens [ "SageFs.Cohort" ] [ publicTopLevel ]
       result.Replayable |> Expect.equal "kept" [ "SageFs.Cohort" ]
       result.Dropped |> Expect.isEmpty "nothing dropped"
@@ -190,11 +209,11 @@ let resolveWarmupOpensRegressionTests =
 
     test "WHY — an internal top-level module (roast-7 F7) is still dropped — the original rule, folded into this one decision" {
       let internalTopLevel: ReflectedModuleFact =
-        { BareName = "WarmupReplayCache"; DottedFullName = "SageFs.WarmupReplayCache"; IsNested = false; IsVisibleOutsideAssembly = false }
+        { BareName = "WarmupReplayCache"; DottedFullName = "SageFs.WarmupReplayCache"; IsNested = false; IsVisibleOutsideAssembly = false; IsRequireQualifiedAccess = false }
       let result = resolveWarmupOpens [ "SageFs.WarmupReplayCache" ] [ internalTopLevel ]
       result.Replayable |> Expect.isEmpty "must not be replayed"
       match result.Dropped with
-      | [ (name, InternalTopLevelModule) ] -> name |> Expect.equal "dropped name" "SageFs.WarmupReplayCache"
+      | [ (name, InternalTopLevelModule "SageFs.WarmupReplayCache") ] -> name |> Expect.equal "dropped name" "SageFs.WarmupReplayCache"
       | other -> failtestf "expected InternalTopLevelModule drop, got %A" other
     }
 
@@ -203,7 +222,8 @@ let resolveWarmupOpensRegressionTests =
         { BareName = "MushroomKingdom"
           DottedFullName = "SageFs.Samples.Koans.AboutModules.MushroomKingdom"
           IsNested = true
-          IsVisibleOutsideAssembly = true }
+          IsVisibleOutsideAssembly = true
+          IsRequireQualifiedAccess = false }
       let result = resolveWarmupOpens [ "SageFs.Samples.Koans.AboutModules.MushroomKingdom" ] [ publicNested ]
       result.Replayable
       |> Expect.equal "kept — fully-qualified public nested opens resolve fine" [ "SageFs.Samples.Koans.AboutModules.MushroomKingdom" ]
@@ -215,12 +235,132 @@ let resolveWarmupOpensRegressionTests =
         { BareName = "WaitForGraph"
           DottedFullName = "SageFs.Tests.ArchitectureTests.WaitForGraph"
           IsNested = true
-          IsVisibleOutsideAssembly = false }
+          IsVisibleOutsideAssembly = false
+          IsRequireQualifiedAccess = false }
       let result = resolveWarmupOpens [ "SageFs.Tests.ArchitectureTests.WaitForGraph" ] [ notVisibleNested ]
       result.Replayable |> Expect.isEmpty "must not be replayed — genuinely inaccessible even fully qualified"
       match result.Dropped with
       | [ (name, NestedModuleNotVisible _) ] -> name |> Expect.equal "dropped name" "SageFs.Tests.ArchitectureTests.WaitForGraph"
       | other -> failtestf "expected NestedModuleNotVisible drop, got %A" other
+    }
+  ]
+
+[<Tests>]
+let resolveWarmupOpensScopeTests =
+  testList "AppState.resolveWarmupOpens (scoped bare names: the Nehemiah Wire incident and its neighbours)" [
+
+    test "WHY — RED/GREEN pin: a bare open of an internal module declared inside a namespace is dropped — the Nehemiah 'open Wire' incident (namespace Nehemiah.Protocol, module internal Wire, opened bare inside sibling modules)" {
+      let fact = realInternalNamespacedFact ()
+      fact.IsNested
+      |> Expect.isFalse "a module declared in a namespace is top-level in CLR terms, not nested — the shape the dotted-keyed lookup missed"
+      fact.IsVisibleOutsideAssembly
+      |> Expect.isFalse "internal module is invisible outside its assembly (reflection over the real SageFs.Core)"
+      fact.DottedFullName
+      |> Expect.equal "dotted form carries the namespace" "SageFs.WarmupReplayCache"
+      let result = resolveWarmupOpens [ fact.BareName ] [ fact ]
+      result.Replayable |> Expect.isEmpty "bare open of an internal namespaced module must not replay into FSI"
+      match result.Dropped with
+      | [ (name, InternalTopLevelModule "SageFs.WarmupReplayCache") ] ->
+        name |> Expect.equal "dropped name" "WarmupReplayCache"
+      | other -> failtestf "expected InternalTopLevelModule drop naming the dotted module, got %A" other
+    }
+
+    test "WHY — the hand-built Wire fact (Nehemiah's exact names) drops the same way" {
+      let wire: ReflectedModuleFact =
+        { BareName = "Wire"; DottedFullName = "Nehemiah.Protocol.Wire"; IsNested = false; IsVisibleOutsideAssembly = false; IsRequireQualifiedAccess = false }
+      let result = resolveWarmupOpens [ "Wire" ] [ wire ]
+      result.Replayable |> Expect.isEmpty "must not replay"
+      match result.Dropped with
+      | [ "Wire", InternalTopLevelModule "Nehemiah.Protocol.Wire" ] -> ()
+      | other -> failtestf "expected Wire dropped as internal namespaced module, got %A" other
+    }
+
+    test "WHY — an accessible global module sharing a bare name with an internal namespaced one is NOT suppressed" {
+      let facts: ReflectedModuleFact list = [
+        { BareName = "Wire"; DottedFullName = "Nehemiah.Protocol.Wire"; IsNested = false; IsVisibleOutsideAssembly = false; IsRequireQualifiedAccess = false }
+        { BareName = "Wire"; DottedFullName = "Wire"; IsNested = false; IsVisibleOutsideAssembly = true; IsRequireQualifiedAccess = false }
+      ]
+      let result = resolveWarmupOpens [ "Wire" ] facts
+      result.Replayable |> Expect.equal "the global public Wire resolves from FSI's top-level scope" [ "Wire" ]
+      result.Dropped |> Expect.isEmpty "nothing dropped — the accessible candidate wins"
+      // Order of facts (reflection order) must not change the outcome.
+      let reversed = resolveWarmupOpens [ "Wire" ] (List.rev facts)
+      reversed.Replayable |> Expect.equal "fact order does not decide" [ "Wire" ]
+    }
+
+    test "WHY — an accessible namespaced module sharing a bare name with an inaccessible nested one is NOT suppressed" {
+      let facts: ReflectedModuleFact list = [
+        { BareName = "Helper"; DottedFullName = "Outer.Inner.Helper"; IsNested = true; IsVisibleOutsideAssembly = false; IsRequireQualifiedAccess = false }
+        { BareName = "Helper"; DottedFullName = "SomeNs.Helper"; IsNested = false; IsVisibleOutsideAssembly = true; IsRequireQualifiedAccess = false }
+      ]
+      let result = resolveWarmupOpens [ "Helper" ] facts
+      result.Replayable
+      |> Expect.equal "the unique accessible namespaced candidate replays (warmup retry rounds resolve it once its namespace is open)" [ "Helper" ]
+    }
+
+    test "WHY — a bare open of a unique PUBLIC namespaced module is kept — FSI resolves it once the enclosing namespace opens, as verified live against Nehemiah.Protocol.StreamJson" {
+      let streamJson: ReflectedModuleFact =
+        { BareName = "StreamJson"; DottedFullName = "Nehemiah.Protocol.StreamJson"; IsNested = false; IsVisibleOutsideAssembly = true; IsRequireQualifiedAccess = false }
+      let result = resolveWarmupOpens [ "StreamJson"; "Nehemiah.Protocol" ] [ streamJson ]
+      result.Replayable
+      |> Expect.equal "both kept" [ "StreamJson"; "Nehemiah.Protocol" ]
+      result.Dropped |> Expect.isEmpty "nothing dropped"
+    }
+
+    test "WHY — a bare name shared by two accessible modules in different namespaces (none global) is ambiguous from FSI's scope and drops with both dotted names" {
+      let facts: ReflectedModuleFact list = [
+        { BareName = "Shared"; DottedFullName = "AmbOne.Shared"; IsNested = false; IsVisibleOutsideAssembly = true; IsRequireQualifiedAccess = false }
+        { BareName = "Shared"; DottedFullName = "AmbTwo.Shared"; IsNested = false; IsVisibleOutsideAssembly = true; IsRequireQualifiedAccess = false }
+      ]
+      let result = resolveWarmupOpens [ "Shared" ] facts
+      result.Replayable |> Expect.isEmpty "ambiguous bare name must not replay into a not-defined/ambiguous failure"
+      match result.Dropped with
+      | [ "Shared", AmbiguousBareModuleReference [ "AmbOne.Shared"; "AmbTwo.Shared" ] ] -> ()
+      | other -> failtestf "expected AmbiguousBareModuleReference naming both, got %A" other
+      // ... while each qualified form still resolves on its own merits.
+      let qualified = resolveWarmupOpens [ "AmbOne.Shared" ] facts
+      qualified.Replayable |> Expect.equal "qualified accessible form kept" [ "AmbOne.Shared" ]
+    }
+
+    test "WHY — a RequireQualifiedAccess module is dropped even when public and global — opening it is a compiler error (verified live: 'opens the module RepoPaths, which is marked RequireQualifiedAccess')" {
+      let rq: ReflectedModuleFact =
+        { BareName = "RepoPaths"; DottedFullName = "RepoPaths"; IsNested = false; IsVisibleOutsideAssembly = true; IsRequireQualifiedAccess = true }
+      let result = resolveWarmupOpens [ "RepoPaths" ] [ rq ]
+      result.Replayable |> Expect.isEmpty "RQ module must not be opened"
+      match result.Dropped with
+      | [ "RepoPaths", RequireQualifiedAccessModule "RepoPaths" ] -> ()
+      | other -> failtestf "expected RequireQualifiedAccessModule drop, got %A" other
+      let qualified = resolveWarmupOpens [ "RepoPaths" ] [ rq ]
+      qualified.Replayable |> Expect.isEmpty "still dropped bare; qualified use in source needs no open at all"
+    }
+
+    test "WHY — an accessible non-RQ candidate wins over an RQ module sharing its bare name" {
+      let facts: ReflectedModuleFact list = [
+        { BareName = "Tools"; DottedFullName = "SomeNs.Tools"; IsNested = false; IsVisibleOutsideAssembly = true; IsRequireQualifiedAccess = true }
+        { BareName = "Tools"; DottedFullName = "Tools"; IsNested = false; IsVisibleOutsideAssembly = true; IsRequireQualifiedAccess = false }
+      ]
+      let result = resolveWarmupOpens [ "Tools" ] facts
+      result.Replayable |> Expect.equal "global non-RQ Tools resolves bare" [ "Tools" ]
+    }
+
+    test "WHY — 'open type X' is never classified by module facts: it targets a type, module facts say nothing about types, and a genuine failure stays visible at warmup" {
+      let facts: ReflectedModuleFact list = [
+        { BareName = "Math"; DottedFullName = "Math"; IsNested = false; IsVisibleOutsideAssembly = false; IsRequireQualifiedAccess = false }
+      ]
+      let result = resolveWarmupOpens [ "type System.Math"; "type Math" ] facts
+      result.Replayable
+      |> Expect.equal "open-type directives replay verbatim" [ "type System.Math"; "type Math" ]
+      result.Dropped |> Expect.isEmpty "a module fact must never suppress an open-type directive"
+    }
+
+    test "WHY — a qualified accessible name replays even when an inaccessible module shares its bare name" {
+      let facts: ReflectedModuleFact list = [
+        { BareName = "Wire"; DottedFullName = "Nehemiah.Protocol.Wire"; IsNested = false; IsVisibleOutsideAssembly = false; IsRequireQualifiedAccess = false }
+        { BareName = "Wire"; DottedFullName = "Other.Wire"; IsNested = false; IsVisibleOutsideAssembly = true; IsRequireQualifiedAccess = false }
+      ]
+      let result = resolveWarmupOpens [ "Other.Wire" ] facts
+      result.Replayable |> Expect.equal "the qualifier disambiguates" [ "Other.Wire" ]
+      result.Dropped |> Expect.isEmpty "nothing dropped"
     }
   ]
 
@@ -246,14 +386,76 @@ let resolveWarmupOpensPropertyTests =
         |> List.forall (fun (name, _) ->
           facts |> List.exists (fun f -> f.BareName = name || f.DottedFullName = name))
 
+    // The properties below state invariants of FSI's top-level scope (the
+    // scope replay happens in), not a re-statement of the classifier: the
+    // compiler resolves a bare name against the global namespace and opened
+    // namespaces only, so (a) a bare name whose every candidate is invisible
+    // or RequireQualifiedAccess can never resolve there, (b) a bare name with
+    // an accessible global candidate always can, (c) a bare name that only
+    // nested modules carry can never resolve there (their enclosing module is
+    // not a namespace warmup opens), and (d) a qualified accessible name
+    // resolves by its full dotted form regardless of bare-name collisions.
+    // The shapes behind (a)-(d) are pinned against real compiled assemblies
+    // and a real FSI session in the scope tests above and in
+    // WarmupOpenReplayIntegrationTests, so these properties guard the
+    // decision's invariants over generated hierarchies instead of teaching
+    // the implementation to itself.
     testPropertyWithConfig propConfig
-      "a bare (undotted), non-empty name matching a nested module's bare name is always dropped, regardless of visibility" <|
-      fun (facts: ReflectedModuleFact list) (extraNames: string list) ->
+      "a bare name whose every candidate is invisible or RequireQualifiedAccess is always dropped" <|
+      fun (facts: ReflectedModuleFact list) ->
+        facts
+        |> List.filter (fun f ->
+          f.BareName <> "" && not (f.BareName.Contains '.') && not (f.BareName.StartsWith("type ", System.StringComparison.Ordinal)))
+        |> List.forall (fun f ->
+          let candidates = facts |> List.filter (fun c -> c.BareName = f.BareName)
+          let noneAccessible =
+            candidates |> List.forall (fun c -> not c.IsVisibleOutsideAssembly || c.IsRequireQualifiedAccess)
+          match noneAccessible with
+          | false -> true
+          | true ->
+            let result = resolveWarmupOpens [ f.BareName ] facts
+            List.contains f.BareName (result.Dropped |> List.map fst))
+
+    testPropertyWithConfig propConfig
+      "a bare name with an accessible candidate in the global namespace is always replayed, whatever else shares the name" <|
+      fun (facts: ReflectedModuleFact list) ->
+        facts
+        |> List.filter (fun f ->
+          f.DottedFullName = f.BareName && f.BareName <> "" && not (f.BareName.Contains '.')
+          && f.IsVisibleOutsideAssembly && not f.IsRequireQualifiedAccess && not f.IsNested)
+        |> List.forall (fun f ->
+          let result = resolveWarmupOpens [ f.BareName ] facts
+          List.contains f.BareName result.Replayable)
+
+    testPropertyWithConfig propConfig
+      "a bare name carried only by nested modules is always dropped" <|
+      fun (facts: ReflectedModuleFact list) ->
         facts
         |> List.filter (fun f -> f.IsNested && f.BareName <> "" && not (f.BareName.Contains '.'))
         |> List.forall (fun f ->
-          let result = resolveWarmupOpens (f.BareName :: extraNames) facts
-          not (List.contains f.BareName result.Replayable))
+          let candidates = facts |> List.filter (fun c -> c.BareName = f.BareName)
+          match candidates |> List.forall (fun c -> c.IsNested) with
+          | false -> true
+          | true ->
+            let result = resolveWarmupOpens [ f.BareName ] facts
+            List.contains f.BareName (result.Dropped |> List.map fst))
+
+    testPropertyWithConfig propConfig
+      "a qualified name with an accessible exact-dotted candidate is always replayed" <|
+      fun (facts: ReflectedModuleFact list) ->
+        facts
+        |> List.filter (fun f ->
+          f.DottedFullName.Contains '.' && f.IsVisibleOutsideAssembly && not f.IsRequireQualifiedAccess)
+        |> List.forall (fun f ->
+          let result = resolveWarmupOpens [ f.DottedFullName ] facts
+          List.contains f.DottedFullName result.Replayable)
+
+    testPropertyWithConfig propConfig
+      "reversing the fact list (reflection order) never changes the decision" <|
+      fun (facts: ReflectedModuleFact list) (names: string list) ->
+        let forward = resolveWarmupOpens names facts
+        let reversed = resolveWarmupOpens names (List.rev facts)
+        forward.Replayable = reversed.Replayable && forward.Dropped = reversed.Dropped
   ]
 
 [<Tests>]

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Compiled fixture for SageFs.Tests/WarmupOpenReplayIntegrationTests.fs:
+       a valid F# project whose module organization (internal modules in a
+       namespace, nested modules, a RequireQualifiedAccess module, AutoOpen,
+       open type, same-name modules at different scopes) exposes every shape
+       warmup's source-scanned open replay must survive without restructuring
+       the code. Its own project so no other gate depends on it, and nothing
+       else in the repo references it. -->
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="GlobalShared.fs" />
+    <Compile Include="Wire.fs" />
+    <Compile Include="AmbOne.fs" />
+    <Compile Include="AmbTwo.fs" />
+    <Compile Include="Nested.fs" />
+    <Compile Include="Users.fs" />
+  </ItemGroup>
+
+</Project>
