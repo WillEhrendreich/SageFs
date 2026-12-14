@@ -73,14 +73,17 @@ let private readySessionIdOf (http: Net.Http.HttpClient) : Task<string> =
   task {
     let! _, body = Http.getJson http "/api/sessions"
     use doc = JsonDocument.Parse body
+    let expectedDir = Http.normalizeDir fixtureDir
     let sessions = doc.RootElement.GetProperty("sessions")
     let ready =
       sessions.EnumerateArray()
-      |> Seq.tryFind (fun s -> s.GetProperty("status").GetString() = "Ready")
+      |> Seq.tryFind (fun s ->
+        s.GetProperty("status").GetString() = "Ready"
+        && Http.normalizeDir (s.GetProperty("workingDirectory").GetString()) = expectedDir)
     return
       match ready with
       | Some s -> s.GetProperty("id").GetString()
-      | None -> sessions.EnumerateArray() |> Seq.head |> fun s -> s.GetProperty("id").GetString()
+      | None -> failwithf "no Ready session for the fixture directory %s. Sessions: %s" fixtureDir body
   }
 
 /// The LATEST warmup context for the session, read from the SSE replay frame
@@ -109,12 +112,19 @@ let private warmupSnapshotFrame (http: Net.Http.HttpClient) (sessionId: string) 
     return frame
   }
 
-let private expectCleanWarmup (phase: string) (frame: string) =
+let private expectCleanWarmup (phase: string) (sessionId: string) (frame: string) =
   let json =
     match frame.IndexOf '{' with
     | -1 -> failwithf "no JSON in warmup snapshot frame (%s): %s" phase frame
     | i -> frame.Substring(i)
   use doc = JsonDocument.Parse json
+  // Freshness: the frame must be THIS session's snapshot, not a replayed
+  // context for some other session the daemon also holds.
+  match doc.RootElement.TryGetProperty "sessionId" with
+  | true, sid ->
+    sid.GetString()
+    |> Expect.equal (sprintf "%s: warmup snapshot belongs to the fixture session" phase) sessionId
+  | false, _ -> ()
   let context = doc.RootElement.GetProperty "context"
   let failed =
     [ for f in context.GetProperty("failedOpens").EnumerateArray() -> f.GetProperty("name").GetString() ]
@@ -152,7 +162,7 @@ let private body (client: McpClient) (http: Net.Http.HttpClient) (editedGlobalSh
     let! sessionId = readySessionIdOf http
 
     let! coldFrame = warmupSnapshotFrame http sessionId
-    let coldOpened = expectCleanWarmup "cold warmup" coldFrame
+    let coldOpened = expectCleanWarmup "cold warmup" sessionId coldFrame
     coldOpened
     |> Expect.contains "cold warmup opened the accessible global module by bare name" "SharedGlobal"
     coldOpened
@@ -168,10 +178,24 @@ let private body (client: McpClient) (http: Net.Http.HttpClient) (editedGlobalSh
     expectEval "AutoOpen module members arrive via its namespace" auto "99"
     let! qualified = evalIn client sessionId "let probeQualified = QualifiedOnly.qualifiedValue;;"
     expectEval "RequireQualifiedAccess module is usable qualified (and was never opened)" qualified "1234"
-    let! ambiguous = evalIn client sessionId "let probeAmb = AmbOne.AmbShared.aValue + AmbTwo.AmbShared.bValue;;"
-    expectEval "both ambiguous-bare modules remain reachable qualified" ambiguous "3"
+    let! ambA = evalIn client sessionId "let probeAmbA = AmbOne.AmbShared.aValue;;"
+    expectEval "ambiguous-bare module AmbOne reachable qualified" ambA "probeAmbA: int = 1"
+    let! ambB = evalIn client sessionId "let probeAmbB = AmbTwo.AmbShared.bValue;;"
+    expectEval "ambiguous-bare module AmbTwo reachable qualified" ambB "probeAmbB: int = 2"
     let! nested = evalIn client sessionId "let probeNested = NestedOuter.InnerPublic.innerValue;;"
-    expectEval "nested public module reachable fully qualified" nested "3"
+    expectEval "nested public module reachable fully qualified" nested "probeNested: int = 30"
+    let! deepQualified = evalIn client sessionId "let probeDeep = FixtureNs.Deep.DeepPublic.deepPublicValue;;"
+    expectEval "depth-2 public module reachable qualified (its bare open dropped: enclosing namespace never opened)" deepQualified "deep-public"
+    let! deepBare = evalIn client sessionId "let probeDeepBare = deepPublicValue;;"
+    deepBare
+    |> Expect.stringContains "depth-2 bare member is not in scope, exactly as the drop predicts" "is not defined"
+    let! clashQualified = evalIn client sessionId "let probeClashNs = FixtureNs.ClashMod.clashNsValue;;"
+    expectEval "public namespaced clash module reachable qualified" clashQualified "ns-clash"
+    let! clashGlobalBare = evalIn client sessionId "let probeClashGlobal = clashGlobalValue;;"
+    clashGlobalBare
+    |> Expect.stringContains "ambiguous bare ClashMod was not opened, so neither namesake's members are in scope bare" "is not defined"
+    List.contains "ClashMod" coldOpened
+    |> Expect.isFalse "ambiguous bare ClashMod must not appear among the opened names"
     let! pi = evalIn client sessionId "let probePi = PI;;"
     expectEval "open type System.Math replayed verbatim brings PI into scope" pi "3.1415"
 
@@ -189,7 +213,7 @@ let private body (client: McpClient) (http: Net.Http.HttpClient) (editedGlobalSh
     let! afterReset = awaitEvalContains client sessionId "let probeAfterReset = sharedValue;;" "41"
     afterReset |> Expect.stringContains "after hard reset the global module is opened again" "41"
     let! resetFrame = warmupSnapshotFrame http sessionId
-    expectCleanWarmup "warmup after hard reset" resetFrame |> ignore
+    expectCleanWarmup "warmup after hard reset" sessionId resetFrame |> ignore
 
     // Cached: stop the session and recreate it; the on-disk warmup plan in
     // fixture/.SageFs (written by the cold pass) is served.
@@ -200,7 +224,7 @@ let private body (client: McpClient) (http: Net.Http.HttpClient) (editedGlobalSh
     ready2 |> Expect.isTrue (sprintf "recreated fixture session reaches Ready. Sessions: %s" sessionsBody2)
     let! sessionId2 = readySessionIdOf http
     let! cachedFrame = warmupSnapshotFrame http sessionId2
-    expectCleanWarmup "cached warmup" cachedFrame |> ignore
+    expectCleanWarmup "cached warmup" sessionId2 cachedFrame |> ignore
     let! cached = evalIn client sessionId2 "let probeCached = sharedValue;;"
     expectEval "cached warmup still opens the global module" cached "41"
 
@@ -214,14 +238,19 @@ let private body (client: McpClient) (http: Net.Http.HttpClient) (editedGlobalSh
     afterSourceChange
     |> Expect.stringContains "after a source change and rebuild the session sees the new value" "43"
     let! changedFrame = warmupSnapshotFrame http sessionId2
-    expectCleanWarmup "warmup after source change" changedFrame |> ignore
+    expectCleanWarmup "warmup after source change" sessionId2 changedFrame |> ignore
   }
 
 let private gate () : Task<unit> =
   task {
-    let originalGlobalShared = File.ReadAllText globalSharedPath
+    // Canonicalize to baseline first: a previous run killed mid-source-change
+    // leaves the fixture at 43, and asserting the baseline would then fail
+    // every later run permanently. Restoring is idempotent either way.
+    let asRead = File.ReadAllText globalSharedPath
+    let originalGlobalShared = asRead.Replace("let sharedValue = 43", "let sharedValue = 41")
+    File.WriteAllText(globalSharedPath, originalGlobalShared, Http.utf8NoBom)
     (originalGlobalShared.Contains "let sharedValue = 41")
-    |> Expect.isTrue "the fixture's global value is at its baseline"
+    |> Expect.isTrue "the fixture's global value is at its baseline after canonicalization"
     let editedGlobalShared = originalGlobalShared.Replace("let sharedValue = 41", "let sharedValue = 43")
     (editedGlobalShared <> originalGlobalShared)
     |> Expect.isTrue "the source-change edit changes the fixture"
@@ -242,14 +271,23 @@ let private gate () : Task<unit> =
           match t.IsFaulted with
           | true -> Error (t.Exception :> exn)
           | false -> Ok ())
-    try File.WriteAllText(globalSharedPath, originalGlobalShared, Http.utf8NoBom) with _ -> ()
-    try Http.runProcessExpectSuccess "dotnet" fixtureDir [ "build"; fixtureProject; "--nologo"; "-v:q" ] with _ -> ()
     try (client :> IAsyncDisposable).DisposeAsync() |> ignore with _ -> ()
     http.Dispose()
+    // Kill the daemon BEFORE restoring the fixture source, so its watcher
+    // cannot observe the restore and rebuild against a half-cleaned tree.
     Http.killDaemon proc
-    match outcome with
-    | Error e -> raise e
-    | Ok () -> ()
+    File.WriteAllText(globalSharedPath, originalGlobalShared, Http.utf8NoBom)
+    // The restore rebuild is part of the gate, not best-effort: a failed
+    // rebuild here would leave the fixture dll built from the edited source.
+    let rebuildOutcome =
+      try
+        Http.runProcessExpectSuccess "dotnet" fixtureDir [ "build"; fixtureProject; "--nologo"; "-v:q" ]
+        Ok ()
+      with ex -> Error ex
+    match outcome, rebuildOutcome with
+    | Error e, _ -> raise e
+    | Ok (), Error e -> raise e
+    | Ok (), Ok () -> ()
   }
 
 [<Tests>]

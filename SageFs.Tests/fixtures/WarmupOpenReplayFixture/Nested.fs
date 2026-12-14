@@ -4,7 +4,7 @@
 module NestedOuter
 
 module InnerPublic =
-  let innerValue = 3
+  let innerValue = 30
 
 module InnerUser =
   open InnerPublic

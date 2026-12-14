@@ -14,7 +14,9 @@
 
   <ItemGroup>
     <Compile Include="GlobalShared.fs" />
+    <Compile Include="ClashGlobal.fs" />
     <Compile Include="Wire.fs" />
+    <Compile Include="Deep.fs" />
     <Compile Include="AmbOne.fs" />
     <Compile Include="AmbTwo.fs" />
     <Compile Include="Nested.fs" />

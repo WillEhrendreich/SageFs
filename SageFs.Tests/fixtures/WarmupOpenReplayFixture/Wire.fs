@@ -16,6 +16,10 @@ module internal SharedGlobal =
 module PublicHelper =
   let helperValue = "helped"
 
+// A PUBLIC namespaced namesake of the global module in ClashGlobal.fs.
+module ClashMod =
+  let clashNsValue = "ns-clash"
+
 [<AutoOpen>]
 module AutoHelp =
   let autoValue = 99

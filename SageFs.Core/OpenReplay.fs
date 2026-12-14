@@ -72,6 +72,7 @@ type DroppedOpenReason =
   | NestedModuleNotVisible of dottedFullName: string
   | RequireQualifiedAccessModule of dottedFullName: string
   | AmbiguousBareModuleReference of dottedFullNames: string list
+  | EnclosingNamespaceNotOpened of dottedFullName: string
 
 module DroppedOpenReason =
   let describe = function
@@ -85,6 +86,29 @@ module DroppedOpenReason =
       sprintf "module '%s' is marked RequireQualifiedAccess — opening it is an error anywhere, including the FSI session" dottedFullName
     | AmbiguousBareModuleReference dottedFullNames ->
       sprintf "bare name is shared by several public modules (%s) — the source file's enclosing scope picked one, and FSI's top-level scope cannot tell which" (String.concat ", " dottedFullNames)
+    | EnclosingNamespaceNotOpened dottedFullName ->
+      let enclosing =
+        match dottedFullName.LastIndexOf '.' with
+        | -1 -> dottedFullName
+        | i -> dottedFullName.Substring(0, i)
+      sprintf "module '%s' is public, but its namespace '%s' is not among the opens warmup replays, so its bare name cannot resolve at FSI top level — open '%s' explicitly" dottedFullName enclosing enclosing
+
+/// How a reflected module stands to code outside its own assembly. One DU
+/// with three cases, because the two facts it combines fail differently:
+/// invisibility (`System.Type.IsVisible` false — the module or an enclosing
+/// module/type is not public) makes the module unreachable even qualified,
+/// while visibility combined with `[<RequireQualifiedAccess>]` leaves the
+/// module reachable qualified but makes `open` itself a compiler error
+/// ("opens the module ... marked as 'RequireQualifiedAccess'"). Only the
+/// first case can be replayed as an `open`. Discovery already excludes RQ
+/// modules from the opens it generates itself; keeping RQ as a named case
+/// makes a scraped RQ open (which no valid source file contains) drop with
+/// its own reason instead of replaying into that error, and keeps the
+/// decision total over the shapes reflection can report.
+type ModuleAccessibility =
+  | AccessibleOutsideAssembly
+  | RequireQualifiedAccessOutsideAssembly
+  | NotVisibleOutsideAssembly
 
 /// One F# module discovered via reflection, reduced to exactly what
 /// `resolveWarmupOpens` needs to decide whether a scraped `open` of it could
@@ -102,19 +126,12 @@ type ReflectedModuleFact = {
   /// would use.
   DottedFullName: string
   IsNested: bool
-  /// True only when the module AND every enclosing module/type is public —
-  /// genuinely reachable, by its fully-qualified name, from outside its own
-  /// assembly. `System.Type.IsVisible` already encodes exactly this for
-  /// both top-level and nested types.
-  IsVisibleOutsideAssembly: bool
-  /// True when the module carries `[<RequireQualifiedAccess>]`: opening it is a
-  /// compiler error (FS... "opens the module ... marked as
-  /// 'RequireQualifiedAccess'") in any scope, so a visible-but-RQ module is
-  /// still not replayable. Discovery already excludes RQ modules from the
-  /// opens it generates itself; this field makes a scraped RQ open (which no
-  /// valid source file contains, kept so the decision stays total and typed)
-  /// drop with a named reason instead of replaying into that error.
-  IsRequireQualifiedAccess: bool
+  /// Visibility from outside the module's own assembly, with the
+  /// RequireQualifiedAccess distinction folded in (see the DU). Computed as:
+  /// not `System.Type.IsVisible` (which already requires the module AND
+  /// every enclosing module/type to be public) is invisibility; visible
+  /// plus the RequireQualifiedAccess attribute is the middle case.
+  Accessibility: ModuleAccessibility
 }
 
 /// Reduces reflected types to the F# module facts `resolveWarmupOpens`
@@ -143,9 +160,13 @@ let reflectedModuleFacts (types: System.Type[]) : ReflectedModuleFact list =
     { BareName = stripSuffix t.Name
       DottedFullName = stripSuffix (t.FullName.Replace('+', '.'))
       IsNested = t.IsNested
-      IsVisibleOutsideAssembly = t.IsVisible
-      IsRequireQualifiedAccess =
-        t.GetCustomAttributes(typeof<Microsoft.FSharp.Core.RequireQualifiedAccessAttribute>, false).Length > 0 })
+      Accessibility =
+        match t.IsVisible with
+        | false -> NotVisibleOutsideAssembly
+        | true ->
+          match t.GetCustomAttributes(typeof<Microsoft.FSharp.Core.RequireQualifiedAccessAttribute>, false).Length > 0 with
+          | true -> RequireQualifiedAccessOutsideAssembly
+          | false -> AccessibleOutsideAssembly })
   |> Array.toList
 
 /// Decides which source-scanned `open` names can safely be replayed into
@@ -166,6 +187,18 @@ let resolveWarmupOpens
   (scrapedNames: string seq)
   (moduleFacts: ReflectedModuleFact list)
   : {| Replayable: string list; Dropped: (string * DroppedOpenReason) list |} =
+  // The names warmup will actually open, scraped and discovery-generated
+  // alike (AppState passes both in one list). Bare-name resolution in FSI is
+  // relative to this set plus the global namespace — measured against the
+  // real compiler: opening only a namespace's root segment does NOT make a
+  // depth-2 module's bare name resolvable (`open DeepNs` then
+  // `open OnlyDeep` fails FS0039; `open DeepNs.Sub` then `open OnlyDeep`
+  // succeeds), and an opened enclosing namespace beats a global namesake
+  // (`open DeepNs.Sub` then `open Clash` binds the namespaced module, while
+  // `open Clash` alone binds the global one). The decision below counts
+  // only candidates in scope for exactly that reason.
+  let scrapedList = List.ofSeq scrapedNames
+  let openSet = Set.ofList scrapedList
   // Facts are GROUPED, never collapsed into one-entry-per-name maps: two
   // modules can share a bare name (an internal `Nehemiah.Protocol.Wire` and a
   // public global `Wire`), and which shape wins must be a decision over the
@@ -173,24 +206,35 @@ let resolveWarmupOpens
   // last. Grouping also makes the decision independent of reflection order.
   let byBareName =
     moduleFacts |> List.groupBy (fun m -> m.BareName) |> Map.ofList
-  let byDottedFullName =
-    moduleFacts |> List.groupBy (fun m -> m.DottedFullName) |> Map.ofList
-  // Accessible from the FSI session: visible outside its own assembly, and not
-  // RequireQualifiedAccess (opening an RQ module is an error anywhere).
+  let enclosingNamespaceOf (dottedFullName: string) =
+    match dottedFullName.LastIndexOf '.' with
+    | -1 -> ""
+    | i -> dottedFullName.Substring(0, i)
+  let inScope (m: ReflectedModuleFact) =
+    match enclosingNamespaceOf m.DottedFullName with
+    | "" -> true
+    | enclosing -> Set.contains enclosing openSet
+  // Accessible from the FSI session: reachable outside its own assembly and
+  // openable (an RQ module's module is reachable qualified, but opening it is
+  // an error anywhere — the DU keeps those apart).
   let isAccessible (m: ReflectedModuleFact) =
-    m.IsVisibleOutsideAssembly && not m.IsRequireQualifiedAccess
+    m.Accessibility = AccessibleOutsideAssembly
   // The reason ONE candidate cannot be replayed, in the order the causes
   // matter: invisibility first (nothing else about the module can rescue it),
   // then RQ, then the bare-nested shape (reachable for a bare name only; a
   // visible nested module addressed by its full dotted name is accessible and
   // never reaches this function).
+  // Total over the DU by construction. The last arm is unreachable from the
+  // callers below (they only ask for a drop reason when no accessible
+  // non-nested candidate is in play); it exists so the match stays exhaustive
+  // over the accessibility cases instead of by caller discipline.
   let reasonOf (m: ReflectedModuleFact) : DroppedOpenReason =
-    match m.IsVisibleOutsideAssembly, m.IsRequireQualifiedAccess, m.IsNested with
-    | false, _, true -> NestedModuleNotVisible m.DottedFullName
-    | false, _, false -> InternalTopLevelModule m.DottedFullName
-    | true, true, _ -> RequireQualifiedAccessModule m.DottedFullName
-    | true, false, true -> NestedModuleBareReference m.DottedFullName
-    | true, false, false -> InternalTopLevelModule m.DottedFullName
+    match m.Accessibility, m.IsNested with
+    | NotVisibleOutsideAssembly, true -> NestedModuleNotVisible m.DottedFullName
+    | NotVisibleOutsideAssembly, false -> InternalTopLevelModule m.DottedFullName
+    | RequireQualifiedAccessOutsideAssembly, _ -> RequireQualifiedAccessModule m.DottedFullName
+    | AccessibleOutsideAssembly, true -> NestedModuleBareReference m.DottedFullName
+    | AccessibleOutsideAssembly, false -> InternalTopLevelModule m.DottedFullName
   let reasonPriority (m: ReflectedModuleFact) =
     match reasonOf m with
     | InternalTopLevelModule _ -> 0
@@ -198,6 +242,7 @@ let resolveWarmupOpens
     | RequireQualifiedAccessModule _ -> 2
     | NestedModuleBareReference _ -> 3
     | AmbiguousBareModuleReference _ -> 4
+    | EnclosingNamespaceNotOpened _ -> 5
   // Deterministic even when several candidates share the bare name: the most
   // fundamental cause wins, ties break on the dotted name.
   let dropReasonOf (candidates: ReflectedModuleFact list) : DroppedOpenReason =
@@ -215,17 +260,27 @@ let resolveWarmupOpens
     | false ->
       match name.Contains('.') with
       | true ->
-        // A qualified name is matched against the FULL dotted name — the form
-        // FSI resolution uses. An exact accessible match replays even when an
-        // inaccessible module elsewhere shares the bare name: the qualifier
-        // already disambiguated.
+        // A dotted scraped name may be fully qualified OR relative to the
+        // source file's enclosing namespace (`open Protocol.Wire` inside
+        // `namespace Nehemiah`). Match it suffix-wise: every module whose
+        // dotted full name is the name or ends with "." + name is a
+        // candidate the source scope could have meant. An accessible
+        // candidate replays as written (relative forms resolve in FSI once
+        // their prefix namespace is opened, which warmup's root-namespace
+        // opens provide for the solution's own assemblies — measured:
+        // `open DeepNs` then `open Sub.Clash` binds DeepNs.Sub.Clash); when
+        // every candidate is inaccessible the relative form drops with that
+        // candidate's reason instead of failing in FSI on every start.
+        let suffix = "." + name
         let candidates =
-          byDottedFullName
-          |> Map.tryFind name
-          |> Option.defaultValue []
-        match candidates |> List.exists isAccessible || List.isEmpty candidates with
-        | true -> Choice1Of2 name
-        | false -> Choice2Of2 (name, dropReasonOf candidates)
+          moduleFacts
+          |> List.filter (fun m ->
+            m.DottedFullName = name
+            || m.DottedFullName.EndsWith(suffix, System.StringComparison.Ordinal))
+        match candidates with
+        | [] -> Choice1Of2 name
+        | candidates when candidates |> List.exists isAccessible -> Choice1Of2 name
+        | candidates -> Choice2Of2 (name, dropReasonOf candidates)
       | false ->
         // A bare name is matched against EVERY module with that simple name.
         // This is the lookup the pre-fix code got wrong for a module declared
@@ -241,39 +296,48 @@ let resolveWarmupOpens
           |> Option.defaultValue []
         let accessibleNonNested =
           candidates |> List.filter (fun m -> isAccessible m && not m.IsNested)
-        let accessibleGlobal =
-          accessibleNonNested |> List.filter (fun m -> m.DottedFullName = name)
-        let accessibleDottedNames =
+        // Only candidates FSI's top-level scope can actually see compete for
+        // a bare name: the global namespace, and namespaces in the open set.
+        // (An accessible module in a namespace warmup never opens is not a
+        // candidate there at all — see the measured probes above.)
+        let inScopeDottedNames =
           accessibleNonNested
+          |> List.filter inScope
           |> List.map (fun m -> m.DottedFullName)
           |> List.distinct
           |> List.sort
         match candidates with
         | [] -> Choice1Of2 name
         | _
-          when not (List.isEmpty accessibleGlobal) ->
-          // An accessible module in the global namespace resolves by its bare
-          // name from FSI's top-level scope, whatever else shares the name.
+          when inScopeDottedNames.Length = 1 ->
+          // Exactly one accessible candidate is in scope (global, or its
+          // enclosing namespace is itself being opened, in which case
+          // warmup's retry rounds resolve the bare name once it opens).
+          // Inaccessible namesakes outside the scope do not compete.
           Choice1Of2 name
         | _
-          when accessibleDottedNames.Length > 1 ->
-          // Several accessible modules, in different namespaces, share this
-          // bare name and none is global: the source file's enclosing scope
-          // chose between them, FSI's top-level scope cannot. Dropping with a
-          // named reason beats replaying into an ambiguous-or-not-defined
-          // failure; each module stays reachable by its qualified name.
-          Choice2Of2 (name, AmbiguousBareModuleReference accessibleDottedNames)
+          when inScopeDottedNames.Length > 1 ->
+          // Several in-scope accessible modules share this bare name. The
+          // compiler tolerates the open and binds one of them (an opened
+          // enclosing namespace beats the global one) — which may not be the
+          // one the source file's scope meant. That silent misbinding is
+          // worse than a dropped convenience: drop with both names, each
+          // module stays reachable by its qualified name.
+          Choice2Of2 (name, AmbiguousBareModuleReference inScopeDottedNames)
         | _
           when not (List.isEmpty accessibleNonNested) ->
-          // Exactly one accessible candidate and it is a namespace-level
-          // module: replay as written. Warmup opens in retry rounds, so once
-          // the enclosing namespace has opened, the bare name resolves there
-          // exactly as it did in the source file; if it still cannot, warmup
-          // reports that failure visibly rather than this function hiding an
-          // accessible module.
-          Choice1Of2 name
+          // Accessible, but its enclosing namespace is not among the opens
+          // warmup replays (depth-2 namespace, or a namespace no file
+          // opens): the bare name cannot resolve. Drop naming the namespace
+          // to open, instead of a per-start FS0039.
+          let dotted =
+            accessibleNonNested
+            |> List.map (fun m -> m.DottedFullName)
+            |> List.sort
+            |> List.head
+          Choice2Of2 (name, EnclosingNamespaceNotOpened dotted)
         | _ -> Choice2Of2 (name, dropReasonOf candidates)
-  let results = scrapedNames |> Seq.map classify |> Seq.toList
+  let results = scrapedList |> List.map classify
   {|
     Replayable = results |> List.choose (function Choice1Of2 n -> Some n | _ -> None)
     Dropped = results |> List.choose (function Choice2Of2 (n, r) -> Some (n, r) | _ -> None)
