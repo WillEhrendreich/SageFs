@@ -354,7 +354,7 @@ let private restarting =
   SageFs.WorkerProtocol.SessionLifecycleStatus.Restarting (SageFs.WorkerProtocol.PreviousWorker.Was watchHandle.Pid)
 
 let private faulted =
-  SageFs.WorkerProtocol.SessionLifecycleStatus.Faulted (SageFs.WorkerProtocol.FaultReason.report "the replacement worker died")
+  SageFs.WorkerProtocol.SessionLifecycleStatus.Faulted(SageFs.WorkerProtocol.FaultReason.report "the replacement worker died", None)
 
 /// Look at one session after another, carrying the watch, and return what each look said.
 let private looks (sessions: SageFs.WorkerProtocol.SessionInfo list list) : SageFs.Server.WorkflowObservation list =

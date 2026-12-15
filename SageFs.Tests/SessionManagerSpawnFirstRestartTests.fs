@@ -887,7 +887,7 @@ let workerFaultReportTests =
           task {
             let! current = mailbox.PostAndAsyncReply(fun reply -> SessionCommand.GetSession(info.Id, reply))
             match current |> Option.map (fun s -> s.Info.Status), System.DateTime.UtcNow > deadline with
-            | Some (SessionLifecycleStatus.Faulted why), _ -> return why
+            | Some (SessionLifecycleStatus.Faulted(why, _)), _ -> return why
             | _, true -> return failtest "the session never became Faulted"
             | _, false ->
               do! System.Threading.Tasks.Task.Delay TestTimeouts.asyncConditionPoll

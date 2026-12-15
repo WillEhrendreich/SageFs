@@ -35,7 +35,7 @@ module LiveCheckRelay =
       | SessionLifecycleStatus.Starting _
       | SessionLifecycleStatus.Restarting _
       | SessionLifecycleStatus.Building _ -> WorkerView.Arriving
-      | SessionLifecycleStatus.Faulted reason -> WorkerView.Gone (FaultReason.describe reason)
+      | SessionLifecycleStatus.Faulted(reason, _) -> WorkerView.Gone (FaultReason.describe reason)
       | SessionLifecycleStatus.HostCrashed (_, crash) -> WorkerView.Gone (HostCrash.describe crash)
       | SessionLifecycleStatus.Stopped -> WorkerView.Gone "the session stopped"
 

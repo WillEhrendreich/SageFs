@@ -707,8 +707,8 @@ let workerProtocolTests =
 let sessionLifecycleStatusIsDeadTests =
   testList "SessionLifecycleStatus.isDead" [
     testCase "Faulted is dead, with or without a reason" <| fun () ->
-      SessionLifecycleStatus.isDead (SessionLifecycleStatus.Faulted(FaultReason.Reported "boom")) |> Expect.isTrue "faulted with a reason"
-      SessionLifecycleStatus.isDead (SessionLifecycleStatus.Faulted (FaultReason.Unexplained FaultOrigin.NotRecorded)) |> Expect.isTrue "faulted with no reason"
+      SessionLifecycleStatus.isDead (SessionLifecycleStatus.Faulted(FaultReason.Reported "boom", None)) |> Expect.isTrue "faulted with a reason"
+      SessionLifecycleStatus.isDead (SessionLifecycleStatus.Faulted(FaultReason.Unexplained FaultOrigin.NotRecorded, None)) |> Expect.isTrue "faulted with no reason"
 
     testCase "Stopped is dead" <| fun () ->
       SessionLifecycleStatus.isDead SessionLifecycleStatus.Stopped |> Expect.isTrue "stopped has no live worker"

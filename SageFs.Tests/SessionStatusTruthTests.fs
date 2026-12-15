@@ -164,7 +164,7 @@ let sessionStatusTruthTests = testList "session status tells the truth" [
 let private faultedInfo : SessionInfo =
   { warmingInfo with
       Name = Some "faulted"
-      Status = SessionLifecycleStatus.Faulted (FaultReason.Reported "warmup failed") }
+      Status = SessionLifecycleStatus.Faulted(FaultReason.Reported "warmup failed", None) }
 
 /// A faulted session only takes the FaultedSession shape when no proxy is available. With one,
 /// it is Routable and the answer comes from the worker instead.

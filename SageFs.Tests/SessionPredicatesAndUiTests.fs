@@ -129,7 +129,7 @@ let sessionLifecycleTests = testList "SessionLifecycle" [
     }
     test "Abandoned maps to Faulted with the abandonment's own reason" {
       SessionLifecycle.statusAfterExit None (SessionLifecycle.ExitOutcome.Abandoned SageFsError.PipeClosed)
-      |> Expect.equal "faulted" (SessionLifecycleStatus.Faulted (FaultReason.report (SageFsError.describe SageFsError.PipeClosed)))
+      |> Expect.equal "faulted" (SessionLifecycleStatus.Faulted(FaultReason.report (SageFsError.describe SageFsError.PipeClosed), None))
     }
   ]
 ]

@@ -131,7 +131,7 @@ let liveCheckRelayTests =
         | other -> failtestf "expected Gone, got %A" other
 
       testCase "a faulted session is Gone, with the reason" <| fun _ ->
-        match LiveCheckRelay.viewOf (Some (infoWith (SessionLifecycleStatus.Faulted (FaultReason.report "the host crashed")))) false with
+        match LiveCheckRelay.viewOf (Some (infoWith (SessionLifecycleStatus.Faulted(FaultReason.report "the host crashed", None)))) false with
         | WorkerView.Gone reason -> reason |> Expect.stringContains "the fault's own words" "the host crashed"
         | other -> failtestf "expected Gone, got %A" other
 
@@ -363,7 +363,7 @@ let liveCheckRelayTests =
               | _ -> ())
             (SageFsEffect.TestCycle checkEffect)
           |> Started.asTask
-        status.Value <- SessionLifecycleStatus.Faulted (FaultReason.report "the host crashed")
+        status.Value <- SessionLifecycleStatus.Faulted(FaultReason.report "the host crashed", None)
         ready.SetResult()
         do! within "the check ending" completed.Task
         do! within "the effect ending" running

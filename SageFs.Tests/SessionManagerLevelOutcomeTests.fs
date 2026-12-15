@@ -229,7 +229,7 @@ let tests =
     testTask "WHY - a session whose worker is not Ready is not asked, and the state says it is not serving" {
       do! withHarness (fun h -> task {
         let! id, _ = readySession h
-        h.Mailbox.Post(SessionCommand.UpdateSessionStatus(id, SessionLifecycleStatus.Faulted (FaultReason.Reported "worker died")))
+        h.Mailbox.Post(SessionCommand.UpdateSessionStatus(id, SessionLifecycleStatus.Faulted(FaultReason.Reported "worker died", None)))
         h.Mailbox.Post(SessionCommand.ReloadObserved(id, deltaPending "Handlers.describe"))
         freshnessOf h id
         |> Expect.equal "not serving" (ReplFreshness.CannotLevel (1, [ "Handlers.describe" ], [ LevelBlocker.NotServing ]))

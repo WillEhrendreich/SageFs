@@ -218,7 +218,7 @@ module ReadyWaitSim =
     | Op.Fault ->
       match world.Status with
       | SessionLifecycleStatus.Stopped -> world, []
-      | _ -> settleAfter { world with Status = SessionLifecycleStatus.Faulted (FaultReason.report "the worker faulted") }
+      | _ -> settleAfter { world with Status = SessionLifecycleStatus.Faulted(FaultReason.report "the worker faulted", SessionLifecycleStatus.workerHandle world.Status) }
     | Op.Deadline which ->
       match policy, nth which world.Parked with
       | Policy.NeverTimesOut, _ -> world, []

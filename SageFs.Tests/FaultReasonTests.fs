@@ -45,16 +45,25 @@ let tests =
 
     testCase "WHY — a worker that reports Faulted without a reason produces an Unexplained, not a made-up cause" <| fun _ ->
       SessionLifecycleStatus.ofWorkerReport (SessionLifecycleStatus.Ready readyWorker) SessionStatus.Faulted
-      |> Expect.equal "the daemon says the worker reported it" (SessionLifecycleStatus.Faulted (FaultReason.Unexplained FaultOrigin.WorkerSelfReported))
+      |> Expect.equal "the daemon says the worker reported it, keeping the worker's handle" (SessionLifecycleStatus.Faulted(FaultReason.Unexplained FaultOrigin.WorkerSelfReported, Some readyWorker))
+
+    testCase "WHY — a faulted session still answers for its worker pid, so daemon shutdown can find and kill it (issue #199)" <| fun _ ->
+      let faulted = SessionLifecycleStatus.Faulted(FaultReason.Reported "warmup timed out", Some readyWorker)
+      SessionLifecycleStatus.workerPid faulted
+      |> Expect.equal "the faulted worker's pid survives the fault" (Some readyWorker.Pid)
+      SessionLifecycleStatus.workerHandle (SessionLifecycleStatus.Ready readyWorker)
+      |> Expect.equal "the handle carries across the transition" (Some readyWorker)
+      SessionLifecycleStatus.workerHandle faulted
+      |> Expect.equal "and stays readable while faulted" (Some readyWorker)
 
     testCase "WHY — a fault the daemon already recorded is not overwritten by a later poll" <| fun _ ->
-      let recorded = SessionLifecycleStatus.Faulted (FaultReason.Reported "Not all DLLs are found")
+      let recorded = SessionLifecycleStatus.Faulted(FaultReason.Reported "Not all DLLs are found", None)
       SessionLifecycleStatus.ofWorkerReport recorded SessionStatus.Ready
       |> Expect.equal "still the recorded fault" recorded
 
     testCase "WHY — only a faulted session has a fault reason" <| fun _ ->
       let reason = FaultReason.Reported "boom"
-      SessionLifecycleStatus.faultReason (SessionLifecycleStatus.Faulted reason)
+      SessionLifecycleStatus.faultReason (SessionLifecycleStatus.Faulted(reason, None))
       |> Expect.equal "faulted carries it" (Some reason)
       for status in [ SessionLifecycleStatus.Ready readyWorker; SessionLifecycleStatus.Stopped; SessionLifecycleStatus.Restarting PreviousWorker.ColdStart ] do
         SessionLifecycleStatus.faultReason status
@@ -62,13 +71,13 @@ let tests =
 
     testCase "WHY — health for an unexplained fault says so in the same words every other surface uses" <| fun _ ->
       let reason = FaultReason.Unexplained FaultOrigin.NotRecorded
-      match SessionHealth.classify (SessionLifecycleStatus.Faulted reason) [] None with
+      match SessionHealth.classify (SessionLifecycleStatus.Faulted(reason, None)) [] None with
       | SessionHealth.Failed text -> text |> Expect.equal "same text as describe" (FaultReason.describe reason)
       | other -> failtestf "expected Failed, got %A" other
 
     testCase "WHY — an agent is told the recorded reason when there is one, and that none was recorded when there is not" <| fun _ ->
-      FaultCause.ofStatus (SessionLifecycleStatus.Faulted (FaultReason.Reported "Not all DLLs are found"))
+      FaultCause.ofStatus (SessionLifecycleStatus.Faulted(FaultReason.Reported "Not all DLLs are found", None))
       |> Expect.equal "recorded" (FaultCause.Recorded "Not all DLLs are found")
-      FaultCause.ofStatus (SessionLifecycleStatus.Faulted (FaultReason.Unexplained FaultOrigin.NotRecorded))
+      FaultCause.ofStatus (SessionLifecycleStatus.Faulted(FaultReason.Unexplained FaultOrigin.NotRecorded, None))
       |> Expect.equal "unexplained" FaultCause.NoReasonRecorded
   ]

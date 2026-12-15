@@ -79,7 +79,7 @@ let tests =
     testTask "WHY — a rebuild that fails when no worker is serving is recorded as not serving" {
       do! withHarness (async { return Error buildFailed }) (fun harness -> task {
         let info = createSession harness
-        harness.Mailbox.Post(SessionCommand.UpdateSessionStatus(info.Id, SessionLifecycleStatus.Faulted (FaultReason.Reported "worker died")))
+        harness.Mailbox.Post(SessionCommand.UpdateSessionStatus(info.Id, SessionLifecycleStatus.Faulted(FaultReason.Reported "worker died", None)))
         let! result = restartWithRebuild harness info.Id
         result |> Expect.equal "the caller gets the error" (Error buildFailed)
         match rebuildOf harness info.Id with

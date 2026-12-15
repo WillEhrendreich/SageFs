@@ -162,7 +162,7 @@ module SessionTrust =
       | SessionLifecycleStatus.Starting _, _ -> IntegrationSettle.Phase.Starting progress
       | SessionLifecycleStatus.Restarting _, _ -> IntegrationSettle.Phase.Restarting progress
       | SessionLifecycleStatus.Building (reason, _), _ -> IntegrationSettle.Phase.Building (reason, progress)
-      | SessionLifecycleStatus.Faulted reason, _ -> IntegrationSettle.Phase.Faulted (FaultReason.describe reason)
+      | SessionLifecycleStatus.Faulted(reason, _), _ -> IntegrationSettle.Phase.Faulted (FaultReason.describe reason)
       | SessionLifecycleStatus.HostCrashed _, _ -> IntegrationSettle.Phase.HostCrashed
 
 [<RequireQualifiedAccess>]

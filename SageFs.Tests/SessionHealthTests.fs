@@ -81,12 +81,12 @@ let sessionHealthClassifyTests = testList "SessionHealth.classify" [
 
   testCase "WHY — Faulted must carry the real fault reason, not a generic label"
   <| fun _ ->
-    SessionHealth.classify (SessionLifecycleStatus.Faulted (FaultReason.Reported "boom")) [ myApp ] None
+    SessionHealth.classify (SessionLifecycleStatus.Faulted(FaultReason.Reported "boom", None)) [ myApp ] None
     |> Expect.equal "failed with reason" (SessionHealth.Failed "boom")
 
   testCase "WHY — a Faulted session with no recorded reason still reports Failed, not a blank verdict"
   <| fun _ ->
-    match SessionHealth.classify (SessionLifecycleStatus.Faulted (FaultReason.Unexplained FaultOrigin.NotRecorded)) [ myApp ] None with
+    match SessionHealth.classify (SessionLifecycleStatus.Faulted(FaultReason.Unexplained FaultOrigin.NotRecorded, None)) [ myApp ] None with
     | SessionHealth.Failed _ -> ()
     | other -> failwithf "expected Failed, got %A" other
 
@@ -219,7 +219,7 @@ let sessionHealthRebuildTests =
       let rebuildError = SageFsError.HardResetFailed "error FS0001: bad"
       let info =
         sessionInfoWith
-          (SessionLifecycleStatus.Faulted (FaultReason.Reported "the host is gone"))
+          (SessionLifecycleStatus.Faulted(FaultReason.Reported "the host is gone", None))
           (LastRebuild.Latest (RebuildOutcome.FailedStillServing (rebuildError, System.DateTime.UtcNow)))
       match SessionHealth.ofSession info None with
       | SessionHealth.Failed reason ->

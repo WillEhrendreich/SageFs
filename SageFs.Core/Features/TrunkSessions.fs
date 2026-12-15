@@ -50,6 +50,6 @@ module TrunkSessions =
     | SessionLifecycleStatus.Starting _ -> Reading.Settling (session, "the session is starting")
     | SessionLifecycleStatus.Building (reason, _) -> Reading.Settling (session, sprintf "the session is building: %s" reason)
     | SessionLifecycleStatus.Restarting _ -> Reading.Settling (session, "the session is restarting")
-    | SessionLifecycleStatus.Faulted reason -> unavailable (sprintf "the session faulted: %s" (FaultReason.describe reason))
+    | SessionLifecycleStatus.Faulted(reason, _) -> unavailable (sprintf "the session faulted: %s" (FaultReason.describe reason))
     | SessionLifecycleStatus.HostCrashed _ -> unavailable "the session's FSI host crashed; reset it to bring it back"
     | SessionLifecycleStatus.Stopped -> unavailable "the session is stopped"

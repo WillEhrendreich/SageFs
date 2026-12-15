@@ -35,12 +35,12 @@ let ofWorkerReportStickyTerminalTests =
   testList "SessionLifecycleStatus.ofWorkerReport — Faulted/Stopped are sticky" [
 
     testCase "WHY — a stale 'Starting' reply from a worker the daemon already faulted must not resurrect the session" <| fun _ ->
-      let current = SessionLifecycleStatus.Faulted (FaultReason.Reported "boom")
+      let current = SessionLifecycleStatus.Faulted(FaultReason.Reported "boom", None)
       SessionLifecycleStatus.ofWorkerReport current SessionStatus.Starting
       |> Expect.equal "a live-sounding reply must not undo a recorded fault" current
 
     testCase "WHY — the same holds for every non-terminal reply a lagging worker could send" <| fun _ ->
-      let current = SessionLifecycleStatus.Faulted (FaultReason.Reported "boom")
+      let current = SessionLifecycleStatus.Faulted(FaultReason.Reported "boom", None)
       [ SessionStatus.Starting; SessionStatus.Ready; SessionStatus.Evaluating
         SessionStatus.Building "restoring"; SessionStatus.Restarting ]
       |> List.iter (fun reported ->
@@ -86,7 +86,7 @@ let ofWorkerReportStickyTerminalTests =
     // keep it that way — health and the registry can never be made to
     // disagree by the one function that writes the registry back.
     testCase "WHY — health stays Failed no matter what a lagging worker reports afterward" <| fun _ ->
-      let current = SessionLifecycleStatus.Faulted (FaultReason.Reported "boom")
+      let current = SessionLifecycleStatus.Faulted(FaultReason.Reported "boom", None)
       [ SessionStatus.Starting; SessionStatus.Ready; SessionStatus.Evaluating; SessionStatus.Stopped ]
       |> List.iter (fun reported ->
         let reconciled = SessionLifecycleStatus.ofWorkerReport current reported

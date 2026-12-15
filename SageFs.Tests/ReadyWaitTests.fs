@@ -23,7 +23,7 @@ let private statuses : SessionLifecycleStatus list =
     SessionLifecycleStatus.Ready worker
     SessionLifecycleStatus.Evaluating worker
     SessionLifecycleStatus.Building ("compiling", worker)
-    SessionLifecycleStatus.Faulted (FaultReason.report "boom")
+    SessionLifecycleStatus.Faulted(FaultReason.report "boom", None)
     SessionLifecycleStatus.Restarting PreviousWorker.ColdStart
     SessionLifecycleStatus.Stopped ]
 
@@ -55,7 +55,7 @@ let readyWaitTests =
           ReadyWait.ofSession status LastRebuild.NeverRebuilt |> labelOf |> Expect.equal (sprintf "%A" status) "KeepParked"
 
       testCase "a Faulted or Stopped session fails the wait, with a reason" <| fun _ ->
-        for status in [ SessionLifecycleStatus.Faulted (FaultReason.report "boom"); SessionLifecycleStatus.Stopped ] do
+        for status in [ SessionLifecycleStatus.Faulted(FaultReason.report "boom", None); SessionLifecycleStatus.Stopped ] do
           match ReadyWait.ofSession status LastRebuild.NeverRebuilt with
           | ReadyWait.Verdict.Failed error -> SageFsError.describe error |> Expect.isNotEmpty "the failure says why"
           | other -> failtestf "%A should fail the wait, got %A" status other

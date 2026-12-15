@@ -117,7 +117,7 @@ let tests =
         |> Expect.equal "Ready replaces the crash" (SessionLifecycleStatus.Ready handle)
 
       testCase "a terminal Faulted is not undone by a worker that happens to report a crash" <| fun _ ->
-        let faulted = SessionLifecycleStatus.Faulted(FaultReason.Reported "gone")
+        let faulted = SessionLifecycleStatus.Faulted(FaultReason.Reported "gone", None)
         SessionLifecycleStatus.ofWorkerReport faulted crashed |> Expect.equal "sticky" faulted
 
       testCase "the worker's own report maps to Faulted state and says it is not alive" <| fun _ ->
@@ -173,7 +173,7 @@ let tests =
           |> Expect.equal (sprintf "%A while Ready" reported) WorkerHealthProbe.RegistryUpdate.NoChange
 
       testCase "a session the daemon already marked Faulted or Stopped is left alone" <| fun _ ->
-        for status in [ SessionLifecycleStatus.Faulted(FaultReason.Reported "x"); SessionLifecycleStatus.Stopped ] do
+        for status in [ SessionLifecycleStatus.Faulted(FaultReason.Reported "x", None); SessionLifecycleStatus.Stopped ] do
           sync status crashed |> Expect.equal "terminal" WorkerHealthProbe.RegistryUpdate.NoChange
     ]
 

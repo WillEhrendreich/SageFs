@@ -133,7 +133,7 @@ module SessionHealth =
     (warmup: WarmupContext option)
     : SessionHealth =
     match status with
-    | SessionLifecycleStatus.Faulted reason ->
+    | SessionLifecycleStatus.Faulted(reason, _) ->
       SessionHealth.Failed (FaultReason.describe reason)
     | SessionLifecycleStatus.HostCrashed(_, crash) ->
       SessionHealth.Failed (sprintf "%s %s" (HostCrash.describe crash) HostCrash.recovery)

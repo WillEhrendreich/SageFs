@@ -253,7 +253,7 @@ let trunkSessionTests =
       | other -> failtestf "an app that is starting should be settling, got %A" other
 
     testCase "a faulted, crashed or stopped session is unavailable and says why" <| fun _ ->
-      for status in [ SessionLifecycleStatus.Faulted (FaultReason.report "the build failed"); SessionLifecycleStatus.Stopped ] do
+      for status in [ SessionLifecycleStatus.Faulted(FaultReason.report "the build failed", None); SessionLifecycleStatus.Stopped ] do
         match TrunkSessions.read (session "aaaaaaa1" "/t" status AppRun.AppRunState.NotRunning) with
         | TrunkSessions.Reading.Settled { State = TrunkSessionState.Unavailable reason } -> reason |> Expect.isNotEmpty "a reason"
         | other -> failtestf "%A should be unavailable, got %A" status other

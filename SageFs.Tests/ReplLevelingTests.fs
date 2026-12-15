@@ -276,7 +276,7 @@ let refetchFateTests =
     [ starting pid
       ready pid
       WorkerProtocol.SessionLifecycleStatus.Building ("rebuilding", handle pid)
-      WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.report "boom")
+      WorkerProtocol.SessionLifecycleStatus.Faulted(WorkerProtocol.FaultReason.report "boom", None)
       WorkerProtocol.SessionLifecycleStatus.Stopped ]
 
   testList "RefetchGate.judgeRefetch" [

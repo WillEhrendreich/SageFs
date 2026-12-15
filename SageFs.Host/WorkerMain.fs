@@ -2324,6 +2324,19 @@ let run (sessionId: string) (requestedPort: int) = async {
     e.Cancel <- true
     try cts.Cancel() with :? ObjectDisposedException -> ())
 
+  // SIGTERM is not CancelKeyPress: a wedged worker (blocked in a faulted warmup
+  // eval) ignored plain SIGTERM forever because nothing cancelled or exited
+  // (issue #199). SIGTERM means stop now: cancel for the graceful path, then
+  // exit on a short fuse so a blocked eval thread cannot hold the process.
+  use sigterm =
+    System.Runtime.InteropServices.PosixSignalRegistration.Create(
+      System.Runtime.InteropServices.PosixSignal.SIGTERM,
+      fun context ->
+        context.Cancel <- false
+        try cts.Cancel() with :? ObjectDisposedException -> ()
+        System.Threading.Tasks.Task.Delay(Timeouts.gracefulShutdownWatchdog)
+        |> fun task -> task.ContinueWith(fun _ -> System.Environment.Exit(0)) |> ignore)
+
   AppDomain.CurrentDomain.ProcessExit.Add(fun _ ->
     try cts.Cancel() with :? ObjectDisposedException -> ())
 

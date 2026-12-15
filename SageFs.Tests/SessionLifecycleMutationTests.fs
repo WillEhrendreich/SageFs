@@ -52,7 +52,7 @@ let sessionLifecycleMutationTests = testList "SessionLifecycle mutations" [
   testCase "WHY — statusAfterExit_Abandoned_is_Faulted_with_description — give-up means faulted, described" <| fun () ->
     let error = SageFsError.RestartLimitExceeded(5, 5.0)
     SessionLifecycle.statusAfterExit None (SessionLifecycle.ExitOutcome.Abandoned error)
-    |> Expect.equal "Abandoned must map to Faulted carrying the error's description" (SessionLifecycleStatus.Faulted (FaultReason.report (SageFsError.describe error)))
+    |> Expect.equal "Abandoned must map to Faulted carrying the error's description" (SessionLifecycleStatus.Faulted(FaultReason.report (SageFsError.describe error), None))
 
   // ── RestartPolicy.decide ──────────────────────────────────────────────────
 

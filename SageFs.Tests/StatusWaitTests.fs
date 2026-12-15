@@ -190,7 +190,7 @@ let tests =
 
     testTask "a Faulted session never waits" {
       let h =
-        mkHarness (SessionLifecycleStatus.Faulted (FaultReason.report "build failed")) neverAwaited
+        mkHarness (SessionLifecycleStatus.Faulted(FaultReason.report "build failed", None)) neverAwaited
       let! json = getSessionStatusAwaiting h.Ctx "agent" (Some h.Sid) None 30
       let state, outcome, _ = read json
       outcome |> Expect.equal "a fault will not clear by waiting" "NotNeeded"
@@ -237,7 +237,7 @@ let tests =
     testTask "a session that faults while we wait is reported as Faulted" {
       let h =
         mkHarness starting (fun status _ ->
-          status.Value <- SessionLifecycleStatus.Faulted (FaultReason.report "warmup crashed")
+          status.Value <- SessionLifecycleStatus.Faulted(FaultReason.report "warmup crashed", None)
           Task.FromResult(Result.Error (SageFsError.WorkerSpawnFailed "warmup crashed")))
       let! json = getSessionStatusAwaiting h.Ctx "agent" (Some h.Sid) None 30
       let state, outcome, _ = read json

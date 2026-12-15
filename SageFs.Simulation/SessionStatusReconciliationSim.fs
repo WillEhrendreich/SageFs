@@ -67,7 +67,7 @@ module SessionStatusReconciliationSim =
   let private applyReal (current: SessionLifecycleStatus) (event: Event) : SessionLifecycleStatus =
     match event with
     | Event.Poll reported -> SessionLifecycleStatus.ofWorkerReport current reported
-    | Event.DaemonFault reason -> SessionLifecycleStatus.Faulted reason
+    | Event.DaemonFault reason -> SessionLifecycleStatus.Faulted(reason, SessionLifecycleStatus.workerHandle current)
     | Event.DaemonStop -> SessionLifecycleStatus.Stopped
     | Event.Restarted handle -> SessionLifecycleStatus.Starting handle
 
@@ -99,9 +99,10 @@ module SessionStatusReconciliationSim =
     | SessionStatus.Evaluating -> SessionLifecycleStatus.Evaluating (handle ())
     | SessionStatus.Building reason -> SessionLifecycleStatus.Building (reason, handle ())
     | SessionStatus.Faulted ->
-      SessionLifecycleStatus.Faulted (
+      SessionLifecycleStatus.Faulted(
         SessionLifecycleStatus.faultReason current
-        |> Option.defaultValue (FaultReason.Unexplained FaultOrigin.WorkerSelfReported))
+        |> Option.defaultValue (FaultReason.Unexplained FaultOrigin.WorkerSelfReported),
+        SessionLifecycleStatus.workerHandle current)
     | SessionStatus.HostCrashed crash -> SessionLifecycleStatus.HostCrashed (handle (), crash)
     | SessionStatus.Restarting -> SessionLifecycleStatus.Restarting (PreviousWorker.ofPid (SessionLifecycleStatus.workerPid current))
     | SessionStatus.Stopped -> SessionLifecycleStatus.Stopped
@@ -109,7 +110,7 @@ module SessionStatusReconciliationSim =
   let private applyTwin (current: SessionLifecycleStatus) (event: Event) : SessionLifecycleStatus =
     match event with
     | Event.Poll reported -> nonStickyOfWorkerReport current reported
-    | Event.DaemonFault reason -> SessionLifecycleStatus.Faulted reason
+    | Event.DaemonFault reason -> SessionLifecycleStatus.Faulted(reason, SessionLifecycleStatus.workerHandle current)
     | Event.DaemonStop -> SessionLifecycleStatus.Stopped
     | Event.Restarted handle -> SessionLifecycleStatus.Starting handle
 

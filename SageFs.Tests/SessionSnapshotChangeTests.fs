@@ -52,7 +52,7 @@ let statusOf (kind: StatusKind) : SessionLifecycleStatus =
   match kind with
   | StatusKind.Ready -> SessionLifecycleStatus.Ready { Pid = ownPid; Port = None }
   | StatusKind.Evaluating -> SessionLifecycleStatus.Evaluating { Pid = ownPid; Port = None }
-  | StatusKind.Faulted -> SessionLifecycleStatus.Faulted (FaultReason.report "history")
+  | StatusKind.Faulted -> SessionLifecycleStatus.Faulted(FaultReason.report "history", None)
   | StatusKind.Stopped -> SessionLifecycleStatus.Stopped
 
 let opOf (kind: byte) (pick: byte) : Op =

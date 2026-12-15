@@ -39,7 +39,7 @@ module ReadyWait =
     | _, LastRebuild.Latest (RebuildOutcome.InProgress _) -> Verdict.KeepParked
     | (SessionLifecycleStatus.Ready _ | SessionLifecycleStatus.Evaluating _), _ -> Verdict.Ready
     | (SessionLifecycleStatus.Starting _ | SessionLifecycleStatus.Restarting _ | SessionLifecycleStatus.Building _), _ -> Verdict.KeepParked
-    | SessionLifecycleStatus.Faulted reason, _ -> Verdict.Failed (SageFsError.WorkerSpawnFailed (FaultReason.describe reason))
+    | SessionLifecycleStatus.Faulted(reason, _), _ -> Verdict.Failed (SageFsError.WorkerSpawnFailed (FaultReason.describe reason))
     | SessionLifecycleStatus.HostCrashed (_, crash), _ -> Verdict.Failed (SageFsError.FsiHostCrashed crash)
 
   /// What a caller that was parked THROUGH a rebuild is told when that rebuild ends.

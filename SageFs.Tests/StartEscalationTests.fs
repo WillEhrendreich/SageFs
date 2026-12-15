@@ -157,7 +157,7 @@ let tests =
 
       testCase "WHY — the MCP and dashboard surfaces read a start failure as the whole explanation, never as 'no reason was recorded'" <| fun _ ->
         let _, failure = schedule StageHistory.NeverSeen first
-        let status = WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.StartTimedOut failure)
+        let status = WorkerProtocol.SessionLifecycleStatus.Faulted(WorkerProtocol.FaultReason.StartTimedOut failure, None)
         McpSessionRouting.FaultCause.ofStatus status
         |> Expect.equal "recorded, in words" (McpSessionRouting.FaultCause.Recorded (StartEscalation.describe failure))
 

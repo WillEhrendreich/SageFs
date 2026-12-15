@@ -198,7 +198,11 @@ module WorkerProtocol =
     | Evaluating of WorkerHandle
     /// Worker is running a dotnet build or similar multi-second compilation step.
     | Building of buildReason: string * worker: WorkerHandle
-    | Faulted of reason: FaultReason
+    /// The worker that faulted, when there is one: a warmup fault leaves the worker
+    /// process alive (wedged in its FSI eval), and losing its handle here is what made
+    /// it invisible to daemon shutdown and leaked it (issue #199). None only when no
+    /// worker was ever started or it already exited.
+    | Faulted of reason: FaultReason * worker: WorkerHandle option
     /// The worker process is alive and still has its handle, but its FSI host died on its own. Not dead: a
     /// reset through that worker is how the session comes back.
     | HostCrashed of worker: WorkerHandle * crash: HostCrash
@@ -215,7 +219,8 @@ module WorkerProtocol =
       | SessionLifecycleStatus.Building(_, w) -> Some w.Pid
       | SessionLifecycleStatus.HostCrashed(w, _) -> Some w.Pid
       | SessionLifecycleStatus.Restarting previous -> PreviousWorker.pid previous
-      | SessionLifecycleStatus.Faulted _ | SessionLifecycleStatus.Stopped -> None
+      | SessionLifecycleStatus.Faulted(_, w) -> w |> Option.map (fun w -> w.Pid)
+      | SessionLifecycleStatus.Stopped -> None
 
     let workerPort = function
       | SessionLifecycleStatus.Starting w
@@ -223,12 +228,24 @@ module WorkerProtocol =
       | SessionLifecycleStatus.Evaluating w -> w.Port
       | SessionLifecycleStatus.Building(_, w) -> w.Port
       | SessionLifecycleStatus.HostCrashed(w, _) -> w.Port
-      | SessionLifecycleStatus.Faulted _
+      | SessionLifecycleStatus.Faulted(_, w) -> w |> Option.bind (fun w -> w.Port)
+      | SessionLifecycleStatus.Restarting _
+      | SessionLifecycleStatus.Stopped -> None
+
+    /// The handle of the worker this status is about, when it has one. Transitions into
+    /// Faulted carry it forward (`Faulted` without it loses the pid daemon shutdown needs).
+    let workerHandle = function
+      | SessionLifecycleStatus.Starting w
+      | SessionLifecycleStatus.Ready w
+      | SessionLifecycleStatus.Evaluating w -> Some w
+      | SessionLifecycleStatus.Building(_, w) -> Some w
+      | SessionLifecycleStatus.HostCrashed(w, _) -> Some w
+      | SessionLifecycleStatus.Faulted(_, w) -> w
       | SessionLifecycleStatus.Restarting _
       | SessionLifecycleStatus.Stopped -> None
 
     let faultReason = function
-      | SessionLifecycleStatus.Faulted reason -> Some reason
+      | SessionLifecycleStatus.Faulted(reason, _) -> Some reason
       | _ -> None
 
     /// True for a status with no live worker and nothing coming back on its
@@ -331,7 +348,7 @@ module WorkerProtocol =
       | SessionStatus.Ready -> attributed SessionLifecycleStatus.Ready
       | SessionStatus.Evaluating -> attributed SessionLifecycleStatus.Evaluating
       | SessionStatus.Building reason -> attributed (fun handle -> SessionLifecycleStatus.Building (reason, handle))
-      | SessionStatus.Faulted -> SessionLifecycleStatus.Faulted (FaultReason.Unexplained FaultOrigin.WorkerSelfReported)
+      | SessionStatus.Faulted -> SessionLifecycleStatus.Faulted (FaultReason.Unexplained FaultOrigin.WorkerSelfReported, workerHandle current)
       | SessionStatus.HostCrashed crash -> attributed (fun handle -> SessionLifecycleStatus.HostCrashed (handle, crash))
       | SessionStatus.Restarting -> SessionLifecycleStatus.Restarting (PreviousWorker.ofPid (workerPid current))
       | SessionStatus.Stopped -> SessionLifecycleStatus.Stopped

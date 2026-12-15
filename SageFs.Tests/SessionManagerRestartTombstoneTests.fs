@@ -206,7 +206,7 @@ let sessionManagerRestartTombstoneTests =
         |> Expect.isTrue
           "invalid worker ready transport should fault the session instead of installing a broken proxy"
         SessionLifecycleStatus.workerPid session.Info.Status
-        |> Expect.equal "faulted tombstone clears worker pid after invalid worker ready" None
+        |> Expect.equal "faulted tombstone retains the live worker pid after invalid worker ready, so shutdown can find it (issue #199)" (Some workerPid)
         session.WorkerBaseUrl
         |> Expect.equal "faulted tombstone clears base url after invalid worker ready" ""
         let! looksPending = pendingProxyLooksPending session.Proxy

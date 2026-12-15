@@ -44,7 +44,7 @@ let private notLive =
   [ "Stopped", SessionLifecycleStatus.Stopped
     "Restarting", SessionLifecycleStatus.Restarting (PreviousWorker.Was 4242)
     "Restarting cold", SessionLifecycleStatus.Restarting PreviousWorker.ColdStart
-    "Faulted", SessionLifecycleStatus.Faulted (FaultReason.Reported "boom") ]
+    "Faulted", SessionLifecycleStatus.Faulted(FaultReason.Reported "boom", None) ]
 
 let private live =
   [ "Starting", SessionLifecycleStatus.Starting handle

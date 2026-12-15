@@ -112,7 +112,7 @@ let tests =
     }
 
     testTask "WHY — a faulted session writes the Faulted shape with the reason" {
-      let info = infoWith "cc33dd44" (SessionLifecycleStatus.Faulted (FaultReason.Reported "warmup failed")) WorkflowTypes.SessionWorkflow.Interactive
+      let info = infoWith "cc33dd44" (SessionLifecycleStatus.Faulted(FaultReason.Reported "warmup failed", None)) WorkflowTypes.SessionWorkflow.Interactive
       let ctx = ctxFor [ info ] noProxy (Ok "")
       let! text = getSessionStatus ctx "agent" (Some "cc33dd44") None
       text

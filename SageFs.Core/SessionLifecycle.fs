@@ -73,4 +73,4 @@ module SessionLifecycle =
     match outcome with
     | ExitOutcome.Graceful -> SessionLifecycleStatus.Stopped
     | ExitOutcome.RestartAfter _ -> SessionLifecycleStatus.Restarting (PreviousWorker.ofPid exitedWorkerPid)
-    | ExitOutcome.Abandoned err -> SessionLifecycleStatus.Faulted (FaultReason.report (SageFsError.describe err))
+    | ExitOutcome.Abandoned err -> SessionLifecycleStatus.Faulted (FaultReason.report (SageFsError.describe err), None)

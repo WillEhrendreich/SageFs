@@ -201,10 +201,10 @@ module McpSessionRouting =
   module FaultCause =
     let ofStatus (status: WorkerProtocol.SessionLifecycleStatus) : FaultCause =
       match status with
-      | WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.Reported reason) when not (System.String.IsNullOrWhiteSpace reason) ->
+      | WorkerProtocol.SessionLifecycleStatus.Faulted(WorkerProtocol.FaultReason.Reported reason, _) when not (System.String.IsNullOrWhiteSpace reason) ->
         FaultCause.Recorded reason
       // A start that ran out of patience on every attempt: the whole explanation, not "no reason recorded".
-      | WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.StartTimedOut failure) ->
+      | WorkerProtocol.SessionLifecycleStatus.Faulted(WorkerProtocol.FaultReason.StartTimedOut failure, _) ->
         FaultCause.Recorded (StartEscalation.describe failure)
       | WorkerProtocol.SessionLifecycleStatus.Stopped -> FaultCause.Stopped
       // default policy: this is only called for a status that's already been

@@ -96,7 +96,7 @@ let tests =
     testTask "WHY - the faulted shape carries it: a faulted session still says whether its last build is behind the files" {
       do! SourceStateFixtures.using (fun project -> task {
         let faulted (info: WorkerProtocol.SessionInfo) =
-          { info with Status = WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.Reported "warmup failed") }
+          { info with Status = WorkerProtocol.SessionLifecycleStatus.Faulted(WorkerProtocol.FaultReason.Reported "warmup failed", None) }
         use! status = statusOf (unroutable (ctxOver project faulted))
         status.RootElement.GetProperty("state").GetString() |> Expect.equal "the session is faulted" "Faulted"
         status.RootElement.TryGetProperty "sourceState" |> fst |> Expect.isTrue "and the field is there" })

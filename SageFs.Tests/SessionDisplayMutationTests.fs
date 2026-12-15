@@ -74,13 +74,13 @@ let sessionDisplayMutationTests = testList "SessionDisplay mutations" [
     |> Expect.equal "Starting must display Starting even with old LastActivity" SessionDisplayStatus.Starting
 
   testCase "WHY — faulted_with_reason_carries_the_exact_reason_through — the reason must not be dropped or replaced with a generic string" <| fun () ->
-    let info = mkInfo (SessionLifecycleStatus.Faulted (FaultReason.Reported "OutOfMemoryException")) now
+    let info = mkInfo (SessionLifecycleStatus.Faulted(FaultReason.Reported "OutOfMemoryException", None)) now
     SessionDisplay.displayStatus now info
     |> Expect.equal "Faulted(Some reason) must carry that EXACT reason into the display status" (SessionDisplayStatus.Faulted "OutOfMemoryException")
 
   testCase "WHY — faulted_with_no_reason_uses_the_shared_text — an unexplained fault must say so in the one wording every surface uses, not an empty string and not a sentence of this surface's own" <| fun () ->
     let reason = FaultReason.Unexplained FaultOrigin.NotRecorded
-    let info = mkInfo (SessionLifecycleStatus.Faulted reason) now
+    let info = mkInfo (SessionLifecycleStatus.Faulted(reason, None)) now
     SessionDisplay.displayStatus now info
     |> Expect.equal "an unexplained fault displays exactly what FaultReason.describe says" (SessionDisplayStatus.Faulted (FaultReason.describe reason))
 

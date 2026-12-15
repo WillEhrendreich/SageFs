@@ -220,7 +220,7 @@ let private statuses : SessionLifecycleStatus list =
     SessionLifecycleStatus.Ready worker
     SessionLifecycleStatus.Evaluating worker
     SessionLifecycleStatus.Building ("compiling", worker)
-    SessionLifecycleStatus.Faulted (FaultReason.report "boom")
+    SessionLifecycleStatus.Faulted(FaultReason.report "boom", None)
     SessionLifecycleStatus.Restarting PreviousWorker.ColdStart
     SessionLifecycleStatus.Stopped ]
 

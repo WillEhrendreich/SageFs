@@ -135,7 +135,7 @@ let manager =
           timeOut harness info.Id
         harness.StartCalls() |> Expect.equal "one start per attempt, and none after the last" StartEscalation.MaxAttempts
         (match (getSession harness info.Id).Info.Status with
-         | SessionLifecycleStatus.Faulted (FaultReason.StartTimedOut failure) ->
+         | SessionLifecycleStatus.Faulted(FaultReason.StartTimedOut failure, None) ->
            failure.Attempts |> Expect.equal "every attempt is counted" StartEscalation.MaxAttempts
            failure.Stage |> Expect.equal "what it waited for" StartStage.WorkerPort
            failure.Tier |> Expect.equal "the tier it ran on" Timeouts.machineTier

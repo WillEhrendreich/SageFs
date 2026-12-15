@@ -376,12 +376,12 @@ let ttlClientActivityWindowTests = testList "ttlClientActivityWindow" [
 let isUsableSessionStatusTests = testList "isUsableSessionStatus" [
 
   testCase "WHY — a Faulted session is NOT usable (the exact bug: a dead tombstone must not block TTL)" <| fun _ ->
-    SageFs.WorkerProtocol.SessionLifecycleStatus.Faulted (SageFs.WorkerProtocol.FaultReason.Reported "worker exited")
+    SageFs.WorkerProtocol.SessionLifecycleStatus.Faulted(SageFs.WorkerProtocol.FaultReason.Reported "worker exited", None)
     |> isUsableSessionStatus
     |> Expect.isFalse "a faulted, permanently-dead session must not count as live"
 
   testCase "WHY — a Faulted session with no reason is also NOT usable" <| fun _ ->
-    SageFs.WorkerProtocol.SessionLifecycleStatus.Faulted (SageFs.WorkerProtocol.FaultReason.Unexplained SageFs.WorkerProtocol.FaultOrigin.NotRecorded)
+    SageFs.WorkerProtocol.SessionLifecycleStatus.Faulted(SageFs.WorkerProtocol.FaultReason.Unexplained SageFs.WorkerProtocol.FaultOrigin.NotRecorded, None)
     |> isUsableSessionStatus
     |> Expect.isFalse "faulted is faulted regardless of whether a reason was recorded"
 

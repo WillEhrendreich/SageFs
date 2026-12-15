@@ -312,7 +312,7 @@ module SageFsEffectHandler =
         | SessionLifecycleStatus.Starting _ -> SessionDisplayStatus.Starting
         | SessionLifecycleStatus.Evaluating _ -> SessionDisplayStatus.Running
         | SessionLifecycleStatus.Building _ -> SessionDisplayStatus.Running
-        | SessionLifecycleStatus.Faulted reason -> SessionDisplayStatus.Faulted (FaultReason.describe reason)
+        | SessionLifecycleStatus.Faulted(reason, _) -> SessionDisplayStatus.Faulted (FaultReason.describe reason)
         | SessionLifecycleStatus.HostCrashed(_, crash) -> SessionDisplayStatus.Faulted (HostCrash.describe crash)
         | SessionLifecycleStatus.Restarting _ -> SessionDisplayStatus.Restarting
         | SessionLifecycleStatus.Stopped -> SessionDisplayStatus.Stopped

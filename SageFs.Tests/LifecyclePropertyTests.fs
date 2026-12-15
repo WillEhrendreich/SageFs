@@ -91,7 +91,7 @@ let lifecyclePropertyTests = testList "SessionLifecycle properties" [
         | SessionLifecycle.ExitOutcome.RestartAfter _ ->
           status |> Expect.equal "RestartAfter→Restarting, keeping the exited worker's pid" (SessionLifecycleStatus.Restarting (PreviousWorker.Was 4242))
         | SessionLifecycle.ExitOutcome.Abandoned err ->
-          status |> Expect.equal "Abandoned→Faulted with the abandonment's own reason" (SessionLifecycleStatus.Faulted (FaultReason.report (SageFsError.describe err)))
+          status |> Expect.equal "Abandoned→Faulted with the abandonment's own reason" (SessionLifecycleStatus.Faulted(FaultReason.report (SageFsError.describe err), None))
 
   testPropertyWithConfig propConfig "exhausted policy always gives up" <|
     fun () ->

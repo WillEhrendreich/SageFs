@@ -1751,7 +1751,7 @@ module McpTools =
       let previousStatus =
         info
         |> Option.map (fun sessionInfo -> sessionInfo.Status)
-        |> Option.defaultValue (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.Unexplained WorkerProtocol.FaultOrigin.NotRecorded))
+        |> Option.defaultValue (WorkerProtocol.SessionLifecycleStatus.Faulted(WorkerProtocol.FaultReason.Unexplained WorkerProtocol.FaultOrigin.NotRecorded, None))
       do! setSnapshotStatus ctx sid (startingWhileReset previousStatus)
       notifyElm ctx (TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Starting))
       let! routeResult =
@@ -1777,7 +1777,7 @@ module McpTools =
           | _ -> ""
         return sprintf "%sSession reset successfully. All previous definitions have been cleared." warning
       | Ok (WorkerProtocol.WorkerResponse.ResetResult(_, Error err)) ->
-        do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.report (SageFsError.describe err)))
+        do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted(WorkerProtocol.FaultReason.report (SageFsError.describe err), None))
         notifyElm ctx (TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Faulted (SageFsError.describe err)))
         return sprintf "Error: %s" (SageFsError.describeForAgent err)
       | Ok other ->
@@ -1787,7 +1787,7 @@ module McpTools =
         let err = routeErrorMessage msg
         match routeErrorIsTransportFailure msg with
         | true ->
-          do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.report err))
+          do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted(WorkerProtocol.FaultReason.report err, None))
           notifyElm ctx (
             TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Faulted err))
         | false ->
@@ -1804,7 +1804,7 @@ module McpTools =
       let previousStatus =
         info
         |> Option.map (fun sessionInfo -> sessionInfo.Status)
-        |> Option.defaultValue (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.Unexplained WorkerProtocol.FaultOrigin.NotRecorded))
+        |> Option.defaultValue (WorkerProtocol.SessionLifecycleStatus.Faulted(WorkerProtocol.FaultReason.Unexplained WorkerProtocol.FaultOrigin.NotRecorded, None))
       do! setSnapshotStatus ctx sid (startingWhileReset previousStatus)
       notifyElm ctx (TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Starting))
       let! routeResult =
@@ -1827,7 +1827,7 @@ module McpTools =
           | _ -> ""
         return Ok (sprintf "%sSession reset successfully. All previous definitions have been cleared." warning)
       | Ok (WorkerProtocol.WorkerResponse.ResetResult(_, Error err)) ->
-        do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.report (SageFsError.describe err)))
+        do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted(WorkerProtocol.FaultReason.report (SageFsError.describe err), None))
         notifyElm ctx (TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Faulted (SageFsError.describe err)))
         return Error err
       | Ok other ->
@@ -1837,7 +1837,7 @@ module McpTools =
         let reason = routeErrorMessage msg
         match routeErrorIsTransportFailure msg with
         | true ->
-          do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted (WorkerProtocol.FaultReason.report reason))
+          do! setSnapshotStatus ctx sid (WorkerProtocol.SessionLifecycleStatus.Faulted(WorkerProtocol.FaultReason.report reason, None))
           notifyElm ctx (
             TuiEvent.SessionStatusChanged (sid, SessionDisplayStatus.Faulted reason))
           return Error (SageFsError.WorkerCommunicationFailed (sid, reason))

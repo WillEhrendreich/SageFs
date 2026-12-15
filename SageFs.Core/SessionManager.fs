@@ -322,17 +322,26 @@ module SessionManager =
   let private withAppSlot (slot: AppRun.AppSlot) (session: ManagedSession) : ManagedSession =
     { session with AppGeneration = slot.Generation; Info = { session.Info with App = slot.State } }
 
-  let private faultedTombstoneWith (reason: FaultReason) (session: ManagedSession) =
+  let private faultedTombstoneWith (reason: FaultReason) (worker: WorkerHandle option) (session: ManagedSession) =
     { session with
         Proxy = pendingProxy
         WorkerBaseUrl = ""
         Info =
           { session.Info with
-              Status = SessionLifecycleStatus.Faulted reason
+              Status = SessionLifecycleStatus.Faulted(reason, worker)
               LastActivity = DateTime.UtcNow } }
 
+  /// A still-living worker keeps its handle in the tombstone, so daemon shutdown can
+  /// find and kill it (issue #199: warmup-faulted workers outlived `sagefs stop`).
+  /// A worker that already exited clears it: its pid may be recycled, and killing a
+  /// recycled pid would kill an innocent process.
+  let private liveWorkerOf (session: ManagedSession) : WorkerHandle option =
+    match session.Process.HasExited with
+    | true -> None
+    | false -> SessionLifecycleStatus.workerHandle session.Info.Status
+
   let private faultedTombstone (message: string) (session: ManagedSession) =
-    faultedTombstoneWith (FaultReason.report message) session
+    faultedTombstoneWith (FaultReason.report message) (liveWorkerOf session) session
 
   /// How WorkerReadyCommit.plan reads and updates a session. A committed swap
   /// retires the old worker, and any app it hosted with it.
@@ -549,7 +558,7 @@ module SessionManager =
                 OnFaulted = fun reason -> inbox.Post(SessionCommand.WorkerReportedFaulted(id, workerPid, reason))
                 OnTimedOut =
                   fun reason ->
-                    inbox.Post(SessionCommand.UpdateSessionStatus(id, SessionLifecycleStatus.Faulted (FaultReason.report reason)))
+                    inbox.Post(SessionCommand.UpdateSessionStatus(id, SessionLifecycleStatus.Faulted(FaultReason.report reason, Some { Pid = workerPid; Port = None })))
                     onSessionFaulted id reason }
             Fetches =
               { Label = SessionId.value id
@@ -801,17 +810,22 @@ module SessionManager =
                   inbox.Post(SessionCommand.RebuildCompleted(id, buildResult, reply))
                 }, ct)
                 stateInFlight
-              match SessionLifecycleStatus.workerPid session.Info.Status with
-              | Some _ ->
+              match session.Info.Status with
+              | SessionLifecycleStatus.Starting _
+              | SessionLifecycleStatus.Ready _
+              | SessionLifecycleStatus.Evaluating _
+              | SessionLifecycleStatus.Building _ ->
                 // Build first: the live worker keeps serving the last good build
                 // for the whole build, so a build that fails (a typo mid-edit)
                 // never costs the user a working session. Only a good build swaps
                 // in the replacement, spawn-first. The worker loads shadow
-                // copies, so the build never fights it for file locks.
+                // copies, so the build never fights it for file locks. A faulted
+                // session is not serving even though its (wedged) worker handle
+                // survives in the tombstone for shutdown, so it cold-restarts below.
                 Instrumentation.tagSpan span [ "restart.decision", box "build_first" ]
                 Instrumentation.succeedSpan span
                 return buildInBackground (ManagerState.recordRebuild id (RebuildOutcome.InProgress DateTime.UtcNow) (ManagerState.setRebuildInFlight id reply state))
-              | None ->
+              | _ ->
               // No live worker (faulted or stopped): nothing to keep serving.
               Instrumentation.tagSpan span [ "restart.decision", box "cold_restart" ]
               // The old worker leaves on a side thread while the build runs: nothing here waits for it.
@@ -1067,7 +1081,7 @@ module SessionManager =
               Log.warn "[SessionManager] Session %s could not start: %s" (SessionId.value id) message
               onSessionReady id
               onSessionFaulted id message
-              return ManagerState.addSession id (faultedTombstoneWith reason session) state
+              return ManagerState.addSession id (faultedTombstoneWith reason (liveWorkerOf session) session) state
           | None -> return state
 
         | SessionCommand.WorkerHealthProbeMissed(id, workerProcess, worker, reason) ->
@@ -1122,7 +1136,7 @@ module SessionManager =
               Instrumentation.activeSessions.Add(-1L)
               Instrumentation.succeedSpan span
               let reason = sprintf "Worker process exited with code %d (abandoned after max retries)" exitCode
-              let tombstone = faultedTombstone reason session
+              let tombstone = faultedTombstoneWith (FaultReason.report reason) None session
               let newState = ManagerState.addSession id tombstone state
               onSessionReady id
               onSessionFaulted id reason
@@ -1285,8 +1299,8 @@ module SessionManager =
             // given: the fault is real, the cause unknown, and nobody guesses one.
             let resolvedStatus =
               match newStatus, SessionLifecycleStatus.faultReason session.Info.Status with
-              | SessionLifecycleStatus.Faulted (FaultReason.Unexplained _), Some ((FaultReason.Reported _ | FaultReason.StartTimedOut _) as kept) ->
-                SessionLifecycleStatus.Faulted kept
+              | SessionLifecycleStatus.Faulted(FaultReason.Unexplained _, worker), Some ((FaultReason.Reported _ | FaultReason.StartTimedOut _) as kept) ->
+                SessionLifecycleStatus.Faulted(kept, worker)
               // default policy: every other SessionLifecycleStatus is used
               // verbatim — the only special case this command handles is a
               // fault that gives no reason while one is already on record; any
@@ -1496,7 +1510,7 @@ module SessionManager =
           | SessionCommand.AwaitReady(_, reply) ->
             tryReply reply (Error (SageFsError.Unexpected ex))
           | SessionCommand.RefetchLiveTestingState(_, reply) ->
-            tryReply reply (Error (WorkerPostReady.RefetchRefusal.WorkerNotReady (SessionLifecycleStatus.Faulted (FaultReason.report ex.Message))))
+            tryReply reply (Error (WorkerPostReady.RefetchRefusal.WorkerNotReady (SessionLifecycleStatus.Faulted(FaultReason.report ex.Message, None))))
           | SessionCommand.ClaimRun(_, _, reply) ->
             tryReply reply (Error (SageFsError.Unexpected ex))
           | SessionCommand.ClaimStop(_, reply) ->

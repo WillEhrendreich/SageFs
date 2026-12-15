@@ -145,7 +145,7 @@ module SessionDisplay =
       | false -> SessionDisplayStatus.Running
     | SessionLifecycleStatus.Starting _ ->
       SessionDisplayStatus.Starting
-    | SessionLifecycleStatus.Faulted reason ->
+    | SessionLifecycleStatus.Faulted(reason, _) ->
       SessionDisplayStatus.Faulted (FaultReason.describe reason)
     | SessionLifecycleStatus.HostCrashed(_, crash) ->
       // The main-area fault notice and the card reason both use this text. Carrying only the
