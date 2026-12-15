@@ -21,11 +21,11 @@ claims: oracle-owns-the-verdict
 
 ## why
 
-A lemming can finish with polished prose and still miss the task. The harness clears the sessions and scores the run outside the sandbox. The oracle reads the stream, the diff and the filesystem, so the model's account stays a report rather than the verdict (`scripts/lemmings/LemRun/Oracles.fs:2#verdict`). A task without an oracle has no verdict and is scored as a harness error (`scripts/lemmings/LemRun/Oracles.fs:12#HarnessError`).
+A lemming can finish with polished prose and still miss the task. A lemming is one scored model run against a task; the harness clears its sessions and scores the run outside the sandbox, the isolated scoring environment the run cannot touch. The oracle reads the stream, the diff and the filesystem, so the model's account stays a report rather than the verdict (`scripts/lemmings/LemRun/Oracles.fs:2#verdict`). A task without an oracle has no verdict and is scored as a harness error (`scripts/lemmings/LemRun/Oracles.fs:12#HarnessError`).
 
 Each task names its own proof. `parseSeed` refuses changes under `DemoEnv.Tests/` before it runs the suite (`scripts/lemmings/LemRun/Oracles.fs:87#StartsWith`). `sagefsSmallFix` requires exactly one changed file and builds the candidate's file beside the repository tests (`scripts/lemmings/LemRun/Oracles.fs:116#CopyRoot`). `sagefsReplEval` checks four runtime values and refuses source edits. The smoke task needs a completed `get_daemon_status` event in the stream (`scripts/lemmings/LemRun/Oracles.fs:184#tool_completed`).
 
-The sample keeps the first lesson small. `DemoEnv.parseSeed` takes an already-read string and returns an integer option (`scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs:38#parseSeed`). The oracle judges the fix through the project's tests while protecting those tests from the lemming.
+The sample keeps the first lesson small. `DemoEnv.parseSeed` takes the seed text as an option and returns an integer option, so a missing seed stays missing (`scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs:38#parseSeed`). The oracle judges the fix through the project's tests while protecting those tests from the lemming.
 
 <figure class="thesis-diagram">
   <p><em>Figure omitted: A paper-cutout diagram: a terminal slip holding only an exit code ends at a crossed mark; three evidence slips, an exit code, a suite summary and a protected-directory check, feed one bench that stamps a single pass seal; a missing summary falls into a dashed empty slot.</em></p>
@@ -47,7 +47,7 @@ Follow the task mapping. It returns an optional oracle, and the dispatch at the 
 the decisive line is `scripts/lemmings/LemRun/Oracles.fs:33#option`.
 
 ```proof
-grep -n 'let private changedOrUntracked' scripts/lemmings/LemRun/Oracles.fs
+grep -n 'let forTask' scripts/lemmings/LemRun/Oracles.fs
 ---
-61:let private changedOrUntracked (c: Context) : string list =
+33:let forTask (task: string) : Oracle option =
 ```

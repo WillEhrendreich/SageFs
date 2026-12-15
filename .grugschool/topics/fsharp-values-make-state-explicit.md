@@ -101,6 +101,8 @@ throwing for an unsupported protocol type makes malformed input escape the decod
 2. add a hypothetical MergeEvidence case and find the compiler's stop in byGit.
 3. run the Result window below. follow the bind from Request to Response, then predict the first error that stops the walk.
 
+Worked answers: (1) every EvalOutcome match without a wildcard stops the build, one error per match. (2) `byGit` has no wildcard, so the compiler stops there and names the missing case. (3) the fold stops at the first type the codec cannot represent and returns that error.
+
 the decisive line is SageFs.FsiHost/FsiProtocol.fs:287#List.fold.
 
 ```proof

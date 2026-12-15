@@ -234,8 +234,6 @@ docs/doc.md	docs/doc.md
 skills/sagefs/doc.md	skills/sagefs/doc.md
 doc.md	doc.md
 docs/designs/doc.md	docs/designs/doc.md
-project-tools-agent-hooks.html	project-tools-agent-hooks.html
-reference.html	reference.html
 docs/FRICTION-FEEDBACK-2026-12-06.md	docs/FRICTION-FEEDBACK-2026-12-06.md
 docs/RELEASE-FOCUS-2026-12-06.md	docs/RELEASE-FOCUS-2026-12-06.md
 docs/demo-checklist-2026-12-12.md	docs/demo-checklist-2026-12-12.md
@@ -268,3 +266,4 @@ docs/school-documents.md	docs/school-documents.md
 art/diagram-daemon-worker.svg	art/diagram-daemon-worker.svg
 docs/handoffs/idle-s-01-1212.md	docs/handoffs/idle-s-01-1212.md
 docs/handoffs/marketplace-trusted-publishing-401-2026-12-14.md	docs/handoffs/marketplace-trusted-publishing-401-2026-12-14.md
+docs/fd-canary/fdshim.c	docs/fd-canary/fdshim.c

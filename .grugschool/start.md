@@ -2,6 +2,8 @@
 
 This school teaches one codebase. SageFs hosts F# interactive sessions with a project already loaded. Editors and agents share one daemon. It assumes you can write code. The route starts on the index.
 
+The cave holds 46 pages. The five-step journey on the door samples the first five; lesson footers count through all 46, so a step number past five is the cave continuing, not the journey.
+
 ## the ladder
 
 The six rungs name depth of reasoning, independence and responsibility. Each topic page carries the level it teaches.

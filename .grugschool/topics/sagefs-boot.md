@@ -34,7 +34,7 @@ The command line is a closed set. `Verb.all` reads every union case through refl
   <figcaption>The daemon's mailbox and registry shelf sit beside its session workers. Boot seats settings and port ownership before those workers start.</figcaption>
 </figure>
 
-Temp cleanup fails closed. A directory needs a recorded owner pid and proof that the owner is gone. A missing marker, a live owner or an owner whose liveness cannot be determined leaves the directory alone (`SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone`, `SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown`). The daemon writes its own marker and runs the sweep at startup and on a timer (`SageFs/DaemonMode.fs:135#daemon.pid`).
+Temp cleanup fails closed. A directory needs a recorded owner pid and proof that the owner is gone. A missing marker, a live owner or an owner whose liveness cannot be determined leaves the directory alone (`SageFs.Core/OrphanTempDirSweep.fs:65#OwnerLiveness.Gone`, `SageFs.Core/OrphanTempDirSweep.fs:67#OwnerLiveness.Unknown`). The daemon writes its own marker and re-runs the sweep on a timer (`SageFs/DaemonMode.fs:135#daemon.pid`, `SageFs/DaemonMode.fs:4363#15-minute`).
 
 ## what breaks
 

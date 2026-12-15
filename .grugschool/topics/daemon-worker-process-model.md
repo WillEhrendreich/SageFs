@@ -3,7 +3,7 @@ tier: 1
 class: architectural-interpretation
 concepts: daemon-worker-model, worker-per-session, http-sse-client-edge, separate-fsi-host
 covers: SageFs/Program.fs, SageFs.Core/SessionManager.fs, SageFs.Host/Program.fs
-already: You have run or used SageFs and know the difference between one long-running process and a child process it spawns.
+already: You can tell one long-running process from a child process it spawns. The words daemon, FSI host, MCP and SSE are defined where they first appear below.
 learns: This page traces one session from the daemon through the per-session worker to the isolated FSI host, so you can say which process evaluates user code.
 tools: proof, grill, quiz-why, demon-watch, claim, oracle, mutation
 diagram: art/diagram-daemon-worker.svg
@@ -28,7 +28,7 @@ flowchart LR
 
 ## why
 
-SageFs starts one long-running daemon by default. `runDaemon` resolves the connection settings and hands the process to `DaemonMode.run` (SageFs/Program.fs:446#DaemonMode.run). The dashboard, MCP agents and editor integrations are clients of that daemon (SageFs/Program.fs:1199#integrations).
+SageFs starts one long-running daemon by default. `runDaemon` resolves the connection settings and hands the process to `DaemonMode.run` (SageFs/Program.fs:446#DaemonMode.run). The daemon's own help text names the dashboard, MCP agents and editor integrations as its clients (SageFs/Program.fs:1199#integrations). Three words carry the rest of this page: FSI is F# Interactive, the eval host each session runs in; MCP is the tool protocol agents call; SSE is the server-sent events stream the dashboard reads.
 
 Each session gets a worker subprocess. `SessionManager` supervises those workers through one mailbox, and each managed session carries a spawned worker, a process, a proxy and a worker URL (SageFs.Core/SessionManager.fs:11#ROLE, SageFs.Core/SessionManager.fs:24#WorkerSpawn.SpawnedWorker, SageFs.Core/SessionManager.fs:30#endpoint). When the worker reports its port, the manager installs an HTTP proxy for that session (SageFs.Core/SessionManager.fs:309#HttpWorkerClient.httpProxy).
 
@@ -87,7 +87,7 @@ grep -n "let psi = ProcessStartInfo" SageFs.Core/FsiHostClient.fs
 634:    let psi = ProcessStartInfo(options.Dotnet)
 ```
 
-The build widens that line to the launch: the host client runs `dotnet` with the host DLL as its last argument, after the muxer options for the project's libraries. The host is a child process of the worker, and the worker never evaluates user code itself.
+The build widens that line to the launch: the host client runs `dotnet` with the muxer options for the project's libraries first (SageFs.Core/FsiHostClient.fs:636#HostAdaptation.muxerOptions), then the host DLL, then the settings snapshot arguments (SageFs.Core/FsiHostClient.fs:641#SettingsInForce.current). The host is a child process of the worker, and the worker never evaluates user code itself.
 
 The decisive line for the attach is SageFs.Core/IsolatedFsiSession.fs:816#ProcessId.
 
