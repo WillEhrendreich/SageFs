@@ -11,6 +11,11 @@ let sqliteVersion () : string =
   command.CommandText <- "select sqlite_version()"
   string (command.ExecuteScalar())
 
+/// Reads a connection string with Microsoft.Data.SqlClient, whose portable assembly throws for every call: it can only
+/// answer if the assembly for this machine's runtime loaded.
+let sqlClientDataSource (connectionString: string) : string =
+  Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString).DataSource
+
 /// A native library no package ships and no machine has.
 [<DllImport("sagefs_fixture_no_such_native_library")>]
 extern int missingNative()

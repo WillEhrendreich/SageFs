@@ -418,15 +418,19 @@ module NativeAssets =
         | PackagesRead _ -> None)
     { Runtime = machine.Running; Compatible = compatibleRuntimes machine; Packages = packages }, problems
 
-  /// This machine's facts for the assets files the daemon named, reading the real filesystem.
-  let currentFacts (assetsFiles: string list) : NativeFacts * string list =
+  /// The machine this process runs on.
+  let currentMachine () : MachineRuntime =
     let os =
       match RuntimeInformation.IsOSPlatform OSPlatform.Windows, RuntimeInformation.IsOSPlatform OSPlatform.OSX with
       | true, _ -> "win"
       | _, true -> "osx"
       | _ -> "linux"
     let arch = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
-    factsFrom File.ReadAllText Directory.Exists { Running = RuntimeInformation.RuntimeIdentifier; Os = os; Arch = arch } assetsFiles
+    { Running = RuntimeInformation.RuntimeIdentifier; Os = os; Arch = arch }
+
+  /// This machine's facts for the assets files the daemon named, reading the real filesystem.
+  let currentFacts (assetsFiles: string list) : NativeFacts * string list =
+    factsFrom File.ReadAllText Directory.Exists (currentMachine ()) assetsFiles
 
   /// Names the daemon passes the assets files in, separated by the platform's path separator.
   let splitFileList (value: string) : string list =
