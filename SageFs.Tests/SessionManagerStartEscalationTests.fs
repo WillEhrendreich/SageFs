@@ -135,11 +135,12 @@ let manager =
           timeOut harness info.Id
         harness.StartCalls() |> Expect.equal "one start per attempt, and none after the last" StartEscalation.MaxAttempts
         (match (getSession harness info.Id).Info.Status with
-         | SessionLifecycleStatus.Faulted(FaultReason.StartTimedOut failure, None) ->
+         | SessionLifecycleStatus.Faulted(FaultReason.StartTimedOut failure, Some worker) ->
            failure.Attempts |> Expect.equal "every attempt is counted" StartEscalation.MaxAttempts
            failure.Stage |> Expect.equal "what it waited for" StartStage.WorkerPort
            failure.Tier |> Expect.equal "the tier it ran on" Timeouts.machineTier
            failure.Budgets |> List.pairwise |> List.forall (fun (a, b) -> b > a) |> Expect.isTrue "each attempt was given more"
+           worker.Pid |> Expect.equal "the still-running worker keeps its handle in the tombstone, so daemon shutdown can kill it (#199)" (Process.GetCurrentProcess().Id)
          | other -> failtestf "expected a start failure, got %A" other)
         harness.FaultedEvents.Count |> Expect.equal "one fault callback" 1
         let message = harness.FaultedEvents.[0] |> snd
