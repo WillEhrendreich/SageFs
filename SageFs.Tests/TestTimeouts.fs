@@ -776,10 +776,11 @@ module TestTimeouts =
   /// How long a save waited for the compiler before it was dropped, as the compiler-busy event
   /// reports it.
   let compilerQueueWaited = secs 60.
-  /// How long the compiler-busy journey holds the eval queue: far past the drain bound
-  /// (patchOutcome), so the second save's bounded wait expires first. The journey ends on
-  /// the verdict it is waiting for, not on this elapsing.
-  let heldEvalHold = mins 2.
+  /// How long the compiler-busy journey holds the eval queue: past the second save's
+  /// bounded queue wait (compilerQueueWaited), so that expiry fires while the hold
+  /// still stands. The journey ends on the verdict it is waiting for, not on this
+  /// elapsing, and the short margin keeps the next run's queue clean.
+  let heldEvalHold = secs 70.
   /// The eval budget a save ran out of, as the timed-out event reports it.
   let reloadEvalBudget = mins 5.
   /// How much older than the build a source file is when it was written well before it.
