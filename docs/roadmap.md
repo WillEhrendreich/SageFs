@@ -11,9 +11,9 @@ Every item that is not built yet links to a plan in [docs/plans](plans/README.md
 
 The horizons are guesses about distance and I'm not promising dates. Things move, and the order below is my best current read. If something here matters to you and it's far away, tell me. That moves things more than anything else does.
 
-On the page today: Now 0, Next 7, Later 21, Exploring 20. Already built: 65.
+On the page today: Now 0, Next 8, Later 21, Exploring 20. Already built: 65.
 
-## Next (7)
+## Next (8)
 
 _Designed, or close to it, and queued behind Now. Weeks to a couple of months._
 
@@ -25,6 +25,7 @@ _Designed, or close to it, and queued behind Now. Weeks to a couple of months._
 
 - [ ] **A REPL eval changes the running app.** An eval reaches an app you started from FSI, but not one started with run_app, where only saved files get through. There are two ways in. One writes the evaluated declaration to source and lets save, build and delta carry it, which costs the build. That one is in: an eval that names its file and line writes the declaration back, journaled so it undoes, and it is now driven end to end against a running run_app app in our own tests. The eval writes the declaration back, the file change reaches the worker, and the running app serves the new code. Measured here, the whole route takes about 5.6 seconds, most of it the build. The other grafts FSI's own IL into a delta. In a spike that worked and was served in milliseconds, but the IL lives in the FSI host and the delta chain lives in the worker, and nobody has worked out how it crosses. That one isn't built. ([how-hot-reload-works.md](how-hot-reload-works.md), [repl-eval-reaches-the-running-app.md](plans/repl-eval-reaches-the-running-app.md))
 - [ ] **A save that touches private code stays a delta.** A run_app save to a handler that reads an unedited `let mutable private` value, or calls a private function of its own file, restarts the app today and loses every live value. The planner refuses those edits for reasons that only hold for the FSI patch, and the metadata delta rebuilds the app's own assembly, so I want the route to send them there and the counter to survive the save. ([how-hot-reload-works.md](how-hot-reload-works.md), [decisions.md](decisions.md), [delta-route-carries-more-edits.md](plans/delta-route-carries-more-edits.md))
+- [ ] **Hot reload detours work on ARM64.** On arm64 the detour stack misses shared generic bodies: MonoMod has no generic-context stub patterns for ARM64, a masked-first-byte pattern bug skips start-anchored patterns, and the SageFs canary reads the precode stub. Lukasz Krzywizna found all three and his PRs are accepted (MonoMod fork branch reorganize, SageFs master); they are reserved here as awaiting external contribution, with the ten-second version: integrate MonoMod first, propagate through LibHarmony into the committed nupkg, then the SageFs canary. Tier promotion (a detour surviving recompilation) is tracked separately inside the plan; the call-counting register must not be changed in isolation. ([arm64-hot-reload-contributor-fixes.md](plans/arm64-hot-reload-contributor-fixes.md))
 
 ### The REPL
 
