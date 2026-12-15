@@ -462,7 +462,11 @@ let analyzerFindings : (string * int) list =
     // 213 -> 215: signature_at_caret's flat MCP params (strings for file/routing,
     // ints for line/column). Approved; the route takes single-case wrappers and
     // the pure decision is a typed module, so only the MCP edge carries this.
-    "SageFs/SAGE-005", 215
+    // 215 -> 217: enable_hot_reload and disable_hot_reload gained the flat
+    // session_id string param (issue #200), joining working_directory in the
+    // string group. Approved on the same terms: the MCP edge carries flat
+    // strings and the routing decision itself is typed (resolveSessionId).
+    "SageFs/SAGE-005", 217
     "SageFs/SAGE-006", 3
     "SageFs/SAGE-007", 100
     "SageFs/SAGE-009", 42 ]
