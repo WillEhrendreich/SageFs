@@ -231,6 +231,18 @@ let middlewareGuardTests =
       let response, _ = hotReloadingMiddleware passThroughNext (request, makeState ())
       response.EvaluatedCode
       |> Flip.Expect.equal "middleware should still forward the injected request without crashing" (injectNoInlining request.Code)
+
+    testCase "an eval that defined nothing has no reload outcome, so it cannot replace the last save's" <| fun () ->
+      reachedForRunningProcess DetourReport.empty
+      |> Flip.Expect.isFalse "1 + 1 re-points nothing and was never going to"
+
+    testCase "a definition that was tried and did not land still has an outcome" <| fun () ->
+      [ { DetourReport.empty with Redirected = [ "Util.label" ] }
+        { DetourReport.empty with Ineffective = [ "Util.label" ] }
+        { DetourReport.empty with Failures = [ "Util.label: no" ] }
+        { DetourReport.empty with Bindings = [ BindingOutcome.NeitherLegRedirected("Util.count", "no") ] } ]
+      |> List.forall reachedForRunningProcess
+      |> Flip.Expect.isTrue "silence here would hide a failed re-point"
   ]
 
 /// Tests that mkReloadingState registers NuGet package directories

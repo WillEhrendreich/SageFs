@@ -1314,16 +1314,16 @@ and `web`. `livetesting` is a different workflow (tests re-run as you type).
 
 WORKFLOW:
 1. Call this tool. It returns a JSON with `patched`, `workerPort`, `health`,
-   `disabledByEnvVar`, and `nextSteps`.
-2. In a Hot Reload session the outcome is AlreadyActive. Start your app
-   (run_app, or evaluate webapp.Run()) and save a watched .fs file.
+   `disabledByEnvVar`, `nextSteps` and, in a Hot Reload session, `watchedCount`.
+2. In a Hot Reload session the outcome is AlreadyActive. Start your app (run_app,
+   or evaluate webapp.Run()) and save a watched .fs file. At 0, no save reloads;
+   null means the worker did not say.
 3. In an Interactive or Live Testing session the outcome is RequiresLiveMode
    and nothing is patched. `nextSteps` says how to switch. The switch
    (`switch_workflow target=hotreload`) restarts the session's worker, so
    REPL definitions and cell state are lost.
 
-Safe to call repeatedly: it only reads the session's workflow.
-
+Safe to call repeatedly: it only reads the session's workflow and watched count.
 If the env var SAGEFS_DEVRELOAD=0 is set, the tool returns `disabledByEnvVar:
 true`. The env var is the process-wide kill switch for hot reload.""")>]
     member _.enable_hot_reload(
@@ -1377,10 +1377,10 @@ true`. The env var is the process-wide kill switch for hot reload.""")>]
             else
                 match workflow with
                 | SageFs.WorkflowTypes.SessionWorkflow.HotReload _ ->
-                    return resultJson HotReloadOutcome.AlreadyActive true workerPort "Active (the session runs the Hot Reload workflow)" false
-                        [| "Hot reload is already on: this session was created in the Hot Reload workflow."
-                           "Start your web app (run_app, or eval webapp.Run()); connected browsers auto-refresh on save."
-                           "Edit any watched .fs file to see the reload fire." |]
+                    let! watched = SageFs.HotReloadWatch.ask workerPort
+                    let reply = resultJson HotReloadOutcome.AlreadyActive true workerPort "Active (the session runs the Hot Reload workflow)" false (SageFs.HotReloadWatch.nextSteps watched)
+                    SageFs.HotReloadWatch.addTo reply.Fields watched
+                    return HotReloadReply.ofJson reply.Outcome reply.Fields
                 | SageFs.WorkflowTypes.SessionWorkflow.Interactive
                 | SageFs.WorkflowTypes.SessionWorkflow.LiveTesting ->
                     let modeLabel = SageFs.WorkflowTypes.SessionWorkflow.label workflow

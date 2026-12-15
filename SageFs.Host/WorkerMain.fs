@@ -1865,8 +1865,8 @@ let run (sessionId: string) (requestedPort: int) = async {
               | FileWatcher.FileChangeAction.Reload filePath ->
                 match HotReloadState.isWatched filePath !result.HotReloadStateRef with
                 | false ->
-                  Log.debug "File changed but not in hot-reload watch set: %s (watched: %d files)"
-                    (IO.Path.GetFileName filePath) (HotReloadState.watchedCount !result.HotReloadStateRef)
+                  Log.debug "File changed but not in hot-reload watch set: %s (watched: %d files)" (IO.Path.GetFileName filePath) (HotReloadState.watchedCount !result.HotReloadStateRef)
+                  Features.ReloadBroadcast.broadcastUnwatchedSave workerConfig.Workflow (IO.Path.GetFileName filePath)
                 | true ->
                 let! handling =
                   match routeFor filePath with

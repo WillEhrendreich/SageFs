@@ -386,7 +386,7 @@ The reply of `send_fsharp_code` is sized for the agent that reads it ([`EvalPrin
 
 | Tool | What it does |
 |:---|:---|
-| `enable_hot_reload` | Turn on file watching and hot reload for the session. |
+| `enable_hot_reload` | Say whether the session has hot reload and how to get it if not. Changes nothing. In a Hot Reload session `watchedCount` is the number of files hot reload watches; at 0 no save reloads, and `nextSteps` says how to watch files. |
 | `disable_hot_reload` | Turn it off. |
 | `reset_hot_reload_state` | List the live state a save kept when you edited its initializer (binding, kept value, waiting initializer), or pass a binding to run only that initializer in the running app. |
 | `set_reflection_read_mode` | Show how hot reload watches values read through reflection (the mode, whether the watch is on, and any question a hot reflective loop raised), or pass `exact-every-read`, `mark-on-reflect` or `probe-callers` to switch the running app. No restart. See [Hot Reload](hot-reload.md#reflection-reads). |

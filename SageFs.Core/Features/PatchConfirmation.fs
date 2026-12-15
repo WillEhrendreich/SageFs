@@ -132,6 +132,7 @@ let start (watched: WatchedDecl list) (outcome: ReloadOutcome) : Begun =
   | ReloadOutcome.CompilerBusy _
   | ReloadOutcome.EvalTimedOut _
   | ReloadOutcome.Unchanged _
+  | ReloadOutcome.NotWatched _
   | ReloadOutcome.WatcherOverflow _
   | ReloadOutcome.NeverEntered _ -> Begun.NothingToWatch outcome
 

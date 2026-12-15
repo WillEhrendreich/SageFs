@@ -248,6 +248,7 @@
         <Compile Include="McpScratchPadViews.fs" />
         <!-- The decompose and journal tool bodies, out of Mcp.fs, so each answers with a typed refusal. -->
         <Compile Include="McpJournalViews.fs" />
+        <Compile Include="HotReloadWatch.fs" />
         <Compile Include="McpTools.fs" />
         <Compile Include="McpResources.fs" />
         <Compile Include="AgentGuidance.fs" />

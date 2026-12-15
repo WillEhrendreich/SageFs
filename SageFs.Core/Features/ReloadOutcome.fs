@@ -409,6 +409,9 @@ type ReloadOutcome =
   /// The file's declarations are byte-identical to what the running build already has. Not a reload and
   /// not a failure: there is nothing to fetch and nothing for the user to do.
   | Unchanged of fileName: string
+  /// The file was saved in a Hot Reload session and hot reload is not watching it, so the save was dropped before anything
+  /// was compiled. The running app is untouched, and the remedy is to watch the file.
+  | NotWatched of fileName: string
   /// The file-watch buffer overflowed under `directory`, so events were lost and the session was reset
   /// as a precaution. The save may not have been picked up; saving again is the remedy.
   | WatcherOverflow of directory: string
@@ -448,6 +451,7 @@ module ReloadOutcome =
     | ReloadOutcome.CompilerBusy _
     | ReloadOutcome.EvalTimedOut _
     | ReloadOutcome.Unchanged _
+    | ReloadOutcome.NotWatched _
     | ReloadOutcome.WatcherOverflow _ -> false
 
   /// The outcome of a failed evaluation. The only way to build `CompileFailed` or `EvalFailed` from a cause, so a
@@ -473,6 +477,7 @@ module ReloadOutcome =
     | ReloadOutcome.CompilerBusy _
     | ReloadOutcome.EvalTimedOut _
     | ReloadOutcome.Unchanged _
+    | ReloadOutcome.NotWatched _
     | ReloadOutcome.WatcherOverflow _ -> PatchMechanism.NoPatch
 
   /// A browser reload is honest only when the bytes it will fetch may be new.
@@ -500,6 +505,7 @@ module ReloadOutcome =
     | ReloadOutcome.CompilerBusy _
     | ReloadOutcome.EvalTimedOut _
     | ReloadOutcome.Unchanged _
+    | ReloadOutcome.NotWatched _
     | ReloadOutcome.WatcherOverflow _ -> false
 
   /// One line, always carrying the count when there was one — the
@@ -579,8 +585,14 @@ module ReloadOutcome =
       sprintf "%s did not finish compiling within %.0fs, so nothing was applied and the app is still serving the last good code" fileName budget.TotalSeconds
     | ReloadOutcome.Unchanged fileName ->
       sprintf "%s saved — no declaration changed" fileName
+    | ReloadOutcome.NotWatched fileName ->
+      sprintf "%s was saved, but hot reload is not watching it, so the save was not applied" fileName
     | ReloadOutcome.WatcherOverflow directory ->
       sprintf "The file-watch buffer overflowed under %s, so SageFs can't tell exactly what changed there. It reset the session to bring it back in sync with disk." directory
+
+  /// How to put files in the watch set. Said by a dropped save and by `enable_hot_reload`, so the two agree.
+  let howToWatch =
+    "Watch the file from the Hot Reload panel on the dashboard, or start the daemon with SAGEFS_HOT_RELOAD_ALL_FILES=1 to watch every project file, then save again. run_app watches the files of the app it starts."
 
   /// What to do next, when there is something to do. `None` means the outcome
   /// is already resolved and the user needs no instruction.
@@ -611,6 +623,7 @@ module ReloadOutcome =
     | ReloadOutcome.EvalTimedOut _ ->
       Some "Save again, or hard-reset the session if the file keeps timing out."
     | ReloadOutcome.Unchanged _ -> None
+    | ReloadOutcome.NotWatched _ -> Some howToWatch
     | ReloadOutcome.WatcherOverflow _ ->
       Some "If you were mid-save, save that file again to make sure the change was picked up."
 
@@ -649,6 +662,7 @@ module ReloadOutcome =
       | ReloadOutcome.CompilerBusy _
       | ReloadOutcome.EvalTimedOut _
       | ReloadOutcome.Unchanged _
+      | ReloadOutcome.NotWatched _
       | ReloadOutcome.WatcherOverflow _ -> outcome
 
   /// Folds the bindings a save KEPT into what its patch did. Only outcomes
@@ -677,5 +691,6 @@ module ReloadOutcome =
     | _ :: _, ReloadOutcome.CompilerBusy _
     | _ :: _, ReloadOutcome.EvalTimedOut _
     | _ :: _, ReloadOutcome.Unchanged _
+    | _ :: _, ReloadOutcome.NotWatched _
     | _ :: _, ReloadOutcome.WatcherOverflow _
     | _ :: _, ReloadOutcome.KeptLiveState _ -> outcome

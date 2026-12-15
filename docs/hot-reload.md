@@ -551,6 +551,19 @@ SageFs logs that it's doing so.
 
 ### File watching
 
+A Hot Reload session starts with no file in its watch set, and a save of a file that
+is not in it changes nothing in the running app. The save ends as `NotWatched` and
+says so. There are three ways to watch files:
+
+- `run_app` watches the source files of the project it starts. A library has no app
+  to start, so use one of the other two.
+- The Hot Reload panel on the dashboard watches one file, a directory or all of them.
+- `SAGEFS_HOT_RELOAD_ALL_FILES=1`, set before the daemon starts, watches every
+  project file in every session.
+
+`enable_hot_reload` returns the number of watched files as `watchedCount`, or `null`
+when the worker does not answer.
+
 A save only reaches SageFs if something is watching the directory. The daemon
 roots one recursive watcher at each session's working directory, and
 `bin`, `obj`, `.git`, `node_modules`, `.runs`, `artifacts` and nested checkouts

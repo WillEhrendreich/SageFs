@@ -52,6 +52,7 @@ let private caseOf (outcome: ReloadOutcome) : ReloadCase =
   | ReloadOutcome.CompilerBusy _ -> ReloadCase.CompilerBusy
   | ReloadOutcome.EvalTimedOut _ -> ReloadCase.EvalTimedOut
   | ReloadOutcome.Unchanged _ -> ReloadCase.Unchanged
+  | ReloadOutcome.NotWatched _ -> ReloadCase.NotWatched
   | ReloadOutcome.WatcherOverflow _ -> ReloadCase.WatcherOverflow
 
 /// The case name a client branches on, taken from the one token table the daemon also reads its cases
@@ -104,6 +105,7 @@ let private refusalsIn (outcome: ReloadOutcome) : DevReload.ReloadRefusal list =
   | ReloadOutcome.CompilerBusy _
   | ReloadOutcome.EvalTimedOut _
   | ReloadOutcome.Unchanged _
+  | ReloadOutcome.NotWatched _
   | ReloadOutcome.WatcherOverflow _
   | ReloadOutcome.CompileFailed _ -> []
 
@@ -125,6 +127,7 @@ let private keptIn (outcome: ReloadOutcome) : DevReload.KeptStateReport list =
   | ReloadOutcome.CompilerBusy _
   | ReloadOutcome.EvalTimedOut _
   | ReloadOutcome.Unchanged _
+  | ReloadOutcome.NotWatched _
   | ReloadOutcome.WatcherOverflow _ -> []
 
 /// Where callers in other files stand right now, read when a report is built. A worker sets it once, to a function over its
@@ -165,6 +168,7 @@ let reportWith (callers: CallerState.CallersState) (outcome: ReloadOutcome) : De
     | ReloadOutcome.CompilerBusy _
     | ReloadOutcome.EvalTimedOut _
     | ReloadOutcome.Unchanged _
+    | ReloadOutcome.NotWatched _
     | ReloadOutcome.WatcherOverflow _ -> 0, 0
     | ReloadOutcome.KeptLiveState(patched, considered, _, _) -> patched, considered
     // Applied is not live: a pending patch has had nothing confirmed yet.
@@ -282,6 +286,7 @@ let eventWith (callers: CallerState.CallersState) (outcome: ReloadOutcome) : Dev
   | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Patched _) -> DevReload.Patched report
   | ReloadOutcome.Restarted _ -> DevReload.Restarted report
   | ReloadOutcome.NoEffect _
+  | ReloadOutcome.NotWatched _
   | ReloadOutcome.RestartRequired _ -> DevReload.NotApplied report
   // The structured diagnostics that make the browser overlay clickable are
   // attached by the caller that HAS them (`broadcastEvalFailure` in the worker);
@@ -321,6 +326,14 @@ let broadcastEvent (evt: DevReload.DevReloadEvent) =
 /// Tell every connected client what this save did. The only terminal broadcast
 /// a save pipeline should make.
 let broadcastOutcome (outcome: ReloadOutcome) = broadcastEvent (eventOf outcome)
+
+/// A save of a file that is not in the watch set. Only the Hot Reload workflow promises that a save does something, so only
+/// there is dropping it news; a REPL or Live Testing session stays quiet.
+let broadcastUnwatchedSave (workflow: WorkflowTypes.SessionWorkflow) (fileName: string) =
+  match workflow with
+  | WorkflowTypes.SessionWorkflow.HotReload _ -> broadcastOutcome (SageFs.Features.ReloadOutcome.ReloadOutcome.NotWatched fileName)
+  | WorkflowTypes.SessionWorkflow.Interactive
+  | WorkflowTypes.SessionWorkflow.LiveTesting -> ()
 
 /// What the browser overlay calls a compiler diagnostic's severity. Exhaustive: a new severity does not compile until the
 /// overlay has a word for it.

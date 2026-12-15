@@ -308,6 +308,28 @@ let reloadBroadcastTests =
       | other -> failtestf "a watch overflow must be NotApplied, got %A" other
     }
 
+    // WHY — a Hot Reload session starts with no file watched, and the save used to be dropped with a debug log line. The
+    // user then read the next eval's "0 of 0" as the result of the save.
+    test "WHY — a save of an unwatched file is reported in a Hot Reload session, and says how to watch it" {
+      withClient (fun reader ->
+        Broadcast.broadcastUnwatchedSave (SageFs.WorkflowTypes.SessionWorkflow.HotReload SageFs.WorkflowTypes.BrowserRefreshConfig.defaults) "Util.fs"
+        match drain reader with
+        | [ DevReloadEvent.NotApplied report as evt ] ->
+          evt |> DevReloadEvent.refreshes |> Expect.isFalse "nothing was applied, so there is nothing to fetch"
+          report.Outcome |> Expect.equal "a client can branch on it" "NotWatched"
+          report.Message |> Expect.stringContains "names the file" "Util.fs"
+          report.SuggestedAction |> Expect.stringContains "names the dashboard route" "Hot Reload panel"
+          report.SuggestedAction |> Expect.stringContains "names the watch-all variable" "SAGEFS_HOT_RELOAD_ALL_FILES=1"
+        | other -> failtestf "expected one NotApplied event, got %A" other)
+    }
+
+    test "WHY — the other workflows never promised a reload, so an unwatched save there says nothing" {
+      withClient (fun reader ->
+        Broadcast.broadcastUnwatchedSave SageFs.WorkflowTypes.SessionWorkflow.Interactive "Util.fs"
+        Broadcast.broadcastUnwatchedSave SageFs.WorkflowTypes.SessionWorkflow.LiveTesting "Util.fs"
+        drain reader |> Expect.isEmpty "no event")
+    }
+
     // WHY — the SSE payload is the actual contract with the page. A refresh
     // must be a refresh on the wire and a non-event must not be.
     test "WHY — the wire distinguishes a refresh from a non-event" {

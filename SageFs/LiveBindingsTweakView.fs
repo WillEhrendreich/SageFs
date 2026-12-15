@@ -517,6 +517,7 @@ type ReloadSituation =
   | EvalDidNotFinish
   | LiveValueKept
   | CompilerBusy
+  | FileNotWatched
   | WatcherOverflow
 
 module ReloadSituation =
@@ -534,6 +535,7 @@ module ReloadSituation =
     | ReloadCase.CompilerBusy -> ReloadSituation.CompilerBusy
     | ReloadCase.EvalTimedOut -> ReloadSituation.EvalDidNotFinish
     | ReloadCase.Unchanged -> ReloadSituation.NothingChanged
+    | ReloadCase.NotWatched -> ReloadSituation.FileNotWatched
     | ReloadCase.WatcherOverflow -> ReloadSituation.WatcherOverflow
 
   /// The one sentence for a situation, and its tone. Each begins with what the write did (it is in the file), then what hot reload did
@@ -552,6 +554,8 @@ module ReloadSituation =
     | ReloadSituation.LiveValueKept -> "Saved to the file. A live value was kept instead of being reset.", Tone.Notice
     | ReloadSituation.CompilerBusy ->
       "Saved to the file, but it was not compiled because the previous compile still held the compiler. Save again once it clears.", Tone.Bad
+    | ReloadSituation.FileNotWatched ->
+      "Saved to the file, but hot reload is not watching it, so the app did not take it. Watch the file in the Hot Reload panel, then save again.", Tone.Bad
     | ReloadSituation.WatcherOverflow ->
       "Saved to the file, but the file watch lost track of changes and the session was reset. Save that file again to make sure the change was picked up.", Tone.Bad
 
