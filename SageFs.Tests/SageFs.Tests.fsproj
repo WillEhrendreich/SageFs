@@ -346,6 +346,7 @@
         <Compile Include="EntryProbeTests.fs" />
         <Compile Include="ProbeRegistryCommitTests.fs" />
         <Compile Include="GenericReloadTests.fs" />
+        <Compile Include="TierPromotionTests.fs" />
         <Compile Include="PatchConfirmationTests.fs" />
         <Compile Include="PatchAnnouncerTests.fs" />
         <Compile Include="PatchConfirmationSimTests.fs" />
