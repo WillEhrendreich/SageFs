@@ -76,7 +76,7 @@ let private mcpContextFor (model: SageFsModel) (callerSession: string) : McpCont
     GetProcessTelemetry = fun () -> None }
 
 let private listFor (model: SageFsModel) (callerSession: string) : System.Threading.Tasks.Task<string> =
-  listTests (mcpContextFor model callerSession) None None
+  listTests (mcpContextFor model callerSession) None None None None
 
 let private originsOf (cycle: LiveTestCycleState) : TestOrigin list =
   cycle.TestState.DiscoveredTests |> Array.map (fun t -> t.Origin) |> List.ofArray
@@ -84,6 +84,27 @@ let private originsOf (cycle: LiveTestCycleState) : TestOrigin list =
 [<Tests>]
 let tests =
   testList "list_tests session scope" [
+
+    testTask "WHY — list_tests with an explicit session_id lists THAT session's tests, not the caller's active one (issue #200)" {
+      let sidA = WorkerProtocol.SessionId.newId ()
+      let sidB = WorkerProtocol.SessionId.newId ()
+      let a = WorkerProtocol.SessionId.value sidA
+      let b = WorkerProtocol.SessionId.value sidB
+      let aTests = testNames |> List.map (fun n -> mkTest n (TestOrigin.SourceMapped (fileA, 7))) |> Array.ofList
+      let model =
+        SageFsModel.initial ()
+        |> step (TuiEvent.SessionCreated (mkSnap sidA dirA))
+        |> step (TuiEvent.SessionSwitched (None, a))
+        |> step (TuiEvent.TestsDiscovered (a, aTests))
+        |> step (TuiEvent.SessionCreated (mkSnap sidB dirB))
+        |> step (TuiEvent.TestsDiscovered (b, reflected ()))
+      // Caller is A (active); naming B by session_id lists B's cycle.
+      let! (listing: string) = listTests (mcpContextFor model a) (Some b) None None None
+      let doc = JsonDocument.Parse listing
+      doc.RootElement.GetProperty("TotalCount").GetInt32()
+      |> Expect.equal "B's own two tests are listed" 2
+      listing.Contains dirA |> Expect.isFalse "A's directory is not named"
+    }
 
     testTask "list_tests answers from the calling session's cycle, not the active session's" {
       let sidA = WorkerProtocol.SessionId.newId ()

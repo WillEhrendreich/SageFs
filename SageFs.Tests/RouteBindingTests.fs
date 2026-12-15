@@ -334,6 +334,24 @@ let admitTests =
       testCase "a session id a call volunteers is held to the binding on every kind of tool too" <| fun () ->
         for tool in [ listing; daemonWide; cohort; reading; creating ] do
           admit checkoutA (call tool (Some sessionB) (Some dirOfA)) |> isRefusedWith (sprintf "%s naming session B" tool) (function RouteRefusal.SessionOutsideBinding _ -> true | _ -> false)
+      testCase "WHY — a session whose directory is the symlink-resolved spelling of a subdirectory of the checkout is inside it (issue #198: macOS /tmp vs /private/tmp)" <| fun () ->
+        let tempRoot = IO.Path.Combine(IO.Path.GetTempPath(), "sagefs-route-symlink-" + Guid.NewGuid().ToString("N"))
+        let realCheckout = IO.Path.Combine(tempRoot, "real", "checkout")
+        let realSub = IO.Path.Combine(realCheckout, "sub")
+        IO.Directory.CreateDirectory(realSub) |> ignore
+        let alias = IO.Path.Combine(tempRoot, "alias")
+        IO.Directory.CreateSymbolicLink(alias, IO.Path.Combine(tempRoot, "real")) |> ignore
+        try
+          let withNoMarkers = fun _ -> false
+          // Token minted with the alias spelling, session stored under the real spelling.
+          RouteGate.directoryWithin withNoMarkers (IO.Path.Combine(alias, "checkout")) realSub
+          |> Expect.isTrue "real subdir is inside the alias-spelled checkout root"
+          RouteGate.directoryWithin withNoMarkers realCheckout (IO.Path.Combine(alias, "checkout", "sub"))
+          |> Expect.isTrue "alias subdir is inside the real-spelled checkout root"
+          RouteGate.directoryWithin withNoMarkers realCheckout (IO.Path.Combine(tempRoot, "real", "elsewhere"))
+          |> Expect.isFalse "a sibling outside the checkout stays outside through the alias"
+        finally
+          try IO.Directory.Delete(tempRoot, true) with _ -> ()
     ]
 
     testList "every refusal carries the rule and the next action" [

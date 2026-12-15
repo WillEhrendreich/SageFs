@@ -52,6 +52,7 @@ let tests =
 
       test "WHY - each mistake is its own named refusal, and every refusal says what to do" {
         [ "mint --dir /repo", UsageRefusal.MissingRole
+          "mint --role worker --dir /repo", UsageRefusal.UnknownRole { Given = "worker"; Expected = [ "Observer"; "Analysis"; "Verifier"; "Implementer" ] }
           "mint --role Analysis", UsageRefusal.NamesNeitherOrBoth
           "mint --role Analysis --dir /repo --session abc", UsageRefusal.NamesNeitherOrBoth
           "mint --role Analysis --dir /repo --ttl soon", UsageRefusal.NotANumber("--ttl", "soon")
@@ -138,8 +139,14 @@ let tests =
         | other -> failtestf "expected a refusal, got %A" other
       }
 
-      test "WHY - a body that is neither is said so, with the status" {
-        parseReply 502 "<html>bad gateway</html>" |> Expect.equal "unreadable" (Error(MintFailure.UnreadableReply 502))
+      test "WHY - a body that is neither is said so, with the status and the body itself, one line bounded" {
+        parseReply 502 "<html>bad gateway</html>"
+        |> Expect.equal "unreadable, quoting the body" (Error(MintFailure.UnreadableReply(502, "<html>bad gateway</html>")))
+        match parseReply 502 (String.replicate 40 "0123456789") with
+        | Error(MintFailure.UnreadableReply(_, body)) ->
+          body.Length |> Expect.equal "bounded excerpt" 241
+          body.EndsWith "…" |> Expect.isTrue "ends with the truncation mark"
+        | other -> failtestf "expected UnreadableReply, got %A" other
       }
     ]
 

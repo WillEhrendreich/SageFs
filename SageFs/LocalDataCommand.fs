@@ -72,7 +72,7 @@ module LocalDataCommand =
     | 200 ->
       match Json.deserialize<ClearReply> Json.camelCase text with
       | Ok reply -> Ok reply
-      | Error _ -> Error(MemberMintCommand.MintFailure.UnreadableReply status)
+      | Error _ -> Error(MemberMintCommand.MintFailure.UnreadableReply(status, MemberMintCommand.bodyExcerpt text))
     | _ ->
       match Json.deserialize<McpMintRoute.EdgeBody> Json.camelCase text with
       | Ok body when not (String.IsNullOrWhiteSpace body.Message) ->
@@ -82,7 +82,7 @@ module LocalDataCommand =
         match Json.deserialize<RouteError> Json.camelCase text with
         | Ok body when not (String.IsNullOrWhiteSpace body.Error) -> Error(MemberMintCommand.MintFailure.Refused(status, body.Error, ""))
         | Ok _
-        | Error _ -> Error(MemberMintCommand.MintFailure.UnreadableReply status)
+        | Error _ -> Error(MemberMintCommand.MintFailure.UnreadableReply(status, MemberMintCommand.bodyExcerpt text))
 
   /// Ask the daemon on `port` to clear, with the operator credential from `dataDir`.
   let clear (port: int) (dataDir: string) (ask: ClearAsk) : Task<Result<ClearReply, MemberMintCommand.MintFailure>> =

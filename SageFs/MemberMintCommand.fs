@@ -32,6 +32,7 @@ module MemberMintCommand =
   type UsageRefusal =
     | NotMemberMint
     | MissingRole
+    | UnknownRole of Capability.UnknownName
     | NamesNeitherOrBoth
     | FlagNeedsValue of flag: string
     | NotANumber of flag: string * given: string
@@ -45,7 +46,9 @@ module MemberMintCommand =
     let describe (refusal: UsageRefusal) : string =
       match refusal with
       | UsageRefusal.NotMemberMint -> "the only member command is 'mint'."
-      | UsageRefusal.MissingRole -> "--role is required."
+      | UsageRefusal.MissingRole -> "--role is required (Observer, Analysis, Verifier or Implementer)."
+      | UsageRefusal.UnknownRole unknown ->
+        sprintf "--role '%s' is not a role. Valid roles: %s." unknown.Given (String.concat ", " unknown.Expected)
       | UsageRefusal.NamesNeitherOrBoth -> "name the checkout the run works in with --dir, or one session with --session, and not both."
       | UsageRefusal.FlagNeedsValue flag -> sprintf "%s needs a value after it." flag
       | UsageRefusal.NotANumber(flag, given) -> sprintf "%s wants a whole number of minutes, and '%s' is not one." flag given
@@ -67,6 +70,17 @@ module MemberMintCommand =
       flagValues more (Map.add flag value found)
     | flag :: _ when List.contains flag valueFlags -> Error(UsageRefusal.FlagNeedsValue flag)
     | other :: _ -> Error(UsageRefusal.UnknownFlag other)
+
+  /// The role, by the daemon's own parse, checked here first so an unknown role is refused with
+  /// the valid names instead of a round trip that comes back as an unreadable HTTP 400 body.
+  let roleOf (found: Map<string, string>) : Result<unit, UsageRefusal> =
+    match Map.tryFind "--role" found with
+    | None
+    | Some "" -> Ok()
+    | Some role ->
+      Capability.RolePreset.tryParse role
+      |> Result.map ignore
+      |> Result.mapError UsageRefusal.UnknownRole
 
   let ttlOf (found: Map<string, string>) : Result<int, UsageRefusal> =
     match Map.tryFind "--ttl" found with
@@ -97,14 +111,15 @@ module MemberMintCommand =
       | Error refusal -> Error refusal
       | Ok found ->
         let text flag = Map.tryFind flag found |> Option.defaultValue ""
-        match text "--role", text "--dir", text "--session", ttlOf found, outputOf found, scopeOf found with
-        | "", _, _, _, _, _ -> Error UsageRefusal.MissingRole
-        | _, _, _, Error refusal, _, _ -> Error refusal
-        | _, _, _, _, Error refusal, _ -> Error refusal
-        | _, _, _, _, _, Error refusal -> Error refusal
-        | _, "", "", _, _, _ -> Error UsageRefusal.NamesNeitherOrBoth
-        | _, directory, session, _, _, _ when directory <> "" && session <> "" -> Error UsageRefusal.NamesNeitherOrBoth
-        | role, directory, session, Ok ttl, Ok output, Ok() ->
+        match text "--role", text "--dir", text "--session", roleOf found, ttlOf found, outputOf found, scopeOf found with
+        | "", _, _, _, _, _, _ -> Error UsageRefusal.MissingRole
+        | _, _, _, Error refusal, _, _, _ -> Error refusal
+        | _, _, _, _, Error refusal, _, _ -> Error refusal
+        | _, _, _, _, _, Error refusal, _ -> Error refusal
+        | _, _, _, _, _, _, Error refusal -> Error refusal
+        | _, "", "", _, _, _, _ -> Error UsageRefusal.NamesNeitherOrBoth
+        | _, directory, session, _, _, _, _ when directory <> "" && session <> "" -> Error UsageRefusal.NamesNeitherOrBoth
+        | role, directory, session, Ok(), Ok ttl, Ok output, Ok() ->
           Ok
             { Request = { Role = role; Scope = text "--scope"; TtlMinutes = ttl; WorkingDirectory = directory; SessionId = session }
               Output = output }
@@ -116,7 +131,7 @@ module MemberMintCommand =
     | NoCredential of OperatorStore.ReadRefusal
     | DaemonUnreachable of port: int * reason: string
     | Refused of status: int * message: string * suggestedAction: string
-    | UnreadableReply of status: int
+    | UnreadableReply of status: int * body: string
 
   module MintFailure =
     let describe (failure: MintFailure) : string =
@@ -125,7 +140,8 @@ module MemberMintCommand =
       | MintFailure.DaemonUnreachable(port, reason) ->
         sprintf "No daemon answered on port %d (%s). Start it with 'sagefs', or pass --mcp-port for the port it uses." port reason
       | MintFailure.Refused(status, message, suggestedAction) -> sprintf "The daemon refused (HTTP %d): %s %s" status message suggestedAction
-      | MintFailure.UnreadableReply status -> sprintf "The daemon answered HTTP %d with a body this command cannot read." status
+      | MintFailure.UnreadableReply(status, body) ->
+        sprintf "The daemon answered HTTP %d with a body this command cannot read: %s" status body
 
   /// What the command prints on stdout when the mint worked.
   let render (output: MintOutput) (reply: McpMintRoute.MintReply) : string =
@@ -145,17 +161,25 @@ module MemberMintCommand =
   let summaryLine (reply: McpMintRoute.MintReply) : string =
     sprintf "minted %s as %s on %s, expires %s" reply.MemberId reply.Role reply.Route reply.ExpiresAt
 
+  /// The refusal body on one line, bounded: enough to act on, never a dump.
+  let bodyExcerpt (text: string) : string =
+    let flat = text.Replace("\r", " ").Replace("\n", " ").Trim()
+    match flat.Length with
+    | 0 -> "(empty body)"
+    | n when n > 240 -> flat.Substring(0, 240) + "…"
+    | _ -> flat
+
   let parseReply (status: int) (text: string) : Result<McpMintRoute.MintReply, MintFailure> =
     match status with
     | 200 ->
       match Json.deserialize<McpMintRoute.MintReply> Json.camelCase text with
       | Ok reply -> Ok reply
-      | Error _ -> Error(MintFailure.UnreadableReply status)
+      | Error _ -> Error(MintFailure.UnreadableReply(status, bodyExcerpt text))
     | _ ->
       match Json.deserialize<McpMintRoute.EdgeBody> Json.camelCase text with
       | Ok body when not (String.IsNullOrWhiteSpace body.Message) -> Error(MintFailure.Refused(status, body.Message, body.SuggestedAction))
       | Ok _
-      | Error _ -> Error(MintFailure.UnreadableReply status)
+      | Error _ -> Error(MintFailure.UnreadableReply(status, bodyExcerpt text))
 
   /// Ask the daemon on `port` to mint, with the operator credential from `dataDir`.
   let mint (port: int) (dataDir: string) (args: MintArgs) : Task<Result<McpMintRoute.MintReply, MintFailure>> =

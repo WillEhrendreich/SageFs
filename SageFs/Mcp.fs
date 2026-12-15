@@ -2303,6 +2303,7 @@ module McpTools =
   let switchWorkflow
     (ctx: McpContext)
     (agent: string)
+    (sessionId: string option)
     (workingDirectory: string option)
     (targetStr: string)
     (dryRun: bool)
@@ -2314,8 +2315,9 @@ module McpTools =
       match targetOpt with
       | None -> return EchoResult.Failed (McpToolRefusals.unknownWorkflow targetStr)
       | Some target ->
-      // 2. Resolve session from working directory
-      let! resolution = resolveSessionId ctx agent None workingDirectory
+      // 2. Resolve session: an explicit session_id wins over working_directory, so two
+      // sessions in one directory can each be switched (issue #200).
+      let! resolution = resolveSessionId ctx agent sessionId workingDirectory
       match routed resolution with
       | Error refusal -> return EchoResult.Failed refusal
       | Ok sid ->
@@ -2975,8 +2977,22 @@ module McpTools =
     }
 
   /// List all discovered tests, optionally filtered by pattern or file path.
-  let listTests (ctx: McpContext) (patternOpt: string option) (fileOpt: string option) : Task<string> =
+  /// The session whose tests are listed: session_id wins, then working_directory,
+  /// then the caller's active session (the behaviour before either parameter existed).
+  let listTests (ctx: McpContext) (sessionIdOpt: string option) (workingDirectoryOpt: string option) (patternOpt: string option) (fileOpt: string option) : Task<string> =
     task {
+      let! ownSid =
+        match sessionIdOpt, workingDirectoryOpt with
+        | Some sid, _ -> Task.FromResult (Result.Ok sid)
+        | None, Some wd ->
+          task {
+            let! resolution = resolveSessionId ctx "mcp" None (Some wd)
+            return routed resolution |> Result.mapError SageFsError.describeForAgent
+          }
+        | None, None -> Task.FromResult(Result.Ok (activeSessionId ctx "mcp"))
+      match ownSid with
+      | Error why -> return sprintf "Error: %s" why
+      | Ok perClient ->
       match ctx.GetElmModel, ctx.GetFeatureState with
       | None, _ -> return "Test list not available — Elm loop not started."
       | _, None -> return "Test list not available — no active session."
@@ -2990,7 +3006,7 @@ module McpTools =
         let locations, unlocated =
           Features.TestSourceResolver.partitionForListing
             graph
-            (Array.toList (SessionTestAttribution.listable (fun sid -> SageFsModel.cycleForSession sid model) model.Sessions (activeSessionId ctx "mcp")))
+            (Array.toList (SessionTestAttribution.listable (fun sid -> SageFsModel.cycleForSession sid model) model.Sessions perClient))
             patternOpt
             fileOpt
         let query : Features.TestDiscovery.TestDiscoveryQuery = {

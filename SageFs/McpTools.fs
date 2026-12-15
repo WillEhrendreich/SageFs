@@ -670,9 +670,9 @@ module private LeaseHolderNote =
 
 /// `withSessionWd` for a tool that answers with a `HotReloadReply`: a call that
 /// does not resolve to a routable session gets the same "Error: ..." text.
-let withSessionReply (ctx: McpContext) (workingDirectory: string option) (f: string -> Task<HotReloadReply>) : Task<HotReloadReply> =
+let withSessionReply (ctx: McpContext) (sessionId: string option) (workingDirectory: string option) (f: string -> Task<HotReloadReply>) : Task<HotReloadReply> =
   task {
-    let! resolution = resolveSessionId ctx "mcp" None workingDirectory
+    let! resolution = resolveSessionId ctx "mcp" sessionId workingDirectory
     match resolution with
     | Routable sid -> return! f sid
     | other -> return HotReloadReply.ofMessage HotReloadOutcome.SessionNotRoutable (sprintf "Error: %s" (formatSessionResolution other))
@@ -1329,9 +1329,13 @@ true`. The env var is the process-wide kill switch for hot reload.""")>]
     member _.enable_hot_reload(
         [<Description(WorkingDirectoryParam)>]
         [<Optional; DefaultParameterValue("")>]
-        working_directory: string
+        working_directory: string,
+        [<Description(SessionIdParam)>]
+        [<Optional; DefaultParameterValue("")>]
+        session_id: string
     ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
         let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
+        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
         let resultJson (outcome: HotReloadOutcome) (patched: bool) (workerPort: int) (health: string) (disabledByEnvVar: bool) (nextSteps: string[]) =
             let result = JsonObject()
             result.["patched"] <- JsonValue.Create(patched)
@@ -1363,7 +1367,7 @@ true`. The env var is the process-wide kill switch for hot reload.""")>]
         // could never work — DevReloadInjector lives in the session's FSI host
         // process, not the daemon — and reported a misleading "architecture is broken" error.
         logger.LogDebug("MCP-TOOL: enable_hot_reload called")
-        withSessionReply ctx wd (fun sidStr -> task {
+        withSessionReply ctx sid wd (fun sidStr -> task {
             let sid = match SageFs.WorkerProtocol.SessionId.validate sidStr with
                        | Ok s -> s
                        | Error _ -> SageFs.WorkerProtocol.SessionId.newId ()
@@ -1408,9 +1412,13 @@ WORKFLOW:
     member _.disable_hot_reload(
         [<Description(WorkingDirectoryParam)>]
         [<Optional; DefaultParameterValue("")>]
-        working_directory: string
+        working_directory: string,
+        [<Description(SessionIdParam)>]
+        [<Optional; DefaultParameterValue("")>]
+        session_id: string
     ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
         let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
+        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
         logger.LogDebug("MCP-TOOL: disable_hot_reload called")
         // The per-session runtime toggle (DevReloadInjector.disableForSession)
         // lives in the session's FSI host process, which the daemon can't reach directly —
@@ -1423,7 +1431,7 @@ WORKFLOW:
             result.["health"] <- JsonValue.Create(health)
             result.["nextSteps"] <- JsonValue.Create(nextSteps)
             HotReloadReply.ofJson outcome result
-        withSessionReply ctx wd (fun sidStr -> task {
+        withSessionReply ctx sid wd (fun sidStr -> task {
             let sid = match SageFs.WorkerProtocol.SessionId.validate sidStr with
                        | Ok s -> s
                        | Error _ -> SageFs.WorkerProtocol.SessionId.newId ()
@@ -1464,11 +1472,15 @@ to reset. The dashboard's Hot Reload panel shows the same list with a Reset butt
         binding: string,
         [<Description(WorkingDirectoryParam)>]
         [<Optional; DefaultParameterValue("")>]
-        working_directory: string
+        working_directory: string,
+        [<Description(SessionIdParam)>]
+        [<Optional; DefaultParameterValue("")>]
+        session_id: string
     ) : Task<ModelContextProtocol.Protocol.CallToolResult> =
         let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
+        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
         logger.LogDebug("MCP-TOOL: reset_hot_reload_state called: binding={Binding}", binding)
-        withSessionReply ctx wd (fun sidStr -> task {
+        withSessionReply ctx sid wd (fun sidStr -> task {
             match SageFs.WorkerProtocol.SessionId.validate sidStr with
             | Error _ -> return HotReloadReply.ofMessage HotReloadOutcome.UnknownSessionId (sprintf "Error: '%s' isn't a session id I know." sidStr)
             | Ok sid ->
@@ -1768,12 +1780,16 @@ definitions and cell state are lost.""")>]
         working_directory: string,
         [<Description("Preview only — returns transition cost without switching. Default: false")>]
         [<Optional; DefaultParameterValue(false)>]
-        dryRun: bool
+        dryRun: bool,
+        [<Description(SessionIdParam)>]
+        [<Optional; DefaultParameterValue("")>]
+        session_id: string
     ) : Task<string> =
         let wd = match System.String.IsNullOrWhiteSpace working_directory with | true -> None | false -> Some working_directory
+        let sid = match System.String.IsNullOrWhiteSpace session_id with | true -> None | false -> Some session_id
         let dry = dryRun
         logger.LogDebug("MCP-TOOL: switch_workflow called: target={Target}, dir={Dir}, dryRun={DryRun}", target, working_directory, dry)
-        switchWorkflow ctx "mcp" wd target dry |> withEchoResult ctx "switch_workflow"
+        switchWorkflow ctx "mcp" sid wd target dry |> withEchoResult ctx "switch_workflow"
 
     // ── Elm State Tools ──────────────────────────────────────────
 
@@ -2504,12 +2520,20 @@ WORKFLOW: Use this to discover what tests exist, or to build a pattern for send_
         pattern: string,
         [<Description("Optional file path filter (empty for all files)")>]
         [<Optional; DefaultParameterValue("")>]
-        file_path: string
+        file_path: string,
+        [<Description(SessionIdParam)>]
+        [<Optional; DefaultParameterValue("")>]
+        session_id: string,
+        [<Description(WorkingDirectoryParam)>]
+        [<Optional; DefaultParameterValue("")>]
+        working_directory: string
     ) : Task<string> =
         logger.LogDebug("MCP-TOOL: list_tests called, pattern={Pattern}, file={File}", pattern, file_path)
         let patOpt = match pattern with | "" | null -> None | s -> Some s
         let fileOpt = match file_path with | "" | null -> None | s -> Some s
-        listTests ctx patOpt fileOpt |> withEcho ctx "list_tests"
+        let sidOpt = match session_id with | "" | null -> None | s -> Some s
+        let wdOpt = match working_directory with | "" | null -> None | s -> Some s
+        listTests ctx sidOpt wdOpt patOpt fileOpt |> withEcho ctx "list_tests"
 
     [<McpServerTool>]
     [<Description("""Get the cell dependency graph of ONE session: what each of its evals produced and consumed, and the wiring between them.

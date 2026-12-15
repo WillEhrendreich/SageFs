@@ -84,7 +84,7 @@ let tests =
 
     testTask "WHY — the switch restarts the SAME session into the target workflow and never creates a second session in its directory" {
       let ctx, calls = ctxWith (Ok "Hard reset accepted — replacement worker spawning.")
-      let! echo = switchWorkflow ctx "agent" (Some workingDirectory) "livetesting" false
+      let! echo = switchWorkflow ctx "agent" None (Some workingDirectory) "livetesting" false
       let text = answeredText echo
       calls.Switched |> Seq.toList |> List.map fst |> Expect.equal "asked the daemon to switch that session" [ sid ]
       calls.Created.Count |> Expect.equal "no second session was created" 0
@@ -97,7 +97,7 @@ let tests =
 
     testTask "WHY — a refused switch says so with the daemon's own reason, and still creates nothing" {
       let ctx, calls = ctxWith (Error (SageFsError.HardResetFailed "A rebuild is in progress for this session."))
-      let! echo = switchWorkflow ctx "agent" (Some workingDirectory) "livetesting" false
+      let! echo = switchWorkflow ctx "agent" None (Some workingDirectory) "livetesting" false
       echo
       |> Expect.equal "the daemon's own refusal, typed, with its reason"
            (EchoResult.Failed (SageFsError.HardResetFailed "A rebuild is in progress for this session."))
@@ -106,7 +106,7 @@ let tests =
 
     testTask "WHY — a dry run only previews: nothing is switched, created or stopped" {
       let ctx, calls = ctxWith (Ok "unused")
-      let! _ = switchWorkflow ctx "agent" (Some workingDirectory) "livetesting" true
+      let! _ = switchWorkflow ctx "agent" None (Some workingDirectory) "livetesting" true
       calls.Switched.Count |> Expect.equal "no switch" 0
       calls.Created.Count |> Expect.equal "no create" 0
       calls.Stopped.Count |> Expect.equal "no stop" 0

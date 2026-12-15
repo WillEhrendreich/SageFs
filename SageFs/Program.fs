@@ -1127,7 +1127,7 @@ let main args =
     printfn "       sagefs setup [--client C] [--dir D] [--write]"
     printfn "                                       Register SageFs as a stdio server in Claude Code, VS Code, Cursor and Claude Desktop (C is claude-code, vscode,"
     printfn "                                       cursor or claude-desktop). Prints what it would do; --write merges the entry into the client's config and installs the skill"
-    printfn "       sagefs member mint --role R (--dir D | --session ID) [--scope S] [--ttl MINUTES] [--print-env VAR]"
+    printfn "       sagefs member mint --role <Observer|Analysis|Verifier|Implementer> (--dir D | --session ID) [--scope S] [--ttl MINUTES] [--print-env VAR]"
     printfn "                                       Mint a member token with the operator credential (operator.token); --print-env prints an export line"
     printfn "       sagefs cohort seat [<member id> [--replace <holder id>]] [--dir D]"
     printfn "                                       Fill an empty conductor seat with a present member (operator.token); with --replace, take the seat from a holder whose connection is gone;"

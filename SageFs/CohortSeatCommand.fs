@@ -338,12 +338,12 @@ module CohortSeatCommand =
     | 200 ->
       match Json.deserialize<CohortSeatRoute.SeatReply> Json.camelCase text with
       | Ok reply -> Ok reply
-      | Error _ -> Error(MemberMintCommand.MintFailure.UnreadableReply status)
+      | Error _ -> Error(MemberMintCommand.MintFailure.UnreadableReply(status, MemberMintCommand.bodyExcerpt text))
     | _ ->
       match Json.deserialize<McpMintRoute.EdgeBody> Json.camelCase text with
       | Ok body when not (String.IsNullOrWhiteSpace body.Message) -> Error(MemberMintCommand.MintFailure.Refused(status, body.Message, body.SuggestedAction))
       | Ok _
-      | Error _ -> Error(MemberMintCommand.MintFailure.UnreadableReply status)
+      | Error _ -> Error(MemberMintCommand.MintFailure.UnreadableReply(status, MemberMintCommand.bodyExcerpt text))
 
   let private post (url: string) (body: CohortSeatRoute.SeatRequest) : HttpRequestMessage =
     let message = new HttpRequestMessage(HttpMethod.Post, url)

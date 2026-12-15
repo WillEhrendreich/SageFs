@@ -42,12 +42,34 @@ module RouteGate =
     | Some resolved -> resolved.Grant.Route
     | None -> RouteBinding.Unbound
 
+  /// The path with symlinks in its existing prefix resolved (`/tmp` on macOS is a link to
+  /// `/private/tmp`, and a session's stored directory may carry the resolved spelling while a
+  /// token's checkout root carries the alias). A path with no existing prefix resolves to its
+  /// plain full spelling, so the pure comparisons over made-up paths behave as they did.
+  let private resolveLinks (path: string) : string =
+    let full = try System.IO.Path.GetFullPath path with _ -> path
+    let rootPart = System.IO.Path.GetPathRoot full
+    let segments =
+      full.Substring(rootPart.Length).Split([| '/'; '\\' |], System.StringSplitOptions.RemoveEmptyEntries)
+    let resolveOne (current: string) : string =
+      try
+        match (System.IO.DirectoryInfo current).ResolveLinkTarget(true) with
+        | null -> current
+        | target ->
+          let t = target.FullName
+          if System.IO.Path.IsPathRooted t then t
+          else System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName current, t))
+      with _ -> current
+    segments
+    |> Array.fold (fun acc seg -> resolveOne (System.IO.Path.Combine(acc, seg))) rootPart
+
   /// Whether `directory` is inside the checkout `root`: the same path, or under it, and not under a
   /// git worktree nested in it (a worktree is its own checkout, so a token bound to the main
-  /// checkout does not reach it). Both are compared as the session registry compares them.
+  /// checkout does not reach it). Both are compared as the session registry compares them, with
+  /// symlink spellings resolved so the alias and the real directory are the same checkout.
   let directoryWithin (hasCheckoutMarker: string -> bool) (root: string) (directory: string) : bool =
-    let rootNormal = McpSessionRouting.normalizePath root
-    let directoryNormal = McpSessionRouting.normalizePath directory
+    let rootNormal = McpSessionRouting.normalizePath (resolveLinks root)
+    let directoryNormal = McpSessionRouting.normalizePath (resolveLinks directory)
     let underRoot =
       directoryNormal = rootNormal
       || directoryNormal.StartsWith(rootNormal + "/", System.StringComparison.Ordinal)
