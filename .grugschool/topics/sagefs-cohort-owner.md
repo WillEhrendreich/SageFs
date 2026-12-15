@@ -12,7 +12,7 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-Cohort owners need one subscription each. The daemon's own owner is created before `SetOnOwnerStarted`, so startup subscribes that owner by hand. The hook covers owners created later (`SageFs/DaemonMode.fs:3700#ORDER`, `SageFs/DaemonMode.fs:3808#cohortOwners.SetOnOwnerStarted`).
+Cohort owners need one subscription each. The daemon's own owner is created before `SetOnOwnerStarted`, so startup subscribes that owner by hand. The hook covers owners created later (`SageFs/DaemonMode.fs:3700#ORDER`, `SageFs/DaemonMode.fs:3806#cohortOwners.SetOnOwnerStarted`).
 
 The hook fires when an owner is created, and this owner was created before the hook was registered, so the hook never saw it. The daemon's own cohort would get no subscriber, no `CohortChanged` would ever fire for it, and the dashboard's cohort panel would freeze on the frame it first rendered. A member who joined or left would change nothing on screen, while every later scope kept working.
 

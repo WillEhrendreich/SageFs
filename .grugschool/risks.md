@@ -220,7 +220,7 @@ SageFs.Core/EndpointContracts.fs:49#Load GET "/health"
 SageFs/SeatNonces.fs:9#because to any process
 SageFs/ToolAuthorityGate.fs:25#arbitrary IS NOT A SANDBOX
 SageFs.Core/SageFsConfig.fs:185#forwardPorts
-scripts/pre-push.fsx:39#overrides.log skipGate
+scripts/pre-push.fsx:41#overrides.log skipGate
 
 ## authorization
 
@@ -265,7 +265,7 @@ SageFs.Core/EdgeCredential.fs:48#private OperatorHash
 SageFs.Core/EdgeCredential.fs:52#SHA256.HashData
 SageFs.Core/DataDirChoice.fs:21#Literal envVar
 SageFs.Core/SageFsConfig.fs:185#forwardPorts
-scripts/pre-push.fsx:39#overrides.log skipGate
+scripts/pre-push.fsx:41#overrides.log skipGate
 
 ## schema-changes
 
@@ -402,8 +402,8 @@ Releases are versioned and gated before push. `Directory.Build.props` `<Version>
 
 Directory.Build.props:29#0.6.1025#<Version>0.6.1025
 scripts/pre-push.fsx:12#skip-duplicate master push must also RAISE
-scripts/pre-push.fsx:18#Emergency override
-scripts/pre-push.fsx:39#overrides.log skipGate
+scripts/pre-push.fsx:20#Emergency override
+scripts/pre-push.fsx:41#overrides.log skipGate
 scripts/ship.fsx:11#Pushes the GATED sha
 scripts/ship.fsx:12#Publish follows from
 scripts/ship.fsx:20#commands, it stops
