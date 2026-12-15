@@ -152,6 +152,20 @@ let prePushTests =
       judgePush (factsWithPaths None [ sha1, "0.1.1"; sha2, "0.1.1" ] [ sha1 ] false) (master sha1 sha2)
       |> Expect.equal "unreadable keeps the raise" (RepeatsVersion(sha1, "0.1.1", "0.1.1"))
 
+    testCase "WHY — a school-only push needs no product gate pass and no override: it ships no product code, so the school check and CI are its validation" <| fun _ ->
+      let schoolOnly = Some [ ".grugschool/topics/sagefs-mcp.md"; ".grugschool/engine.tsv" ]
+      judgePush (factsWithPaths schoolOnly [ sha1, "0.1.1"; sha2, "0.1.1" ] [] false) (master sha1 sha2)
+      |> Expect.equal "school only, ungated, let through" (SchoolOnly sha1)
+      judgePush (factsWithPaths schoolOnly [ sha1, "0.1.2"; sha2, "0.1.1" ] [] false) (master sha1 sha2)
+      |> Expect.equal "school only with a raise is still school only" (SchoolOnly sha1)
+
+    testCase "WHY — a product push without a gate pass is still refused, and an unreadable range never earns the school-only verdict" <| fun _ ->
+      let product = Some [ "SageFs.Core/DaemonMode.fs" ]
+      judgePush (factsWithPaths product [ sha1, "0.1.2"; sha2, "0.1.1" ] [] false) (master sha1 sha2)
+      |> Expect.equal "product needs the gate" (NotGated sha1)
+      judgePush (factsWithPaths None [ sha1, "0.1.2"; sha2, "0.1.1" ] [] false) (master sha1 sha2)
+      |> Expect.equal "unreadable needs the gate" (NotGated sha1)
+
     testCase "WHY — product paths are shipped source and version files; school, docs, scripts and tests are not" <| fun _ ->
       for path in [ ".grugschool/topics/x.md"; "docs/guide.md"; "scripts/ship.fsx"; "SageFs.Tests/ReleaseRulesTests.fs"; ".github/workflows/ci.yml"; "README.md" ] do
         isProductPath path |> Expect.isFalse (sprintf "%s is not a product path" path)

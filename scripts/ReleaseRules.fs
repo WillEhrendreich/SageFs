@@ -208,20 +208,31 @@ type PushVerdict =
   | AlreadyGated
   | SkippedGate of sha: string
   | NotGated of sha: string
+  /// The range carries no product path, so the product gate has nothing to prove about it: the school
+  /// check at regeneration and the CI gate on the pushed tip are its relevant validation.
+  | SchoolOnly of sha: string
 
 /// Only a push to master is checked. A master push carrying product paths must raise the version (checked
 /// first, and a refusal ends the ref there); a push whose range touches only school content, docs, scripts
 /// and tests carries no release and needs no raise. The push must carry ONE release (the pipeline publishes
-/// the version at the tip, so a second release in the same push never reaches NuGet), and must be a commit
-/// the gate has passed, unless the override is set. Gate validation applies to every master push either way.
+/// the version at the tip, so a second release in the same push never reaches NuGet), and a product push
+/// must be a commit the gate has passed, unless the override is set. A school-only push needs no product
+/// gate pass: it ships no product code, so the school check at regeneration and the CI gate on the pushed
+/// tip are its relevant validation, and no logged override is spent on it.
 let judgePush (facts: PushFacts) (push: PushedRef) : PushVerdict =
   match push.RemoteRef = "refs/heads/master", push.LocalSha = zeroSha with
   | false, _ -> NotMaster
   | _, true -> Deleting
   | true, false ->
-    let needsRaise =
-      push.RemoteSha <> zeroSha
-      && requiresVersionRaise (facts.ProductPathsChangedInRange push.RemoteSha push.LocalSha)
+    let rangePaths =
+      match push.RemoteSha <> zeroSha with
+      | true -> facts.ProductPathsChangedInRange push.RemoteSha push.LocalSha
+      | false -> None
+    let needsRaise = push.RemoteSha <> zeroSha && requiresVersionRaise rangePaths
+    let schoolOnly =
+      match rangePaths with
+      | Some paths -> not (paths |> List.exists isProductPath)
+      | None -> false
     let repeated =
       match needsRaise, facts.VersionAt push.LocalSha, facts.VersionAt push.RemoteSha with
       | true, Some pushed, Some published when not (raisesVersion pushed published) -> Some(pushed, published)
@@ -250,10 +261,11 @@ let judgePush (facts: PushFacts) (push: PushedRef) : PushVerdict =
         match oversized with
         | _ :: _ -> OversizedObjects(push.LocalSha, oversized)
         | [] ->
-          match facts.HasPass push.LocalSha, facts.SkipGate with
-          | true, _ -> AlreadyGated
-          | false, true -> SkippedGate push.LocalSha
-          | false, false -> NotGated push.LocalSha
+          match facts.HasPass push.LocalSha, facts.SkipGate, schoolOnly with
+          | true, _, _ -> AlreadyGated
+          | false, true, _ -> SkippedGate push.LocalSha
+          | false, false, true -> SchoolOnly push.LocalSha
+          | false, false, false -> NotGated push.LocalSha
 
 /// A refusal fails the push; everything else lets it through.
 let refuses (verdict: PushVerdict) : bool =
@@ -265,6 +277,7 @@ let refuses (verdict: PushVerdict) : bool =
   | NotMaster
   | Deleting
   | AlreadyGated
+  | SchoolOnly _
   | SkippedGate _ -> false
 
 let shortSha (sha: string) : string = sha.Substring(0, min 8 sha.Length)
@@ -275,6 +288,8 @@ let messagesFor (verdict: PushVerdict) : string list =
   | NotMaster
   | Deleting
   | AlreadyGated -> []
+  | SchoolOnly sha ->
+    [ sprintf "pre-push: %s touches no product paths; the school check at regeneration and the CI gate are its validation." (shortSha sha) ]
   | RepeatsVersion(sha, pushed, published) ->
     [ sprintf "pre-push: %s is version %s, and master already has %s." (shortSha sha) pushed published
       "          a repeated version publishes nothing (NuGet --skip-duplicate) and still goes green."

@@ -13,7 +13,9 @@
 // bumps on commit any more (scripts/ship.fsx owns it), so this is where the rule is enforced. A push whose
 // range touches only school content (.grugschool/), docs, scripts or tests carries no product change and
 // needs no raise: the school edition advances on its own lifecycle, and a school-only commit forces no
-// product release. The gate requirement above applies to every master push either way.
+// product release, and needs no product gate pass either: the school check at regeneration and the CI
+// gate on the pushed tip are the relevant validation for a range that ships no product code. The gate
+// requirement above applies to every push that carries product paths.
 //
 // Emergency override (logged, never silent): SAGEFS_SKIP_GATE=1 git push ...
 // The self-hosted "main build" job still runs the full gate on an ungated commit before promoting anything,

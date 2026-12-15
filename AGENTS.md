@@ -425,7 +425,7 @@ the workspace tidy is the orchestrator's job, and these are the calls that do it
 - Do not introduce new NuGet dependencies without discussion
 - Do not change the indentation style (2 spaces)
 - Do not use `dotnet test` for local development, use the SageFs REPL
-- Do not modify `Directory.Build.props` version numbers by hand. Nothing bumps on commit: `scripts/ship.fsx` bumps once per product push, and the pre-push hook (`scripts/pre-push.fsx`) refuses a master push carrying product paths that doesn't raise the version. A push touching only school content (`.grugschool/`), docs, scripts or tests needs no raise and no product release; the gate requirement applies either way. Product version belongs to the product's own release process, and school work never forces one
+- Do not modify `Directory.Build.props` version numbers by hand. Nothing bumps on commit: `scripts/ship.fsx` bumps once per product push, and the pre-push hook (`scripts/pre-push.fsx`) refuses a master push carrying product paths that doesn't raise the version. A push touching only school content (`.grugschool/`), docs, scripts or tests needs no raise, no product release and no product gate pass: the school check at regeneration and the CI gate on the pushed tip are its relevant validation. Product version belongs to the product's own release process, and school work never forces one
 - One push to master is one release. The pipeline publishes the version at the tip, so a push carrying two release bumps loses the first one silently: 0.6.920, 0.6.921 and 0.6.922 were committed and pushed this way and never reached NuGet. The pre-push hook refuses a range that carries more than one release commit
 - Do not add Version attributes to PackageReference elements
 
