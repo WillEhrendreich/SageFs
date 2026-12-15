@@ -947,6 +947,33 @@ let versionConsistencyTests =
         (versionFileIn (read "VERSION"))
         |> Expect.equal "the plain VERSION file mirrors Directory.Build.props" (Some propsVersion)
 
+    testCase "WHY — the harmony fork pins name one build everywhere, because the committed nupkg, the lock files and the loader must agree on which MonoMod build is running" <| fun _ ->
+      let pipeline = read "ci-pipeline.fsx"
+      let pinnedValue (name: string) (text: string) =
+        match Regex(sprintf "let %s = \"([^\"]+)\"" name).Match text with
+        | m when m.Success -> m.Groups[1].Value
+        | _ -> failtestf "ci-pipeline.fsx carries no %s pin" name
+      let commit = pinnedValue "harmonyCommit" pipeline
+      let build = pinnedValue "harmonyBuild" pipeline
+      commit.Length |> Expect.equal "the harmony commit pin is a full SHA" 40
+      let props = read "Directory.Packages.props"
+      let version =
+        match Regex("PackageVersion Include=\"SageFs.Harmony\" Version=\"([^\"]+)\"").Match props with
+        | m when m.Success -> m.Groups[1].Value
+        | _ -> failtest "Directory.Packages.props carries no SageFs.Harmony version"
+      version.EndsWith("-sagefs." + build)
+      |> Expect.isTrue (sprintf "the package version %s carries build %s from ci-pipeline.fsx" version build)
+      File.Exists(Path.Combine(repoRoot, "harmony-nupkg", sprintf "SageFs.Harmony.%s.nupkg" version))
+      |> Expect.isTrue "the committed nupkg the locks pin is the one the pins name"
+      // The loader contracts HotReloadCore reflects over: if a propagation ever swaps the
+      // merged assembly's shape, these names are what breaks first.
+      typeof<HarmonyLib.Harmony>.Assembly.GetName().Name
+      |> Expect.equal "the merged Harmony assembly is the loaded one" "0Harmony"
+      for typeName in [ "PlatformTriple"; "PatchTools" ] do
+        typeof<HarmonyLib.Harmony>.Assembly.GetTypes()
+        |> Array.exists (fun t -> t.Name = typeName)
+        |> Expect.isTrue (sprintf "%s resolves in the loaded 0Harmony" typeName)
+
     testCase "WHY — bump-version writes the root VERSION file too, so the mirror cannot be left behind" <| fun _ ->
       let bump = read "scripts/bump-version.fsx"
       bump |> Expect.stringContains "the bump writes it through the one function that formats it" "ReleaseRules.versionFileText"
