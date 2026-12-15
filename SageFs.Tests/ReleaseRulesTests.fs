@@ -40,7 +40,8 @@ let private factsWithReleases (versions: (string * string) list) (passed: string
     HasPass = fun sha -> List.contains sha passed
     SkipGate = skip
     ReleaseCountInRange = fun _ _ -> releases
-    OversizedBlobsInRange = fun _ _ -> [] }
+    OversizedBlobsInRange = fun _ _ -> []
+    ProductPathsChangedInRange = fun _ _ -> None }
 
 /// The same facts for a push whose range carries one release, which is the normal case.
 let private facts versions passed skip = factsWithReleases versions passed skip 0
@@ -48,6 +49,10 @@ let private facts versions passed skip = factsWithReleases versions passed skip 
 /// The same facts, with files over the server's 100 MB limit in the pushed range.
 let private factsWithBlobs (blobs: OversizedBlob list) versions passed skip : PushFacts =
   { factsWithReleases versions passed skip 0 with OversizedBlobsInRange = fun _ _ -> blobs }
+
+/// The same facts, with the product paths the pushed range changes named by their giver. None unreadable.
+let private factsWithPaths (paths: string list option) versions passed skip : PushFacts =
+  { factsWithReleases versions passed skip 0 with ProductPathsChangedInRange = fun _ _ -> paths }
 
 let private master (local: string) (remote: string) : PushedRef =
   { LocalRef = "refs/heads/master"; LocalSha = local; RemoteRef = "refs/heads/master"; RemoteSha = remote }
@@ -132,6 +137,26 @@ let prePushTests =
     testCase "WHY — a repeated version is refused even when the commit is gated, because the release would publish nothing" <| fun _ ->
       judgePush (facts [ sha1, "0.1.1"; sha2, "0.1.1" ] [ sha1 ] false) (master sha1 sha2)
       |> Expect.equal "repeat" (RepeatsVersion(sha1, "0.1.1", "0.1.1"))
+
+    testCase "WHY — a push whose changed paths are all school content, docs, scripts or tests needs no version raise: a school-only commit ships no product change" <| fun _ ->
+      let schoolOnly = Some [ ".grugschool/topics/sagefs-mcp.md"; ".grugschool/engine.tsv"; "docs/handoffs/x.md" ]
+      judgePush (factsWithPaths schoolOnly [ sha1, "0.1.1"; sha2, "0.1.1" ] [ sha1 ] false) (master sha1 sha2)
+      |> Expect.equal "school only, gated, repeated version let through" AlreadyGated
+
+    testCase "WHY — a product path in the range keeps the version raise, even beside school paths" <| fun _ ->
+      let mixed = Some [ ".grugschool/topics/sagefs-mcp.md"; "SageFs.Core/DaemonMode.fs" ]
+      judgePush (factsWithPaths mixed [ sha1, "0.1.1"; sha2, "0.1.1" ] [ sha1 ] false) (master sha1 sha2)
+      |> Expect.equal "a product path still needs the raise" (RepeatsVersion(sha1, "0.1.1", "0.1.1"))
+
+    testCase "WHY — unreadable changed paths fail closed: the raise is required until git can name the range" <| fun _ ->
+      judgePush (factsWithPaths None [ sha1, "0.1.1"; sha2, "0.1.1" ] [ sha1 ] false) (master sha1 sha2)
+      |> Expect.equal "unreadable keeps the raise" (RepeatsVersion(sha1, "0.1.1", "0.1.1"))
+
+    testCase "WHY — product paths are shipped source and version files; school, docs, scripts and tests are not" <| fun _ ->
+      for path in [ ".grugschool/topics/x.md"; "docs/guide.md"; "scripts/ship.fsx"; "SageFs.Tests/ReleaseRulesTests.fs"; ".github/workflows/ci.yml"; "README.md" ] do
+        isProductPath path |> Expect.isFalse (sprintf "%s is not a product path" path)
+      for path in [ "SageFs.Core/DaemonMode.fs"; "SageFs/Mcp.fs"; "SageFs.Host/Program.fs"; "sagefs-vscode/package.json"; "Directory.Build.props"; "VERSION"; "analyzers/sageAnalyzers.dll"; "samples/demo/Program.fs"; "some-new-product-dir/x.fs" ] do
+        isProductPath path |> Expect.isTrue (sprintf "%s is a product path" path)
 
     testCase "WHY — the skip-gate override never excuses a repeated version" <| fun _ ->
       judgePush (facts [ sha1, "0.1.1"; sha2, "0.1.1" ] [] true) (master sha1 sha2)

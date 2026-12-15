@@ -152,6 +152,33 @@ type OversizedBlob =
     Path: string
     Bytes: int64 }
 
+/// Roots whose changes never ship in the product, so a range touching only them is not a release.
+/// The school under .grugschool/ is educational content about the product, kept current by its own
+/// lifecycle: it advances as lessons improve, independently of product releases.
+let private nonProductRoots = [ ".grugschool/"; "docs/"; "scripts/"; "SageFs.Tests/"; ".github/"; ".claude/" ]
+
+/// Root files that describe the repository rather than ship in it.
+let private nonProductFiles = [ "README.md"; "AGENTS.md"; "CLAUDE.md"; ".gitignore"; ".gitattributes"; "LICENSE"; "LICENSE.md" ]
+
+/// Whether one changed path ships in the product. Anything outside the non-product roots and files is a
+/// product path, so a new shipped tree holds the raise by default. This is the release boundary: product
+/// version belongs to the product's own development process, and school-only work never forces a release.
+let isProductPath (path: string) : bool =
+  let normalized =
+    let p = path.Replace('\\', '/')
+    if p.StartsWith "./" then p.Substring 2 else p
+  let nonProduct =
+    List.contains normalized nonProductFiles
+    || (nonProductRoots |> List.exists (fun root -> normalized.StartsWith root))
+  not nonProduct
+
+/// Whether a pushed range must raise the product version. A range git cannot read (None) fails closed
+/// and requires the raise; a readable range requires it exactly when it carries a product path.
+let requiresVersionRaise (changedPaths: string list option) : bool =
+  match changedPaths with
+  | None -> true
+  | Some paths -> paths |> List.exists isProductPath
+
 /// What the hook knows about the world, handed in so the decision stays pure.
 type PushFacts =
   { /// The `<Version>` a commit carries; None when it cannot be read.
@@ -166,7 +193,10 @@ type PushFacts =
     /// Blobs over githubBlobLimitBytes that the pushed range carries but the remote does not have. The
     /// server rejects the whole push for one of these, and removing the file in a later commit does not
     /// help: the blob is still in a commit the push carries.
-    OversizedBlobsInRange: (string -> string -> OversizedBlob list) }
+    OversizedBlobsInRange: (string -> string -> OversizedBlob list)
+    /// The paths the pushed range changes, by merge-base diff; None when git cannot name the range.
+    /// A range carrying no product path is school, docs, tooling or tests work and needs no version raise.
+    ProductPathsChangedInRange: (string -> string -> string list option) }
 
 /// What the hook says about one pushed ref.
 type PushVerdict =
@@ -179,16 +209,21 @@ type PushVerdict =
   | SkippedGate of sha: string
   | NotGated of sha: string
 
-/// Only a push to master is checked. A master push must raise the version (checked first, and a refusal ends
-/// the ref there), must carry ONE release (the pipeline publishes the version at the tip, so a second release in
-/// the same push never reaches NuGet), and must be a commit the gate has passed, unless the override is set.
+/// Only a push to master is checked. A master push carrying product paths must raise the version (checked
+/// first, and a refusal ends the ref there); a push whose range touches only school content, docs, scripts
+/// and tests carries no release and needs no raise. The push must carry ONE release (the pipeline publishes
+/// the version at the tip, so a second release in the same push never reaches NuGet), and must be a commit
+/// the gate has passed, unless the override is set. Gate validation applies to every master push either way.
 let judgePush (facts: PushFacts) (push: PushedRef) : PushVerdict =
   match push.RemoteRef = "refs/heads/master", push.LocalSha = zeroSha with
   | false, _ -> NotMaster
   | _, true -> Deleting
   | true, false ->
+    let needsRaise =
+      push.RemoteSha <> zeroSha
+      && requiresVersionRaise (facts.ProductPathsChangedInRange push.RemoteSha push.LocalSha)
     let repeated =
-      match push.RemoteSha <> zeroSha, facts.VersionAt push.LocalSha, facts.VersionAt push.RemoteSha with
+      match needsRaise, facts.VersionAt push.LocalSha, facts.VersionAt push.RemoteSha with
       | true, Some pushed, Some published when not (raisesVersion pushed published) -> Some(pushed, published)
       | _ -> None
     match repeated with

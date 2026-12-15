@@ -220,7 +220,7 @@ SageFs.Core/EndpointContracts.fs:49#Load GET "/health"
 SageFs/SeatNonces.fs:9#because to any process
 SageFs/ToolAuthorityGate.fs:25#arbitrary IS NOT A SANDBOX
 SageFs.Core/SageFsConfig.fs:185#forwardPorts
-scripts/pre-push.fsx:36#overrides.log skipGate
+scripts/pre-push.fsx:39#overrides.log skipGate
 
 ## authorization
 
@@ -265,7 +265,7 @@ SageFs.Core/EdgeCredential.fs:48#private OperatorHash
 SageFs.Core/EdgeCredential.fs:52#SHA256.HashData
 SageFs.Core/DataDirChoice.fs:21#Literal envVar
 SageFs.Core/SageFsConfig.fs:185#forwardPorts
-scripts/pre-push.fsx:36#overrides.log skipGate
+scripts/pre-push.fsx:39#overrides.log skipGate
 
 ## schema-changes
 
@@ -398,12 +398,12 @@ SageFs.Core/Features/FrictionSanitize.fs:1#SageFs.Features.FrictionSanitize
 
 verdict: partial
 
-Releases are versioned and gated before push. `Directory.Build.props` `<Version>0.6.1016</Version>`. No bump on commit. `scripts/ship.fsx` bumps once. `ReleaseRules`. Ratchet lane. Full gate on exact commit. Pushes gated sha. `origin/master`. `main build` publishes + promotes release bundle. `--skip-duplicate`. `scripts/pre-push.fsx` refuses master not gated + must RAISE version + one release commit. `SAGEFS_SKIP_GATE=1` logged override. `scripts/install-local.fsx`. `scripts/sync-nvim-version.fsx`. `scripts/sync-plugin-impact`. `Plugin:` trailer. **what is missing:** no script rolls a published version back. Rollback = re-pin/reinstall previous version or `SAGEFS_SKIP_GATE` + re-ship a fix. No automated NuGet unlist. No deployment rollback. Boundary: deployment partial. `SAGEFS_SKIP_GATE` is not rollback.
+Releases are versioned and gated before push. `Directory.Build.props` `<Version>0.6.1016</Version>`. No bump on commit. `scripts/ship.fsx` bumps once. `ReleaseRules`. Ratchet lane. Full gate on exact commit. Pushes gated sha. `origin/master`. `main build` publishes + promotes release bundle. `--skip-duplicate`. `scripts/pre-push.fsx` refuses master not gated + product pushes must RAISE version (school-only pushes need no raise) + one release commit. `SAGEFS_SKIP_GATE=1` logged override. `scripts/install-local.fsx`. `scripts/sync-nvim-version.fsx`. `scripts/sync-plugin-impact`. `Plugin:` trailer. **what is missing:** no script rolls a published version back. Rollback = re-pin/reinstall previous version or `SAGEFS_SKIP_GATE` + re-ship a fix. No automated NuGet unlist. No deployment rollback. Boundary: deployment partial. `SAGEFS_SKIP_GATE` is not rollback.
 
 Directory.Build.props:29#0.6.1025#<Version>0.6.1025
-scripts/pre-push.fsx:11#skip-duplicate master push must also RAISE
-scripts/pre-push.fsx:15#Emergency override
-scripts/pre-push.fsx:36#overrides.log skipGate
+scripts/pre-push.fsx:12#skip-duplicate master push must also RAISE
+scripts/pre-push.fsx:18#Emergency override
+scripts/pre-push.fsx:39#overrides.log skipGate
 scripts/ship.fsx:11#Pushes the GATED sha
 scripts/ship.fsx:12#Publish follows from
 scripts/ship.fsx:20#commands, it stops

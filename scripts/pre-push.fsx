@@ -8,9 +8,12 @@
 // only a file lookup, so pushing a gated commit is instant. To gate and push in one step, run
 // `dotnet fsi scripts/ship.fsx`.
 //
-// A master push must also RAISE the version. Publishing is keyed on it, and NuGet's --skip-duplicate means a
-// repeated version ships nothing at all while the pipeline stays green. Nothing bumps on commit any more
-// (scripts/ship.fsx owns it), so this is where the rule is enforced.
+// A master push carrying product paths must also RAISE the version. Publishing is keyed on it, and NuGet's
+// --skip-duplicate means a repeated version ships nothing at all while the pipeline stays green. Nothing
+// bumps on commit any more (scripts/ship.fsx owns it), so this is where the rule is enforced. A push whose
+// range touches only school content (.grugschool/), docs, scripts or tests carries no product change and
+// needs no raise: the school edition advances on its own lifecycle, and a school-only commit forces no
+// product release. The gate requirement above applies to every master push either way.
 //
 // Emergency override (logged, never silent): SAGEFS_SKIP_GATE=1 git push ...
 // The self-hosted "main build" job still runs the full gate on an ungated commit before promoting anything,
@@ -122,12 +125,35 @@ let oversizedBlobsInRange (fromSha: string) (toSha: string) : ReleaseRules.Overs
         |> List.ofArray
   with _ -> []
 
+/// The paths the pushed range changes, by merge-base diff. None when git cannot answer: judgePush then
+/// fails closed and requires the version raise, so a broken probe never waives a release on its own.
+let changedPathsInRange (fromSha: string) (toSha: string) : string list option =
+  try
+    let psi = ProcessStartInfo("git")
+    [ "diff"; "--name-only"; fromSha + "..." + toSha ] |> List.iter psi.ArgumentList.Add
+    psi.UseShellExecute <- false
+    psi.RedirectStandardOutput <- true
+    psi.RedirectStandardError <- true
+    use p = Process.Start psi
+    let out = p.StandardOutput.ReadToEndAsync()
+    let err = p.StandardError.ReadToEndAsync()
+    match p.WaitForExit gitTimeout && p.ExitCode = 0 with
+    | true ->
+      Some(
+        out.Result.Replace("\r\n", "\n").Split('\n')
+        |> Array.filter (fun line -> line.Trim() <> "")
+        |> Array.map (fun line -> line.Trim())
+        |> List.ofArray)
+    | false -> None
+  with _ -> None
+
 let facts : ReleaseRules.PushFacts =
   { VersionAt = fun sha -> propsAt sha |> Option.bind ReleaseRules.versionIn
     HasPass = fun sha -> File.Exists(Path.Combine(gateHome, "passed", sha, "ok"))
     SkipGate = skipGate
     ReleaseCountInRange = releaseCommitsInRange
-    OversizedBlobsInRange = oversizedBlobsInRange }
+    OversizedBlobsInRange = oversizedBlobsInRange
+    ProductPathsChangedInRange = changedPathsInRange }
 
 /// The override is logged, never silent: one line per ungated push, kept next to the gate's own state.
 let recordOverride (sha: string) : unit =
