@@ -97,7 +97,7 @@ let decisionTests =
       routingSessionId "stop_session" (Some "named") |> Expect.equal "stop_session takes session_id" (Some "named")
       routingSessionId "hard_reset_fsi_session" (Some "named") |> Expect.equal "hard_reset_fsi_session takes it" (Some "named")
       routingSessionId "reset_fsi_session" (Some "named") |> Expect.equal "reset_fsi_session takes it" (Some "named")
-      routingSessionId "switch_workflow" (Some "named") |> Expect.equal "switch_workflow has no session_id, so one sent is dropped" None
+      routingSessionId "switch_workflow" (Some "named") |> Expect.equal "switch_workflow declares session_id since #200, so the gate routes to the named session" (Some "named")
   ]
 
 /// #184: `stop_session` refused a session for a caller when no connection had a record of making it.

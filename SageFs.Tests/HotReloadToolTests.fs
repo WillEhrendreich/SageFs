@@ -112,7 +112,7 @@ let hotReloadToolTests =
     testCase "enable_hot_reload on an Interactive session directs to the Hot Reload workflow instead of a false patch" <| fun _ ->
       SageFs.Tests.TestInfrastructure.withEnvVar "SAGEFS_DEVRELOAD" None (fun () ->
         let tools = mkTools (Some 40000)
-        let result = invokeTool tools "enable_hot_reload" [| box "" |]
+        let result = invokeTool tools "enable_hot_reload" [| box ""; box "" |]
         let n = textJson result
         Expect.equal (outcomeOf result) "RequiresLiveMode" "structured outcome names why nothing was patched"
         Expect.isFalse (n.GetProperty("patched").GetBoolean()) "an Interactive session is not patched"
@@ -131,7 +131,7 @@ let hotReloadToolTests =
     testCase "enable_hot_reload respects SAGEFS_DEVRELOAD=0" <| fun _ ->
       SageFs.Tests.TestInfrastructure.withEnvVar "SAGEFS_DEVRELOAD" (Some "0") (fun () ->
         let tools = mkTools (Some 40000)
-        let result = invokeTool tools "enable_hot_reload" [| box "" |]
+        let result = invokeTool tools "enable_hot_reload" [| box ""; box "" |]
         let n = textJson result
         Expect.equal (outcomeOf result) "DisabledByEnvVar" "structured outcome names the env var kill switch"
         // When the env var is set, the tool short-circuits to Disabled before
@@ -151,7 +151,7 @@ let hotReloadToolTests =
     testCase "enable_hot_reload on a Live session reports hot reload is already active" <| fun _ ->
       SageFs.Tests.TestInfrastructure.withEnvVar "SAGEFS_DEVRELOAD" None (fun () ->
         let tools = mkToolsWf (Some 40000) (SessionWorkflow.HotReload BrowserRefreshConfig.defaults)
-        let result = invokeTool tools "enable_hot_reload" [| box "" |]
+        let result = invokeTool tools "enable_hot_reload" [| box ""; box "" |]
         let n = textJson result
         Expect.equal (outcomeOf result) "AlreadyActive" "structured outcome says hot reload is already on"
         Expect.isTrue (n.GetProperty("patched").GetBoolean()) "a Live session already has hot reload"
@@ -159,7 +159,7 @@ let hotReloadToolTests =
 
     testCase "disable_hot_reload on an Interactive session reports hot reload was never active" <| fun _ ->
       let tools = mkTools (Some 40000)
-      let result = invokeTool tools "disable_hot_reload" [| box "" |]
+      let result = invokeTool tools "disable_hot_reload" [| box ""; box "" |]
       let n = textJson result
       Expect.equal (outcomeOf result) "NeverActive" "structured outcome says hot reload was never on"
       Expect.isTrue (n.GetProperty("disabled").GetBoolean()) "an Interactive session has hot reload off already"
@@ -167,7 +167,7 @@ let hotReloadToolTests =
 
     testCase "disable_hot_reload on a Live session is honest that runtime disable is not wired up" <| fun _ ->
       let tools = mkToolsWf (Some 40000) (SessionWorkflow.HotReload BrowserRefreshConfig.defaults)
-      let result = invokeTool tools "disable_hot_reload" [| box "" |]
+      let result = invokeTool tools "disable_hot_reload" [| box ""; box "" |]
       let n = textJson result
       Expect.equal (outcomeOf result) "RuntimeDisableUnavailable" "structured outcome says the runtime off-switch is not wired up"
       Expect.isFalse (n.GetProperty("disabled").GetBoolean()) "it does not falsely claim to have disabled a Live session"
@@ -192,7 +192,7 @@ let hotReloadToolTests =
 
     testCase "reset_hot_reload_state on a session with no worker reports NoRunningWorker in structured content" <| fun _ ->
       let tools = mkTools None
-      let result = invokeTool tools "reset_hot_reload_state" [| box ""; box "" |]
+      let result = invokeTool tools "reset_hot_reload_state" [| box ""; box ""; box "" |]
       Expect.equal (outcomeOf result) "NoRunningWorker" "structured outcome says there is no worker to ask"
       match result.Content |> Seq.tryHead with
       | Some (:? ModelContextProtocol.Protocol.TextContentBlock as block) ->
@@ -219,7 +219,7 @@ let hotReloadToolTests =
       // types never throws an unhandled exception.
       let tools = mkTools (Some 40000)
       let m = tools.GetType().GetMethod("enable_hot_reload")
-      let raw = m.Invoke(tools, [| box "" |]) :?> Task<ModelContextProtocol.Protocol.CallToolResult>
+      let raw = m.Invoke(tools, [| box ""; box "" |]) :?> Task<ModelContextProtocol.Protocol.CallToolResult>
       // The raw invocation returns a Task<CallToolResult>. Verify the task itself
       // is in a non-faulted state (i.e. the tool's async workflow did not throw
       // synchronously).
