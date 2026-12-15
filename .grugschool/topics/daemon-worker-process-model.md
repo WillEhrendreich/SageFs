@@ -6,7 +6,10 @@ covers: SageFs/Program.fs, SageFs.Core/SessionManager.fs, SageFs.Host/Program.fs
 already: You can tell one long-running process from a child process it spawns. The words daemon, FSI host, MCP and SSE are defined where they first appear below.
 learns: This page traces one session from the daemon through the per-session worker to the isolated FSI host, so you can say which process evaluates user code.
 tools: proof, grill, quiz-why, demon-watch, claim, oracle, mutation
-diagram: art/diagram-daemon-worker.svg
+scene: access
+scene-of: session state
+scene-writer: worker
+scene-reader: dashboard
 breadth: subsystem
 depth: mechanism
 competency: trace one session from the daemon through the worker to the isolated host, and say which process evaluates user code
