@@ -1,6 +1,8 @@
 module SageFs.Tests.LiveTestingExecutorTests
 
 open System.Reflection
+open FsCheck
+open FsCheck.FSharp
 open Expecto
 open Expecto.Flip
 open SageFs.Features.LiveTesting
@@ -181,6 +183,28 @@ let attributeDiscoveryTests = testList "AttributeDiscovery" [
   }
 ]
 
+/// Stand-ins for the FsCheck.Xunit shapes the executor recognises by name
+/// (issue #196): a `[<Property>]` method that takes generated arguments and
+/// returns bool, and one whose attribute overrides the arbitrary.
+type PropertyAttribute() =
+  inherit System.Attribute()
+  member val Arbitrary: System.Type[] = [||] with get, set
+
+module FsCheckPropertyShapes =
+  type Marker = { Dummy: int }
+
+  type NonNegative =
+    static member Int() = Gen.choose (0, 100) |> Arb.fromGen
+
+  [<Property>]
+  let alwaysTrue (n: int) = n + 0 = n
+
+  [<Property(Arbitrary = [| typeof<NonNegative> |])>]
+  let nonNegativeProperty (n: int) = n >= 0
+
+  [<Property>]
+  let alwaysFalse (n: int) = false
+
 let reflectionExecutorTests = testList "ReflectionExecutor" [
   testAsync "executeMethod handles parameter mismatch gracefully" {
     let mi = typeof<string>.GetMethod("IsNullOrEmpty", [| typeof<string> |])
@@ -189,6 +213,33 @@ let reflectionExecutorTests = testList "ReflectionExecutor" [
     | TestResult.Failed _ -> ()
     | TestResult.Passed _ -> ()
     | other -> failtestf "Expected Passed or Failed, got %A" other
+  }
+
+  testAsync "WHY — a [<Property>] method taking generated arguments runs sampled, instead of failing parameter count mismatch (issue #196)" {
+    let t = typeof<FsCheckPropertyShapes.Marker>.DeclaringType
+    let mi = t.GetMethod("alwaysTrue", BindingFlags.Static ||| BindingFlags.NonPublic ||| BindingFlags.Public)
+    let! result = ReflectionExecutor.executeMethod mi
+    match result with
+    | TestResult.Passed _ -> ()
+    | other -> failtestf "expected Passed from sampled runs, got %A" other
+  }
+
+  testAsync "WHY — the attribute's Arbitrary override supplies the samples, so a non-negative property passes" {
+    let t = typeof<FsCheckPropertyShapes.Marker>.DeclaringType
+    let mi = t.GetMethod("nonNegativeProperty", BindingFlags.Static ||| BindingFlags.NonPublic ||| BindingFlags.Public)
+    let! result = ReflectionExecutor.executeMethod mi
+    match result with
+    | TestResult.Passed _ -> ()
+    | other -> failtestf "expected Passed with the override arbitrary, got %A" other
+  }
+
+  testAsync "WHY — a falsified property fails, proving the samples really ran" {
+    let t = typeof<FsCheckPropertyShapes.Marker>.DeclaringType
+    let mi = t.GetMethod("alwaysFalse", BindingFlags.Static ||| BindingFlags.NonPublic ||| BindingFlags.Public)
+    let! result = ReflectionExecutor.executeMethod mi
+    match result with
+    | TestResult.Failed _ -> ()
+    | other -> failtestf "expected Failed for a falsified property, got %A" other
   }
 ]
 
