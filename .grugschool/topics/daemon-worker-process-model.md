@@ -19,15 +19,7 @@ claims: daemon-entry, daemon-worker-split
 
 # the daemon owns sessions and workers do the work
 
-The process hierarchy before the detail:
-
-<pre class="mermaid">
-flowchart LR
-  client[editor, dashboard and MCP clients] --> daemon[daemon: session registry and endpoints]
-  daemon --> worker[worker: one per session]
-  worker --> host[isolated FSI host: user code and state]
-  daemon -. HTTP and SSE snapshots .-> client
-</pre>
+The hierarchy in one line: editors, the dashboard and MCP clients talk to the daemon; the daemon holds the session registry and endpoints and spawns one worker per session; each worker launches an isolated FSI host where user code and state live; and the daemon answers clients with HTTP and SSE snapshots of that state.
 
 ## why
 
