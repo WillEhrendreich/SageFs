@@ -196,14 +196,16 @@ module FsCheckPropertyShapes =
   type NonNegative =
     static member Int() = Gen.choose (0, 100) |> Arb.fromGen
 
+  // Private methods, so TestOrchestrator discovery over this assembly (which scans
+  // public methods only) never sees these fake [<Property>] shapes as real xunit tests.
   [<Property>]
-  let alwaysTrue (n: int) = n + 0 = n
+  let private alwaysTrue (n: int) = n + 0 = n
 
   [<Property(Arbitrary = [| typeof<NonNegative> |])>]
-  let nonNegativeProperty (n: int) = n >= 0
+  let private nonNegativeProperty (n: int) = n >= 0
 
   [<Property>]
-  let alwaysFalse (n: int) = false
+  let private alwaysFalse (n: int) = false
 
 let reflectionExecutorTests = testList "ReflectionExecutor" [
   testAsync "executeMethod handles parameter mismatch gracefully" {
