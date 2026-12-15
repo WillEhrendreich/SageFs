@@ -32,28 +32,32 @@ module Outcome = SageFs.Features.ReloadOutcome.ReloadOutcome
 /// Zero reasons still reads honestly ("0 of 0"), and never claims a patch.
 let private consideredFor (reasons: RestartReason list) = List.length reasons
 
-/// The case name a client branches on, taken straight from the DU so it cannot
-/// drift from the type. A stable token, unlike the prose beside it.
-let private caseName (outcome: ReloadOutcome) =
+/// The daemon-side case for one of this process's outcomes. The token a client branches on is written
+/// once, by `ReloadCase.token`, and this mapping is the only place the two vocabularies meet: a new
+/// outcome case fails to compile here until it has a daemon case and a token.
+let private caseOf (outcome: ReloadOutcome) : ReloadCase =
   match outcome with
-  | ReloadOutcome.Patched _ -> "Patched"
-  | ReloadOutcome.Restarted _ -> "Restarted"
-  | ReloadOutcome.NoEffect _ -> "NoEffect"
-  | ReloadOutcome.RestartRequired _ -> "RestartRequired"
-  | ReloadOutcome.CompileFailed _ -> "CompileFailed"
-  | ReloadOutcome.EvalFailed _ -> "EvalFailed"
-  | ReloadOutcome.KeptLiveState _ -> "KeptLiveState"
-  | ReloadOutcome.PatchPending _ -> "PatchPending"
-  | ReloadOutcome.NeverEntered _ -> "NeverEntered"
-  // A delta's stages are named as a detour's are, so a client that branches on the stage keeps working; what is new is
-  // the report's `mechanism`.
-  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Pending _) -> "PatchPending"
-  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Patched _) -> "Patched"
-  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.NeverEntered _) -> "NeverEntered"
-  | ReloadOutcome.CompilerBusy _ -> "CompilerBusy"
-  | ReloadOutcome.EvalTimedOut _ -> "EvalTimedOut"
-  | ReloadOutcome.Unchanged _ -> "Unchanged"
-  | ReloadOutcome.WatcherOverflow _ -> "WatcherOverflow"
+  | ReloadOutcome.Patched _ -> ReloadCase.Patched
+  | ReloadOutcome.PatchPending _ -> ReloadCase.PatchPending
+  | ReloadOutcome.NeverEntered _ -> ReloadCase.NeverEntered
+  | ReloadOutcome.Restarted _ -> ReloadCase.Restarted
+  | ReloadOutcome.NoEffect _ -> ReloadCase.NoEffect
+  | ReloadOutcome.RestartRequired _ -> ReloadCase.RestartRequired
+  | ReloadOutcome.CompileFailed _ -> ReloadCase.CompileFailed
+  | ReloadOutcome.EvalFailed _ -> ReloadCase.EvalFailed
+  | ReloadOutcome.KeptLiveState _ -> ReloadCase.KeptLiveState
+  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Pending _) -> ReloadCase.PatchPending
+  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Patched _) -> ReloadCase.Patched
+  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.NeverEntered _) -> ReloadCase.NeverEntered
+  | ReloadOutcome.CompilerBusy _ -> ReloadCase.CompilerBusy
+  | ReloadOutcome.EvalTimedOut _ -> ReloadCase.EvalTimedOut
+  | ReloadOutcome.Unchanged _ -> ReloadCase.Unchanged
+  | ReloadOutcome.WatcherOverflow _ -> ReloadCase.WatcherOverflow
+
+/// The case name a client branches on, taken from the one token table the daemon also reads its cases
+/// back through, so producer and consumer cannot drift apart.
+let private caseName (outcome: ReloadOutcome) =
+  ReloadCase.token (caseOf outcome)
 
 let private refusalCaseName (reason: RestartReason) =
   match reason with

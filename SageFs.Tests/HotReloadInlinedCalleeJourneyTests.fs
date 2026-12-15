@@ -366,6 +366,92 @@ let private journey (runtime: HostRuntime) (callee: Callee) : Task<unit> =
     | other -> failtestf "%s: get_session_status lastReload should be finished as %s, it was %A" callee.Name endingOutcome other
   }
 
+/// Deterministic contention: a long evaluation holds the session's compiler queue, so the first save's
+/// patch waits inside it holding the compile lock, and the second save's bounded queue wait expires
+/// first. That expiry must arrive as the typed `CompilerBusy` terminal outcome, with its reason and
+/// save-again remedy, instead of the client waiting for a patch outcome that never comes for that save.
+let private busyJourney (runtime: HostRuntime) : Task<unit> =
+  task {
+    let target = targetOf runtime
+
+    let! before = firstAnswer target uncalledCallee.Route
+    before |> Expect.equal "before the saves the uncalled route serves the old value" "A"
+
+    use! client = connect (int (Env.read Env.mcpPort))
+    let! sessionId, _ = sessionStatus client target.FixtureDir
+    do! watchAll sessionId
+
+    use! events = openEvents (int (Env.read Env.mcpPort))
+
+    // The journeys before this one left both helpers at their "B" bodies in this runtime's fixture copy.
+    // Reset both files to their saved "A" lines (dropping any busy holder a failed run left behind), so
+    // the measured saves start from the same state the other journeys measure from.
+    let resetPath (file: string) (callee: Callee) =
+      task {
+        let path = Path.Combine(target.FixtureDir, file)
+        let text = File.ReadAllText path
+        let restored = (text.Replace("\nlet busyHolder = System.Threading.Thread.Sleep(70000)", "")).Replace(callee.Replace, callee.Find)
+        do! writeFixtureFile path restored
+        return restored
+      }
+
+    let! original1 = resetPath uncalledCallee.File uncalledCallee
+    let! original2 = resetPath calledCallee.File calledCallee
+
+    let path1 = Path.Combine(target.FixtureDir, uncalledCallee.File)
+    let occurrences1 = original1.Split([| uncalledCallee.Find |], StringSplitOptions.None).Length - 1
+    occurrences1 |> Expect.equal "the first edit anchor appears exactly once" 1
+
+    let path2 = Path.Combine(target.FixtureDir, calledCallee.File)
+    let occurrences2 = original2.Split([| calledCallee.Find |], StringSplitOptions.None).Length - 1
+    occurrences2 |> Expect.equal "the second edit anchor appears exactly once" 1
+
+    // Hold the session's eval queue with a long evaluation, submitted first so the FIFO host takes it
+    // ahead of both saves' patch evaluations. The delay only orders submissions; the waits below are
+    // on the outcome stream.
+    let! probe =
+      client.CallToolAsync(
+        "send_fsharp_code",
+        readOnlyDict [ "agentName", box "hr-busy-journey"; "code", box "1 + 1"; "working_directory", box target.FixtureDir ],
+        null,
+        null,
+        CancellationToken.None)
+    textOf probe |> Expect.stringContains "a probe eval runs on this session first" "2"
+
+    let _heldEval =
+      client.CallToolAsync(
+        "send_fsharp_code",
+        readOnlyDict [ "agentName", box "hr-busy-journey"; "code", box "System.Threading.Thread.Sleep(70000)"; "working_directory", box target.FixtureDir ],
+        null,
+        null,
+        CancellationToken.None)
+
+    do! Task.Delay 1000
+
+    // Save one: its patch evaluation queues behind the held eval while holding the compile lock.
+    do! writeFixtureFile path1 (original1.Replace(uncalledCallee.Find, uncalledCallee.Replace))
+
+    // Save two, behind the held compiler: its bounded queue wait expires first, and that expiry is its
+    // terminal outcome, carrying the reason and the save-again remedy.
+    do! writeFixtureFile path2 (original2.Replace(calledCallee.Find, calledCallee.Replace))
+
+    // Drain the outcome stream until the CompilerBusy verdict or the drain bound, recording the actual
+    // sequence so a failure names the order the daemon produced.
+    let watch = System.Diagnostics.Stopwatch.StartNew()
+    let mutable seen: (int * string) list = []
+    let mutable busySeen = false
+    while not busySeen && watch.Elapsed < TestTimeouts.patchOutcome do
+      let! token = nextOutcome events sessionId TestTimeouts.patchOutcome
+      seen <- seen @ [ (int watch.Elapsed.TotalSeconds, token) ]
+      busySeen <- token = "CompilerBusy"
+
+    do! writeFixtureFile path1 original1
+    do! writeFixtureFile path2 original2
+
+    busySeen
+    |> Expect.isTrue (sprintf "a save queued behind a held compiler ends as CompilerBusy; outcomes seen: %A" seen)
+  }
+
 let private journeyCase (runtime: HostRuntime) (callee: Callee) =
   Integration.dedicatedCaseTask
     "--integration-hr"
@@ -393,4 +479,22 @@ let tests =
     for runtime in HostRuntime.all do
       for callee in [ uncalledCallee; calledCallee ] do
         journeyCase runtime callee
+    Integration.dedicatedCaseTask
+      "--integration-hr"
+      "HR patch confirmation on net11.0: a save queued behind a held compiler ends as CompilerBusy"
+      (fun () ->
+        task {
+          let! outcome =
+            task {
+              try
+                do! busyJourney HostRuntime.Net11
+                return Ok ()
+              with ex ->
+                return Error ex
+            }
+          do! unwatchAll HostRuntime.Net11
+          match outcome with
+          | Ok () -> ()
+          | Error ex -> System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw()
+        })
   ]
