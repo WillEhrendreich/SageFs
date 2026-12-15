@@ -384,7 +384,7 @@ let private busyJourney (runtime: HostRuntime) : Task<unit> =
     use! events = openEvents (int (Env.read Env.mcpPort))
 
     // The held evaluation's code, built from the named test duration so no literal hides in this file.
-    let heldEvalCode = sprintf "System.Threading.Tasks.Task.Delay(%d).Result" (int TestTimeouts.heldEvalHold.TotalMilliseconds)
+    let heldEvalCode = sprintf "System.Threading.Tasks.Task.WaitAll([| System.Threading.Tasks.Task.Delay(%d) |])" (int TestTimeouts.heldEvalHold.TotalMilliseconds)
 
     // The journeys before this one left both helpers at their "B" bodies in this runtime's fixture copy.
     // Reset both files to their saved "A" lines (dropping any busy holder a failed run left behind), so
