@@ -43,6 +43,7 @@
         <Compile Include="WorkerHttpTransport.fs" />
         <Compile Include="HostBoundState.fs" />
         <Compile Include="WorkerWireHelpers.fs" />
+        <Compile Include="WorkerSignals.fs" />
         <Compile Include="WorkerMain.fs" />
         <Compile Include="Program.fs" />
     </ItemGroup>

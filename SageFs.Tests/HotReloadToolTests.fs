@@ -7,6 +7,7 @@ open Microsoft.Extensions.Logging.Abstractions
 open SageFs
 open SageFs.McpTools
 open SageFs.Server.McpTools
+open SageFs.Server.McpHotReloadHelpers
 open SageFs.WorkerProtocol
 open SageFs.WorkflowTypes
 

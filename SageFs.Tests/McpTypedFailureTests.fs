@@ -151,14 +151,14 @@ let tests =
 
     testList "switchWorkflow" [
       testTask "WHY — an unknown target workflow is refused with the valid ones" {
-        let! echo = switchWorkflow (ctxWithSessions []) "agent" None None "hotreoad" false
+        let! echo = SageFs.McpWorkflowSwitch.switchWorkflow (ctxWithSessions []) "agent" None None "hotreoad" false
         let err = failedWith echo
         expectUsable "typo" err
         SageFsError.suggestedAction err |> Expect.stringContains "names the right spelling" "hotreload"
       }
 
       testTask "WHY — a directory with no session is a routing refusal with a next step, not a sentence" {
-        let! echo = switchWorkflow (ctxWithSessions []) "agent" None (Some "/nowhere/at/all") "livetesting" false
+        let! echo = SageFs.McpWorkflowSwitch.switchWorkflow (ctxWithSessions []) "agent" None (Some "/nowhere/at/all") "livetesting" false
         let! err = reachedClient (Task.FromResult echo)
         expectUsable "no session" err
       }
@@ -174,7 +174,7 @@ let tests =
                 { ctx.SessionOps with
                     GetProxy = fun _ -> Task.FromResult (Some proxy)
                     SwitchWorkflow = fun _ _ -> Task.FromResult (Result.Error refusal) } }
-        let! echo = switchWorkflow ctx "agent" None (Some tempDir) "livetesting" false
+        let! echo = SageFs.McpWorkflowSwitch.switchWorkflow ctx "agent" None (Some tempDir) "livetesting" false
         let! err = reachedClient (Task.FromResult echo)
         err |> Expect.equal "the daemon's case" refusal
       }

@@ -181,6 +181,7 @@
         <EmbeddedResource Include="Features\CoverageProbes.fs" LogicalName="FsiHost/CoverageProbes.fs" />
         <EmbeddedResource Include="Features\LiveTestingInstrumentation.fs" LogicalName="FsiHost/LiveTestingInstrumentation.fs" />
         <EmbeddedResource Include="Features\ReflectionDiscovery.fs" LogicalName="FsiHost/ReflectionDiscovery.fs" />
+        <EmbeddedResource Include="Features\ReflectionTestExecutor.fs" LogicalName="FsiHost/ReflectionTestExecutor.fs" />
         <EmbeddedResource Include="Features\LiveTestingExecutors.fs" LogicalName="FsiHost/LiveTestingExecutors.fs" />
         <EmbeddedResource Include="DevReload.fs" LogicalName="FsiHost/DevReload.fs" />
         <EmbeddedResource Include="Middleware\EntryProbes.fs" LogicalName="FsiHost/EntryProbes.fs" />
@@ -329,6 +330,7 @@
         <Compile Include="Features\TestTreeSitter.fs" />
         <Compile Include="Features\ExpectoCases.fs" />
         <Compile Include="Features\TestLocationsApplied.fs" />
+        <Compile Include="Features\ReflectionTestExecutor.fs" />
         <Compile Include="Features\LiveTestingExecutors.fs" />
         <Compile Include="Features\TestDiscoveryMerge.fs" />
         <!-- LadderContract.fs depends on nothing past FSharp.Core because the VS Code extension (Fable) compiles the same file. -->

@@ -452,7 +452,10 @@ let counted : Lazy<Map<string, int>> =
 
 /// What each project may still carry. Ratchet down, never up. A key that is not here has a budget of zero.
 let budgets : (string * int) list =
-  [ "SageFs.Core: option fields", 153
+  [ // 153 -> 154: Faulted carries its worker handle as an option (issue #199): a living
+    // worker's handle rides in the tombstone so daemon shutdown can kill it; no worker
+    // is None, and an exited worker's handle is cleared rather than risking a recycled pid.
+    "SageFs.Core: option fields", 154
     "SageFs.Core: bool fields", 51
     "SageFs.Core: wildcard over owned union", 246
     "SageFs.Core: with wildcard", 198

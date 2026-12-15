@@ -808,6 +808,14 @@ module WorkerProtocol =
     let checkout (info: SessionInfo) : Checkout.Checkout =
       Checkout.classify info.WorkingDirectory
 
+    /// `info` as a faulted tombstone: faulted status, activity stamped. The worker
+    /// handle rides along while the process lives (issue #199); callers pass None
+    /// once it has exited, so a recycled pid is never killed by shutdown.
+    let faultedInfo (reason: FaultReason) (worker: WorkerHandle option) (info: SessionInfo) : SessionInfo =
+      { info with
+          Status = SessionLifecycleStatus.Faulted(reason, worker)
+          LastActivity = DateTime.UtcNow }
+
     /// Walk up from workingDir to find the nearest directory containing .sln or .slnx.
     /// Skips directories that do not exist (graceful for tests and missing paths).
     let findSolutionRoot (workingDir: string) =

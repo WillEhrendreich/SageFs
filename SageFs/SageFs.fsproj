@@ -197,6 +197,8 @@
         <Compile Include="EvalReply.fs" />
         <Compile Include="EvalEditorOutput.fs" />
         <Compile Include="Mcp.fs" />
+        <Compile Include="McpWorkflowSwitch.fs" />
+        <Compile Include="McpHotReloadHelpers.fs" />
         <Compile Include="McpHygiene.fs" />
         <Compile Include="McpNudge.fs" />
         <!-- After McpNudge: the dashboard's live-bindings knob writes through the same door (its ports, its shared file locks). -->

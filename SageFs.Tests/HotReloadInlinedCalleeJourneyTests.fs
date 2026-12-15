@@ -383,6 +383,9 @@ let private busyJourney (runtime: HostRuntime) : Task<unit> =
 
     use! events = openEvents (int (Env.read Env.mcpPort))
 
+    // The held evaluation's code, built from the named test duration so no literal hides in this file.
+    let heldEvalCode = sprintf "System.Threading.Tasks.Task.Delay(%d).Result" (int TestTimeouts.heldEvalHold.TotalMilliseconds)
+
     // The journeys before this one left both helpers at their "B" bodies in this runtime's fixture copy.
     // Reset both files to their saved "A" lines (dropping any busy holder a failed run left behind), so
     // the measured saves start from the same state the other journeys measure from.
@@ -390,7 +393,7 @@ let private busyJourney (runtime: HostRuntime) : Task<unit> =
       task {
         let path = Path.Combine(target.FixtureDir, file)
         let text = File.ReadAllText path
-        let restored = (text.Replace("\nlet busyHolder = System.Threading.Thread.Sleep(70000)", "")).Replace(callee.Replace, callee.Find)
+        let restored = (text.Replace("\nlet busyHolder = " + heldEvalCode, "")).Replace(callee.Replace, callee.Find)
         do! writeFixtureFile path restored
         return restored
       }
@@ -421,12 +424,12 @@ let private busyJourney (runtime: HostRuntime) : Task<unit> =
     let _heldEval =
       client.CallToolAsync(
         "send_fsharp_code",
-        readOnlyDict [ "agentName", box "hr-busy-journey"; "code", box "System.Threading.Thread.Sleep(70000)"; "working_directory", box target.FixtureDir ],
+        readOnlyDict [ "agentName", box "hr-busy-journey"; "code", box heldEvalCode; "working_directory", box target.FixtureDir ],
         null,
         null,
         CancellationToken.None)
 
-    do! Task.Delay 1000
+    do! Task.Delay TestTimeouts.processSettle
 
     // Save one: its patch evaluation queues behind the held eval while holding the compile lock.
     do! writeFixtureFile path1 (original1.Replace(uncalledCallee.Find, uncalledCallee.Replace))

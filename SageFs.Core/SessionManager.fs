@@ -285,10 +285,7 @@ module SessionManager =
   }
 
   /// A proxy that rejects calls while the worker is still starting up.
-  let pendingProxy : SessionProxy =
-    fun _msg -> async {
-      return WorkerResponse.WorkerError (SageFsError.WorkerSpawnFailed "Session is still starting up")
-    }
+  let pendingProxy : SessionProxy = fun _msg -> async { return WorkerResponse.WorkerError (SageFsError.WorkerSpawnFailed "Session is still starting up") }
 
   let startWorkerProcess = WorkerSpawn.startWorkerProcess
 
@@ -315,33 +312,17 @@ module SessionManager =
   let stopWorker (session: ManagedSession) = WorkerStop.stopProcess session.Process session.Proxy
 
   let killWorkerPids = WorkerSpawn.killWorkerPids
-
-  let private appSlotOf (session: ManagedSession) : AppRun.AppSlot =
-    { Generation = session.AppGeneration; State = session.Info.App }
-
-  let private withAppSlot (slot: AppRun.AppSlot) (session: ManagedSession) : ManagedSession =
-    { session with AppGeneration = slot.Generation; Info = { session.Info with App = slot.State } }
+  let private appSlotOf (session: ManagedSession) : AppRun.AppSlot = { Generation = session.AppGeneration; State = session.Info.App }
+  let private withAppSlot (slot: AppRun.AppSlot) (session: ManagedSession) : ManagedSession = { session with AppGeneration = slot.Generation; Info = { session.Info with App = slot.State } }
 
   let private faultedTombstoneWith (reason: FaultReason) (worker: WorkerHandle option) (session: ManagedSession) =
-    { session with
-        Proxy = pendingProxy
-        WorkerBaseUrl = ""
-        Info =
-          { session.Info with
-              Status = SessionLifecycleStatus.Faulted(reason, worker)
-              LastActivity = DateTime.UtcNow } }
+    { session with Proxy = pendingProxy; WorkerBaseUrl = ""; Info = SessionInfo.faultedInfo reason worker session.Info }
 
-  /// A still-living worker keeps its handle in the tombstone, so daemon shutdown can
-  /// find and kill it (issue #199: warmup-faulted workers outlived `sagefs stop`).
-  /// A worker that already exited clears it: its pid may be recycled, and killing a
-  /// recycled pid would kill an innocent process.
+  /// A living worker keeps its handle for daemon shutdown (#199); an exited one's pid clears (it may be recycled).
   let private liveWorkerOf (session: ManagedSession) : WorkerHandle option =
-    match session.Process.HasExited with
-    | true -> None
-    | false -> SessionLifecycleStatus.workerHandle session.Info.Status
+    if session.Process.HasExited then None else SessionLifecycleStatus.workerHandle session.Info.Status
 
-  let private faultedTombstone (message: string) (session: ManagedSession) =
-    faultedTombstoneWith (FaultReason.report message) (liveWorkerOf session) session
+  let private faultedTombstone (message: string) (session: ManagedSession) = faultedTombstoneWith (FaultReason.report message) (liveWorkerOf session) session
 
   /// How WorkerReadyCommit.plan reads and updates a session. A committed swap
   /// retires the old worker, and any app it hosted with it.
@@ -825,7 +806,10 @@ module SessionManager =
                 Instrumentation.tagSpan span [ "restart.decision", box "build_first" ]
                 Instrumentation.succeedSpan span
                 return buildInBackground (ManagerState.recordRebuild id (RebuildOutcome.InProgress DateTime.UtcNow) (ManagerState.setRebuildInFlight id reply state))
-              | _ ->
+              | SessionLifecycleStatus.HostCrashed _
+              | SessionLifecycleStatus.Faulted _
+              | SessionLifecycleStatus.Restarting _
+              | SessionLifecycleStatus.Stopped ->
               // No live worker (faulted or stopped): nothing to keep serving.
               Instrumentation.tagSpan span [ "restart.decision", box "cold_restart" ]
               // The old worker leaves on a side thread while the build runs: nothing here waits for it.

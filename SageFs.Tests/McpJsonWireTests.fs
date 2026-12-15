@@ -208,7 +208,7 @@ let tests =
     testTask "WHY — a dry-run workflow switch writes the indented outcome with a null NewSessionId" {
       let info = infoWith "11223344" (SessionLifecycleStatus.Ready readyHandle) WorkflowTypes.SessionWorkflow.Interactive
       let ctx = ctxFor [ info ] (Some (proxyReturning (WorkerResponse.CheckResult ("r", [])))) (Ok "restarting")
-      let! echo = switchWorkflow ctx "agent" None (Some info.WorkingDirectory) "livetesting" true
+      let! echo = SageFs.McpWorkflowSwitch.switchWorkflow ctx "agent" None (Some info.WorkingDirectory) "livetesting" true
       lf (answeredText echo)
       |> Expect.equal "dry run"
            ("{\n"
@@ -229,7 +229,7 @@ let tests =
     testTask "WHY — an executed workflow switch writes the new session id" {
       let info = infoWith "55667788" (SessionLifecycleStatus.Ready readyHandle) WorkflowTypes.SessionWorkflow.Interactive
       let ctx = ctxFor [ info ] (Some (proxyReturning (WorkerResponse.CheckResult ("r", [])))) (Ok "restarting")
-      let! echo = switchWorkflow ctx "agent" None (Some info.WorkingDirectory) "livetesting" false
+      let! echo = SageFs.McpWorkflowSwitch.switchWorkflow ctx "agent" None (Some info.WorkingDirectory) "livetesting" false
       lf (answeredText echo)
       |> Expect.equal "executed"
            ("{\n"

@@ -140,7 +140,7 @@ let fileSize : (string * int) list =
     // 3190 -> 3179: the caller's ambient identity (the four AsyncLocals and memberIdFor) moved to McpAmbientCaller.fs, which
     // paid for the one session-access rule's call sites (the tool gate, stop_session) and left the file 8 lines under the
     // 3187 it started at. Exact size.
-    "SageFs/Mcp.fs", 3107 // 3273 -> 3204: the completions routes moved to McpCompletions.fs
+    "SageFs/Mcp.fs", 3042 // 3273 -> 3204: the completions routes moved to McpCompletions.fs
     // 850 -> 830: ratcheted DOWN (never up) after moving the
     // session-path-containment validator (resolveRealSessionPath/
     // isUncPath/validateSessionCreateRequest) out into its own
@@ -306,7 +306,7 @@ let fileSize : (string * int) list =
     // with the Levels field and the three commands. The work that asks the worker and the reads around it are already in
     // LevelingFlow.fs and ReplLeveling.fs. A deliberate, reviewed feature, not silent accretion. Ratchet back DOWN when this
     // file is split; never bump to paper over drift.
-    "SageFs.Core/SessionManager.fs", 1604
+    "SageFs.Core/SessionManager.fs", 1602
     // Added 2026-10-23 with the split of SessionManager.fs: SessionManagerCallbacks is the seam
     // between the loop and its callers, every event the manager tells the outside world, and it
     // does not reach into the loop, so it compiles before it. Set at the file's true size (measured
@@ -356,15 +356,15 @@ let fileSize : (string * int) list =
     // 3204 -> 3225: signature_at_caret's MCP edge. The pure decision lives in
     // SignatureQuery.fs and the session/IO composition in McpSignatureRoute.fs, so
     // this accretion hub carries only the tool member.
-    "SageFs/McpTools.fs", 3225
-    "SageFs.Host/WorkerMain.fs", 2388
+    "SageFs/McpTools.fs", 3152
+    "SageFs.Host/WorkerMain.fs", 2386
     "SageFs.Core/Cohort.fs", 2466
     "SageFs/DashboardTypes.fs", 2159
     "SageFs.Core/Middleware/HotReloadCore.fs", 1963
     "SageFs.Core/Features/ReloadPlanning.fs", 1688
     "SageFs.Core/Middleware/ValueReadTracking.fs", 1650
     "SageFs.Core/ProjectLoading.fs", 1555
-    "SageFs.Core/Features/LiveTestingExecutors.fs", 1509 ]
+    "SageFs.Core/Features/LiveTestingExecutors.fs", 1437 ]
 
 /// Product code that parks a thread-pool thread on a child process's stdout or stderr for the life of the process:
 /// a `Task.Run` (or `Task.Factory.StartNew`) whose body reads a Process stream line by line or to the end. The
@@ -486,7 +486,11 @@ let toolList : (string * int) list =
   // 39382 -> 40098: signature_at_caret joins the catalog as a Ready-session
   // analysis tool, so the starter list is still unchanged. Its summary names the
   // caret arguments and the named refusals it can return.
-  [ "full catalog characters", 40098
+  // 40098 -> 40703: session_id reaches switch_workflow, enable_hot_reload,
+  // disable_hot_reload, reset_hot_reload_state and list_tests (issue #200) —
+  // five parameters that did not exist on those tools, each carrying the shared
+  // route sentence. The starter list is unchanged: none of the five is a starter tool.
+  [ "full catalog characters", 40703
     "starter list characters", 5395 ]
 
 let lineCount (repoRoot: string) (rel: string) : int =

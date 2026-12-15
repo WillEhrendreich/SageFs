@@ -47,7 +47,9 @@ module RouteGate =
   /// token's checkout root carries the alias). A path with no existing prefix resolves to its
   /// plain full spelling, so the pure comparisons over made-up paths behave as they did.
   let private resolveLinks (path: string) : string =
-    let full = try System.IO.Path.GetFullPath path with _ -> path
+    let full =
+      try System.IO.Path.GetFullPath path
+      with :? System.ArgumentException | :? System.NotSupportedException | :? System.IO.IOException -> path
     let rootPart = System.IO.Path.GetPathRoot full
     let segments =
       full.Substring(rootPart.Length).Split([| '/'; '\\' |], System.StringSplitOptions.RemoveEmptyEntries)
@@ -59,7 +61,7 @@ module RouteGate =
           let t = target.FullName
           if System.IO.Path.IsPathRooted t then t
           else System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName current, t))
-      with _ -> current
+      with :? System.ArgumentException | :? System.IO.IOException | :? System.UnauthorizedAccessException -> current
     segments
     |> Array.fold (fun acc seg -> resolveOne (System.IO.Path.Combine(acc, seg))) rootPart
 

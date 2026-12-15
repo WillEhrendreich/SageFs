@@ -68,6 +68,7 @@ let hostSourceNames =
     "CoverageProbes.fs"
     "LiveTestingInstrumentation.fs"
     "ReflectionDiscovery.fs"
+    "ReflectionTestExecutor.fs"
     "LiveTestingExecutors.fs"
     "DevReload.fs"
     "EntryProbes.fs"
