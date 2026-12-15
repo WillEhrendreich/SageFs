@@ -1,0 +1,37 @@
+name: arm64 detours
+
+# Native ARM64 validation for the real-detour tests (issue #149). Dispatch-only
+# by design: these lists are expected red until the contributor's MonoMod fixes
+# land (generic-context stub patterns, masked-pattern skip, canary), and a
+# permanently red master signal helps nobody. Dispatch it manually (or from the
+# MonoMod/SageFs integration work) to watch them turn green; the same lists are
+# green on x86_64 Linux CI. No publishing, no secrets, reads only.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-detours
+  cancel-in-progress: true
+
+jobs:
+  arm64-detours:
+    runs-on: ubuntu-24-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Build the test assembly (Release)
+        run: dotnet build SageFs.Tests -c Release --nologo -v q
+      - name: The five real detours
+        run: dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --filter-test-list "the real detours"
+      - name: Hot reloading a generic function (all lists)
+        run: dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --filter-test-list "hot reloading a generic function"
+      - name: Tier promotion stages
+        run: dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --filter-test-list "tier promotion does not silently invalidate"
+      - name: Entry probes
+        run: dotnet SageFs.Tests/bin/Release/net11.0/SageFs.Tests.dll --filter-test-list "entry probes"
