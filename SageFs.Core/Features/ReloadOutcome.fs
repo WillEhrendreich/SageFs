@@ -399,6 +399,19 @@ type ReloadOutcome =
   /// report names the same stage as the detour's outcomes do (`PatchPending`, `Patched`, `NeverEntered`) and says
   /// `metadata-delta` in its `mechanism`.
   | ByMetadataDelta of MetadataDeltaOutcome
+  /// The save never reached the compiler because the previous compile held it past the bounded queue
+  /// wait. The running app is untouched, and saving again is the remedy: the stuck compile is bounded
+  /// and releases on its own, so the next save goes through.
+  | CompilerBusy of fileName: string * waited: System.TimeSpan
+  /// The save's own re-evaluation ran past its budget and was abandoned, so the compiler was handed back
+  /// for the next save. The running app is untouched.
+  | EvalTimedOut of fileName: string * budget: System.TimeSpan
+  /// The file's declarations are byte-identical to what the running build already has. Not a reload and
+  /// not a failure: there is nothing to fetch and nothing for the user to do.
+  | Unchanged of fileName: string
+  /// The file-watch buffer overflowed under `directory`, so events were lost and the session was reset
+  /// as a precaution. The save may not have been picked up; saving again is the remedy.
+  | WatcherOverflow of directory: string
 
 module ReloadOutcome =
 
@@ -431,7 +444,11 @@ module ReloadOutcome =
     | ReloadOutcome.NoEffect _
     | ReloadOutcome.RestartRequired _
     | ReloadOutcome.CompileFailed _
-    | ReloadOutcome.EvalFailed _ -> false
+    | ReloadOutcome.EvalFailed _
+    | ReloadOutcome.CompilerBusy _
+    | ReloadOutcome.EvalTimedOut _
+    | ReloadOutcome.Unchanged _
+    | ReloadOutcome.WatcherOverflow _ -> false
 
   /// The outcome of a failed evaluation. The only way to build `CompileFailed` or `EvalFailed` from a cause, so a
   /// compile failure keeps its one spelling and a fault never borrows it.
@@ -452,7 +469,11 @@ module ReloadOutcome =
     | ReloadOutcome.Restarted _
     | ReloadOutcome.RestartRequired _
     | ReloadOutcome.CompileFailed _
-    | ReloadOutcome.EvalFailed _ -> PatchMechanism.NoPatch
+    | ReloadOutcome.EvalFailed _
+    | ReloadOutcome.CompilerBusy _
+    | ReloadOutcome.EvalTimedOut _
+    | ReloadOutcome.Unchanged _
+    | ReloadOutcome.WatcherOverflow _ -> PatchMechanism.NoPatch
 
   /// A browser reload is honest only when the bytes it will fetch may be new.
   /// Telling a page to refresh into identical code is the failure users read as
@@ -475,7 +496,11 @@ module ReloadOutcome =
     | ReloadOutcome.NoEffect _
     | ReloadOutcome.RestartRequired _
     | ReloadOutcome.CompileFailed _
-    | ReloadOutcome.EvalFailed _ -> false
+    | ReloadOutcome.EvalFailed _
+    | ReloadOutcome.CompilerBusy _
+    | ReloadOutcome.EvalTimedOut _
+    | ReloadOutcome.Unchanged _
+    | ReloadOutcome.WatcherOverflow _ -> false
 
   /// One line, always carrying the count when there was one — the
   /// "Reloaded 1 of 448 libraries" discipline, so a no-op is visible.
@@ -548,6 +573,14 @@ module ReloadOutcome =
         silent
         entered
         considered
+    | ReloadOutcome.CompilerBusy(fileName, waited) ->
+      sprintf "%s was not compiled: the previous hot-reload compile has held the compiler for over %.0fs" fileName waited.TotalSeconds
+    | ReloadOutcome.EvalTimedOut(fileName, budget) ->
+      sprintf "%s did not finish compiling within %.0fs, so nothing was applied and the app is still serving the last good code" fileName budget.TotalSeconds
+    | ReloadOutcome.Unchanged fileName ->
+      sprintf "%s saved — no declaration changed" fileName
+    | ReloadOutcome.WatcherOverflow directory ->
+      sprintf "The file-watch buffer overflowed under %s, so SageFs can't tell exactly what changed there. It reset the session to bring it back in sync with disk." directory
 
   /// What to do next, when there is something to do. `None` means the outcome
   /// is already resolved and the user needs no instruction.
@@ -573,6 +606,13 @@ module ReloadOutcome =
       Some "Exercise the changed code, for example by loading the page or calling the endpoint. This updates when the new code runs. If it never does, the running app is not calling the patched function, and restarting the app picks the change up."
     | ReloadOutcome.NeverEntered _ ->
       Some "Exercise that code path. If the new code still does not run, the running app is not calling the patched function, so restart the app to pick the change up."
+    | ReloadOutcome.CompilerBusy _ ->
+      Some "Save again — the stuck compile is bounded and releases on its own, so the next save goes through."
+    | ReloadOutcome.EvalTimedOut _ ->
+      Some "Save again, or hard-reset the session if the file keeps timing out."
+    | ReloadOutcome.Unchanged _ -> None
+    | ReloadOutcome.WatcherOverflow _ ->
+      Some "If you were mid-save, save that file again to make sure the change was picked up."
 
   /// The whole user-facing message: what happened, and what to do about it.
   let describeForUser (outcome: ReloadOutcome) : string =
@@ -605,7 +645,11 @@ module ReloadOutcome =
       | ReloadOutcome.KeptLiveState _
       | ReloadOutcome.ByMetadataDelta _
       | ReloadOutcome.CompileFailed _
-      | ReloadOutcome.EvalFailed _ -> outcome
+      | ReloadOutcome.EvalFailed _
+      | ReloadOutcome.CompilerBusy _
+      | ReloadOutcome.EvalTimedOut _
+      | ReloadOutcome.Unchanged _
+      | ReloadOutcome.WatcherOverflow _ -> outcome
 
   /// Folds the bindings a save KEPT into what its patch did. Only outcomes
   /// where the process is still the one running can keep anything: a patch
@@ -630,4 +674,8 @@ module ReloadOutcome =
     | _ :: _, ReloadOutcome.EvalFailed _
     // A delta patches methods and the objects keep their fields, so it has no bindings to keep.
     | _ :: _, ReloadOutcome.ByMetadataDelta _
+    | _ :: _, ReloadOutcome.CompilerBusy _
+    | _ :: _, ReloadOutcome.EvalTimedOut _
+    | _ :: _, ReloadOutcome.Unchanged _
+    | _ :: _, ReloadOutcome.WatcherOverflow _
     | _ :: _, ReloadOutcome.KeptLiveState _ -> outcome

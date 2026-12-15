@@ -129,6 +129,10 @@ let start (watched: WatchedDecl list) (outcome: ReloadOutcome) : Begun =
   | ReloadOutcome.CompileFailed _
   | ReloadOutcome.EvalFailed _
   | ReloadOutcome.KeptLiveState _
+  | ReloadOutcome.CompilerBusy _
+  | ReloadOutcome.EvalTimedOut _
+  | ReloadOutcome.Unchanged _
+  | ReloadOutcome.WatcherOverflow _
   | ReloadOutcome.NeverEntered _ -> Begun.NothingToWatch outcome
 
 /// Every probe the watch is still waiting on.

@@ -516,6 +516,8 @@ type ReloadSituation =
   | DidNotCompile
   | EvalDidNotFinish
   | LiveValueKept
+  | CompilerBusy
+  | WatcherOverflow
 
 module ReloadSituation =
   let ofCase (case: ReloadCase) : ReloadSituation =
@@ -529,6 +531,10 @@ module ReloadSituation =
     | ReloadCase.CompileFailed -> ReloadSituation.DidNotCompile
     | ReloadCase.EvalFailed -> ReloadSituation.EvalDidNotFinish
     | ReloadCase.KeptLiveState -> ReloadSituation.LiveValueKept
+    | ReloadCase.CompilerBusy -> ReloadSituation.CompilerBusy
+    | ReloadCase.EvalTimedOut -> ReloadSituation.EvalDidNotFinish
+    | ReloadCase.Unchanged -> ReloadSituation.NothingChanged
+    | ReloadCase.WatcherOverflow -> ReloadSituation.WatcherOverflow
 
   /// The one sentence for a situation, and its tone. Each begins with what the write did (it is in the file), then what hot reload did
   /// with it in the running app, and ends with what to do when something has to be done.
@@ -544,6 +550,10 @@ module ReloadSituation =
     | ReloadSituation.EvalDidNotFinish ->
       "Saved to the file, but evaluating it did not finish, so the app keeps its last working code. Fix the file or undo the write.", Tone.Bad
     | ReloadSituation.LiveValueKept -> "Saved to the file. A live value was kept instead of being reset.", Tone.Notice
+    | ReloadSituation.CompilerBusy ->
+      "Saved to the file, but it was not compiled because the previous compile still held the compiler. Save again once it clears.", Tone.Bad
+    | ReloadSituation.WatcherOverflow ->
+      "Saved to the file, but the file watch lost track of changes and the session was reset. Save that file again to make sure the change was picked up.", Tone.Bad
 
 /// What a reload verdict means for the one value that was written, as a sentence a person reads without knowing the verdict's name.
 let reloadMeaning (case: ReloadCase) : string * Tone = ReloadSituation.sentence (ReloadSituation.ofCase case)

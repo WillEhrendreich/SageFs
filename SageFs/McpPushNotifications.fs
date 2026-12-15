@@ -185,9 +185,10 @@ module PushEvent =
         | SageFs.ReloadCase.KeptLiveState when facts.Patched > 0 -> "🔥"
         // Applied, and nobody has seen the new code run yet: neither a landing nor a refusal.
         | SageFs.ReloadCase.PatchPending -> "⏳"
+        | SageFs.ReloadCase.CompilerBusy -> "⏳"
         | SageFs.ReloadCase.NeverEntered -> "⚠️"
-        | SageFs.ReloadCase.KeptLiveState | SageFs.ReloadCase.NoEffect | SageFs.ReloadCase.RestartRequired -> "⚠️"
-        | SageFs.ReloadCase.CompileFailed | SageFs.ReloadCase.EvalFailed -> "🔴"
+        | SageFs.ReloadCase.KeptLiveState | SageFs.ReloadCase.NoEffect | SageFs.ReloadCase.RestartRequired | SageFs.ReloadCase.Unchanged -> "⚠️"
+        | SageFs.ReloadCase.CompileFailed | SageFs.ReloadCase.EvalFailed | SageFs.ReloadCase.EvalTimedOut | SageFs.ReloadCase.WatcherOverflow -> "🔴"
       sprintf "%s hot reload: %s" icon facts.Message
 
 type AccumulatedEvent = {

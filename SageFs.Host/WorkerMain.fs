@@ -1514,7 +1514,7 @@ let run (sessionId: string) (requestedPort: int) = async {
                 Args = Map.ofList [ "hotReload", box true; "hotReloadClosures", box (closuresOf filePath baseline current functions) ] }
             match! evalWithinBudget request with
             | Error budget ->
-              Features.ReloadBroadcast.broadcastEvent (Features.ReloadBroadcast.evalTimedOut fileName budget)
+              Features.ReloadBroadcast.broadcastOutcome (Features.ReloadOutcome.ReloadOutcome.EvalTimedOut(fileName, budget))
               return SaveHandling.Reported
             | Ok response ->
               match response.EvaluationResult with
@@ -1651,7 +1651,7 @@ let run (sessionId: string) (requestedPort: int) = async {
           | RunAppDelta.SaveResult.Unchanged ->
             reloadBaselines.[IO.Path.GetFullPath filePath] <- current
             Log.info "Hot reload: %s saved with no change to the compiled code — the running app is already current" fileName
-            Features.ReloadBroadcast.broadcastEvent (Features.ReloadBroadcast.unchanged fileName)
+            Features.ReloadBroadcast.broadcastOutcome (Features.ReloadOutcome.ReloadOutcome.Unchanged fileName)
             return SaveHandling.Reported
           | RunAppDelta.SaveResult.BuildFailed message ->
             Log.warn "Hot reload: the build for %s failed: %s" fileName message
@@ -1714,7 +1714,7 @@ let run (sessionId: string) (requestedPort: int) = async {
             // non-event it is — the old code broadcast a browser reload here,
             // which is the byte-identical refresh users read as breakage.
             Log.info "Hot reload: %s saved with no declaration change — the running app is already current" fileName
-            Features.ReloadBroadcast.broadcastEvent (Features.ReloadBroadcast.unchanged fileName)
+            Features.ReloadBroadcast.broadcastOutcome (Features.ReloadOutcome.ReloadOutcome.Unchanged fileName)
             return SaveHandling.Reported
           | Features.SaveRoute.PerPlan (Features.ReloadPlanning.ReloadPlan.PatchFunctions functions) ->
             return! patchInPlace fileName filePath baseline current functions [] [] (fun () -> [])
@@ -1856,7 +1856,7 @@ let run (sessionId: string) (requestedPort: int) = async {
                 fileName queueWait.TotalSeconds
               DevReload.DevReloadHealthTracker.transition
                 (DevReload.Degraded (sprintf "a hot-reload compile has held the compiler for over %.0fs" queueWait.TotalSeconds))
-              Features.ReloadBroadcast.broadcastEvent (Features.ReloadBroadcast.compilerBusy fileName queueWait)
+              Features.ReloadBroadcast.broadcastOutcome (Features.ReloadOutcome.ReloadOutcome.CompilerBusy(fileName, queueWait))
           | true ->
           try
             try
@@ -1968,8 +1968,8 @@ let run (sessionId: string) (requestedPort: int) = async {
                 let request = { Code = code; Args = Map.ofList ["hotReload", box true] }
                 match! evalWithinBudget request with
                 | Error budget ->
-                  Features.ReloadBroadcast.broadcastEvent
-                    (Features.ReloadBroadcast.evalTimedOut (IO.Path.GetFileName filePath) budget)
+                  Features.ReloadBroadcast.broadcastOutcome
+                    (Features.ReloadOutcome.ReloadOutcome.EvalTimedOut(IO.Path.GetFileName filePath, budget))
                 | Ok response ->
                 match response.EvaluationResult with
                 | Ok _ ->
@@ -2074,7 +2074,7 @@ let run (sessionId: string) (requestedPort: int) = async {
                 // still produce an outcome the user can see.
                 Log.warn "File watcher buffer overflowed under %s — resetting session to recover" directory
                 let! _ = actor.PostAndAsyncReply(fun rc -> ResetSession rc)
-                Features.ReloadBroadcast.broadcastEvent (Features.ReloadBroadcast.watcherOverflow directory)
+                Features.ReloadBroadcast.broadcastOutcome (Features.ReloadOutcome.ReloadOutcome.WatcherOverflow directory)
               | FileWatcher.FileChangeAction.Ignore -> ()
             with
             | :? OperationCanceledException ->

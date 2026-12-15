@@ -112,9 +112,11 @@ module ReloadFrame =
   /// named what has not run rather than refusing, and `RestartRequired` is what a restart follows on.
   let cannotReachApp (case: SageFs.ReloadCase) : bool =
     match case with
-    | SageFs.ReloadCase.CompileFailed | SageFs.ReloadCase.EvalFailed | SageFs.ReloadCase.NoEffect -> true
+    | SageFs.ReloadCase.CompileFailed | SageFs.ReloadCase.EvalFailed | SageFs.ReloadCase.NoEffect
+    | SageFs.ReloadCase.CompilerBusy | SageFs.ReloadCase.EvalTimedOut | SageFs.ReloadCase.Unchanged -> true
     | SageFs.ReloadCase.Patched | SageFs.ReloadCase.PatchPending | SageFs.ReloadCase.NeverEntered
-    | SageFs.ReloadCase.Restarted | SageFs.ReloadCase.RestartRequired | SageFs.ReloadCase.KeptLiveState -> false
+    | SageFs.ReloadCase.Restarted | SageFs.ReloadCase.RestartRequired | SageFs.ReloadCase.KeptLiveState
+    | SageFs.ReloadCase.WatcherOverflow -> false
 
 /// The words a followed save fails with. The feed's frames are always in them: a failure that says only "ended as
 /// CompileFailed" is how the 0.6.910 gate lost the reason a save failed, and nobody could tell a compile error from a

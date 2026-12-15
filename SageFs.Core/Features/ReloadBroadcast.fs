@@ -50,6 +50,10 @@ let private caseName (outcome: ReloadOutcome) =
   | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Pending _) -> "PatchPending"
   | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Patched _) -> "Patched"
   | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.NeverEntered _) -> "NeverEntered"
+  | ReloadOutcome.CompilerBusy _ -> "CompilerBusy"
+  | ReloadOutcome.EvalTimedOut _ -> "EvalTimedOut"
+  | ReloadOutcome.Unchanged _ -> "Unchanged"
+  | ReloadOutcome.WatcherOverflow _ -> "WatcherOverflow"
 
 let private refusalCaseName (reason: RestartReason) =
   match reason with
@@ -93,6 +97,10 @@ let private refusalsIn (outcome: ReloadOutcome) : DevReload.ReloadRefusal list =
   | ReloadOutcome.NeverEntered _
   | ReloadOutcome.KeptLiveState _
   | ReloadOutcome.ByMetadataDelta _
+  | ReloadOutcome.CompilerBusy _
+  | ReloadOutcome.EvalTimedOut _
+  | ReloadOutcome.Unchanged _
+  | ReloadOutcome.WatcherOverflow _
   | ReloadOutcome.CompileFailed _ -> []
 
 let private keptReport (k: KeptValue) : DevReload.KeptStateReport =
@@ -109,7 +117,11 @@ let private keptIn (outcome: ReloadOutcome) : DevReload.KeptStateReport list =
   | ReloadOutcome.Restarted _
   | ReloadOutcome.RestartRequired _
   | ReloadOutcome.CompileFailed _
-  | ReloadOutcome.EvalFailed _ -> []
+  | ReloadOutcome.EvalFailed _
+  | ReloadOutcome.CompilerBusy _
+  | ReloadOutcome.EvalTimedOut _
+  | ReloadOutcome.Unchanged _
+  | ReloadOutcome.WatcherOverflow _ -> []
 
 /// Where callers in other files stand right now, read when a report is built. A worker sets it once, to a function over its
 /// own ledger (`CallerLedger`), because one worker is one process with one set of old methods; the default says nothing is
@@ -145,7 +157,11 @@ let reportWith (callers: CallerState.CallersState) (outcome: ReloadOutcome) : De
     | ReloadOutcome.Restarted reasons
     | ReloadOutcome.RestartRequired reasons -> 0, consideredFor reasons
     | ReloadOutcome.CompileFailed _
-    | ReloadOutcome.EvalFailed _ -> 0, 0
+    | ReloadOutcome.EvalFailed _
+    | ReloadOutcome.CompilerBusy _
+    | ReloadOutcome.EvalTimedOut _
+    | ReloadOutcome.Unchanged _
+    | ReloadOutcome.WatcherOverflow _ -> 0, 0
     | ReloadOutcome.KeptLiveState(patched, considered, _, _) -> patched, considered
     // Applied is not live: a pending patch has had nothing confirmed yet.
     | ReloadOutcome.PatchPending(_, considered, _) -> 0, considered
@@ -169,70 +185,6 @@ let reportWith (callers: CallerState.CallersState) (outcome: ReloadOutcome) : De
 
 /// `reportWith`, for the callers state this process holds now.
 let reportOf (outcome: ReloadOutcome) : DevReload.ReloadReport = reportWith (standingCallers.Value ()) outcome
-
-/// The single translation. `refreshes` on the result always equals
-/// `ReloadOutcome.shouldRefreshBrowser` on the input — that equality is pinned
-/// by a test, and it is what stops the two from drifting apart again.
-let eventWith (callers: CallerState.CallersState) (outcome: ReloadOutcome) : DevReload.DevReloadEvent =
-  let report = reportWith callers outcome
-  match outcome with
-  | ReloadOutcome.PatchPending _
-  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Pending _) -> DevReload.Applied report
-  | ReloadOutcome.NeverEntered _
-  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.NeverEntered _) -> DevReload.NeverEntered report
-  | ReloadOutcome.Patched _
-  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Patched _) -> DevReload.Patched report
-  | ReloadOutcome.Restarted _ -> DevReload.Restarted report
-  | ReloadOutcome.NoEffect _
-  | ReloadOutcome.RestartRequired _ -> DevReload.NotApplied report
-  // The structured diagnostics that make the browser overlay clickable are
-  // attached by the caller that HAS them (`broadcastEvalFailure` in the worker);
-  // an outcome carries only the summary.
-  | ReloadOutcome.CompileFailed summary -> DevReload.CompilationFailed(summary, report, [])
-  // The same terminal event a failed compile uses, so every client that shows a failed save keeps showing one. Only the
-  // report's outcome token and words differ, and a client that does not know the token still has the message.
-  | ReloadOutcome.EvalFailed fault -> DevReload.CompilationFailed(EvalFault.describe fault, report, [])
-  // A kept value alone changes nothing the page would fetch, so it closes the
-  // overlay without a refresh. With a patch alongside it, the patch refreshes.
-  | ReloadOutcome.KeptLiveState(patched, _, _, _) when patched > 0 -> DevReload.Patched report
-  | ReloadOutcome.KeptLiveState _ -> DevReload.NotApplied report
-
-/// `eventWith`, for the callers state this process holds now.
-let eventOf (outcome: ReloadOutcome) : DevReload.DevReloadEvent = eventWith (standingCallers.Value ()) outcome
-
-/// Deliver an event through the broadcast API that matches its case. Every
-/// terminal event a save produces goes through here, so `broadcastPatched`'s
-/// "a patch of nothing is not a refresh" guard is never bypassed.
-let broadcastEvent (evt: DevReload.DevReloadEvent) =
-  match evt with
-  | DevReload.Compiling fileName -> DevReload.broadcastCompiling fileName
-  | DevReload.Applied report -> DevReload.broadcastApplied report
-  | DevReload.Patched report -> DevReload.broadcastPatched report
-  | DevReload.NeverEntered report -> DevReload.broadcastNeverEntered report
-  | DevReload.Restarted report -> DevReload.broadcastRestarted report
-  | DevReload.NotApplied report -> DevReload.broadcastNotApplied report
-  | DevReload.CompilationFailed(summary, report, diagnostics) ->
-    DevReload.broadcastCompilationFailed summary report diagnostics
-
-/// Tell every connected client what this save did. The only terminal broadcast
-/// a save pipeline should make.
-let broadcastOutcome (outcome: ReloadOutcome) = broadcastEvent (eventOf outcome)
-
-/// What the browser overlay calls a compiler diagnostic's severity. Exhaustive: a new severity does not compile until the
-/// overlay has a word for it.
-let severityOf (severity: SageFs.Features.Diagnostics.DiagnosticSeverity) : DevReload.DevReloadSeverity =
-  match severity with
-  | SageFs.Features.Diagnostics.DiagnosticSeverity.Blocking -> DevReload.DevReloadSeverity.Blocking
-  | SageFs.Features.Diagnostics.DiagnosticSeverity.Warning -> DevReload.DevReloadSeverity.Warning
-  | SageFs.Features.Diagnostics.DiagnosticSeverity.Info -> DevReload.DevReloadSeverity.Info
-  | SageFs.Features.Diagnostics.DiagnosticSeverity.Hidden -> DevReload.DevReloadSeverity.Hidden
-
-/// A compile failure with the structured diagnostics the browser overlay needs
-/// to render clickable file:line errors. Everything else about the outcome —
-/// the wording and the remedy — still comes from `ReloadOutcome`.
-let broadcastCompileFailure (summary: string) (diagnostics: DevReload.DevReloadDiagnostic list) =
-  let outcome = SageFs.Features.ReloadOutcome.ReloadOutcome.CompileFailed summary
-  DevReload.broadcastCompilationFailed summary (reportOf outcome) diagnostics
 
 /// A terminal "nothing reached the running process" that no `ReloadOutcome`
 /// case describes: the save never got as far as an outcome. Still carries a
@@ -311,3 +263,73 @@ let evalTimedOut (fileName: string) (budget: TimeSpan) : DevReload.DevReloadEven
       fileName
       budget.TotalSeconds)
     "Save again, or hard-reset the session if the file keeps timing out."
+
+/// The single translation. `refreshes` on the result always equals
+/// `ReloadOutcome.shouldRefreshBrowser` on the input — that equality is pinned
+/// by a test, and it is what stops the two from drifting apart again.
+let eventWith (callers: CallerState.CallersState) (outcome: ReloadOutcome) : DevReload.DevReloadEvent =
+  let report = reportWith callers outcome
+  match outcome with
+  | ReloadOutcome.PatchPending _
+  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Pending _) -> DevReload.Applied report
+  | ReloadOutcome.NeverEntered _
+  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.NeverEntered _) -> DevReload.NeverEntered report
+  | ReloadOutcome.Patched _
+  | ReloadOutcome.ByMetadataDelta(MetadataDeltaOutcome.Patched _) -> DevReload.Patched report
+  | ReloadOutcome.Restarted _ -> DevReload.Restarted report
+  | ReloadOutcome.NoEffect _
+  | ReloadOutcome.RestartRequired _ -> DevReload.NotApplied report
+  // The structured diagnostics that make the browser overlay clickable are
+  // attached by the caller that HAS them (`broadcastEvalFailure` in the worker);
+  // an outcome carries only the summary.
+  | ReloadOutcome.CompileFailed summary -> DevReload.CompilationFailed(summary, report, [])
+  // The same terminal event a failed compile uses, so every client that shows a failed save keeps showing one. Only the
+  // report's outcome token and words differ, and a client that does not know the token still has the message.
+  | ReloadOutcome.EvalFailed fault -> DevReload.CompilationFailed(EvalFault.describe fault, report, [])
+  // The saves that never reached an outcome case keep their own builders and wording, now reached only
+  // through the outcome they are cases of, so broadcastOutcome is the one terminal path for every save.
+  | ReloadOutcome.CompilerBusy(fileName, waited) -> compilerBusy fileName waited
+  | ReloadOutcome.EvalTimedOut(fileName, budget) -> evalTimedOut fileName budget
+  | ReloadOutcome.Unchanged fileName -> unchanged fileName
+  | ReloadOutcome.WatcherOverflow directory -> watcherOverflow directory
+  // A kept value alone changes nothing the page would fetch, so it closes the
+  // overlay without a refresh. With a patch alongside it, the patch refreshes.
+  | ReloadOutcome.KeptLiveState(patched, _, _, _) when patched > 0 -> DevReload.Patched report
+  | ReloadOutcome.KeptLiveState _ -> DevReload.NotApplied report
+
+/// `eventWith`, for the callers state this process holds now.
+let eventOf (outcome: ReloadOutcome) : DevReload.DevReloadEvent = eventWith (standingCallers.Value ()) outcome
+
+/// Deliver an event through the broadcast API that matches its case. Every
+/// terminal event a save produces goes through here, so `broadcastPatched`'s
+/// "a patch of nothing is not a refresh" guard is never bypassed.
+let broadcastEvent (evt: DevReload.DevReloadEvent) =
+  match evt with
+  | DevReload.Compiling fileName -> DevReload.broadcastCompiling fileName
+  | DevReload.Applied report -> DevReload.broadcastApplied report
+  | DevReload.Patched report -> DevReload.broadcastPatched report
+  | DevReload.NeverEntered report -> DevReload.broadcastNeverEntered report
+  | DevReload.Restarted report -> DevReload.broadcastRestarted report
+  | DevReload.NotApplied report -> DevReload.broadcastNotApplied report
+  | DevReload.CompilationFailed(summary, report, diagnostics) ->
+    DevReload.broadcastCompilationFailed summary report diagnostics
+
+/// Tell every connected client what this save did. The only terminal broadcast
+/// a save pipeline should make.
+let broadcastOutcome (outcome: ReloadOutcome) = broadcastEvent (eventOf outcome)
+
+/// What the browser overlay calls a compiler diagnostic's severity. Exhaustive: a new severity does not compile until the
+/// overlay has a word for it.
+let severityOf (severity: SageFs.Features.Diagnostics.DiagnosticSeverity) : DevReload.DevReloadSeverity =
+  match severity with
+  | SageFs.Features.Diagnostics.DiagnosticSeverity.Blocking -> DevReload.DevReloadSeverity.Blocking
+  | SageFs.Features.Diagnostics.DiagnosticSeverity.Warning -> DevReload.DevReloadSeverity.Warning
+  | SageFs.Features.Diagnostics.DiagnosticSeverity.Info -> DevReload.DevReloadSeverity.Info
+  | SageFs.Features.Diagnostics.DiagnosticSeverity.Hidden -> DevReload.DevReloadSeverity.Hidden
+
+/// A compile failure with the structured diagnostics the browser overlay needs
+/// to render clickable file:line errors. Everything else about the outcome —
+/// the wording and the remedy — still comes from `ReloadOutcome`.
+let broadcastCompileFailure (summary: string) (diagnostics: DevReload.DevReloadDiagnostic list) =
+  let outcome = SageFs.Features.ReloadOutcome.ReloadOutcome.CompileFailed summary
+  DevReload.broadcastCompilationFailed summary (reportOf outcome) diagnostics

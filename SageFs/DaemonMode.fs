@@ -3747,12 +3747,10 @@ let run
   // what the save did, not just a browser tab served by the app being reloaded.
   let ensureReloadRelay =
     WorkerReloadRelay.start getWorkerBaseUrl (fun sid payload ->
-      match SessionReload.ofPayloadJson payload with
-      | Result.Ok reload ->
-        sessionManager.Post(SessionManager.SessionCommand.ReloadObserved(sid, reload))
-        stateChangedEvent.Trigger (ReloadReported (sid, reload))
-      | Result.Error why ->
-        Log.warn "[WorkerReloadRelay] session %s sent a reload event this daemon cannot read: %s" (WorkerProtocol.SessionId.value sid) (ReloadPayloadError.describe why)
+      SessionReload.relay payload
+        (fun reload -> sessionManager.Post(SessionManager.SessionCommand.ReloadObserved(sid, reload)))
+        (fun reload -> stateChangedEvent.Trigger (ReloadReported (sid, reload)))
+        (fun why -> Log.warn "[WorkerReloadRelay] session %s sent a reload event this daemon cannot read: %s" (WorkerProtocol.SessionId.value sid) (ReloadPayloadError.describe why))
       stateChangedEvent.Trigger (HotReloadChanged sid)) cts.Token
   // The host cache's own housekeeping: a built FSI host nobody has used for a month (and that is not the newest of an SDK
   // a session resolves, and no process runs from) is pruned by the same plan, confirmation and second look as `tidy`.

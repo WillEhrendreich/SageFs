@@ -40,6 +40,17 @@ type ReloadCase =
   | EvalFailed
   /// A live value was kept instead of reset (with or without a patch alongside).
   | KeptLiveState
+  /// The save never reached the compiler because the previous compile held it past the bounded queue
+  /// wait. The app keeps serving the last code that did compile, and saving again is the remedy.
+  | CompilerBusy
+  /// The save's own re-evaluation ran past its budget and was abandoned. The app keeps serving the last
+  /// code that did compile.
+  | EvalTimedOut
+  /// The save's declarations are byte-identical to what the running build already has.
+  | Unchanged
+  /// The file-watch buffer overflowed and the session was reset as a precaution. The save may not have
+  /// been picked up.
+  | WatcherOverflow
 
 /// Everything a client needs to report a save without re-deriving anything.
 type ReloadFacts = {
@@ -108,12 +119,17 @@ module ReloadCase =
     | ReloadCase.CompileFailed -> "CompileFailed"
     | ReloadCase.EvalFailed -> "EvalFailed"
     | ReloadCase.KeptLiveState -> "KeptLiveState"
+    | ReloadCase.CompilerBusy -> "CompilerBusy"
+    | ReloadCase.EvalTimedOut -> "EvalTimedOut"
+    | ReloadCase.Unchanged -> "Unchanged"
+    | ReloadCase.WatcherOverflow -> "WatcherOverflow"
 
   /// Every case, so a parser and a test can walk them. The token function above
   /// is exhaustive, so a new case cannot be added without a token.
   let all : ReloadCase list =
     [ ReloadCase.Patched; ReloadCase.PatchPending; ReloadCase.NeverEntered; ReloadCase.Restarted; ReloadCase.NoEffect
-      ReloadCase.RestartRequired; ReloadCase.CompileFailed; ReloadCase.EvalFailed; ReloadCase.KeptLiveState ]
+      ReloadCase.RestartRequired; ReloadCase.CompileFailed; ReloadCase.EvalFailed; ReloadCase.KeptLiveState
+      ReloadCase.CompilerBusy; ReloadCase.EvalTimedOut; ReloadCase.Unchanged; ReloadCase.WatcherOverflow ]
 
   let ofToken (text: string) : Result<ReloadCase, ReloadPayloadError> =
     match all |> List.tryFind (fun case -> String.Equals(token case, text, StringComparison.Ordinal)) with
@@ -192,6 +208,41 @@ module SessionReload =
       | "pending" | "patched" | "neverentered" | "restarted" | "noeffect" | "failed" -> finished ()
       | other -> Result.Error (ReloadPayloadError.UnknownEventType other)
     with :? JsonException as ex -> Result.Error (ReloadPayloadError.NotJson ex.Message)
+
+  /// The terminal reload a worker payload that cannot be read becomes. An unknown outcome token is a
+  /// protocol failure between worker and daemon, reported to every client as this finished verdict
+  /// instead of disappearing: the save has an answer, the answer names the break, and the remedy is to
+  /// restart the session. The parser stays strict, so a worker shape change still fails its contract
+  /// tests; this is what a client sees when one ships anyway.
+  let protocolFailureOf (error: ReloadPayloadError) : SessionReload =
+    SessionReload.Finished
+      { Case = ReloadCase.EvalFailed
+        Patched = 0
+        Considered = 0
+        Message = sprintf "reload protocol error: %s" (ReloadPayloadError.describe error)
+        SuggestedAction = "Restart the session; if this repeats, update SageFs."
+        Mechanism = SageFs.Features.ReloadOutcome.PatchMechanism.NoPatch
+        Declarations = []
+        Callers = SageFs.Features.CallerState.CallersState.CallersNotReported }
+
+  /// Relay one worker payload to its consumers. A readable report posts and triggers as itself; an
+  /// unreadable one warns through `warn` and still posts and triggers, as the protocol failure it became,
+  /// so no save ends in silence on any surface.
+  let relay
+    (payload: string)
+    (post: SessionReload -> unit)
+    (trigger: SessionReload -> unit)
+    (warn: ReloadPayloadError -> unit)
+    : unit =
+    match ofPayloadJson payload with
+    | Result.Ok reload ->
+      post reload
+      trigger reload
+    | Result.Error why ->
+      warn why
+      let failure = protocolFailureOf why
+      post failure
+      trigger failure
 
   /// How the reload appears in every status shape and SSE event. Absent (null)
   /// before the first save resolves, like `lastRestart`, and never a success
@@ -316,7 +367,7 @@ module ReplFreshness =
         ReplFreshness.Leveling (saves, merged known)
       | (ReloadCase.Patched | ReloadCase.NeverEntered | ReloadCase.KeptLiveState), ReplFreshness.CannotLevel (saves, known, blockers) ->
         ReplFreshness.CannotLevel (saves, merged known, blockers)
-      | (ReloadCase.Restarted | ReloadCase.NoEffect | ReloadCase.RestartRequired | ReloadCase.CompileFailed | ReloadCase.EvalFailed), _ -> freshness
+      | (ReloadCase.Restarted | ReloadCase.NoEffect | ReloadCase.RestartRequired | ReloadCase.CompileFailed | ReloadCase.EvalFailed | ReloadCase.CompilerBusy | ReloadCase.EvalTimedOut | ReloadCase.Unchanged | ReloadCase.WatcherOverflow), _ -> freshness
     | SessionReload.Finished _
     | SessionReload.Compiling _
     | SessionReload.NoReloadYet -> freshness

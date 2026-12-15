@@ -28,7 +28,11 @@ let private everyOutcome : (ReloadCase * Outcome) list =
     ReloadCase.RestartRequired, Outcome.RestartRequired [ RestartReason.StartupComputedValue "Program.routes" ]
     ReloadCase.CompileFailed, Outcome.CompileFailed "Ticker.fs(12,3): error FS0039"
     ReloadCase.EvalFailed, Outcome.EvalFailed (EvalFault.InternalFault ("ArgumentOutOfRangeException", "chunkLength"))
-    ReloadCase.KeptLiveState, Outcome.KeptLiveState (1, 2, kept, []) ]
+    ReloadCase.KeptLiveState, Outcome.KeptLiveState (1, 2, kept, [])
+    ReloadCase.CompilerBusy, Outcome.CompilerBusy ("Ticker.fs", TestTimeouts.patchOutcome)
+    ReloadCase.EvalTimedOut, Outcome.EvalTimedOut ("Ticker.fs", TestTimeouts.patchOutcome)
+    ReloadCase.Unchanged, Outcome.Unchanged "Ticker.fs"
+    ReloadCase.WatcherOverflow, Outcome.WatcherOverflow "/src/Ticker" ]
 
 [<Tests>]
 let tests =
@@ -83,6 +87,54 @@ let tests =
         | Result.Error error ->
           expected error |> Expect.isTrue (sprintf "%s is refused for the right reason, not %A" payload error)
           ReloadPayloadError.describe error |> String.IsNullOrWhiteSpace |> Expect.isFalse (sprintf "%s: the description says why" payload)
+
+    // Every terminal report a worker can send reads back as a finished reload carrying the worker's own
+    // words, including the saves that never reached a patch outcome (compiler busy, eval timed out,
+    // unchanged, watcher overflow). A client waiting on a terminal verdict always gets one.
+    testCase "WHY — busy, timed-out, unchanged and overflow saves read back as their own finished cases with the worker's message" <| fun _ ->
+      let readsBack (outcome: Outcome) =
+        match SessionReload.ofPayloadJson (DevReload.DevReloadEvent.payloadJson (ReloadBroadcast.eventOf outcome)) with
+        | Result.Ok (SessionReload.Finished facts) -> facts
+        | other -> failtestf "did not read back as a finished reload: %A" other
+      let busy = readsBack (Outcome.CompilerBusy ("Ticker.fs", TestTimeouts.patchOutcome))
+      busy.Case |> Expect.equal "busy case" ReloadCase.CompilerBusy
+      busy.Message |> Expect.stringContains "busy wording survives" "was not compiled"
+      busy.SuggestedAction |> Expect.stringContains "busy remedy survives" "Save again"
+      let timedOut = readsBack (Outcome.EvalTimedOut ("Ticker.fs", TestTimeouts.patchOutcome))
+      timedOut.Case |> Expect.equal "timed out case" ReloadCase.EvalTimedOut
+      timedOut.Message |> Expect.stringContains "timed out wording survives" "did not finish compiling"
+      let unchangedFacts = readsBack (Outcome.Unchanged "Ticker.fs")
+      unchangedFacts.Case |> Expect.equal "unchanged case" ReloadCase.Unchanged
+      unchangedFacts.Message |> Expect.stringContains "unchanged wording survives" "no declaration changed"
+      let overflow = readsBack (Outcome.WatcherOverflow "/src/Ticker")
+      overflow.Case |> Expect.equal "overflow case" ReloadCase.WatcherOverflow
+      overflow.Message |> Expect.stringContains "overflow wording survives" "overflowed"
+
+    testCase "WHY — an unknown wire outcome becomes an explicit protocol failure, never a silent drop" <| fun _ ->
+      match SessionReload.protocolFailureOf (ReloadPayloadError.UnknownOutcome "Exploded") with
+      | SessionReload.Finished facts ->
+        facts.Case |> Expect.equal "the case" ReloadCase.EvalFailed
+        facts.Message |> Expect.stringContains "the failure names itself" "unknown reload outcome 'Exploded'"
+        facts.SuggestedAction |> Expect.stringContains "the remedy names the restart" "Restart the session"
+      | other -> failtestf "a protocol failure is a finished reload, got %A" other
+
+    testCase "WHY — the relay posts and triggers a readable report as itself, and an unreadable one as its protocol failure" <| fun _ ->
+      let posted = ResizeArray<SessionReload>()
+      let triggered = ResizeArray<SessionReload>()
+      let warned = ResizeArray<ReloadPayloadError>()
+      let relay payload = SessionReload.relay payload posted.Add triggered.Add warned.Add
+      relay """{"type":"patched","outcome":"Patched","patched":1,"considered":2}"""
+      posted |> Seq.toList
+      |> Expect.equal "a readable report posts as itself" [ SessionReload.Finished { Case = ReloadCase.Patched; Patched = 1; Considered = 2; Message = ""; SuggestedAction = ""; Mechanism = SageFs.Features.ReloadOutcome.PatchMechanism.NoPatch; Declarations = []; Callers = SageFs.Features.CallerState.CallersState.CallersNotReported } ]
+      relay """{"type":"patched","outcome":"Exploded"}"""
+      match posted |> Seq.toList with
+      | [ _; SessionReload.Finished failure ] ->
+        failure.Case |> Expect.equal "the failure case" ReloadCase.EvalFailed
+        failure.Message |> Expect.stringContains "the failure names the break" "unknown reload outcome 'Exploded'"
+      | other -> failtestf "the relay posted %A" other
+      triggered |> Seq.toList |> Expect.equal "every post triggers" (posted |> Seq.toList)
+      warned |> Seq.toList
+      |> Expect.equal "the unreadable report warned once" [ ReloadPayloadError.UnknownOutcome "Exploded" ]
 
     testProperty "WHY — whatever the message says (quotes, newlines, unicode), it survives the wire exactly" <| fun (message: string) ->
       let text = match message with null -> "" | m -> m
