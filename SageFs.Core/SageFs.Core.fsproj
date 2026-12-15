@@ -188,6 +188,7 @@
         <EmbeddedResource Include="Middleware\GenericReload.fs" LogicalName="FsiHost/GenericReload.fs" />
         <EmbeddedResource Include="Middleware\ValueReadTracking.fs" LogicalName="FsiHost/ValueReadTracking.fs" />
         <EmbeddedResource Include="Middleware\QualifiedNameMatch.fs" LogicalName="FsiHost/QualifiedNameMatch.fs" />
+        <EmbeddedResource Include="Middleware\NativeDetours.fs" LogicalName="FsiHost/NativeDetours.fs" />
         <EmbeddedResource Include="Middleware\HotReloadCore.fs" LogicalName="FsiHost/HotReloadCore.fs" />
         <EmbeddedResource Include="../SageFs.Host/DevReloadMiddleware.fs" LogicalName="FsiHost/DevReloadMiddleware.fs" />
         <EmbeddedResource Include="../SageFs.Host/DevReloadInjector.fs" LogicalName="FsiHost/DevReloadInjector.fs" />
@@ -623,6 +624,7 @@
         <Compile Include="Features\PatchAnnouncer.fs" />
         <Compile Include="Middleware\ValueReadTracking.fs" />
         <Compile Include="Middleware\QualifiedNameMatch.fs" />
+        <Compile Include="Middleware\NativeDetours.fs" />
         <Compile Include="Middleware\HotReloadCore.fs" />
         <Compile Include="HostAgent.fs" />
         <!-- A host that is alive and answers nothing (a debugger or inspector has stopped it): how a wait on it ends, what holds
