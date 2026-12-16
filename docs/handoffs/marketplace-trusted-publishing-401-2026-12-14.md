@@ -128,6 +128,41 @@ repository side. Please check the policy record and exchange matcher
 for publisher willehrendreich and advise what claim condition is
 failing.
 
+## 2026-12-16: an upstream issue reports the same regression
+
+microsoft/vsmarketplace#2392 ("Trusted Publishing: vsce --oidc fails with 401
+'The token could not be exchanged for the specified publisher' though the
+policy matches") reports the identical symptom: vsce 4.1.1, GitHub Actions,
+no environment, policy matching, `--oidc` working until 2026-12-08 and failing
+since 2026-12-11, and a deleted-and-recreated policy that still shows
+"Last used: Never". It is open, typed Type:Bug, Priority:2, with no Microsoft
+reply yet. Support suggested a reusable workflow in another repository, which
+is not that reporter's setup either (that is #2390).
+
+This agrees with our evidence: the failure began in the same window for more
+than one publisher, and our presented claims match the policy. It is an
+upstream exchange/matcher regression, not a configuration error.
+
+Ready-to-post data point for #2392 (owner to post, no token or secret in it):
+
+```
+Same failure here, also starting between 2026-12-08 and 2026-12-14:
+publisher willehrendreich, extension willehrendreich.sagefs, workflow
+publish.yml, no environment. The policy shows Active, last used 12/8/2026,
+and the presented OIDC claims match it field for field (repository
+WillEhrendreich/SageFs, ids 1158101094 / 55286472, workflow_ref
+.../publish.yml@refs/heads/master, aud marketplace.visualstudio.com,
+no environment claim). NuGet trusted publishing from the same job
+succeeds, so token issuance is healthy. 401 on the exchange in publish runs
+49354840108 (both attempts), 49398018693 and the 0.6.1025 run, vsce 4.1.1.
+```
+
+If Microsoft does not answer, the one untested Marketplace-side variable is
+the Environment field: create a GitHub environment on the repository, put
+`environment: <name>` on the publish job, and set the policy's Environment to
+the same name. That needs a publish dispatch on the self-hosted runner, so it
+waits for a quiet machine; it is a workaround attempt, not a diagnosis.
+
 ## Residuals
 
 - VS Code Marketplace 0.6.1024: unpublished until the policy check above
