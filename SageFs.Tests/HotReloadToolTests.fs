@@ -196,7 +196,7 @@ let hotReloadToolTests =
         let tools = mkToolsWf None (SessionWorkflow.HotReload BrowserRefreshConfig.defaults)
         let reply = textJson (invokeTool tools "enable_hot_reload" [| box "" |])
         Expect.equal (reply.GetProperty("watchedCount").ValueKind) System.Text.Json.JsonValueKind.Null "not known"
-        [ "{}"; "[]"; "not json" ]
+        [ "{}"; "[]"; "not json"; """{"watchedCount":3.5}"""; """{"watchedCount":3000000000}"""; """{"watchedCount":"3"}""" ]
         |> List.iter (fun answer ->
           match HotReloadWatch.ofJson answer with
           | HotReloadWatch.WatchedFiles.NotKnown _ -> ()

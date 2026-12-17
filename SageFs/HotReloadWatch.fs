@@ -22,12 +22,16 @@ let ofJson (json: string) : WatchedFiles =
     match doc.RootElement.ValueKind with
     | JsonValueKind.Object ->
       match doc.RootElement.TryGetProperty "watchedCount" with
-      | true, count when count.ValueKind = JsonValueKind.Number -> WatchedFiles.Watching(count.GetInt32())
+      | true, count when count.ValueKind = JsonValueKind.Number ->
+        match count.TryGetInt32() with
+        | true, files -> WatchedFiles.Watching files
+        | false, _ -> WatchedFiles.NotKnown "the worker's watchedCount is not a whole number of files"
       | _ -> WatchedFiles.NotKnown "the worker's answer has no watchedCount"
     | _ -> WatchedFiles.NotKnown "the worker's answer is not an object"
   with :? JsonException as ex -> WatchedFiles.NotKnown ex.Message
 
-let private client = new HttpClient(WorkerAuth.newHandler (), Timeout = Timeouts.workerHttpRead)
+/// The count is advice, so it gets the tool-call gate's short budget for a worker's answer and not `workerHttpRead`.
+let private client = new HttpClient(WorkerAuth.newHandler (), Timeout = Timeouts.gateStatusProbe)
 
 /// Asks the worker on `port`. Zero is how the caller spells a session with no running worker.
 let ask (port: int) : Task<WatchedFiles> =

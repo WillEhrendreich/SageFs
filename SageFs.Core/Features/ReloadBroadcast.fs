@@ -329,9 +329,9 @@ let broadcastOutcome (outcome: ReloadOutcome) = broadcastEvent (eventOf outcome)
 
 /// A save of a file that is not in the watch set. Only the Hot Reload workflow promises that a save does something, so only
 /// there is dropping it news; a REPL or Live Testing session stays quiet.
-let broadcastUnwatchedSave (workflow: WorkflowTypes.SessionWorkflow) (fileName: string) =
+let broadcastUnwatchedSave (workflow: WorkflowTypes.SessionWorkflow) (file: string) =
   match workflow with
-  | WorkflowTypes.SessionWorkflow.HotReload _ -> broadcastOutcome (SageFs.Features.ReloadOutcome.ReloadOutcome.NotWatched fileName)
+  | WorkflowTypes.SessionWorkflow.HotReload _ -> broadcastOutcome (SageFs.Features.ReloadOutcome.ReloadOutcome.NotWatched file)
   | WorkflowTypes.SessionWorkflow.Interactive
   | WorkflowTypes.SessionWorkflow.LiveTesting -> ()
 
