@@ -285,13 +285,19 @@ let tests =
         |> Expect.equal "one group of this package, and another package untouched" [ other; file "osx" "A.dll" ]
       }
 
-      test "an empty group in a restore record means the package runs nothing here" {
-        let json =
-          sqlRestore.Replace(
-            "\"runtimes/unix/lib/net10.0/SqlClient.dll\": {",
-            "\"runtimes/osx/lib/net10.0/_._\": { \"assetType\": \"runtime\", \"rid\": \"osx\" }, \"runtimes/unix/lib/net10.0/SqlClient.dll\": {")
-        runtimeAssetsOfRestore mac [ "net10.0" ] json (fun _ -> true)
-        |> Expect.isEmpty "osx is chosen first, and it holds only NuGet's placeholder"
+      test "a runtime with only NuGet's placeholder is skipped, as in the deps.json the SDK writes" {
+        let placeholder = "\"runtimes/osx/lib/net10.0/_._\": { \"assetType\": \"runtime\", \"rid\": \"osx\" }, "
+        let unix = "\"runtimes/unix/lib/net10.0/SqlClient.dll\": {"
+        let json = sqlRestore.Replace(unix, placeholder + unix)
+        [ mac; windows; [ "osx" ] ]
+        |> List.map (fun runtimes ->
+          runtimeAssetsOfRestore runtimes [ "net10.0" ] json (fun _ -> true)
+          |> List.map (fun asset -> Path.GetRelativePath(Path.Combine(nugetRoot, "sqlclient", "7.0.2"), asset.Path).Replace('\\', '/')))
+        |> Expect.equal
+             "the next runtime that has a file, or lib/ when none has"
+             [ [ "runtimes/unix/lib/net10.0/SqlClient.dll" ]
+               [ "runtimes/win/lib/net10.0/SqlClient.dll" ]
+               [ "lib/net10.0/SqlClient.dll" ] ]
       }
 
       test "a package with nothing for this machine runs its portable file" {

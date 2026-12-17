@@ -30,7 +30,8 @@ type RunAs =
   /// MSBuild named no runtime asset of this name for the package (a reference with its runtime assets excluded).
   | NoRuntimeAsset
 
-/// The runtimes whose managed assemblies a machine runs, most specific first: the .NET host's own list (`s_host_rids`).
+/// The runtimes whose managed assemblies a machine runs, most specific first: the .NET host's own list, `s_host_rids` in
+/// https://github.com/dotnet/runtime/blob/v11.0.1/src/native/corehost/hostpolicy/deps_format.cpp#L187.
 /// It is `NativeAssets.compatibleRuntimes`, with `linux-musl` before `linux` on a musl machine, and `any` last.
 let hostRuntimes (machine: NativeAssets.MachineRuntime) : string list =
   let compatible = NativeAssets.compatibleRuntimes machine
@@ -38,10 +39,11 @@ let hostRuntimes (machine: NativeAssets.MachineRuntime) : string list =
     match compatible with
     | running :: rest when running.StartsWith("linux-musl-", StringComparison.Ordinal) -> running :: "linux-musl" :: rest
     | other -> other
-  closest @ [ "any" ]
+  closest @ [ "any" ] |> List.distinct
 
-/// The per-runtime files of one package that this machine uses, or none when the package has nothing for it. As the .NET
-/// host does, it takes the whole group of the first of `runtimes` (most specific first) that the package has.
+/// The per-runtime files of one package that this machine uses, or none when the package has nothing for it. The rule is
+/// the .NET host's (`perform_rid_fallback` in the same file): one runtime is chosen per package, not per file name. It is
+/// the first of `runtimes` (most specific first) that the package has, and only that runtime's files are used.
 let groupForMachine (runtimes: string list) (perRuntime: (string * 'file) list) : 'file list option =
   runtimes
   |> List.tryPick (fun runtime ->
@@ -132,7 +134,8 @@ let private splitIdentity (identity: string) : string * string =
 /// (`targets/<tfm>/<id>/<version>.runtime`, and `.runtimeTargets` for those of one runtime), the package's own path under a package folder
 /// (`libraries/<id>/<version>.path`), and the package folders to resolve it against (`packageFolders`).
 ///
-/// `_._` is NuGet's "nothing here for this framework" placeholder, and it is not a file. A package whose
+/// `_._` is NuGet's "nothing here for this framework" placeholder, and it is not a file. The SDK leaves it out of
+/// `deps.json`, so a runtime with only a placeholder is not a runtime the package has. A package whose
 /// folder the cache does not hold has nothing the session could load, so it is left out.
 let runtimeAssetsOfRestore (runtimes: string list) (tfms: string list) (json: string) (directoryExists: string -> bool) : RuntimeAsset list =
   try
@@ -158,7 +161,11 @@ let runtimeAssetsOfRestore (runtimes: string list) (tfms: string list) (json: st
       | Some target ->
         properties target
         |> List.collect (fun (identity, package) ->
-          let filesIn (group: string) = propertyOf package group |> Option.map properties |> Option.defaultValue []
+          let filesIn (group: string) =
+            propertyOf package group
+            |> Option.map properties
+            |> Option.defaultValue []
+            |> List.filter (fun (file, _) -> Path.GetFileName file <> "_._")
           let perRuntime =
             filesIn "runtimeTargets"
             |> List.choose (fun (file, details) ->
@@ -166,7 +173,7 @@ let runtimeAssetsOfRestore (runtimes: string list) (tfms: string list) (json: st
               | Some "runtime", Some rid -> Some(rid, file)
               | _ -> None)
           let files = groupForMachine runtimes perRuntime |> Option.defaultValue (filesIn "runtime" |> List.map fst)
-          match files |> List.filter (fun file -> Path.GetFileName file <> "_._") with
+          match files with
           | [] -> []
           | files ->
             let name, version = splitIdentity identity
