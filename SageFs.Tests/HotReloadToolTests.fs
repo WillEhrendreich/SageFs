@@ -149,12 +149,58 @@ let hotReloadToolTests =
 
     testCase "enable_hot_reload on a Live session reports hot reload is already active" <| fun _ ->
       SageFs.Tests.TestInfrastructure.withEnvVar "SAGEFS_DEVRELOAD" None (fun () ->
-        let tools = mkToolsWf (Some 40000) (SessionWorkflow.HotReload BrowserRefreshConfig.defaults)
+        let tools = mkToolsWf None (SessionWorkflow.HotReload BrowserRefreshConfig.defaults)
         let result = invokeTool tools "enable_hot_reload" [| box "" |]
         let n = textJson result
         Expect.equal (outcomeOf result) "AlreadyActive" "structured outcome says hot reload is already on"
         Expect.isTrue (n.GetProperty("patched").GetBoolean()) "a Live session already has hot reload"
         Expect.stringContains (n.GetProperty("health").GetString()) "Hot Reload" "health names the Hot Reload workflow")
+
+    // WHY — a Hot Reload session starts with no file watched. "Already on" without the count reads as "saves work".
+    testCase "enable_hot_reload on a Hot Reload session returns the worker's watched count, and at 0 says how to watch" <| fun _ ->
+      SageFs.Tests.TestInfrastructure.withEnvVar "SAGEFS_DEVRELOAD" None (fun () ->
+        let replyFor (workerAnswer: string) =
+          let listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0)
+          listener.Start()
+          let asked =
+            SageFs.Tests.TestInfrastructure.DedicatedThread.run "watched-count-worker" (fun () ->
+              use peer = listener.AcceptTcpClient()
+              use stream = peer.GetStream()
+              use reader = new System.IO.StreamReader(stream)
+              let requestLine = reader.ReadLine()
+              while not (String.IsNullOrEmpty(reader.ReadLine())) do
+                ()
+              let head = sprintf "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" workerAnswer.Length
+              stream.Write(Text.Encoding.ASCII.GetBytes(head + workerAnswer))
+              requestLine)
+          let reply =
+            try
+              let port = (listener.LocalEndpoint :?> System.Net.IPEndPoint).Port
+              let tools = mkToolsWf (Some port) (SessionWorkflow.HotReload BrowserRefreshConfig.defaults)
+              textJson (invokeTool tools "enable_hot_reload" [| box "" |])
+            finally
+              listener.Stop()
+          Expect.stringStarts asked.Result "GET /hotreload " "asks the worker's own watch list"
+          reply
+        let steps (reply: System.Text.Json.JsonElement) =
+          reply.GetProperty("nextSteps").EnumerateArray() |> Seq.map (fun x -> x.GetString()) |> String.concat " "
+        let none = replyFor "{\"files\":[],\"watchedCount\":0}"
+        Expect.equal (none.GetProperty("watchedCount").GetInt32()) 0 "no file is watched"
+        Expect.stringContains (steps none) "SAGEFS_HOT_RELOAD_ALL_FILES=1" "says how to watch files"
+        let three = replyFor "{\"files\":[],\"watchedCount\":3}"
+        Expect.equal (three.GetProperty("watchedCount").GetInt32()) 3 "three files are watched"
+        Expect.isFalse ((steps three).Contains "SAGEFS_HOT_RELOAD_ALL_FILES") "nothing to set up")
+
+    testCase "a watched count nobody could read is null, never 0" <| fun _ ->
+      SageFs.Tests.TestInfrastructure.withEnvVar "SAGEFS_DEVRELOAD" None (fun () ->
+        let tools = mkToolsWf None (SessionWorkflow.HotReload BrowserRefreshConfig.defaults)
+        let reply = textJson (invokeTool tools "enable_hot_reload" [| box "" |])
+        Expect.equal (reply.GetProperty("watchedCount").ValueKind) System.Text.Json.JsonValueKind.Null "not known"
+        [ "{}"; "[]"; "not json"; """{"watchedCount":3.5}"""; """{"watchedCount":3000000000}"""; """{"watchedCount":"3"}""" ]
+        |> List.iter (fun answer ->
+          match HotReloadWatch.ofJson answer with
+          | HotReloadWatch.WatchedFiles.NotKnown _ -> ()
+          | known -> failtestf "%s has no count, got %A" answer known))
 
     testCase "disable_hot_reload on an Interactive session reports hot reload was never active" <| fun _ ->
       let tools = mkTools (Some 40000)

@@ -210,6 +210,18 @@ let injectNoInlining (code: string) =
       sb.Append(lines.[i] + "\n") |> ignore
     sb.ToString()
 
+/// Whether an eval put any definition in front of the running process, landed or not. Most evals put none (`1 + 1;;`, or a call
+/// to a function), and those have no reload outcome: announcing one replaces what the last save said with "0 of 0". A
+/// definition that was tried and did not land still counts, because that has to be said.
+let reachedForRunningProcess (report: DetourReport) : bool =
+  not (
+    List.isEmpty report.Redirected
+    && List.isEmpty report.Ineffective
+    && List.isEmpty report.Bindings
+    && List.isEmpty report.Declined
+    && List.isEmpty report.Failures
+    && List.isEmpty report.Refusals)
+
 let hotReloadingMiddleware next (request, st: AppState) =
   let sessionAvailable = not (isNull (box st.Session))
   let hotReloadFlagEnabled =
@@ -284,6 +296,7 @@ let hotReloadingMiddleware next (request, st: AppState) =
         match Map.containsKey "hotReload" request.Args, hotReloadFlagEnabled with
         | true, _ -> ()
         | false, false -> ()
+        | false, true when not (reachedForRunningProcess report.DetourReport) -> ()
         | false, true ->
           // Re-pointing is not the new body running, so this is announced as pending and
           // resolved when the host has seen the new code run (or the bound passes). Only a

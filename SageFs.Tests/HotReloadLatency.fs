@@ -113,7 +113,7 @@ module ReloadFrame =
   let cannotReachApp (case: SageFs.ReloadCase) : bool =
     match case with
     | SageFs.ReloadCase.CompileFailed | SageFs.ReloadCase.EvalFailed | SageFs.ReloadCase.NoEffect
-    | SageFs.ReloadCase.CompilerBusy | SageFs.ReloadCase.EvalTimedOut | SageFs.ReloadCase.Unchanged -> true
+    | SageFs.ReloadCase.CompilerBusy | SageFs.ReloadCase.EvalTimedOut | SageFs.ReloadCase.Unchanged | SageFs.ReloadCase.NotWatched -> true
     | SageFs.ReloadCase.Patched | SageFs.ReloadCase.PatchPending | SageFs.ReloadCase.NeverEntered
     | SageFs.ReloadCase.Restarted | SageFs.ReloadCase.RestartRequired | SageFs.ReloadCase.KeptLiveState
     | SageFs.ReloadCase.WatcherOverflow -> false

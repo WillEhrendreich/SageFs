@@ -398,9 +398,11 @@ before it; and a hot-reload compile held the compiler past
 ### Hot reload not working
 
 - Hot reload isn't on in every session. A session in the default REPL workflow
-  starts with it off, and nothing is watched for patching until you opt in.
-  Switch with `switch_workflow(target='live')`; see
+  starts with it off. Switch with `switch_workflow(target='live')`; see
   [Workflow Modes](workflow-modes.md).
+- The switch does not watch any file. If a save ends as `NotWatched`, or
+  `enable_hot_reload` returns `watchedCount` 0, watch the files first; see
+  [File watching](hot-reload.md#file-watching).
 - Check the `SAGEFS_DEVRELOAD` environment variable isn't set to `0` or `false`
 - Look for `[DevReload]` messages in the session's worker log (see
   [Where the logs are](#where-the-logs-are))

@@ -48,6 +48,8 @@ type ReloadCase =
   | EvalTimedOut
   /// The save's declarations are byte-identical to what the running build already has.
   | Unchanged
+  /// The file was saved and hot reload is not watching it, so nothing was compiled. Watching the file is the remedy.
+  | NotWatched
   /// The file-watch buffer overflowed and the session was reset as a precaution. The save may not have
   /// been picked up.
   | WatcherOverflow
@@ -122,6 +124,7 @@ module ReloadCase =
     | ReloadCase.CompilerBusy -> "CompilerBusy"
     | ReloadCase.EvalTimedOut -> "EvalTimedOut"
     | ReloadCase.Unchanged -> "Unchanged"
+    | ReloadCase.NotWatched -> "NotWatched"
     | ReloadCase.WatcherOverflow -> "WatcherOverflow"
 
   /// Every case, so a parser and a test can walk them. The token function above
@@ -129,7 +132,8 @@ module ReloadCase =
   let all : ReloadCase list =
     [ ReloadCase.Patched; ReloadCase.PatchPending; ReloadCase.NeverEntered; ReloadCase.Restarted; ReloadCase.NoEffect
       ReloadCase.RestartRequired; ReloadCase.CompileFailed; ReloadCase.EvalFailed; ReloadCase.KeptLiveState
-      ReloadCase.CompilerBusy; ReloadCase.EvalTimedOut; ReloadCase.Unchanged; ReloadCase.WatcherOverflow ]
+      ReloadCase.CompilerBusy; ReloadCase.EvalTimedOut; ReloadCase.Unchanged; ReloadCase.NotWatched
+      ReloadCase.WatcherOverflow ]
 
   let ofToken (text: string) : Result<ReloadCase, ReloadPayloadError> =
     match all |> List.tryFind (fun case -> String.Equals(token case, text, StringComparison.Ordinal)) with
@@ -367,7 +371,7 @@ module ReplFreshness =
         ReplFreshness.Leveling (saves, merged known)
       | (ReloadCase.Patched | ReloadCase.NeverEntered | ReloadCase.KeptLiveState), ReplFreshness.CannotLevel (saves, known, blockers) ->
         ReplFreshness.CannotLevel (saves, merged known, blockers)
-      | (ReloadCase.Restarted | ReloadCase.NoEffect | ReloadCase.RestartRequired | ReloadCase.CompileFailed | ReloadCase.EvalFailed | ReloadCase.CompilerBusy | ReloadCase.EvalTimedOut | ReloadCase.Unchanged | ReloadCase.WatcherOverflow), _ -> freshness
+      | (ReloadCase.Restarted | ReloadCase.NoEffect | ReloadCase.RestartRequired | ReloadCase.CompileFailed | ReloadCase.EvalFailed | ReloadCase.CompilerBusy | ReloadCase.EvalTimedOut | ReloadCase.Unchanged | ReloadCase.NotWatched | ReloadCase.WatcherOverflow), _ -> freshness
     | SessionReload.Finished _
     | SessionReload.Compiling _
     | SessionReload.NoReloadYet -> freshness

@@ -32,6 +32,7 @@ let private everyOutcome : (ReloadCase * Outcome) list =
     ReloadCase.CompilerBusy, Outcome.CompilerBusy ("Ticker.fs", TestTimeouts.patchOutcome)
     ReloadCase.EvalTimedOut, Outcome.EvalTimedOut ("Ticker.fs", TestTimeouts.patchOutcome)
     ReloadCase.Unchanged, Outcome.Unchanged "Ticker.fs"
+    ReloadCase.NotWatched, Outcome.NotWatched "Ticker.fs"
     ReloadCase.WatcherOverflow, Outcome.WatcherOverflow "/src/Ticker" ]
 
 [<Tests>]

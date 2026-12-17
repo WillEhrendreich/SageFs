@@ -187,7 +187,7 @@ module PushEvent =
         | SageFs.ReloadCase.PatchPending -> "⏳"
         | SageFs.ReloadCase.CompilerBusy -> "⏳"
         | SageFs.ReloadCase.NeverEntered -> "⚠️"
-        | SageFs.ReloadCase.KeptLiveState | SageFs.ReloadCase.NoEffect | SageFs.ReloadCase.RestartRequired | SageFs.ReloadCase.Unchanged -> "⚠️"
+        | SageFs.ReloadCase.KeptLiveState | SageFs.ReloadCase.NoEffect | SageFs.ReloadCase.RestartRequired | SageFs.ReloadCase.Unchanged | SageFs.ReloadCase.NotWatched -> "⚠️"
         | SageFs.ReloadCase.CompileFailed | SageFs.ReloadCase.EvalFailed | SageFs.ReloadCase.EvalTimedOut | SageFs.ReloadCase.WatcherOverflow -> "🔴"
       sprintf "%s hot reload: %s" icon facts.Message
 
