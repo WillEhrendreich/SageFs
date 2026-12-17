@@ -360,7 +360,7 @@ let fileSize : (string * int) list =
     "SageFs.Host/WorkerMain.fs", 2388
     "SageFs.Core/Cohort.fs", 2466
     "SageFs/DashboardTypes.fs", 2159
-    "SageFs.Core/Middleware/HotReloadCore.fs", 1963
+    "SageFs.Core/Middleware/HotReloadCore.fs", 1946
     "SageFs.Core/Features/ReloadPlanning.fs", 1688
     "SageFs.Core/Middleware/ValueReadTracking.fs", 1650
     "SageFs.Core/ProjectLoading.fs", 1555

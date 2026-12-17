@@ -75,6 +75,7 @@ let hostSourceNames =
     "GenericReload.fs"
     "ValueReadTracking.fs"
     "QualifiedNameMatch.fs"
+    "NativeDetours.fs"
     "HotReloadCore.fs"
     "DevReloadMiddleware.fs"
     "DevReloadInjector.fs"

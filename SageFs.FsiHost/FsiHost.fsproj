@@ -89,6 +89,7 @@
     <Compile Include="GenericReload.fs" />
     <Compile Include="ValueReadTracking.fs" />
     <Compile Include="QualifiedNameMatch.fs" />
+    <Compile Include="NativeDetours.fs" />
     <Compile Include="HotReloadCore.fs" />
     <!-- The web DevReload middleware and its WebApplication.Run/RunAsync patch. The user's app runs in THIS process, so the
          patch has to be here: Program.fs installs it when the agent starts, if AgentInit.WebDevReload says to. -->

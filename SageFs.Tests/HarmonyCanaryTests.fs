@@ -74,14 +74,13 @@ let integrationTests = testList "HarmonyCanary integration" [
     let logger = SageFs.Utils.Log.asILogger()
     // Reset health tracker so we can observe transitions
     DevReloadHealthTracker.reset()
-    // detourMethod does not throw: a Harmony that rejects the body comes back as Failed carrying the exception text, and a
+    // detourMethodObserved does not throw: a Harmony that rejects the body comes back as Failed carrying the exception text, and a
     // detour whose native code did not change comes back as Ineffective. Both are this canary's red, on any runtime,
     // because a canary that excuses them is blind exactly when a runtime change has broken method patching.
-    let applied = detourMethod logger original replacement
-    applied
+    detourMethodObserved logger original replacement
     |> Expect.equal
          (sprintf "the detour must land and the canary must see the native code change on %s" RuntimeInformation.FrameworkDescription)
-         DetourApplied.Redirected
+         (DetourApplied.Redirected, CanaryEvidence.Confirmed)
     CanarySuccessMethods.Original 5
     |> Expect.equal "calling the original now runs the replacement body" (CanarySuccessMethods.Replacement 5)
     match DevReloadHealthTracker.current() with

@@ -8,6 +8,7 @@ open System
 open System.IO
 open System.Reflection
 open System.Runtime.CompilerServices
+open System.Runtime.InteropServices
 open SageFs.Utils
 open SageFs.DevReload
 open SageFs.Middleware.EntryProbes
@@ -231,7 +232,11 @@ let snapshotMethodState (method: MethodBase) : (nativeint * byte[]) option =
   try
     System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(method.MethodHandle)
     let fnPtr = method.MethodHandle.GetFunctionPointer()
-    let jitAddr = resolveJitCodeAddress fnPtr
+    let jitAddr =
+      match RuntimeInformation.ProcessArchitecture with
+      // The arm64 stub has no FF 25 to follow. MonoMod knows its shapes and is what picks the address a detour writes to.
+      | Architecture.Arm64 -> NativeDetours.bodyOf method
+      | _ -> resolveJitCodeAddress fnPtr
     let buf = Array.zeroCreate<byte> canarySnapshotBytes
     System.Runtime.InteropServices.Marshal.Copy(jitAddr, buf, 0, canarySnapshotBytes)
     Some (jitAddr, buf)
@@ -761,28 +766,6 @@ let private probeTarget (logger: ILogger) (newer: Method) : EntryProbe * MethodB
 // each value-type instantiation the program can reach, and one for the body every reference-type
 // instantiation shares. Planned first and applied after, like everything else in a save, so a function that
 // cannot be covered stops the whole save instead of leaving some instantiations on the old body.
-
-/// The code level of the detour library: MonoMod's internal `PlatformTriple`, reached by reflection the way
-/// `detourMethod` reaches `PatchTools`. A shared generic body cannot go through `PatchTools.DetourMethod`,
-/// which wraps the replacement in a glue method that drops the hidden argument the stub needs.
-module private NativeDetours =
-  let private triple =
-    lazy (typeof<Harmony>.Assembly.GetTypes() |> Array.find (fun t -> t.Name = "PlatformTriple"))
-
-  let private current =
-    lazy (triple.Value.GetProperty("Current", BindingFlags.Public ||| BindingFlags.Static).GetValue null)
-
-  let private kept = Collections.Generic.List<obj>()
-
-  /// Where the compiled body of `m` starts (the code, not a stub that jumps to it).
-  let bodyOf (m: MethodBase) : nativeint =
-    triple.Value.GetMethod("GetNativeMethodBody").Invoke(current.Value, [| box m |]) :?> nativeint
-
-  /// Jump from the start of the code at `source` to the code at `target`.
-  let create (source: nativeint) (target: nativeint) : unit =
-    let detour = triple.Value.GetMethod("CreateNativeDetour").Invoke(current.Value, [| box source; box target; box -1; box 0n |])
-    // A detour is undone when it is disposed, and nothing here ever undoes one.
-    lock kept (fun () -> kept.Add detour)
 
 /// One body of a generic function a save re-points.
 [<RequireQualifiedAccess>]
