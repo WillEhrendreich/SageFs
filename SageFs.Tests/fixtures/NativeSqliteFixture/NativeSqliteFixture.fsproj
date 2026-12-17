@@ -16,5 +16,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.1" />
+    <!-- A MANAGED assembly per runtime: lib/ throws PlatformNotSupportedException, runtimes/<rid>/lib has the real one. -->
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.0.2" />
   </ItemGroup>
 </Project>

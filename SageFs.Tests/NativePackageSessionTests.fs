@@ -97,6 +97,22 @@ let tests =
           })
     }
 
+    testTask "WHY — a project that uses Microsoft.Data.SqlClient runs the assembly the package ships for this machine's runtime, because the one in lib/ throws PlatformNotSupportedException for every call (issue 195)" {
+      do!
+        withSession (fun proxy ->
+          task {
+            let! used = evalIn proxy "sqlclient-use" "Repro.sqlClientDataSource \"Server=example;Database=db\";;"
+            match used with
+            | Error err -> failtestf "SqlClient did not run: %s" (SageFsError.describe err)
+            | Ok output -> output |> Expect.stringContains "the connection string was read" "example"
+
+            let! loaded = evalIn proxy "sqlclient-location" "typeof<Microsoft.Data.SqlClient.SqlConnectionStringBuilder>.Assembly.Location.Replace('\\\\', '/');;"
+            match loaded with
+            | Error err -> failtestf "could not ask where SqlClient loaded from: %s" (SageFsError.describe err)
+            | Ok output -> output |> Expect.stringContains "loaded from the package's per-runtime folder" "/runtimes/"
+          })
+    }
+
     testTask "WHY — a native library nothing provides fails with its name, this machine's runtime and what to do, not the type initializer's bare message that hides the cause" {
       do!
         withSession (fun proxy ->

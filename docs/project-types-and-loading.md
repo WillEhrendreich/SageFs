@@ -33,6 +33,10 @@ unguarded thread) FailFasts the worker.
 | `libraylib.so`, SDL2, etc. | games | resolved (`NativeResolution.fs` probes `runtimes/<rid>/native/`) |
 | `libSkiaSharp.so`, `libHarfBuzzSharp.so` | Avalonia, Uno (Skia), MAUI | same resolver (Avalonia E2E verification in progress) |
 
+A package can also ship a **managed** assembly per runtime (`runtimes/<rid>/lib/`), with a `lib/` file that only throws
+`PlatformNotSupportedException`. `Microsoft.Data.SqlClient` is the common one. The session references the assembly for
+this machine's runtime, as `dotnet run` does (`PackageRuntimeAssets.fs`).
+
 ## Axis 3: ProjectKind (decides hot-reload behavior)
 
 | Kind | Detected by | Reload |

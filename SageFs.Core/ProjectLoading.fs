@@ -385,7 +385,7 @@ module ManualProjectParse =
                 // A record nobody can read names no packages. It is a case, not a wildcard.
                 | :? IOException -> ""
                 | :? UnauthorizedAccessException -> ""
-              PackageRuntimeAssets.runtimeAssetsOfRestore
+              PackageRuntimeAssets.runtimeAssetsOfRestore (PackageRuntimeAssets.hostRuntimes (NativeAssets.currentMachine ()))
                 (tfmDirs |> List.map Path.GetFileName)
                 json
                 Directory.Exists)
@@ -1134,7 +1134,7 @@ let loadSolution (logger: ILogger) (config: Args.ProjectLoadConfig) (onProgress:
           match PackageRuntimeAssets.runAs runtime reference with
           | PackageRuntimeAssets.RuntimeFile path ->
             logger.LogInfo (
-              sprintf "  %s %s ships a reference assembly; the session runs %s instead of %s"
+              sprintf "  %s %s runs a different file than it compiles against; the session runs %s instead of %s"
                 reference.Name reference.Version path reference.FullPath)
           | PackageRuntimeAssets.SameFile
           | PackageRuntimeAssets.NoRuntimeAsset -> ()

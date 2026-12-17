@@ -129,6 +129,49 @@ let skiaProject () =
     [ "--debug:portable"; frameworkRef; "-r:" + skiaCompile; "--optimize-" ]
     [ runtimeItem "SkiaSharp" "4.153.1" skiaRuntime ]
 
+// Microsoft.Data.SqlClient 7.0.2: `lib/` holds a file that throws PlatformNotSupportedException for everything, and the
+// real implementations are in `runtimes/unix/lib` and `runtimes/win/lib`.
+
+let mac = hostRuntimes { Running = "osx-arm64"; Os = "osx"; Arch = "arm64" }
+let windows = hostRuntimes { Running = "win-x64"; Os = "win"; Arch = "x64" }
+let alpine = hostRuntimes { Running = "linux-musl-x64"; Os = "linux"; Arch = "x64" }
+
+let sqlPortable = assetPath "SqlClient" "7.0.2" "lib" "SqlClient.dll"
+let sqlFor (rid: string) = assetPath "SqlClient" "7.0.2" (Path.Combine("runtimes", rid, "lib")) "SqlClient.dll"
+let sqlReference = { Name = "SqlClient"; Version = "7.0.2"; FullPath = sqlPortable }
+
+let runtimeTargetItem (assetType: string) (rid: string) (path: string) : string * Map<string, string> =
+  let _, metadata = runtimeItem "SqlClient" "7.0.2" path
+  path, metadata |> Map.add "AssetType" assetType |> Map.add "RuntimeIdentifier" rid
+
+let sqlItems (targets: (string * Map<string, string>) list) =
+  Map.ofList
+    [ "RuntimeCopyLocalItems", Set.ofList [ runtimeItem "SqlClient" "7.0.2" sqlPortable ]
+      "RuntimeTargetsCopyLocalItems", Set.ofList targets ]
+
+let sqlUnixAndWin = sqlItems [ runtimeTargetItem "runtime" "unix" (sqlFor "unix"); runtimeTargetItem "runtime" "win" (sqlFor "win") ]
+
+let sqlRestore =
+  sprintf
+    """{
+  "targets": {
+    "net10.0": {
+      "SqlClient/7.0.2": {
+        "type": "package",
+        "runtime": { "lib/net10.0/SqlClient.dll": {} },
+        "runtimeTargets": {
+          "runtimes/unix/lib/net10.0/SqlClient.dll": { "assetType": "runtime", "rid": "unix" },
+          "runtimes/win/lib/net10.0/SqlClient.dll": { "assetType": "runtime", "rid": "win" },
+          "runtimes/win-x64/native/SqlClient.SNI.dll": { "assetType": "native", "rid": "win-x64" }
+        }
+      }
+    }
+  },
+  "libraries": { "SqlClient/7.0.2": { "type": "package", "path": "sqlclient/7.0.2" } },
+  "packageFolders": { "%s": {} }
+}"""
+    (nugetRoot.Replace('\\', '/'))
+
 [<Tests>]
 let tests =
   testList "PackageRuntimeAssets" [
@@ -185,6 +228,95 @@ let tests =
           project [ { Name = "SkiaSharp"; Version = "4.153.1"; FullPath = skiaCompile } ] [ "-r:" + skiaCompile ] []
         withRuntimeAssets compileOnly
         |> Expect.equal "nothing names a file to run instead" compileOnly
+      }
+    ]
+
+    testList "a package that ships a managed assembly per runtime" [
+      test "macOS runs the unix assembly and Windows the win one, not the portable file that only throws" {
+        [ mac; windows ]
+        |> List.map (fun runtimes -> runAs (runtimeAssetsFor runtimes sqlUnixAndWin) sqlReference)
+        |> Expect.equal "each machine runs its own" [ RuntimeFile(sqlFor "unix"); RuntimeFile(sqlFor "win") ]
+      }
+
+      test "the most specific runtime wins" {
+        let items = sqlItems [ runtimeTargetItem "runtime" "unix" (sqlFor "unix"); runtimeTargetItem "runtime" "osx" (sqlFor "osx") ]
+        runAs (runtimeAssetsFor mac items) sqlReference
+        |> Expect.equal "osx is closer to osx-arm64 than unix" (RuntimeFile(sqlFor "osx"))
+      }
+
+      test "the runtimes are the .NET host's list for each machine" {
+        [ mac; windows; alpine ]
+        |> Expect.equal
+             "s_host_rids in the host's deps_format.cpp"
+             [ [ "osx-arm64"; "osx"; "unix-arm64"; "unix"; "any" ]
+               [ "win-x64"; "win"; "any" ]
+               [ "linux-musl-x64"; "linux-musl"; "linux-x64"; "linux"; "unix-x64"; "unix"; "any" ] ]
+      }
+
+      test "musl takes linux-musl before linux-x64" {
+        let items = sqlItems [ for rid in [ "linux-x64"; "linux-musl" ] -> runtimeTargetItem "runtime" rid (sqlFor rid) ]
+        runAs (runtimeAssetsFor alpine items) sqlReference
+        |> Expect.equal "the glibc build is not for this machine" (RuntimeFile(sqlFor "linux-musl"))
+      }
+
+      test "an any assembly runs where nothing closer does" {
+        let items = sqlItems [ runtimeTargetItem "runtime" "any" (sqlFor "any"); runtimeTargetItem "runtime" "unix" (sqlFor "unix") ]
+        [ mac; windows ]
+        |> List.map (fun runtimes -> runAs (runtimeAssetsFor runtimes items) sqlReference)
+        |> Expect.equal "unix on macOS, any on Windows" [ RuntimeFile(sqlFor "unix"); RuntimeFile(sqlFor "any") ]
+      }
+
+      test "the chosen runtime's files replace the package's other files, as in the .NET host" {
+        let file (folder: string) (name: string) = assetPath "SqlClient" "7.0.2" folder name
+        let other = assetPath "Other" "1.0.0" "lib" "Other.dll"
+        let items =
+          Map.ofList
+            [ "RuntimeCopyLocalItems",
+              Set.ofList
+                [ runtimeItem "SqlClient" "7.0.2" (file "lib" "A.dll")
+                  runtimeItem "SqlClient" "7.0.2" (file "lib" "PortableOnly.dll")
+                  runtimeItem "Other" "1.0.0" other ]
+              "RuntimeTargetsCopyLocalItems",
+              Set.ofList
+                [ runtimeTargetItem "runtime" "osx" (file "osx" "A.dll")
+                  runtimeTargetItem "runtime" "unix" (file "unix" "UnixOnly.dll") ] ]
+        runtimeAssetsFor mac items
+        |> List.map _.Path
+        |> Expect.equal "one group of this package, and another package untouched" [ other; file "osx" "A.dll" ]
+      }
+
+      test "a runtime with only NuGet's placeholder is skipped, as in the deps.json the SDK writes" {
+        let placeholder = "\"runtimes/osx/lib/net10.0/_._\": { \"assetType\": \"runtime\", \"rid\": \"osx\" }, "
+        let unix = "\"runtimes/unix/lib/net10.0/SqlClient.dll\": {"
+        let json = sqlRestore.Replace(unix, placeholder + unix)
+        [ mac; windows; [ "osx" ] ]
+        |> List.map (fun runtimes ->
+          runtimeAssetsOfRestore runtimes [ "net10.0" ] json (fun _ -> true)
+          |> List.map (fun asset -> Path.GetRelativePath(Path.Combine(nugetRoot, "sqlclient", "7.0.2"), asset.Path).Replace('\\', '/')))
+        |> Expect.equal
+             "the next runtime that has a file, or lib/ when none has"
+             [ [ "runtimes/unix/lib/net10.0/SqlClient.dll" ]
+               [ "runtimes/win/lib/net10.0/SqlClient.dll" ]
+               [ "lib/net10.0/SqlClient.dll" ] ]
+      }
+
+      test "a package with nothing for this machine runs its portable file" {
+        let items = sqlItems [ runtimeTargetItem "runtime" "win" (sqlFor "win") ]
+        runAs (runtimeAssetsFor mac items) sqlReference |> Expect.equal "lib/ is what is left" SameFile
+      }
+
+      test "a native file of the same name is not a managed assembly" {
+        let items = sqlItems [ runtimeTargetItem "native" "unix" (sqlFor "unix") ]
+        runAs (runtimeAssetsFor mac items) sqlReference |> Expect.equal "native assets are NativeAssets' business" SameFile
+      }
+
+      test "a restore record gives one file for the assembly, the one for the machine" {
+        [ mac; windows ]
+        |> List.map (fun runtimes ->
+          runtimeAssetsOfRestore runtimes [ "net10.0" ] sqlRestore (fun _ -> true) |> List.map (fun asset -> Path.GetFullPath asset.Path))
+        |> Expect.equal "two copies of one assembly is what FSI rejects"
+          [ [ Path.GetFullPath(Path.Combine(nugetRoot, "sqlclient", "7.0.2", "runtimes", "unix", "lib", "net10.0", "SqlClient.dll")) ]
+            [ Path.GetFullPath(Path.Combine(nugetRoot, "sqlclient", "7.0.2", "runtimes", "win", "lib", "net10.0", "SqlClient.dll")) ] ]
       }
     ]
 

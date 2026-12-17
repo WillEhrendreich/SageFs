@@ -106,7 +106,9 @@ let webDevReloadFor (workflow: WorkflowTypes.SessionWorkflow) (kind: WorkflowTyp
   | _ -> HostAgent.WebDevReload.Off
 
 /// What the session's agent starts from, derived from the solution: every project's output is loaded, and dependencies
-/// resolve from the projects' outputs, their package directories and the reference assemblies FSI was given.
+/// resolve from the projects' outputs, their package directories and the reference assemblies FSI was given. A package can
+/// need another one only when it runs (its compile asset is `_._`, as System.Configuration.ConfigurationManager is for
+/// Microsoft.Data.SqlClient). It is in no reference, so the runtime assets are named too.
 let agentInitOf (sln: Solution) (hotReload: bool) (webDevReload: HostAgent.WebDevReload) (reflection: ReflectionReadSettings) : HostAgent.AgentInit =
   let referenced (options: string list) =
     options
@@ -115,7 +117,10 @@ let agentInitOf (sln: Solution) (hotReload: bool) (webDevReload: HostAgent.WebDe
   { Projects = sln.Projects |> List.map (fun p -> p.TargetPath)
     ResolveFrom =
       sln.Projects
-      |> List.collect (fun p -> (p.PackageReferences |> List.map (fun pr -> pr.FullPath)) @ referenced p.OtherOptions)
+      |> List.collect (fun p ->
+        (p.PackageReferences |> List.map (fun pr -> pr.FullPath))
+        @ referenced p.OtherOptions
+        @ (PackageRuntimeAssets.runtimeAssetsOf p.AllItems |> List.map (fun asset -> asset.Path)))
     // Only hot reload redefines values, so only hot reload pays for watching them.
     ValueReads =
       match hotReload with
