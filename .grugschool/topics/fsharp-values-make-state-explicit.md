@@ -14,6 +14,16 @@ claims: eval-outcome-closed-union
 
 # name the fields, name the states, carry the failure
 
+<figure class="toy-figure">
+<div class="toy" data-toy="concept-flow" data-title="name the fields, name the states, carry the failure" data-config="%5B%7B%22title%22%3A%22Records%20name%20fields%22%2C%22detail%22%3A%22a%20record%20gives%20related%20facts%20one%20name%20and%20one%20field%20per%20fact.%22%7D%2C%7B%22title%22%3A%22Closed%20unions%20name%20states%22%2C%22detail%22%3A%22a%20closed%20discriminated%20union%20names%20every%20state%20a%20value%20can%20hold.%22%7D%2C%7B%22title%22%3A%22Exhaustive%20matches%20force%20changes%22%2C%22detail%22%3A%22an%20exhaustive%20match%20makes%20a%20new%20state%20visible%20to%20the%20compiler.%22%7D%2C%7B%22title%22%3A%22Result%20carries%20failure%22%2C%22detail%22%3A%22Result%20carries%20failure%20beside%20success.%22%7D%5D"></div>
+<figcaption>Tap a card to follow how each part works.</figcaption>
+</figure>
+
+<figure class="thesis-diagram">
+<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
+<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
+</figure>
+
 <figure class="thesis-diagram">
 <img src="art/diagram-values-states.svg" alt="A named record slip, a wall of four named state doors with no fifth slot, and a two-compartment Result parcel; a match bench below turns every merge-evidence slip into a named answer, and a wildcard slip lies torn beside it">
 <figcaption>A record names its fields. A closed union names its doors. Result carries both halves.</figcaption>
@@ -21,7 +31,22 @@ claims: eval-outcome-closed-union
 
 ## why
 
-a record gives related facts one name and one field per fact. FsiDiagnostic holds severity, error number, message and source range together (SageFs.FsiHost/FsiProtocol.fs:37#ErrorNumber). a field rename then reaches every construction and read instead of hiding in a string key.
+a record gives related facts one name and one field per fact.
+
+<figure class="thesis-diagram">
+  <img src="art/cadence-a-host-id.svg" alt="A read loop matches each reply to its id and lists every Response case with no wildcard; a silence ceiling leaves one ticket on the pending board.">
+  <figcaption>The read loop names every case and leaves no wildcard. byGit answers every merge-evidence case the same way.</figcaption>
+</figure>
+
+<figure class="thesis-diagram">
+  <img src="art/wire-contract.svg" alt="One protocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
+  <figcaption>A typed NotRepresentable seal stops at the shape gate. Result carries that failure in the same channel as success.</figcaption>
+</figure>
+
+<details class="why-more">
+<summary>more explanation and source anchors</summary>
+
+FsiDiagnostic holds severity, error number, message and source range together (SageFs.FsiHost/FsiProtocol.fs:37#ErrorNumber). a field rename then reaches every construction and read instead of hiding in a string key.
 
 a closed discriminated union names every state a value can hold. EvalOutcome has success, failure, interruption and the separate state for work cancelled before it ran (SageFs.FsiHost/FsiProtocol.fs:47#EvalSucceeded). EvalNeverRan is not an interrupted eval, because no code ran.
 
@@ -49,11 +74,6 @@ type EvalOutcome =
   | EvalNeverRan
 ```
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-host-id.svg" alt="A read loop matches each reply to its id and lists every Response case with no wildcard; a silence ceiling leaves one ticket on the pending board.">
-  <figcaption>The read loop names every case and leaves no wildcard. byGit answers every merge-evidence case the same way.</figcaption>
-</figure>
-
 an exhaustive match makes a new state visible to the compiler. byGit handles real dirty files first, then unmerged commits, undecidable merge evidence, generated-only changes and a clean merge (SageFs.Core/WorkspaceHygiene.fs:630#MergeEvidence.UnmergedCommits). a new MergeEvidence case needs a new answer here before the code compiles.
 
 the decisive line is SageFs.Core/WorkspaceHygiene.fs:630#MergeEvidence.UnmergedCommits.
@@ -76,20 +96,32 @@ let private byGit (merge: MergeEvidence) (changes: ChangedFile list) : Standing 
       | None -> Standing.Merged how
 ```
 
-<figure class="thesis-diagram">
-  <img src="art/wire-contract.svg" alt="One protocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
-  <figcaption>A typed NotRepresentable seal stops at the shape gate. Result carries that failure in the same channel as success.</figcaption>
-</figure>
-
 Result carries failure beside success. checkSupported walks every protocol type and binds the next check only after the previous one succeeds (SageFs.FsiHost/FsiProtocol.fs:284#Proves). the caller can match the error without catching an exception.
+
+</details>
+
+<figure class="toy-figure">
+<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Result%20carries%20failure%22%2C%22detail%22%3A%22a%20loose%20string%20for%20an%20eval%20outcome%20lets%20one%20caller%20treat%20failure%20as%20success.%22%7D%2C%7B%22title%22%3A%22Records%20name%20fields%22%2C%22detail%22%3A%22a%20wildcard%20match%20hides%20a%20new%20merge%20state%20until%20a%20worktree%20gets%20the%20wrong%20standing.%22%7D%2C%7B%22title%22%3A%22Closed%20unions%20name%20states%22%2C%22detail%22%3A%22throwing%20for%20an%20unsupported%20protocol%20type%20makes%20malformed%20input%20escape%20the%20decoder.%22%7D%2C%7B%22title%22%3A%22Result%20carries%20failure%22%2C%22detail%22%3A%22Result%20carries%20failure%20beside%20success.%22%7D%5D"></div>
+<figcaption>Turn a card over to see what breaks.</figcaption>
+</figure>
 
 ## what breaks
 
-a loose string for an eval outcome lets one caller treat failure as success. a closed union forces each caller to name every outcome, including interruption and the queued cancel where nothing executed (SageFs.FsiHost/FsiProtocol.fs:49#EvalInterrupted).
+a loose string for an eval outcome lets one caller treat failure as success.
+
+<details class="breaks-more">
+<summary>more failure modes</summary>
+
+a closed union forces each caller to name every outcome, including interruption and the queued cancel where nothing executed (SageFs.FsiHost/FsiProtocol.fs:49#EvalInterrupted).
 
 a wildcard match hides a new merge state until a worktree gets the wrong standing. the explicit branches turn that omission into a compiler error (SageFs.Core/WorkspaceHygiene.fs:631#MergeEvidence.MergeNotDecidable).
 
 throwing for an unsupported protocol type makes malformed input escape the decoder. Result keeps NotRepresentable in the same typed channel as NotJson and MissingField (SageFs.FsiHost/FsiProtocol.fs:224#encoded).
+
+</details>
+
+<details class="lesson-more">
+<summary>go deeper: where it fits · try it</summary>
 
 ## where it fits
 
@@ -125,3 +157,5 @@ let checkSupported () : Result<unit, ProtocolError> =
 // no `FSharpType.*` lookup, no `UnionCaseInfo.Name`, no `GetFields()`, no `MakeGenericType` per value.
 
 ```
+
+</details>

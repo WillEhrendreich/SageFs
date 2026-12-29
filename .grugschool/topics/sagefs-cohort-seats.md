@@ -10,17 +10,49 @@ tools: proof, grill, quiz-why, fit-map
 
 # the panel counts present seats, and the ledger keeps history
 
+<figure class="toy-figure">
+<div class="toy" data-toy="concept-flow" data-title="the panel counts present seats, and the ledger keeps history" data-config="%5B%7B%22title%22%3A%22Present%20seats%22%2C%22detail%22%3A%22A%20cohort%20keeps%20every%20member%20id%20it%20has%20seen%20so%20an%20old%20claim%20can%20still%20name%20its%20holder.%22%7D%2C%7B%22title%22%3A%22Holder%20lookup%22%2C%22detail%22%3A%22A%20cohort%20keeps%20every%20member%20id%20it%20has%20seen%20so%20an%20old%20claim%20can%20still%20name%20its%20holder.%22%7D%5D"></div>
+<figcaption>Tap a card to follow how each part works.</figcaption>
+</figure>
+
+<figure class="thesis-diagram">
+<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
+<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
+</figure>
+
 ## why
 
-A cohort keeps every member id it has seen so an old claim can still name its holder. The panel counts present seats instead. A departed member stays in `MemberIds` and leaves `MemberSeat`, so the header can say zero while history remains (`SageFs/DashboardFragments.fs:3309#MEMBERS`). Claim lookup still uses the full `MemberIds` bound. Using the present count there drops a departed holder's name (`SageFs/DashboardFragments.fs:3473#frame.ClaimHolderIndex`).
+A cohort keeps every member id it has seen so an old claim can still name its holder.
+
+<details class="why-more">
+<summary>more explanation and source anchors</summary>
+
+The panel counts present seats instead. A departed member stays in `MemberIds` and leaves `MemberSeat`, so the header can say zero while history remains (`SageFs/DashboardFragments.fs:3309#MEMBERS`). Claim lookup still uses the full `MemberIds` bound. Using the present count there drops a departed holder's name (`SageFs/DashboardFragments.fs:3473#frame.ClaimHolderIndex`).
 
 The two questions have two different bounds. "Who is here now" reads the seat. "Who held this claim" reads the id history, because a claim outlives the member who took it and the row must still say what happened to it.
 
+</details>
+
+<figure class="toy-figure">
+<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Present%20seats%22%2C%22detail%22%3A%22Counting%20MemberIds%20shows%20a%20member%20after%20the%20last%20member%20leaves%20and%20keeps%20the%20panel%20alive.%22%7D%2C%7B%22title%22%3A%22Holder%20lookup%22%2C%22detail%22%3A%22A%20panel%20that%20hides%20itself%20whenever%20the%20count%20reaches%20zero%20hides%20a%20real%20orphaned%20claim%20too.%22%7D%5D"></div>
+<figcaption>Turn a card over to see what breaks.</figcaption>
+</figure>
+
 ## what breaks
 
-Counting `MemberIds` shows a member after the last member leaves and keeps the panel alive. Counting only present seats during claim lookup loses departed holders. The header and the claim index need different bounds for different questions.
+Counting `MemberIds` shows a member after the last member leaves and keeps the panel alive.
+
+<details class="breaks-more">
+<summary>more failure modes</summary>
+
+Counting only present seats during claim lookup loses departed holders. The header and the claim index need different bounds for different questions.
 
 A panel that hides itself whenever the count reaches zero hides a real orphaned claim too. Presence controls the heading; claims and landings decide whether detail still has something to say.
+
+</details>
+
+<details class="lesson-more">
+<summary>go deeper: where it fits · try it</summary>
 
 ## where it fits
 
@@ -86,3 +118,5 @@ sed -n '107,125p' SageFs.Tests/CohortPanelTests.fs
       html |> Expect.stringContains "the claim is still counted" "Claims (1)"
       html |> Expect.stringContains "and is labelled orphaned, not dropped" "orphaned"
 ```
+
+</details>

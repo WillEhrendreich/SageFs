@@ -10,22 +10,54 @@ tools: proof, grill, quiz-why, fit-map
 
 # scoring stays pure so failure and recovery stay separate
 
+<figure class="toy-figure">
+<div class="toy" data-toy="concept-flow" data-title="scoring stays pure so failure and recovery stay separate" data-config="%5B%7B%22title%22%3A%22Pure%20classification%22%2C%22detail%22%3A%22The%20classifier%20turns%20measured%20facts%20into%20one%20closed%20outcome.%22%7D%2C%7B%22title%22%3A%22Recovery%20standing%22%2C%22detail%22%3A%22outcomeOf%20gives%20the%20oracle%20authority%20while%20keeping%20other%20failures%20visible.%22%7D%2C%7B%22title%22%3A%22Eval%20red%20step%22%2C%22detail%22%3A%22A%20failed%20eval%20of%20the%20lemming's%20code%20belongs%20to%20the%20red%20step%20of%20the%20learning%20loop.%22%7D%2C%7B%22title%22%3A%22Setup%20blocked%22%2C%22detail%22%3A%22The%20classifier%20turns%20measured%20facts%20into%20one%20closed%20outcome.%22%7D%5D"></div>
+<figcaption>Tap a card to follow how each part works.</figcaption>
+</figure>
+
+<figure class="thesis-diagram">
+<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
+<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
+</figure>
+
 ## why
 
-The classifier turns measured facts into one closed outcome. It reads no files and opens no network connection, so a test can supply the whole situation and check the decision (`scripts/lemmings/LemScore/Classify.fs:2#Pure`). `RunFacts` carries the parsed stream, process exit, oracle output, cleanup state and leftover sessions (`scripts/lemmings/LemScore/Classify.fs:16#kept`). The outcome vocabulary stays closed (`scripts/lemmings/LemScore/Types.fs:1#closed`).
-
-`outcomeOf` gives the oracle authority while keeping other failures visible. A provider error becomes `ProviderQuota` only when the oracle has not passed (`scripts/lemmings/LemScore/Classify.fs:327#ProviderQuota`). `OraclePassed` becomes `PassWithRecovery` when the run needed recovery and `Pass` when it did not (`scripts/lemmings/LemScore/Classify.fs:338#PassWithRecovery`). `OracleNotRun` becomes `HarnessError`. A failed oracle after a clean finish becomes `Fail`.
-
-A failed eval of the lemming's code belongs to the red step of the learning loop. `isEvalFailure` recognizes the `Error: Evaluation failed` prefix on eval tools (`scripts/lemmings/LemScore/Classify.fs:82#Evaluation`). `isSagefsError` excludes that case before it counts tool failures. When the oracle also fails, a setup error with no successful eval returns `Blocked` (`scripts/lemmings/LemScore/Classify.fs:348#succeeded`).
+The classifier turns measured facts into one closed outcome.
 
 <figure class="thesis-diagram">
   <img src="art/diagram-values-states.svg" alt="A paper-cutout diagram: one diagnostic slip with four labelled compartments feeds a timber wall of four named eval doors with no fifth; a value-or-typed-error parcel sits beside them, and a bench turns merge evidence into one named answer.">
   <figcaption>Measured facts land in one closed outcome. The vocabulary names every case, so a new failure cannot slip through as prose.</figcaption>
 </figure>
 
+<details class="why-more">
+<summary>more explanation and source anchors</summary>
+
+It reads no files and opens no network connection, so a test can supply the whole situation and check the decision (`scripts/lemmings/LemScore/Classify.fs:2#Pure`). `RunFacts` carries the parsed stream, process exit, oracle output, cleanup state and leftover sessions (`scripts/lemmings/LemScore/Classify.fs:16#kept`). The outcome vocabulary stays closed (`scripts/lemmings/LemScore/Types.fs:1#closed`).
+
+`outcomeOf` gives the oracle authority while keeping other failures visible. A provider error becomes `ProviderQuota` only when the oracle has not passed (`scripts/lemmings/LemScore/Classify.fs:327#ProviderQuota`). `OraclePassed` becomes `PassWithRecovery` when the run needed recovery and `Pass` when it did not (`scripts/lemmings/LemScore/Classify.fs:338#PassWithRecovery`). `OracleNotRun` becomes `HarnessError`. A failed oracle after a clean finish becomes `Fail`.
+
+A failed eval of the lemming's code belongs to the red step of the learning loop. `isEvalFailure` recognizes the `Error: Evaluation failed` prefix on eval tools (`scripts/lemmings/LemScore/Classify.fs:82#Evaluation`). `isSagefsError` excludes that case before it counts tool failures. When the oracle also fails, a setup error with no successful eval returns `Blocked` (`scripts/lemmings/LemScore/Classify.fs:348#succeeded`).
+
+</details>
+
+<figure class="toy-figure">
+<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Eval%20red%20step%22%2C%22detail%22%3A%22Counting%20every%20eval%20error%20as%20a%20product%20error%20turns%20ordinary%20red%20steps%20into%20recovery%20and%20hides%20the%20distinction%20the%20score%20exists%20to%20keep.%22%7D%2C%7B%22title%22%3A%22Recovery%20standing%22%2C%22detail%22%3A%22The%20classifier%20turns%20measured%20facts%20into%20one%20closed%20outcome.%22%7D%2C%7B%22title%22%3A%22Eval%20red%20step%22%2C%22detail%22%3A%22A%20failed%20eval%20of%20the%20lemming's%20code%20belongs%20to%20the%20red%20step%20of%20the%20learning%20loop.%22%7D%2C%7B%22title%22%3A%22Setup%20blocked%22%2C%22detail%22%3A%22The%20classifier%20turns%20measured%20facts%20into%20one%20closed%20outcome.%22%7D%5D"></div>
+<figcaption>Turn a card over to see what breaks.</figcaption>
+</figure>
+
 ## what breaks
 
-Counting every eval error as a product error turns ordinary red steps into recovery and hides the distinction the score exists to keep. Treating a setup failure as a generic lemming failure loses the fact that SageFs blocked the run before evaluation. Provider quota also needs its own outcome because the provider stopped the run. Editor harnesses need one more adjustment: `forHarness` removes the MCP registration finding because an editor lemming may reach SageFs through its editor (`scripts/lemmings/LemScore/Classify.fs:374#forHarness`).
+Counting every eval error as a product error turns ordinary red steps into recovery and hides the distinction the score exists to keep.
+
+<details class="breaks-more">
+<summary>more failure modes</summary>
+
+Treating a setup failure as a generic lemming failure loses the fact that SageFs blocked the run before evaluation. Provider quota also needs its own outcome because the provider stopped the run. Editor harnesses need one more adjustment: `forHarness` removes the MCP registration finding because an editor lemming may reach SageFs through its editor (`scripts/lemmings/LemScore/Classify.fs:374#forHarness`).
+
+</details>
+
+<details class="lesson-more">
+<summary>go deeper: where it fits · try it</summary>
 
 ## where it fits
 
@@ -90,3 +122,5 @@ let isSagefsError (call: ToolCall) : bool =
     || call.Text.Contains nextHint
     || jsonSaysFailed call.Text
 ```
+
+</details>

@@ -9,6 +9,16 @@ tools: proof, grill, quiz-why
 
 # the recorder keeps its domain pure and its edges explicit
 
+<figure class="toy-figure">
+<div class="toy" data-toy="concept-flow" data-title="the recorder keeps its domain pure and its edges explicit" data-config="%5B%7B%22title%22%3A%22Standalone%20tool%22%2C%22detail%22%3A%22The%20demo%20recorder%20talks%20to%20a%20running%20daemon%20through%20HTTP%20and%20drives%20browsers%20through%20Playwright.%22%7D%2C%7B%22title%22%3A%22Injected%20effects%22%2C%22detail%22%3A%22The%20domain%20model%20takes%20data%20and%20returns%20data.%22%7D%2C%7B%22title%22%3A%22Skipped%20beats%22%2C%22detail%22%3A%22The%20browser%20boundary%20uses%20live%20evidence.%22%7D%2C%7B%22title%22%3A%22Exception%20boundary%22%2C%22detail%22%3A%22The%20browser%20boundary%20uses%20live%20evidence.%22%7D%2C%7B%22title%22%3A%22Browser%20evidence%20contract%22%2C%22detail%22%3A%22The%20browser%20boundary%20uses%20live%20evidence.%22%7D%5D"></div>
+<figcaption>Tap a card to follow how each part works.</figcaption>
+</figure>
+
+<figure class="thesis-diagram">
+<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
+<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
+</figure>
+
 <figure class="thesis-diagram">
   <img src="art/cadence-b-loop-seam.svg" alt="One SageFsMsg envelope enters a pure SageFsUpdate press, which emits state and an Effect parcel to a plate of worker, session and watcher calls.">
   <figcaption>A message enters a pure update press, and its effect parcel reaches a plate of worker, session and watcher calls.</figcaption>
@@ -16,23 +26,44 @@ tools: proof, grill, quiz-why
 
 ## why
 
-The demo recorder talks to a running daemon through HTTP and drives browsers through Playwright. It stays a standalone tool so its dependency surface remains small (`SageFs.Demos/Program.fs:5#Standalone`). The project file carries `FSharp.Core` and `Microsoft.Playwright` and has no SageFs project reference (`SageFs.Demos/SageFs.Demos.fsproj:13#FSharp.Core`, `SageFs.Demos/SageFs.Demos.fsproj:14#Microsoft.Playwright`).
-
-The domain model takes data and returns data. `DemoRuntime` gathers process spawning, sandbox control, input delivery, Playwright, editor RPC, ffmpeg, the clock and filesystem access into one injected record (`SageFs.Demos/Domain.fs:1090#Spawn`). Planners can be checked without a display, a daemon or a process.
-
-The browser boundary uses live evidence. The dashboard actor waits for `LoadState.Load` and never waits for `NetworkIdle` because its SSE `EventSource` stays open (`SageFs.Demos/Actors/Dashboard.fs:36#NEVER`). It resolves a target through Playwright's live `BoundingBoxAsync()` read (`SageFs.Demos/Actors/Dashboard.fs:75#Resolves`). `PageShows` checks selector presence. A claim about rendered text uses `PageTextContains` (`SageFs.Demos/Domain.fs:711#PageTextContains`).
+The demo recorder talks to a running daemon through HTTP and drives browsers through Playwright.
 
 <figure class="thesis-diagram">
   <img src="art/cadence-b-hygiene-decisions.svg" alt="Facts are gathered at the edge from git status, the process table and size and owner liveness; the gatherer decides nothing.">
   <figcaption>Facts are gathered at the edge; the planner decides nothing about the machine.</figcaption>
 </figure>
 
+<details class="why-more">
+<summary>more explanation and source anchors</summary>
+
+It stays a standalone tool so its dependency surface remains small (`SageFs.Demos/Program.fs:5#Standalone`). The project file carries `FSharp.Core` and `Microsoft.Playwright` and has no SageFs project reference (`SageFs.Demos/SageFs.Demos.fsproj:13#FSharp.Core`, `SageFs.Demos/SageFs.Demos.fsproj:14#Microsoft.Playwright`).
+
+The domain model takes data and returns data. `DemoRuntime` gathers process spawning, sandbox control, input delivery, Playwright, editor RPC, ffmpeg, the clock and filesystem access into one injected record (`SageFs.Demos/Domain.fs:1090#Spawn`). Planners can be checked without a display, a daemon or a process.
+
+The browser boundary uses live evidence. The dashboard actor waits for `LoadState.Load` and never waits for `NetworkIdle` because its SSE `EventSource` stays open (`SageFs.Demos/Actors/Dashboard.fs:36#NEVER`). It resolves a target through Playwright's live `BoundingBoxAsync()` read (`SageFs.Demos/Actors/Dashboard.fs:75#Resolves`). `PageShows` checks selector presence. A claim about rendered text uses `PageTextContains` (`SageFs.Demos/Domain.fs:711#PageTextContains`).
+
 The record command fails only on a step whose outcome is `Failed`. A beat with no expectation stays `Skipped`, remains visible in the step log and does not fail the record (`SageFs.Demos/Program.fs:92#Skipped`, `SageFs.Demos/Program.fs:95#forall`). The cell agent catches an unhandled exception, writes a Failed step log and returns a nonzero exit (`SageFs.Demos/Program.fs:118#serializeStepLog`).
 
+</details>
+
+<figure class="toy-figure">
+<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Standalone%20tool%22%2C%22detail%22%3A%22Adding%20a%20SageFs.Core%20reference%20couples%20the%20recorder%20to%20the%20host%20closure%20that%20this%20design%20avoids.%22%7D%2C%7B%22title%22%3A%22Injected%20effects%22%2C%22detail%22%3A%22The%20demo%20recorder%20talks%20to%20a%20running%20daemon%20through%20HTTP%20and%20drives%20browsers%20through%20Playwright.%22%7D%2C%7B%22title%22%3A%22Skipped%20beats%22%2C%22detail%22%3A%22The%20demo%20recorder%20talks%20to%20a%20running%20daemon%20through%20HTTP%20and%20drives%20browsers%20through%20Playwright.%22%7D%2C%7B%22title%22%3A%22Exception%20boundary%22%2C%22detail%22%3A%22The%20browser%20boundary%20uses%20live%20evidence.%22%7D%5D"></div>
+<figcaption>Turn a card over to see what breaks.</figcaption>
+</figure>
 
 ## what breaks
 
-Adding a SageFs.Core reference couples the recorder to the host closure that this design avoids. Calling a process or reading a file inside a planner makes a pure check depend on the machine. `NetworkIdle` times out while the dashboard's SSE stream remains open. Guessed coordinates can miss the live element. `PageShows` can pass before an eval result appears because it proves presence rather than text. Counting `Skipped` as a pass claims evidence that the beat never gathered. Counting it as a failure punishes a missing expectation. Letting an exception escape the cell agent loses the step log that explains where the record stopped.
+Adding a SageFs.Core reference couples the recorder to the host closure that this design avoids.
+
+<details class="breaks-more">
+<summary>more failure modes</summary>
+
+Calling a process or reading a file inside a planner makes a pure check depend on the machine. `NetworkIdle` times out while the dashboard's SSE stream remains open. Guessed coordinates can miss the live element. `PageShows` can pass before an eval result appears because it proves presence rather than text. Counting `Skipped` as a pass claims evidence that the beat never gathered. Counting it as a failure punishes a missing expectation. Letting an exception escape the cell agent loses the step log that explains where the record stopped.
+
+</details>
+
+<details class="lesson-more">
+<summary>go deeper: where it fits · try it</summary>
 
 ## where it fits
 
@@ -123,3 +154,5 @@ type Expectation =
   /// existence check).
   | PageTextContains of selector: string * text: string
 ```
+
+</details>

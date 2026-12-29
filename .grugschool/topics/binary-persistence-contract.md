@@ -9,8 +9,22 @@ tools: proof, grill, quiz-why
 
 # two binary files, checked writes, explicit readers
 
+<figure class="toy-figure">
+<div class="toy" data-toy="concept-flow" data-title="two binary files, checked writes, explicit readers" data-config="%5B%7B%22title%22%3A%22Persistence%20file%20split%22%2C%22detail%22%3A%22This%20page%20reads%20the%20daemon.sagefm%20and.sagetc%20writers%20and%20readers%2C%20so%20you%20can%20say%20what%20each%20file%20holds%2C%20what%20the%20CRC%20proves%2C%20and%20when%20a%20corrupt%20manifest%20is%20quarantined.%22%7D%2C%7B%22title%22%3A%22Crc%20version%20contract%22%2C%22detail%22%3A%22This%20page%20reads%20the%20daemon.sagefm%20and.sagetc%20writers%20and%20readers%2C%20so%20you%20can%20say%20what%20each%20file%20holds%2C%20what%20the%20CRC%20proves%2C%20and%20when%20a%20corrupt%20manifest%20is%20quarantined.%22%7D%2C%7B%22title%22%3A%22Atomic%20write%20one%20backup%22%2C%22detail%22%3A%22This%20page%20reads%20the%20daemon.sagefm%20and.sagetc%20writers%20and%20readers%2C%20so%20you%20can%20say%20what%20each%20file%20holds%2C%20what%20the%20CRC%20proves%2C%20and%20when%20a%20corrupt%20manifest%20is%20quarantined.%22%7D%2C%7B%22title%22%3A%22Corruption%20quarantine%22%2C%22detail%22%3A%22This%20page%20reads%20the%20daemon.sagefm%20and.sagetc%20writers%20and%20readers%2C%20so%20you%20can%20say%20what%20each%20file%20holds%2C%20what%20the%20CRC%20proves%2C%20and%20when%20a%20corrupt%20manifest%20is%20quarantined.%22%7D%2C%7B%22title%22%3A%22Opaque%20format%20cost%22%2C%22detail%22%3A%22This%20page%20reads%20the%20daemon.sagefm%20and.sagetc%20writers%20and%20readers%2C%20so%20you%20can%20say%20what%20each%20file%20holds%2C%20what%20the%20CRC%20proves%2C%20and%20when%20a%20corrupt%20manifest%20is%20quarantined.%22%7D%5D"></div>
+<figcaption>Tap a card to follow how each part works.</figcaption>
+</figure>
+
+<figure class="thesis-diagram">
+<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
+<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
+</figure>
+
 ## why
 
+
+
+<details class="why-more">
+<summary>more explanation and source anchors</summary>
 
 <details>
 <summary>reference: the persistence contract in full</summary>
@@ -164,9 +178,21 @@ the format is opaque. a person cannot read it with cat, and another tool needs a
 
 </details>
 
+</details>
+
+<figure class="toy-figure">
+<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Atomic%20write%20one%20backup%22%2C%22detail%22%3A%22putting%20test%20state%20back%20into.sagefm%20couples%20two%20write%20frequencies%20and%20two%20recovery%20paths.%22%7D%2C%7B%22title%22%3A%22Crc%20version%20contract%22%2C%22detail%22%3A%22trusting%20a%20header%20because%20its%20CRC%20passes%20accepts%20a%20consistent%20hostile%20rewrite%20that%20recomputes%20the%20checksum.%22%7D%2C%7B%22title%22%3A%22Persistence%20file%20split%22%2C%22detail%22%3A%22a%20shared%20temp%20name%20lets%20two%20saves%20clobber%20each%20other's%20staging%20bytes.%22%7D%2C%7B%22title%22%3A%22Corruption%20quarantine%22%2C%22detail%22%3A%22renaming%20an%20IoError%20quarantines%20a%20file%20that%20may%20recover%20from%20a%20transient%20lock.%22%7D%5D"></div>
+<figcaption>Turn a card over to see what breaks.</figcaption>
+</figure>
+
 ## what breaks
 
-putting test state back into .sagefm couples two write frequencies and two recovery paths. the current split gives the daemon registry and test cache separate files and readers (docs/architecture-decisions.md:9#Today).
+putting test state back into .sagefm couples two write frequencies and two recovery paths.
+
+<details class="breaks-more">
+<summary>more failure modes</summary>
+
+the current split gives the daemon registry and test cache separate files and readers (docs/architecture-decisions.md:9#Today).
 
 trusting a header because its CRC passes accepts a consistent hostile rewrite that recomputes the checksum. the reader also checks declared sizes, offsets, counts and section capacity (SageFs.Core/Features/ManifestPersistence.fs:169#CONSISTENT).
 
@@ -175,6 +201,11 @@ a shared temp name lets two saves clobber each other's staging bytes. the unique
 renaming an IoError quarantines a file that may recover from a transient lock. the note restricts quarantine to CorruptData (SageFs.Core/Features/DaemonPersistence.fs:53#NOTE).
 
 CRC catches byte changes relative to the stored checksum, while version and bounds checks reject shapes the reader cannot safely parse (SageFs.Core/Features/ManifestPersistence.fs:155#ENTIRE).
+
+</details>
+
+<details class="lesson-more">
+<summary>go deeper: where it fits · try it</summary>
 
 ## where it fits
 
@@ -201,3 +232,5 @@ sed -n '341,348p' SageFs.Core/Features/ManifestPersistence.fs
         Utils.Log.warn "[ManifestPersistence] Primary manifest corrupt or missing, recovered from backup"
         Ok (data, ManifestSource.Backup)
 ```
+
+</details>

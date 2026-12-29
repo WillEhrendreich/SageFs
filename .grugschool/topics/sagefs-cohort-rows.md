@@ -10,19 +10,51 @@ tools: proof, grill, quiz-why, fit-map
 
 # lists keep the true total and draw a bounded ten
 
+<figure class="toy-figure">
+<div class="toy" data-toy="concept-flow" data-title="lists keep the true total and draw a bounded ten" data-config="%5B%7B%22title%22%3A%22Bounded%20rows%22%2C%22detail%22%3A%22Lists%20keep%20true%20totals%20and%20bounded%20rows.%22%7D%2C%7B%22title%22%3A%22Overflow%20line%22%2C%22detail%22%3A%22The%20bound%20is%20a%20rendering%20bound%2C%20not%20a%20data%20bound.%22%7D%5D"></div>
+<figcaption>Tap a card to follow how each part works.</figcaption>
+</figure>
+
+<figure class="thesis-diagram">
+<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
+<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
+</figure>
+
 ## why
 
-Lists keep true totals and bounded rows. `rowCap` is 10, rows are ordered most-actionable-first, and every hidden class appears in an overflow line (`SageFs.Core/Features/CohortBoundedView.fs:19#rowCap`, `SageFs.Tests/CohortPanelTests.fs:129#BOUNDED`). A burst of orphaned claims can fill the ledger without filling the page.
+Lists keep true totals and bounded rows.
+
+<details class="why-more">
+<summary>more explanation and source anchors</summary>
+
+`rowCap` is 10, rows are ordered most-actionable-first, and every hidden class appears in an overflow line (`SageFs.Core/Features/CohortBoundedView.fs:19#rowCap`, `SageFs.Tests/CohortPanelTests.fs:129#BOUNDED`). A burst of orphaned claims can fill the ledger without filling the page.
 
 The bound is a rendering bound, not a data bound. The ledger still holds all 43 claims, the header still says 43, and the overflow line says what the page hid and why. A reader who needs the full list knows a number to ask for.
 
+</details>
+
+<figure class="toy-figure">
+<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Bounded%20rows%22%2C%22detail%22%3A%22A%20silent%20truncation%20hides%20live%20work%20behind%20stale%20rows.%22%7D%2C%7B%22title%22%3A%22Overflow%20line%22%2C%22detail%22%3A%22A%20cap%20without%20an%20overflow%20line%20looks%20like%20a%20short%20ledger.%22%7D%2C%7B%22title%22%3A%22Bounded%20rows%22%2C%22detail%22%3A%22A%20cap%20that%20also%20bounds%20the%20claim%20index%20changes%20claim%20resolution.%22%7D%5D"></div>
+<figcaption>Turn a card over to see what breaks.</figcaption>
+</figure>
+
 ## what breaks
 
-A silent truncation hides live work behind stale rows. Keep the total in the header, order by actionability and say how many rows each class hid.
+A silent truncation hides live work behind stale rows.
+
+<details class="breaks-more">
+<summary>more failure modes</summary>
+
+Keep the total in the header, order by actionability and say how many rows each class hid.
 
 A cap without an overflow line looks like a short ledger. The page must name the gap between what it drew and what it holds.
 
 A cap that also bounds the claim index changes claim resolution. `rowCap` bounds rows on the page, and the holder index stays full.
+
+</details>
+
+<details class="lesson-more">
+<summary>go deeper: where it fits · try it</summary>
 
 ## where it fits
 
@@ -74,3 +106,5 @@ sed -n '129,145p' SageFs.Tests/CohortPanelTests.fs
       (html.Split("fence ").Length - 1)
       |> Expect.equal "only `rowCap` claim rows are drawn" cap
 ```
+
+</details>

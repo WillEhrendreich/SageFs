@@ -10,23 +10,53 @@ tools: proof, grill, quiz-why, fit-map
 
 # coverage packs a hierarchy, and one per-session signal picks the drill level
 
+<figure class="toy-figure">
+<div class="toy" data-toy="concept-flow" data-title="coverage packs a hierarchy, and one per-session signal picks the drill level" data-config="%5B%7B%22title%22%3A%22Drill%20signal%22%2C%22detail%22%3A%22The%20signal%20scopes%20by%20session%20id%2C%20so%20open%20cards%20never%20fight%20over%20one%20drill%20position.%22%7D%2C%7B%22title%22%3A%22Coverage%20rectangles%22%2C%22detail%22%3A%22Coverage%20is%20not%20the%20test%20grid.%22%7D%5D"></div>
+<figcaption>Tap a card to follow how each part works.</figcaption>
+</figure>
+
+<figure class="thesis-diagram">
+<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
+<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
+</figure>
+
 ## why
 
-Coverage is not the test grid. The test grid draws one uniform chip per test in a fixed box with a scroll bound (`SageFs/DashboardFragments.fs:1561#320x180`, `SageFs/DashboardFragments.fs:1536#420.0`). Coverage draws the solution, project, file and symbol hierarchy as packed rectangles laid out by weight, with label floors keeping names readable (`SageFs.Core/Features/Treemap.fs:250#c.Weight`, `SageFs/DashboardFragments.fs:1696#26.0`). Two data shapes get two renderers; uniform cells on coverage would lose the hierarchy the rectangles show.
+Coverage is not the test grid.
+
+<details class="why-more">
+<summary>more explanation and source anchors</summary>
+
+The test grid draws one uniform chip per test in a fixed box with a scroll bound (`SageFs/DashboardFragments.fs:1561#320x180`, `SageFs/DashboardFragments.fs:1536#420.0`). Coverage draws the solution, project, file and symbol hierarchy as packed rectangles laid out by weight, with label floors keeping names readable (`SageFs.Core/Features/Treemap.fs:250#c.Weight`, `SageFs/DashboardFragments.fs:1696#26.0`). Two data shapes get two renderers; uniform cells on coverage would lose the hierarchy the rectangles show.
 
 The drill is one mechanism. Every drill level renders into the DOM, gated by the per-session signal: the root shows by default, others show only on an exact id match, and a click sets the signal, so switching needs no round trip (`SageFs/DashboardFragments.fs:1644#zero-round-trip`, `SageFs/DashboardFragments.fs:1703#child.Id`). A server morph never resets the level, because the show expression re-evaluates from the client signal store per render (`SageFs/DashboardFragments.fs:1648#morph-survive`, `SageFs/DashboardFragments.fs:1649#re-evaluated`).
 
 The signal scopes by session id, so open cards never fight over one drill position (`SageFs/DashboardFragments.fs:1717#scopes`, `SageFs/DashboardFragments.fs:1724#coverageDrill_`).
 
+</details>
+
+<figure class="toy-figure">
+<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Drill%20signal%22%2C%22detail%22%3A%22One%20shared%20drill%20signal%20makes%20two%20open%20cards%20steal%20each%20other's%20level.%22%7D%2C%7B%22title%22%3A%22Coverage%20rectangles%22%2C%22detail%22%3A%22Uniform%20cells%20on%20the%20hierarchy%20waste%20the%20treemap's%20weight%20area%3B%20packed%20rectangles%20on%2014%2C360%20tests%20collapse%20to%20specks%20that%20label%20nothing.%22%7D%2C%7B%22title%22%3A%22Drill%20signal%22%2C%22detail%22%3A%22A%20drill%20position%20stored%20server-side%20resets%20on%20every%20morph%20and%20needs%20a%20round%20trip%20per%20click%3B%20the%20signal%20keeps%20it%20client-side%2C%20and%20the%20morph%20leaves%20it%20alone.%22%7D%5D"></div>
+<figcaption>Turn a card over to see what breaks.</figcaption>
+</figure>
 
 ## what breaks
 
-One shared drill signal makes two open cards steal each other's level. The signal name carries the session id, so each card drills alone.
+One shared drill signal makes two open cards steal each other's level.
+
+<details class="breaks-more">
+<summary>more failure modes</summary>
+
+The signal name carries the session id, so each card drills alone.
 
 Uniform cells on the hierarchy waste the treemap's weight area; packed rectangles on 14,360 tests collapse to specks that label nothing. The renderer follows the data shape.
 
 A drill position stored server-side resets on every morph and needs a round trip per click; the signal keeps it client-side, and the morph leaves it alone.
 
+</details>
+
+<details class="lesson-more">
+<summary>go deeper: where it fits · try it</summary>
 
 ## where it fits
 
@@ -91,3 +121,5 @@ let renderCoverageTreemap (sid: string) (root: Features.Treemap.CoverageTreemapN
           coverageLegendSwatch "running" (coverageStatusColor Features.Treemap.CoverageStatus.Running)
           coverageLegendSwatch "none" (coverageStatusColor Features.Treemap.CoverageStatus.Uncovered) ]
 ```
+
+</details>
