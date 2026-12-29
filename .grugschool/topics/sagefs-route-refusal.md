@@ -12,7 +12,10 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-A mutating route takes an explicit session id.
+<figure class="toy-figure">
+<div class="toy" data-toy="session-route" data-title="Where will the edit go?"></div>
+<figcaption>A and B stand for valid session IDs. Omit the ID and the route can pick a target only when one session exists.</figcaption>
+</figure>
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

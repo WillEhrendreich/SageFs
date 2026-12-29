@@ -12,7 +12,10 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-A reset disposes the FSI host and builds a new one.
+<figure class="toy-figure">
+<div class="toy" data-toy="host-reset" data-title="What survives an FSI host reset?"></div>
+<figcaption>Reset replaces the host. HostBound.Forget clears all four slots that belonged to it.</figcaption>
+</figure>
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

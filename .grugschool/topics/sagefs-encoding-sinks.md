@@ -12,7 +12,10 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-Computed text crosses named encoding sinks.
+<figure class="toy-figure">
+<div class="toy" data-toy="encoding-path" data-title="Follow the quotes in a session name"></div>
+<figcaption>HTML text needs one encoding pass. A signal sits inside a JavaScript string inside an HTML attribute. Encode the inner string first.</figcaption>
+</figure>
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

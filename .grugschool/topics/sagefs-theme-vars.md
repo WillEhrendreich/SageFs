@@ -12,6 +12,11 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
+<figure class="toy-figure">
+<div class="toy" data-toy="theme-preview" data-title="Which labels follow the theme?"></div>
+<figcaption>Change the preset. Two labels read --fg-green. The third keeps its original colour.</figcaption>
+</figure>
+
 One `ThemeConfig` becomes CSS custom properties, and the page repaints because every colour reads a root variable (`SageFs/Theme.fs:157#toCssVariables`).
 
 <details class="why-more">

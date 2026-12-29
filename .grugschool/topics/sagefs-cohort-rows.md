@@ -12,16 +12,9 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-<figure>
-<figcaption>43 claims: 8 held, 35 orphaned. Which ten reach the panel?</figcaption>
-<p>Held <meter min="0" max="43" value="8">8 of 43</meter> 8</p>
-<p>Orphaned <meter min="0" max="43" value="35">35 of 43</meter> 35</p>
-<details>
-<summary>Show the ten rows</summary>
-<p>Held <meter min="0" max="10" value="8">8 of 10</meter> 8</p>
-<p>Orphaned <meter min="0" max="10" value="2">2 of 10</meter> 2</p>
-<p>+33 more claims (33 orphaned). Held claims come first. The header still counts all 43.</p>
-</details>
+<figure class="toy-figure">
+<div class="toy" data-toy="bounded-rows" data-title="Which claims fit in ten rows?"></div>
+<figcaption>In these examples, held claims come before orphaned claims. The header counts every claim, including the hidden ones.</figcaption>
 </figure>
 
 <details class="why-more">
