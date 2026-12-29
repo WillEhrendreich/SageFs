@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why
 
 # cohort authority lives in state that can tell the truth
 
+<figure class="toy-figure">
+<div class="toy" data-toy="veto-standing" data-title="Who can veto a landing?"></div>
+<figcaption>The veto has a reason. Change the member’s seat and the landing state to see which requests the cohort accepts.</figcaption>
+</figure>
+
 ## why
 
 Grug checks presence before authority.
@@ -37,10 +42,6 @@ The simulations bound the claim. `CohortVacancySpec` deduplicates on the project
 
 An option-valued seat can say both departed and conductor.
 
-<figure class="thesis-diagram">
-  <p><em>Figure omitted: A model report stops at a wall; the oracle reads stream, diff and filesystem slips and returns one sealed verdict.</em></p>
-  <figcaption>The verdict needs evidence the rules can read; a twin that breaks no rule proves nothing.</figcaption>
-</figure>
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # scoring stays pure so failure and recovery stay separate
 
+<figure class="toy-figure">
+<div class="toy" data-toy="run-outcome" data-title="Did a passing run need recovery?"></div>
+<figcaption>Compare a failed code evaluation followed by a fix with a session left behind. Setup failure here prevents any successful evaluation.</figcaption>
+</figure>
+
 ## why
 
 The classifier turns measured facts into one closed outcome.
@@ -48,10 +53,6 @@ Treating a setup failure as a generic lemming failure loses the fact that SageFs
 
 Read `scripts/lemmings/LemScore/Types.fs` for the closed vocabulary, then `scripts/lemmings/LemScore/Classify.fs` for the decision. `scripts/lemmings/LemScore.Tests/ClassifyTests.fs` pins clean passes, recovery, quota, setup blocks and eval errors. `oracle-owns-the-verdict` supplies the verdict that enters `RunFacts`. `sandbox-tripwire-and-version-skew` explains the limits recorded beside the score.
 
-<figure class="thesis-diagram">
-  <p><em>Figure omitted: A paper-cutout diagram: a model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip; one verdict slip passes out through the gate, and a dashed empty slot marks the harness error when no oracle is named.</em></p>
-  <figcaption>The oracle's verdict is one input to the score. Provider error, stream, cleanup and recovery still decide the outcome.</figcaption>
-</figure>
 
 ## try it
 
@@ -84,10 +85,6 @@ let outcomeOf (facts: RunFacts) : Outcome * string * ProviderKind option =
 
 The guard at `| Some kind when not oraclePassed` holds the provider error back while the oracle stands. With `OraclePassed` the run falls through the `| _ ->` arm and scores `Pass` or `PassWithRecovery`. With `OracleFailed` it also falls through, and the oracle's own branch scores the run. The provider error becomes `ProviderQuota` only while the oracle has not passed.
 
-<figure class="thesis-diagram">
-  <p><em>Figure omitted: One exit code, a passing suite summary and an untouched test folder feed a bench where a grug stamps one pass seal.</em></p>
-  <figcaption>An exit code, a suite summary and a protected test folder feed one bench that stamps a single pass.</figcaption>
-</figure>
 
 The second proof opens the product-error predicate. Its first guard removes the lemming's eval failure before the refusal checks run.
 

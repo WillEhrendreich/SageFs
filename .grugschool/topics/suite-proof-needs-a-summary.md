@@ -15,10 +15,11 @@ claims: suite-summary-gate
 
 # a green suite needs a real summary
 
-<figure class="thesis-diagram">
-  <p><em>Figure omitted: A bare exit code stops at a fire cross; an exit code, a passing summary and an untouched test contract together stamp one SuitePassed seal.</em></p>
-  <figcaption>A suite proof needs its exit, its summary and its protected contract.</figcaption>
+<figure class="toy-figure">
+<div class="toy" data-toy="suite-proof" data-title="Can a clean exit hide an empty run?"></div>
+<figcaption>Try zero tests with exit 0. Then change a protected test and watch where the run stops.</figcaption>
 </figure>
+
 
 ## why
 
@@ -51,10 +52,6 @@ A summary check without the exit-code check can accept a run that printed good n
 
 ## where it fits
 
-<figure class="thesis-diagram">
-  <p><em>Figure omitted: A model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip and sends one verdict slip back.</em></p>
-  <figcaption>The oracle reads three slips and sends one verdict. The suite oracle reads an exit, a summary and a protected test file.</figcaption>
-</figure>
 
 Read `scripts/lemmings/LemRun/Oracles.fs` for `runSuite` and the protected-directory check. Then read `scripts/lemmings/oracles/RingBufferOracle/Program.fs` for the unfiltered assembly runner. `scripts/lemmings/LemScore.Tests/OracleTests.fs` carries the failing controls. `oracle-owns-the-verdict` explains why suite output belongs to the oracle. `seed-before-the-baseline` explains how the diff starts clean.
 

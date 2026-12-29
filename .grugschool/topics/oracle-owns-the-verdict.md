@@ -14,19 +14,16 @@ claims: oracle-owns-the-verdict
 
 # measured evidence owns the verdict
 
-<figure class="thesis-diagram">
-<p><em>Figure omitted: A paper-cutout diagram: a model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip; one verdict slip passes out through the gate, and a dashed empty slot marks the harness error when no oracle is named</em></p>
-<figcaption>The report stops at the wall. Three kinds of evidence go in; one verdict comes out.</figcaption>
+<figure class="toy-figure">
+<div class="toy" data-toy="smoke-verdict" data-title="Did get_daemon_status finish?"></div>
+<figcaption>The smoke task checks the event stream for a completed call to the requested tool. Change the event or the tool.</figcaption>
 </figure>
+
 
 ## why
 
 A lemming can finish with polished prose and still miss the task.
 
-<figure class="thesis-diagram">
-  <p><em>Figure omitted: A paper-cutout diagram: a terminal slip holding only an exit code ends at a crossed mark; three evidence slips, an exit code, a suite summary and a protected-directory check, feed one bench that stamps a single pass seal; a missing summary falls into a dashed empty slot.</em></p>
-  <figcaption>A clean exit is one slip among several. The verdict needs the stream, the diff and the protected tests.</figcaption>
-</figure>
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

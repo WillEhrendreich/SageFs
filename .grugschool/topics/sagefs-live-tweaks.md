@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # panels say what they know, and live controls keep their state
 
+<figure class="toy-figure">
+<div class="toy" data-toy="binding-write" data-title="Will the slider overwrite a newer edit?"></div>
+<figcaption>The row opened at 3. Drag the slider, refresh the panel, then change the file before saving.</figcaption>
+</figure>
+
 ## why
 
 A live binding row shows what it knows and offers the control that fits that state.
@@ -109,10 +114,6 @@ sed -n '1839,1855p' SageFs/DashboardTypes.fs
         AlarmPanel = keep facts ContextPanel.Alarms snap.AlarmPanel }
 ```
 
-<figure class="thesis-diagram">
-  <p><em>Figure omitted: Three slips carry an exit code, a passing summary with zero failed and errored tests, and an untouched DemoEnv.Tests directory into one bench that stamps a SuitePassed seal.</em></p>
-  <figcaption>The suite slip carries a passing summary with readable counts. The uniform grid keeps counts and reasons readable instead of shrinking cells.</figcaption>
-</figure>
 
 The test grid calls the uniform layout and then applies label, duration and height limits. The old area collapse is recorded beside the replacement.
 

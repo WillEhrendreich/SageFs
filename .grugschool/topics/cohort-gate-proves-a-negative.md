@@ -10,14 +10,15 @@ tools: proof, grill, quiz-why, demon-watch, fit-map
 
 # the cohort gate proves what never landed
 
+<figure class="toy-figure">
+<div class="toy" data-toy="landing-proof" data-title="Can a queued edit fail to land?"></div>
+<figcaption>The edit breaks addition. Follow the branch and the claim through verification. Try the same experiment without a passing baseline.</figcaption>
+</figure>
+
 ## why
 
 The cohort demo drives a real fixture and a real landing pipeline.
 
-<figure class="thesis-diagram">
-  <p><em>Figure omitted: A model report stops at a wall; an oracle reads the stream, the diff and the filesystem, then returns one verdict slip with a seal.</em></p>
-  <figcaption>The verdict reads the stream, the diff and the filesystem, so the held claim names its reason.</figcaption>
-</figure>
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -34,10 +35,6 @@ The breaking edit changes addition to subtraction. The demo waits for a real dis
 
 A scripted blocked branch proves that the script can print a refusal.
 
-<figure class="thesis-diagram">
-  <p><em>Figure omitted: A terminal with only an exit code ends at a fire cross; three slips join at a bench where a grug stamps one SuitePassed seal.</em></p>
-  <figcaption>The gate reads a real failing test and an unchanged good commit before it trusts the refusal.</figcaption>
-</figure>
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

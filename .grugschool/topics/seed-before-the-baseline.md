@@ -10,14 +10,15 @@ tools: proof, grill, quiz-why, fit-map
 
 # seed the task before the baseline
 
+<figure class="toy-figure">
+<div class="toy" data-toy="baseline-diff" data-title="Which changes belong to the run?"></div>
+<figcaption>Move the seed across the baseline tag. This example uses separate files for setup and the fix.</figcaption>
+</figure>
+
 ## why
 
 A task needs a known starting state and a diff that belongs to the lemming.
 
-<figure class="thesis-diagram">
-  <p><em>Figure omitted: An oracle chamber takes a diff slip with one changed file, a stream slip with a tool event and a filesystem slip with a read string, then returns one verdict slip.</em></p>
-  <figcaption>The oracle reads a diff slip, so setup edits and build output stay out of it.</figcaption>
-</figure>
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
