@@ -10,16 +10,6 @@ tools: proof, grill, quiz-why, fit-map
 
 # scoring stays pure so failure and recovery stay separate
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="scoring stays pure so failure and recovery stay separate" data-config="%5B%7B%22title%22%3A%22Pure%20classification%22%2C%22detail%22%3A%22The%20classifier%20turns%20measured%20facts%20into%20one%20closed%20outcome.%22%7D%2C%7B%22title%22%3A%22Recovery%20standing%22%2C%22detail%22%3A%22outcomeOf%20gives%20the%20oracle%20authority%20while%20keeping%20other%20failures%20visible.%22%7D%2C%7B%22title%22%3A%22Eval%20red%20step%22%2C%22detail%22%3A%22A%20failed%20eval%20of%20the%20lemming's%20code%20belongs%20to%20the%20red%20step%20of%20the%20learning%20loop.%22%7D%2C%7B%22title%22%3A%22Setup%20blocked%22%2C%22detail%22%3A%22The%20classifier%20turns%20measured%20facts%20into%20one%20closed%20outcome.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 The classifier turns measured facts into one closed outcome.
@@ -39,11 +29,6 @@ It reads no files and opens no network connection, so a test can supply the whol
 A failed eval of the lemming's code belongs to the red step of the learning loop. `isEvalFailure` recognizes the `Error: Evaluation failed` prefix on eval tools (`scripts/lemmings/LemScore/Classify.fs:82#Evaluation`). `isSagefsError` excludes that case before it counts tool failures. When the oracle also fails, a setup error with no successful eval returns `Blocked` (`scripts/lemmings/LemScore/Classify.fs:348#succeeded`).
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Eval%20red%20step%22%2C%22detail%22%3A%22Counting%20every%20eval%20error%20as%20a%20product%20error%20turns%20ordinary%20red%20steps%20into%20recovery%20and%20hides%20the%20distinction%20the%20score%20exists%20to%20keep.%22%7D%2C%7B%22title%22%3A%22Recovery%20standing%22%2C%22detail%22%3A%22The%20classifier%20turns%20measured%20facts%20into%20one%20closed%20outcome.%22%7D%2C%7B%22title%22%3A%22Eval%20red%20step%22%2C%22detail%22%3A%22A%20failed%20eval%20of%20the%20lemming's%20code%20belongs%20to%20the%20red%20step%20of%20the%20learning%20loop.%22%7D%2C%7B%22title%22%3A%22Setup%20blocked%22%2C%22detail%22%3A%22The%20classifier%20turns%20measured%20facts%20into%20one%20closed%20outcome.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

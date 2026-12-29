@@ -19,16 +19,6 @@ claims: daemon-entry, daemon-worker-split
 
 # the daemon owns sessions and workers do the work
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="the daemon owns sessions and workers do the work" data-config="%5B%7B%22title%22%3A%22Daemon%20worker%20model%22%2C%22detail%22%3A%22SageFs%20starts%20one%20long-running%20daemon%20by%20default.%22%7D%2C%7B%22title%22%3A%22Worker%20per%20session%22%2C%22detail%22%3A%22Each%20session%20gets%20a%20worker%20subprocess.%22%7D%2C%7B%22title%22%3A%22Http%20sse%20client%20edge%22%2C%22detail%22%3A%22Clients%20read%20through%20HTTP%20and%20SSE%20without%20waiting%20behind%20every%20worker%20mutation.%22%7D%2C%7B%22title%22%3A%22Separate%20fsi%20host%22%2C%22detail%22%3A%22The%20FSI%20host%20is%20a%20separate%20process%20again.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 The hierarchy in one line: editors, the dashboard and MCP clients talk to the daemon; the daemon holds the session registry and endpoints and spawns one worker per session; each worker launches an isolated FSI host where user code and state live; and the daemon answers clients with HTTP and SSE snapshots of that state.
 
 ## why
@@ -59,11 +49,6 @@ The FSI host is a separate process again. `SageFs.Host.Program` calls itself the
 Inside the worker, `IsolatedFsiSession` builds the host start options and starts the host, then attaches the session agent to it (SageFs.Core/IsolatedFsiSession.fs:816#ProcessId, SageFs.Core/IsolatedFsiSession.fs:817#attach). The start it calls is `FsiHostClient.start`, and that start launches the host DLL as a child process of the worker, with the muxer options for the project's libraries in front of it (SageFs.Core/FsiHostClient.fs:634#ProcessStartInfo). The worker supervises and relays; the isolated host is the process that runs FSI. The literal trace is `daemon` → `SageFs.Host` worker → isolated `FsiHost`.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Daemon%20worker%20model%22%2C%22detail%22%3A%22Running%20every%20FSI%20session%20inside%20the%20daemon%20couples%20unrelated%20projects.%22%7D%2C%7B%22title%22%3A%22Worker%20per%20session%22%2C%22detail%22%3A%22Putting%20session%20reads%20inside%20the%20supervisor%20mailbox%20makes%20a%20dashboard%20wait%20behind%20a%20build.%22%7D%2C%7B%22title%22%3A%22Separate%20fsi%20host%22%2C%22detail%22%3A%22Treating%20the%20daemon%20as%20the%20FSI%20host%20removes%20the%20process%20boundary%20that%20lets%20a%20worker%20restart%20without%20replacing%20the%20daemon.%22%7D%2C%7B%22title%22%3A%22Separate%20fsi%20host%22%2C%22detail%22%3A%22The%20FSI%20host%20is%20a%20separate%20process%20again.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

@@ -9,11 +9,6 @@ tools: proof, grill, quiz-why
 
 # a daemon needs one address and a bounded life
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="a daemon needs one address and a bounded life" data-config="%5B%7B%22title%22%3A%22Port%20precedence%22%2C%22detail%22%3A%22%7C%20number%20%7C%20value%20%7C%20where%20%7C%20%7C%20---%20%7C%20---%20%7C%20---%20%7C%20%7C%20port%20precedence%20%7C%20--mcp-port%20%E2%86%92%20SAGEFS_MCP_PORT%20%E2%86%92%20saved%20setting%20%E2%86%92%20default%20%7C%20%7C%20%7C%20default%20ports%20%7C%2037749%20for%20MCP%2C%2037750%E2%80%A6%22%7D%2C%7B%22title%22%3A%22Custom%20port%20lease%22%2C%22detail%22%3A%22Grug%20gives%20the%20port%20one%20home%20because%20the%20daemon%2C%20watchdog%20and%20stdio%20bridge%20must%20reach%20the%20same%20process.%22%7D%2C%7B%22title%22%3A%22Owner%20start%20fence%22%2C%22detail%22%3A%22The%20ownership%20line%20comes%20from%20the%20resolved%20port.%22%7D%2C%7B%22title%22%3A%22Idle%20ttl%20liveness%22%2C%22detail%22%3A%22Idle%20TTL%20asks%20whether%20anything%20usable%20remains.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
 ## why
 
 Grug gives the port one home because the daemon, watchdog and stdio bridge must reach the same process.
@@ -52,11 +47,6 @@ These are the numbers that govern the mechanism, and they are the ones a predict
 The freshness row is the one to reason from. The window is capped at `Timeouts.agentActivityFresh`, the same 2 minutes the cohort reaper uses, and capped at the TTL itself so a short custom TTL never sits under a longer window (SageFs.Core/DaemonOwnership.fs:317#agentActivityFresh). The check cadence row is why a TTL-governed daemon exits close to its deadline: with 4 checks per TTL, the longest a healthy idle daemon overshoots is about a quarter of the TTL.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Port%20precedence%22%2C%22detail%22%3A%22A%20copied%20port%20order%20sends%20the%20bridge%20to%20one%20daemon%20while%20the%20watchdog%20watches%20another.%22%7D%2C%7B%22title%22%3A%22Owner%20start%20fence%22%2C%22detail%22%3A%22A%20pid%20without%20its%20start%20fence%20can%20keep%20the%20daemon%20alive%20after%20the%20operating%20system%20gives%20that%20number%20to%20a%20new%20process.%22%7D%2C%7B%22title%22%3A%22Custom%20port%20lease%22%2C%22detail%22%3A%22A%20registry%20row%20is%20not%20proof%20of%20life.%22%7D%2C%7B%22title%22%3A%22Idle%20ttl%20liveness%22%2C%22detail%22%3A%22A%20typo%20in%20--ttl%20or%20--owner-pid%20must%20stop%20startup.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

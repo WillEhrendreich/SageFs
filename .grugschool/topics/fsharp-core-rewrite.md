@@ -10,11 +10,6 @@ task: core-rewrite-shape-drill
 
 # issue 141 needs a narrow rewrite on the shadow copy
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="issue 141 needs a narrow rewrite on the shadow copy" data-config="%5B%7B%22title%22%3A%22Same%20version%20mismatch%22%2C%22detail%22%3A%22two%20FSharp.Core%20files%20can%20carry%20the%20same%20version%20and%20still%20hold%20different%20members.%22%7D%2C%7B%22title%22%3A%22Selective%20member%20rewrite%22%2C%22detail%22%3A%22the%20rewrite%20runs%20on%20the%20shadow%20solution.%22%7D%2C%7B%22title%22%3A%22Metadata%20shape%20traps%22%2C%22detail%22%3A%22the%20metadata%20shape%20decides%20whether%20a%20call%20is%20found.%22%7D%2C%7B%22title%22%3A%22Nested%20closure%20walk%22%2C%22detail%22%3A%22the%20nested%20walk%20begins%20at%22%7D%2C%7B%22title%22%3A%22Inline%20hint%20removal%22%2C%22detail%22%3A%22a%20rewritten%20call%20can%20still%20be%20inlined%20by%20FCS%20against%20the%20caller's%20ambient%20core.%22%7D%2C%7B%22title%22%3A%22Shadow%20copy%20libpath%22%2C%22detail%22%3A%22these%20windows%20prove%20the%20mismatch%20signal%2C%20the%20narrow%20retarget%20rule%20and%20the%20shadow-copy%20handoff.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
 ## why
 
 two FSharp.Core files can carry the same version and still hold different members.
@@ -126,11 +121,6 @@ the rewrite runs on the shadow solution. ActorCreation copies the assemblies and
 these windows prove the mismatch signal, the narrow retarget rule and the shadow-copy handoff. they do not swap the host's own FSharp.Core or claim that every third-party call shape is covered.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Same%20version%20mismatch%22%2C%22detail%22%3A%22comparing%20version%20strings%20misses%20issue%20141%20because%20both%20copies%20can%20report%20the%20same%20version.%22%7D%2C%7B%22title%22%3A%22Selective%20member%20rewrite%22%2C%22detail%22%3A%22renaming%20the%20whole%20AssemblyNameReference%20retargets%20shared%20Cecil%20TypeReferences.%22%7D%2C%7B%22title%22%3A%22Nested%20closure%20walk%22%2C%22detail%22%3A%22walking%20only%20modul.Types%20misses%20the%20nested%20resumable-code%20class%20that%20holds%20the%20Using%20call.%22%7D%2C%7B%22title%22%3A%22Inline%20hint%20removal%22%2C%22detail%22%3A%22keeping%20the%20optimization%20hints%20lets%20FCS%20inline%20a%20rewritten%20function%20into%20the%20caller%20and%20compile%20that%20body%20against%20the%20host%20core.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

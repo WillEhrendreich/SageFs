@@ -10,16 +10,6 @@ tools: proof, grill, quiz-why, fit-map
 
 # one mailbox owns every live-test file watch
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="one mailbox owns every live-test file watch" data-config="%5B%7B%22title%22%3A%22Watcher%20single%20owner%22%2C%22detail%22%3A%22Grug%20keeps%20watcher%20state%20in%20one%20mailbox%20because%20file%20callbacks%20and%20timers%20arrive%20from%20other%20threads.%22%7D%2C%7B%22title%22%3A%22Directory%20claim%20attribution%22%2C%22detail%22%3A%22A%20watched%20directory%20can%20have%20several%20session%20claimants.%22%7D%2C%7B%22title%22%3A%22Watcher%20edge%20bounds%22%2C%22detail%22%3A%22The%20watcher%20boundary%20decides%20whether%20a%20save%20can%20be%20seen.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 Grug keeps watcher state in one mailbox because file callbacks and timers arrive from other threads.
@@ -34,11 +24,6 @@ A watched directory can have several session claimants. `sessionsForPath` resolv
 The watcher boundary decides whether a save can be seen. A burst settles after the 75 ms debounce (SageFs.Core/Timeouts.fs:364#liveTestWatcherDebounce). The watcher includes `FileName` events because editors such as `sed -i` save by renaming a temporary file over the source (SageFs/DaemonMode.fs:1434#safely). It passes an overflow callback and the configured buffer size, so a full buffer produces a warning that events may have been lost (SageFs/DaemonMode.fs:1444#DevReload.DevReloadConfig.defaults.FileWatcherBufferSizeBytes). A source at or above 1 MiB is dropped before the daemon reads it (SageFs/DaemonMode.fs:1488#SageFs.FileWatcher.WatchDrop.FileTooLarge).
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Watcher%20single%20owner%22%2C%22detail%22%3A%22A%20callback%20that%20mutates%20watcher%20state%20races%20the%20debounce%20drain.%22%7D%2C%7B%22title%22%3A%22Directory%20claim%20attribution%22%2C%22detail%22%3A%22Attributing%20a%20path%20to%20one%20guessed%20session%20breaks%20isolation%20when%20two%20sessions%20share%20a%20directory.%22%7D%2C%7B%22title%22%3A%22Watcher%20edge%20bounds%22%2C%22detail%22%3A%22Watching%20writes%20alone%20misses%20rename%20saves.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

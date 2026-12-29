@@ -10,16 +10,6 @@ tools: proof, grill, quiz-why, fit-map
 
 # seed the task before the baseline
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="seed the task before the baseline" data-config="%5B%7B%22title%22%3A%22Seed%20before%20baseline%22%2C%22detail%22%3A%22The%20repository%20then%20records%20that%20state%20as%20lem-baseline.%22%7D%2C%7B%22title%22%3A%22Exact%20seed%22%2C%22detail%22%3A%22A%20task%20needs%20a%20known%20starting%20state%20and%20a%20diff%20that%20belongs%20to%20the%20lemming.%22%7D%2C%7B%22title%22%3A%22Tagged%20diff%22%2C%22detail%22%3A%22A%20task%20needs%20a%20known%20starting%20state%20and%20a%20diff%20that%20belongs%20to%20the%20lemming.%22%7D%2C%7B%22title%22%3A%22Build%20noise%22%2C%22detail%22%3A%22Harness%20git%20commands%20also%20pin%20repository%20configuration%20on%20the%20command%20line.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 A task needs a known starting state and a diff that belongs to the lemming.
@@ -39,11 +29,6 @@ The repository then records that state as `lem-baseline` (`scripts/lemmings/LemR
 Harness git commands also pin repository configuration on the command line. A local config file can name programs to run, so the harness disables that route before it asks git for the diff (`scripts/lemmings/LemRun/Workspace.fs:101#beats`).
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Seed%20before%20baseline%22%2C%22detail%22%3A%22Seeding%20after%20the%20baseline%20puts%20the%20setup%20change%20in%20the%20lemming's%20diff.%22%7D%2C%7B%22title%22%3A%22Exact%20seed%22%2C%22detail%22%3A%22A%20task%20needs%20a%20known%20starting%20state%20and%20a%20diff%20that%20belongs%20to%20the%20lemming.%22%7D%2C%7B%22title%22%3A%22Tagged%20diff%22%2C%22detail%22%3A%22A%20task%20needs%20a%20known%20starting%20state%20and%20a%20diff%20that%20belongs%20to%20the%20lemming.%22%7D%2C%7B%22title%22%3A%22Build%20noise%22%2C%22detail%22%3A%22A%20task%20needs%20a%20known%20starting%20state%20and%20a%20diff%20that%20belongs%20to%20the%20lemming.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

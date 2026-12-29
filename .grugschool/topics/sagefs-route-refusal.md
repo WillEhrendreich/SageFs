@@ -10,16 +10,6 @@ tools: proof, grill, quiz-why, fit-map
 
 # a mutating route names its session, or it refuses with the candidates
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="a mutating route names its session, or it refuses with the candidates" data-config="%5B%7B%22title%22%3A%22Name%20the%20session%22%2C%22detail%22%3A%22A%20mutating%20route%20takes%20an%20explicit%20session%20id.%22%7D%2C%7B%22title%22%3A%22Eval%20refusal%22%2C%22detail%22%3A%22The%20Evaluate%20click%20makes%20the%20same%20choice%20before%20it%20runs%20code%2C%20and%20each%20refusal%20keeps%20the%20code%20in%20the%20box.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 A mutating route takes an explicit session id.
@@ -32,11 +22,6 @@ One live session and no id still works. Several sessions and no id returns `Ambi
 The Evaluate click makes the same choice before it runs code, and each refusal keeps the code in the box (`SageFs/DashboardRequests.fs:45#String.IsNullOrWhiteSpace`). A blank code, a missing session and an invalid id are three separate reasons, so the reader can fix the one that fired.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Name%20the%20session%22%2C%22detail%22%3A%22A%20mutating%20route%20that%20reads%20the%20active%20pointer%20can%20change%20another%20tab's%20session.%22%7D%2C%7B%22title%22%3A%22Eval%20refusal%22%2C%22detail%22%3A%22One%20shared%20refusal%20for%20%5C%22no%20session%5C%22%20leaves%20the%20caller%20guessing%20between%20an%20empty%20registry%2C%20an%20ambiguous%20choice%20and%20a%20typo.%22%7D%2C%7B%22title%22%3A%22Eval%20refusal%22%2C%22detail%22%3A%22An%20Evaluate%20that%20drops%20the%20typed%20code%20on%20a%20refusal%20makes%20the%20person%20retype%20it.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

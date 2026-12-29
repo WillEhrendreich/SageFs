@@ -10,11 +10,6 @@ tools: proof, grill, quiz-why, demon-watch, fit-map
 
 # core adoption happens before the worker exists
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="core adoption happens before the worker exists" data-config="%5B%7B%22title%22%3A%22Native%20binder%20boundary%22%2C%22detail%22%3A%22Grug%20moves%20adoption%20before%20process%20spawn%20because%20the%20native%20host%20binder%20wins%20before%20managed%20load%20hooks%20can.%22%7D%2C%7B%22title%22%3A%22Three%20fact%20adoption%22%2C%22detail%22%3A%22The%20decision%20reads%20three%20facts.%22%7D%2C%7B%22title%22%3A%22Stale%20copy%20repair%22%2C%22detail%22%3A%22The%20dangerous%20case%20has%20the%20same%20version.%22%7D%2C%7B%22title%22%3A%22Private%20host%20root%22%2C%22detail%22%3A%22materialize%20copies%20the%20shared%20host%20and%20substitutes%20the%20candidate%20Core%20in%20a%20fresh%20per-session%20root.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
 ## why
 
 Grug moves adoption before process spawn because the native host binder wins before managed load hooks can.
@@ -36,11 +31,6 @@ The dangerous case has the same version. `isStaleCopy` names equal version, diff
 `materialize` copies the shared host and substitutes the candidate Core in a fresh per-session root (SageFs.Core/HostCoreAdoption.fs:271#substitutes). Grug leaves the shared directory alone because other workers spawn from it and keep files open.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Native%20binder%20boundary%22%2C%22detail%22%3A%22A%20version-only%20gate%20waves%20an%20older%20same-version%20Core%20into%20the%20worker.%22%7D%2C%7B%22title%22%3A%22Three%20fact%20adoption%22%2C%22detail%22%3A%22A%20bytes-only%20gate%20refuses%20a%20newer%20same-version%20rebuild%20whose%20bytes%20differ%20from%20the%20daemon's.%22%7D%2C%7B%22title%22%3A%22Stale%20copy%20repair%22%2C%22detail%22%3A%22Deleting%20every%20older%20copy%20removes%20useful%20build%20output%20beside%20a%20good%20newest%20candidate.%22%7D%2C%7B%22title%22%3A%22Private%20host%20root%22%2C%22detail%22%3A%22Mutating%20the%20shared%20host%20directory%20races%20another%20spawn%20and%20can%20change%20the%20files%20under%20a%20running%20worker.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

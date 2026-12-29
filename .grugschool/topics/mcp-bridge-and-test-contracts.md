@@ -9,16 +9,6 @@ tools: proof, grill, quiz-why, demon-watch
 
 # mcp must answer once and mean what it says
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="mcp must answer once and mean what it says" data-config="%5B%7B%22title%22%3A%22Session%20invalid%20heal%22%2C%22detail%22%3A%22Grug%20heals%20one%20narrow%20bridge%20failure.%22%7D%2C%7B%22title%22%3A%22Single%20heal%20owner%22%2C%22detail%22%3A%22Grug%20heals%20one%20narrow%20bridge%20failure.%22%7D%2C%7B%22title%22%3A%22Run%20tests%20receipt%22%2C%22detail%22%3A%22run_tests%20opens%20the%20existing%20live-testing%20engine.%22%7D%2C%7B%22title%22%3A%22Structured%20verdict%20tokens%22%2C%22detail%22%3A%22The%20receipt%20uses%20closed%20verdict%20tokens.%22%7D%2C%7B%22title%22%3A%22Absent%20tool%20contract%22%2C%22detail%22%3A%22Some%20absences%20are%20contracts%20too.%22%7D%2C%7B%22title%22%3A%22Trust%20over%20exit%20zero%22%2C%22detail%22%3A%22A%20green%20process%20exit%20can%20still%20hide%20an%20empty%20test%20run.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 Grug heals one narrow bridge failure.
@@ -42,11 +32,6 @@ Some absences are contracts too. The description tests refuse a redirect to `get
 A green process exit can still hide an empty test run. `TrustSignal` reads Expecto's summary, prints registered and ran counts, and gives `NothingRan` a failing exit (SageFs.Tests/TestInfrastructure.fs:976#outranks, SageFs.Tests/TestInfrastructure.fs:1011#Print).
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Session%20invalid%20heal%22%2C%22detail%22%3A%22Healing%20every%20404%20retries%20a%20real%20request%20error%20under%20a%20new%20session.%22%7D%2C%7B%22title%22%3A%22Single%20heal%20owner%22%2C%22detail%22%3A%22Letting%20each%20concurrent%20request%20heal%20creates%20several%20MCP%20sessions%2C%20push%20streams%20and%20idle%20records.%22%7D%2C%7B%22title%22%3A%22Run%20tests%20receipt%22%2C%22detail%22%3A%22Parsing%20the%20text%20summary%20makes%20an%20agent%20depend%20on%20prose.%22%7D%2C%7B%22title%22%3A%22Absent%20tool%20contract%22%2C%22detail%22%3A%22Adding%20a%20phantom%20live-testing%20tool%20splits%20the%20contract.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

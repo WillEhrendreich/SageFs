@@ -11,16 +11,6 @@ task: mcp-tool-gate-drill
 
 # tool calls route to workers with typed refusals
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="tool calls route to workers with typed refusals" data-config="%5B%7B%22title%22%3A%22Worker%20per%20session%22%2C%22detail%22%3A%22Every%20MCP%20tool%20routes%20through%20the%20session%20manager.%22%7D%2C%7B%22title%22%3A%22Typed%20refusal%22%2C%22detail%22%3A%22Failures%20keep%20their%20type.%22%7D%2C%7B%22title%22%3A%22Call%20time%20tool%20gate%22%2C%22detail%22%3A%22ADR-6%20separates%20the%20full%20tool%20catalog%20from%20the%20call-time%20state%20gate.%22%7D%2C%7B%22title%22%3A%22Connection%20identity%22%2C%22detail%22%3A%22Caller%20identity%20comes%20from%20the%20bound%20connection.%22%7D%2C%7B%22title%22%3A%22Fanout%20ledger%22%2C%22detail%22%3A%22Notification%20fan-out%20judges%20each%20connection%20by%20its%20own%20writes.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 Every MCP tool routes through the session manager.
@@ -44,11 +34,6 @@ Caller identity comes from the bound connection. A member token names the member
 Notification fan-out judges each connection by its own writes. A failed send releases the connection. A backlog past 262,144 unfinished bytes releases it too. A slow send under the ceiling stays alive because a starved pool or a busy reader can take time (`SageFs.Core/McpFanout.fs:159#262_144L`, `SageFs.Core/McpFanout.fs:238#slow`). The ledger tracks unfinished bytes and late faults so the next broadcast can drop a connection that failed after the previous wait ended (`SageFs/McpServer.fs:48#FanoutLedger`).
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Worker%20per%20session%22%2C%22detail%22%3A%22A%20local%20FSI%20session%20inside%20the%20MCP%20layer%20gives%20the%20daemon%20two%20sources%20of%20truth.%22%7D%2C%7B%22title%22%3A%22Typed%20refusal%22%2C%22detail%22%3A%22Classifying%20rendered%20text%20makes%20telemetry%20depend%20on%20wording.%22%7D%2C%7B%22title%22%3A%22Call%20time%20tool%20gate%22%2C%22detail%22%3A%22Treating%20tools%2Flist%20as%20permission%20runs%20code%20against%20a%20session%20that%20cannot%20serve%20it.%22%7D%2C%7B%22title%22%3A%22Connection%20identity%22%2C%22detail%22%3A%22Keying%20SessionMap%20by%20the%20declared%20name%20lets%20two%20clients%20share%20one%20entry.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

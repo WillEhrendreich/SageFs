@@ -9,16 +9,6 @@ tools: proof, grill, quiz-why
 
 # hygiene decides before it touches a disk
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="hygiene decides before it touches a disk" data-config="%5B%7B%22title%22%3A%22Standing%20before%20risk%22%2C%22detail%22%3A%22reclaimability%20keeps%20three%20answers.%22%7D%2C%7B%22title%22%3A%22Pure%20plan%20confirm%22%2C%22detail%22%3A%22a%20plan%20describes%20work.%22%7D%2C%7B%22title%22%3A%22Recheck%20before%20effects%22%2C%22detail%22%3A%22the%20world%20can%20change%20after%20the%20plan.%22%7D%2C%7B%22title%22%3A%22Guarded%20reclamation%22%2C%22detail%22%3A%22these%20windows%20prove%20the%20decision%20pipeline%20and%20the%20path%20gate.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 <figure class="thesis-diagram">
   <img src="art/cadence-b-hygiene-decisions.svg" alt="Edge facts feed a pure standing press that sorts into three doors: Reclaimable, NeedsReview and Untouchable. A plan ticket holds a plan id, an afterLook gate rechecks identity and standing, and a Guard arch admits only a path inside a managed root before operations run.">
   <figcaption>Facts become a named standing, then a plan, then a recheck before any effect.</figcaption>
@@ -103,11 +93,6 @@ sed -n '788,801p' SageFs.Core/WorkspaceHygiene.fs
 these windows prove the decision pipeline and the path gate. the effect interpreters own the actual git, process and file operations.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Standing%20before%20risk%22%2C%22detail%22%3A%22age%20alone%20cannot%20judge%20a%20worktree.%22%7D%2C%7B%22title%22%3A%22Pure%20plan%20confirm%22%2C%22detail%22%3A%22treating%20Unknown%20as%20reclaimable%20deletes%20something%20whose%20git%20or%20owner%20facts%20could%20not%20be%20read.%22%7D%2C%7B%22title%22%3A%22Pure%20plan%20confirm%22%2C%22detail%22%3A%22a%20confirmation%20for%20an%20old%20plan%20can%20name%20a%20path%20that%20now%20holds%20another%20branch.%22%7D%2C%7B%22title%22%3A%22Recheck%20before%20effects%22%2C%22detail%22%3A%22a%20managed-root%20prefix%20is%20not%20containment.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

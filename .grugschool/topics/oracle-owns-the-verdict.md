@@ -14,16 +14,6 @@ claims: oracle-owns-the-verdict
 
 # measured evidence owns the verdict
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="measured evidence owns the verdict" data-config="%5B%7B%22title%22%3A%22Oracle%20verdict%22%2C%22detail%22%3A%22A%20lemming%20can%20finish%20with%20polished%20prose%20and%20still%20miss%20the%20task.%22%7D%2C%7B%22title%22%3A%22Task%20contract%22%2C%22detail%22%3A%22Each%20task%20names%20its%20own%20proof.%22%7D%2C%7B%22title%22%3A%22Completed%20call%20evidence%22%2C%22detail%22%3A%22The%20sample%20keeps%20the%20first%20lesson%20small.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 <figure class="thesis-diagram">
 <p><em>Figure omitted: A paper-cutout diagram: a model's report slip stops at a timber boundary; inside, an oracle reads a stream slip, a diff slip and a filesystem slip; one verdict slip passes out through the gate, and a dashed empty slot marks the harness error when no oracle is named</em></p>
 <figcaption>The report stops at the wall. Three kinds of evidence go in; one verdict comes out.</figcaption>
@@ -48,11 +38,6 @@ Each task names its own proof. `parseSeed` refuses changes under `DemoEnv.Tests/
 The sample keeps the first lesson small. `DemoEnv.parseSeed` takes the seed text as an option and returns an integer option, so a missing seed stays missing (`scripts/lemmings/fixtures/demoenv/DemoEnv/DemoEnv.fs:38#parseSeed`). The oracle judges the fix through the project's tests while protecting those tests from the lemming.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Completed%20call%20evidence%22%2C%22detail%22%3A%22Scoring%20the%20final%20answer%20lets%20a%20lemming%20talk%20its%20way%20past%20a%20failed%20diff%20or%20a%20missing%20tool%20call.%22%7D%2C%7B%22title%22%3A%22Task%20contract%22%2C%22detail%22%3A%22A%20lemming%20can%20finish%20with%20polished%20prose%20and%20still%20miss%20the%20task.%22%7D%2C%7B%22title%22%3A%22Completed%20call%20evidence%22%2C%22detail%22%3A%22A%20lemming%20can%20finish%20with%20polished%20prose%20and%20still%20miss%20the%20task.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

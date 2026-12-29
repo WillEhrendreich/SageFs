@@ -10,16 +10,6 @@ tools: proof, grill, quiz-why, fit-map
 
 # panels say what they know, and live controls keep their state
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="panels say what they know, and live controls keep their state" data-config="%5B%7B%22title%22%3A%22State%20said%20once%22%2C%22detail%22%3A%22A%20live%20binding%20row%20shows%20what%20it%20knows%20and%20offers%20the%20control%20that%20fits%20that%20state.%22%7D%2C%7B%22title%22%3A%22Signal%20not%20morph%22%2C%22detail%22%3A%22The%20value%20a%20person%20drags%20lives%20in%20a%20client%20signal.%22%7D%2C%7B%22title%22%3A%22Stale%20refusal%22%2C%22detail%22%3A%22A%20write%20checks%20the%20address%20it%20was%20drawn%20from.%22%7D%2C%7B%22title%22%3A%22Panel%20presence%22%2C%22detail%22%3A%22Panel%20presence%20has%20three%20answers.%22%7D%2C%7B%22title%22%3A%22Readable%20rectangles%22%2C%22detail%22%3A%22Rectangles%20must%20stay%20readable%20at%20the%20data%20volume%20SageFs%20sees.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 A live binding row shows what it knows and offers the control that fits that state.
@@ -43,11 +33,6 @@ Panel presence has three answers. `Shown` draws the panel. `Hidden` keeps a reas
 Rectangles must stay readable at the data volume SageFs sees. A duration-scaled treemap packed 14,360 tests into about 2x2 px cells and left no labelable cell (`SageFs.Tests/DashboardTestStatusGridTests.fs:2#squarified`). The replacement uses uniform cells, a 320 px width, a 420 px scroll height and label thresholds (`SageFs/DashboardFragments.fs:1569#TestStatusGrid.layout`). Status also has a word in the filter and accessible label, so colour carries no lone verdict.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22State%20said%20once%22%2C%22detail%22%3A%22A%20fallback%20printing%20a%20new%20state's%20case%20name%20hides%20the%20missing%20decision%3B%20the%20exhaustive%20match%20reminds%20a%20person%20to%20write%20the%20label%20and%20next%20action.%22%7D%2C%7B%22title%22%3A%22Signal%20not%20morph%22%2C%22detail%22%3A%22A%20drag%20value%20kept%20only%20on%20the%20server%20is%20overwritten%20by%20the%20next%20morph%2C%20and%20the%20knob%20jumps%20back%20under%20the%20pointer.%22%7D%2C%7B%22title%22%3A%22Stale%20refusal%22%2C%22detail%22%3A%22A%20remembered%20line%20number%20can%20point%20at%20different%20text%20after%20an%20edit%2C%20and%20writing%20there%20changes%20a%20line%20the%20person%20never%20saw.%22%7D%2C%7B%22title%22%3A%22Panel%20presence%22%2C%22detail%22%3A%22An%20omitted%20panel%20leaves%20the%20reader%20guessing%20whether%20the%20feature%20is%20absent%2C%20broken%20or%20irrelevant%3B%20a%20hidden%20panel%20keeps%20its%20name%2C%20reason%20and%20next%20step%3B%20a%20quiet%20panel%E2%80%A6%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

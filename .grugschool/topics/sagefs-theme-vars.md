@@ -10,16 +10,6 @@ tools: proof, grill, quiz-why, fit-map
 
 # one theme becomes root variables, and an unknown name is refused
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="one theme becomes root variables, and an unknown name is refused" data-config="%5B%7B%22title%22%3A%22Theme%20vars%22%2C%22detail%22%3A%22One%20ThemeConfig%20becomes%20CSS%20custom%20properties%2C%20and%20the%20page%20repaints%20because%20every%20colour%20reads%20a%20root%20variable.%22%7D%2C%7B%22title%22%3A%22Preset%20refusal%22%2C%22detail%22%3A%22An%20unknown%20preset%20is%20refused%20before%20a%20saved%20name%20reaches%20later%20tabs.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 One `ThemeConfig` becomes CSS custom properties, and the page repaints because every colour reads a root variable (`SageFs/Theme.fs:157#toCssVariables`).
@@ -32,11 +22,6 @@ The style element rewrites the properties and the browser follows them, so one t
 An unknown preset is refused before a saved name reaches later tabs (`SageFs/ThemePresets.fs:122#spelling`, `SageFs/ThemePresets.fs:123#directory`). The dashboard writes a saved name into the page of every later tab for that directory, so a name that is not a preset is never saved and never drawn. The refusal names the theme and the themes there are.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Theme%20vars%22%2C%22detail%22%3A%22A%20hard-coded%20colour%20survives%20a%20theme%20change%2C%20because%20the%20style%20write%20reaches%20only%20the%20properties.%22%7D%2C%7B%22title%22%3A%22Preset%20refusal%22%2C%22detail%22%3A%22A%20saved%20unknown%20theme%20reaches%20every%20later%20tab%2C%20so%20one%20bad%20name%20turns%20into%20a%20page%20that%20cannot%20render%20its%20own%20colours.%22%7D%2C%7B%22title%22%3A%22Theme%20vars%22%2C%22detail%22%3A%22A%20per-element%20repaint%20turns%20one%20theme%20change%20into%20one%20write%20per%20element.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

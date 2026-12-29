@@ -9,16 +9,6 @@ tools: proof, grill, quiz-why
 
 # find the checkout from the run, then follow a worktree home
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="find the checkout from the run, then follow a worktree home" data-config="%5B%7B%22title%22%3A%22Runtime%20repo%20root%22%2C%22detail%22%3A%22these%20windows%20prove%20the%20runtime%20signals%20and%20the%20worktree%20route.%22%7D%2C%7B%22title%22%3A%22Worktree%20sibling%20lookup%22%2C%22detail%22%3A%22a%20worktree%20carries%20a.git%20file%20instead%20of%20a.git%20directory.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 a worktree carries a .git file instead of a .git directory.
@@ -62,11 +52,6 @@ let assemblyRepoRoot () : string option =
 these windows prove the runtime signals and the worktree route. they do not invent a root when the marker or pointer cannot be read.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Runtime%20repo%20root%22%2C%22detail%22%3A%22a%20hardcoded%20build%20path%20sends%20a%20moved%20fixture%20to%20the%20wrong%20checkout.%22%7D%2C%7B%22title%22%3A%22Worktree%20sibling%20lookup%22%2C%22detail%22%3A%22using%20the%20worktree%20root's%20parent%20finds%20the%20worktree%20admin%20directory%2C%20which%20holds%20no%20sibling%20repositories.%22%7D%2C%7B%22title%22%3A%22Runtime%20repo%20root%22%2C%22detail%22%3A%22guessing%20another%20main%20checkout%20makes%20an%20unreadable%20pointer%20worse.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

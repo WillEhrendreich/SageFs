@@ -15,16 +15,6 @@ claims: suite-summary-gate
 
 # a green suite needs a real summary
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="a green suite needs a real summary" data-config="%5B%7B%22title%22%3A%22Passing%20summary%22%2C%22detail%22%3A%22A%20clean%20process%20exit%20says%20that%20the%20command%20ended.%22%7D%2C%7B%22title%22%3A%22Protected%20tests%22%2C%22detail%22%3A%22The%20tests%20also%20need%20protection.%22%7D%2C%7B%22title%22%3A%22Unfiltered%20run%22%2C%22detail%22%3A%22The%20small-fix%20oracle%20compiles%20the%20lemming's%20RingBuffer.fs%20beside%20the%20repository's%20tests.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 <figure class="thesis-diagram">
   <p><em>Figure omitted: A bare exit code stops at a fire cross; an exit code, a passing summary and an untouched test contract together stamp one SuitePassed seal.</em></p>
   <figcaption>A suite proof needs its exit, its summary and its protected contract.</figcaption>
@@ -44,11 +34,6 @@ The tests also need protection. `parseSeed` rejects any tracked or untracked cha
 The small-fix oracle compiles the lemming's `RingBuffer.fs` beside the repository's tests. Its eight-line runner passes an empty filter list to Expecto and forwards the caller's arguments (`scripts/lemmings/oracles/RingBufferOracle/Program.fs:6#unfiltered`, `scripts/lemmings/oracles/RingBufferOracle/Program.fs:8#runTestsInAssemblyWithCLIArgs`). The harness then asks for `--summary`, so the same summary rule applies.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Passing%20summary%22%2C%22detail%22%3A%22An%20exit-code%20check%20goes%20green%20when%20a%20filter%20matches%20nothing.%22%7D%2C%7B%22title%22%3A%22Protected%20tests%22%2C%22detail%22%3A%22The%20tests%20also%20need%20protection.%22%7D%2C%7B%22title%22%3A%22Unfiltered%20run%22%2C%22detail%22%3A%22A%20clean%20process%20exit%20says%20that%20the%20command%20ended.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

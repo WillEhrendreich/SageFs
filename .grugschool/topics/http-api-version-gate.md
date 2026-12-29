@@ -15,16 +15,6 @@ claims: wire-compat-range-gate, plugin-first-release-order
 
 # a package version is not a wire contract
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="a package version is not a wire contract" data-config="%5B%7B%22title%22%3A%22Api%20version%20contract%22%2C%22detail%22%3A%22The%20release%20version%20and%20the%20wire%20compatibility%20live%20on%20two%20different%20ledgers%2C%20and%20grug%20keeps%20them%20apart.%22%7D%2C%7B%22title%22%3A%22Plugin%20first%20wire%22%2C%22detail%22%3A%22The%20release%20version%20and%20the%20wire%20compatibility%20live%20on%20two%20different%20ledgers%2C%20and%20grug%20keeps%20them%20apart.%22%7D%2C%7B%22title%22%3A%22Compat%20release%20refusal%22%2C%22detail%22%3A%22The%20release%20version%20and%20the%20wire%20compatibility%20live%20on%20two%20different%20ledgers%2C%20and%20grug%20keeps%20them%20apart.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 <figure class="thesis-diagram">
   <img src="art/http-api-version-gate.svg" alt="A version bead passes a plugin-first gate on a paper range rail after the plugin is updated, then reaches the host gate.">
   <figcaption>The plugin understands the new wire version before the host accepts it.</figcaption>
@@ -49,11 +39,6 @@ The number itself is one constant in the endpoint contracts, and it moves when a
 The gate is a script, not a hope. `scripts/sync-nvim-version.fsx -- --compat` reads the daemon's `apiVersion` and the plugin's declared `min` and `max`, and it answers two ways: the plugin understands the daemon's version when the number sits inside the range (scripts/sync-nvim-version.fsx:145#understands), and the release is refused when it does not (scripts/sync-nvim-version.fsx:149#Update).
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Api%20version%20contract%22%2C%22detail%22%3A%22Shipping%20on%20package%20version%20equality%20breaks%20the%20Neovim%20user%20first.%22%7D%2C%7B%22title%22%3A%22Plugin%20first%20wire%22%2C%22detail%22%3A%22Treating%20a%20missing%20range%20as%20checked%20is%20the%20quiet%20failure.%22%7D%2C%7B%22title%22%3A%22Compat%20release%20refusal%22%2C%22detail%22%3A%22Updating%20the%20daemon%20first%20breaks%20the%20plugin%20in%20the%20gap%20between%20releases.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

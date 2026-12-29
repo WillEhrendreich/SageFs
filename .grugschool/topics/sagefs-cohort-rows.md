@@ -10,19 +10,19 @@ tools: proof, grill, quiz-why, fit-map
 
 # lists keep the true total and draw a bounded ten
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="lists keep the true total and draw a bounded ten" data-config="%5B%7B%22title%22%3A%22Bounded%20rows%22%2C%22detail%22%3A%22Lists%20keep%20true%20totals%20and%20bounded%20rows.%22%7D%2C%7B%22title%22%3A%22Overflow%20line%22%2C%22detail%22%3A%22The%20bound%20is%20a%20rendering%20bound%2C%20not%20a%20data%20bound.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
-Lists keep true totals and bounded rows.
+<figure>
+<figcaption>43 claims: 8 held, 35 orphaned. Which ten reach the panel?</figcaption>
+<p>Held <meter min="0" max="43" value="8">8 of 43</meter> 8</p>
+<p>Orphaned <meter min="0" max="43" value="35">35 of 43</meter> 35</p>
+<details>
+<summary>Show the ten rows</summary>
+<p>Held <meter min="0" max="10" value="8">8 of 10</meter> 8</p>
+<p>Orphaned <meter min="0" max="10" value="2">2 of 10</meter> 2</p>
+<p>+33 more claims (33 orphaned). Held claims come first. The header still counts all 43.</p>
+</details>
+</figure>
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -32,11 +32,6 @@ Lists keep true totals and bounded rows.
 The bound is a rendering bound, not a data bound. The ledger still holds all 43 claims, the header still says 43, and the overflow line says what the page hid and why. A reader who needs the full list knows a number to ask for.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Bounded%20rows%22%2C%22detail%22%3A%22A%20silent%20truncation%20hides%20live%20work%20behind%20stale%20rows.%22%7D%2C%7B%22title%22%3A%22Overflow%20line%22%2C%22detail%22%3A%22A%20cap%20without%20an%20overflow%20line%20looks%20like%20a%20short%20ledger.%22%7D%2C%7B%22title%22%3A%22Bounded%20rows%22%2C%22detail%22%3A%22A%20cap%20that%20also%20bounds%20the%20claim%20index%20changes%20claim%20resolution.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

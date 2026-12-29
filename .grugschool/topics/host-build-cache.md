@@ -9,11 +9,6 @@ tools: proof, grill, quiz-why, demon-watch
 
 # cache the host by SDK and source, then record its last use
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="cache the host by SDK and source, then record its last use" data-config="%5B%7B%22title%22%3A%22Sdk%20pinned%20host%22%2C%22detail%22%3A%22a%20cached%20host%20also%20needs%20evidence%20of%20recent%20use.%22%7D%2C%7B%22title%22%3A%22Host%20last%20used%20marker%22%2C%22detail%22%3A%22these%20windows%20prove%20the%20cache%20identity%20and%20the%20recency%20marker.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
 ## why
 
 a cached host also needs evidence of recent use.
@@ -56,11 +51,6 @@ let hostBuildRuntimeEnvironment : (string * string) list = [ "DOTNET_TieredPGO",
 these windows prove the cache identity and the recency marker. they do not measure a live host build or claim that every installed SDK passed.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Sdk%20pinned%20host%22%2C%22detail%22%3A%22a%20host%20source%20added%20in%20one%20place%20and%20missed%20in%20another%20fails%20inside%20a%20materialized%20cache%20folder.%22%7D%2C%7B%22title%22%3A%22Host%20last%20used%20marker%22%2C%22detail%22%3A%22a%20cache%20key%20that%20ignores%20source%20bytes%20reuses%20a%20stale%20host%20after%20a%20protocol%20or%20compiler%20fix.%22%7D%2C%7B%22title%22%3A%22Host%20last%20used%20marker%22%2C%22detail%22%3A%22without.last-used%2C%20hygiene%20loses%20the%20session-level%20recency%20signal%20and%20judges%20the%20directory%20time%20instead.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

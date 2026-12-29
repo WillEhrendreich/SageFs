@@ -16,16 +16,6 @@ claims: session-port-fcs-free
 
 # the worker asks a session port, not a compiler service
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="the worker asks a session port, not a compiler service" data-config="%5B%7B%22title%22%3A%22Fcs%20free%20session%20port%22%2C%22detail%22%3A%22ADR-7%20prefers%20function%20signatures%20and%20module%20composition.%22%7D%2C%7B%22title%22%3A%22Separate%20host%20lifetime%22%2C%22detail%22%3A%22HostLifetime%20says%20whether%20FSI%20shares%20the%20worker%20or%20lives%20in%20a%20separate%20process.%22%7D%2C%7B%22title%22%3A%22Post%20eval%20snapshot%22%2C%22detail%22%3A%22the%20live-value%20walk%20is%20a%20separate%20read.%22%7D%2C%7B%22title%22%3A%22Isolated%20member%20eval%22%2C%22detail%22%3A%22a%20clicked%20getter%20needs%20containment.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 <figure class="thesis-diagram">
   <img src="art/session-seam.svg" alt="A worker's IFsiSession port sends one evaluation and its cancel token through a rock seam to an isolated host while a thread interrupt stops at the seam.">
   <figcaption>One seam carries the eval; the token reaches the host.</figcaption>
@@ -120,11 +110,6 @@ a clicked getter needs containment. only the isolated host can run one under its
 these windows prove the worker boundary and the two implementations' answers. they do not turn an in-process FSI into an isolated host.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Fcs%20free%20session%20port%22%2C%22detail%22%3A%22leaking%20FsiEvaluationSession%20through%20the%20worker%20contract%20ties%20every%20caller%20to%20one%20SDK's%20compiler%20service.%22%7D%2C%7B%22title%22%3A%22Post%20eval%20snapshot%22%2C%22detail%22%3A%22attaching%20the%20value%20walk%20to%20EvalResult%20makes%20every%20eval%20pay%20for%20reflection%20over%20bindings.%22%7D%2C%7B%22title%22%3A%22Separate%20host%20lifetime%22%2C%22detail%22%3A%22cancelling%20a%20remote%20wait%20with%20thread.Interrupt%20leaves%20the%20eval%20running%20in%20the%20host.%22%7D%2C%7B%22title%22%3A%22Isolated%20member%20eval%22%2C%22detail%22%3A%22returning%20an%20empty%20agent%20report%20when%20the%20host%20is%20gone%20says%20nothing%20was%20found.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

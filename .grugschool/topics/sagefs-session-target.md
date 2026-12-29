@@ -10,11 +10,6 @@ tools: proof, grill, quiz-why, fit-map
 
 # one connection names the session it is watching
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="one connection names the session it is watching" data-config="%5B%7B%22title%22%3A%22Connection%20retarget%22%2C%22detail%22%3A%22Session%20choice%20belongs%20to%20one%20browser%20connection.%22%7D%2C%7B%22title%22%3A%22Viewing%20signal%22%2C%22detail%22%3A%22A%20retarget%20clears%20the%20old%20worker%20cache%2C%20fetch%20time%20and%20live-bindings%20subscription%20before%20it%20follows%20the%20new%20session.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
 ## why
 
 Session choice belongs to one browser connection.
@@ -32,11 +27,6 @@ The `viewingSessionId` signal names the session in that tab, and the stream keep
 A retarget clears the old worker cache, fetch time and live-bindings subscription before it follows the new session (`SageFs/Dashboard.fs:1677#artifact`). Every cached artifact belongs to the session it was fetched for, so the reset happens first and the new watch starts after. The connection keeps its own render memory across the switch, so the first render for the new session is a real render, not a skipped byte compare (`SageFs/Dashboard.fs:823#monotonic`).
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Connection%20retarget%22%2C%22detail%22%3A%22A%20retarget%20that%20reuses%20the%20old%20cache%20shows%20session%20A's%20data%20while%20the%20header%20names%20B.%22%7D%2C%7B%22title%22%3A%22Viewing%20signal%22%2C%22detail%22%3A%22An%20accessor%20that%20answers%20%5C%22the%20active%20session%5C%22%20for%20the%20whole%20daemon%20makes%20two%20tabs%20fight%20over%20one%20pointer.%22%7D%2C%7B%22title%22%3A%22Connection%20retarget%22%2C%22detail%22%3A%22A%20subscription%20left%20subscribed%20keeps%20the%20old%20session's%20live%20bindings%20pushing%20into%20a%20view%20that%20no%20longer%20shows%20them.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

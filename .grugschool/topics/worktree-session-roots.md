@@ -9,16 +9,6 @@ tools: proof, grill, quiz-why
 
 # a worktree is a session boundary
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="a worktree is a session boundary" data-config="%5B%7B%22title%22%3A%22Checkout%20marker%20boundary%22%2C%22detail%22%3A%22Grug%20classifies%20a%20checkout%20from%20the%20filesystem%20because%20routing%20must%20work%20without%20a%20git%20subprocess.%22%7D%2C%7B%22title%22%3A%22Deep%20route%20without%20fallback%22%2C%22detail%22%3A%22Grug%20classifies%20a%20checkout%20from%20the%20filesystem%20because%20routing%20must%20work%20without%20a%20git%20subprocess.%22%7D%2C%7B%22title%22%3A%22Session%20availability%20states%22%2C%22detail%22%3A%22A%20request%20may%20name%20a%20subdirectory%20of%20a%20session%20root.%22%7D%2C%7B%22title%22%3A%22Warming%20is%20not%20gone%22%2C%22detail%22%3A%22The%20routing%20result%20also%20keeps%20absence%20separate%20from%20condition.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 Grug classifies a checkout from the filesystem because routing must work without a `git` subprocess.
@@ -38,11 +28,6 @@ A request may name a subdirectory of a session root. Deep matching allows that p
 The routing result also keeps absence separate from condition. `classifySessionAvailability` returns `Gone` only when the registry has no record (SageFs/McpSessionRouting.fs:263#classifySessionAvailability). A starting or restarting worker is `WarmingUp`, and its guidance says not to create another session (SageFs/McpSessionRouting.fs:288#compete). Grug gets the registry state and the matching next step.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Checkout%20marker%20boundary%22%2C%22detail%22%3A%22A%20directory-only%20marker%20check%20walks%20past%20the%20worktree's.git%20file%20and%20finds%20the%20main%20checkout%20above%20it.%22%7D%2C%7B%22title%22%3A%22Session%20availability%20states%22%2C%22detail%22%3A%22A%20plain%20path-prefix%20match%20treats.claude%2Fworktrees%2Fagent-x%20as%20part%20of%20the%20main%20session.%22%7D%2C%7B%22title%22%3A%22Warming%20is%20not%20gone%22%2C%22detail%22%3A%22Reporting%20every%20unresolved%20id%20as%20gone%20sends%20the%20caller%20after%20a%20create%20operation%20for%20a%20session%20that%20already%20exists.%22%7D%2C%7B%22title%22%3A%22Warming%20is%20not%20gone%22%2C%22detail%22%3A%22Grug%20classifies%20a%20checkout%20from%20the%20filesystem%20because%20routing%20must%20work%20without%20a%20git%20subprocess.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

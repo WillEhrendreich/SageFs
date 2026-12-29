@@ -15,13 +15,8 @@ claims: eval-outcome-closed-union
 # name the fields, name the states, carry the failure
 
 <figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="name the fields, name the states, carry the failure" data-config="%5B%7B%22title%22%3A%22Records%20name%20fields%22%2C%22detail%22%3A%22a%20record%20gives%20related%20facts%20one%20name%20and%20one%20field%20per%20fact.%22%7D%2C%7B%22title%22%3A%22Closed%20unions%20name%20states%22%2C%22detail%22%3A%22a%20closed%20discriminated%20union%20names%20every%20state%20a%20value%20can%20hold.%22%7D%2C%7B%22title%22%3A%22Exhaustive%20matches%20force%20changes%22%2C%22detail%22%3A%22an%20exhaustive%20match%20makes%20a%20new%20state%20visible%20to%20the%20compiler.%22%7D%2C%7B%22title%22%3A%22Result%20carries%20failure%22%2C%22detail%22%3A%22Result%20carries%20failure%20beside%20success.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
+<div class="toy" data-toy="result-bind" data-title="Which types does checkSupported inspect?" data-first="Request" data-second="Response" data-error="NotRepresentable"></div>
+<figcaption>Simulate an unsupported protocol type. Result.bind runs the next check only after Ok.</figcaption>
 </figure>
 
 <figure class="thesis-diagram">
@@ -100,14 +95,9 @@ Result carries failure beside success. checkSupported walks every protocol type 
 
 </details>
 
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Result%20carries%20failure%22%2C%22detail%22%3A%22a%20loose%20string%20for%20an%20eval%20outcome%20lets%20one%20caller%20treat%20failure%20as%20success.%22%7D%2C%7B%22title%22%3A%22Records%20name%20fields%22%2C%22detail%22%3A%22a%20wildcard%20match%20hides%20a%20new%20merge%20state%20until%20a%20worktree%20gets%20the%20wrong%20standing.%22%7D%2C%7B%22title%22%3A%22Closed%20unions%20name%20states%22%2C%22detail%22%3A%22throwing%20for%20an%20unsupported%20protocol%20type%20makes%20malformed%20input%20escape%20the%20decoder.%22%7D%2C%7B%22title%22%3A%22Result%20carries%20failure%22%2C%22detail%22%3A%22Result%20carries%20failure%20beside%20success.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
-
 ## what breaks
 
-a loose string for an eval outcome lets one caller treat failure as success.
+If a caller cancels a queued evaluation, the host reports `EvalNeverRan`. An evaluation stopped after it started is `EvalInterrupted`. A single “cancelled” label loses that distinction.
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

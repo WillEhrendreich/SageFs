@@ -9,16 +9,6 @@ tools: proof, grill, quiz-why
 
 # cohort authority lives in state that can tell the truth
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="cohort authority lives in state that can tell the truth" data-config="%5B%7B%22title%22%3A%22Presence%20before%20authority%22%2C%22detail%22%3A%22Grug%20checks%20presence%20before%20authority.%22%7D%2C%7B%22title%22%3A%22Typed%20conductor%20vacancy%22%2C%22detail%22%3A%22ConductorBinding%20makes%20the%20seat%20a%20closed%20set.%22%7D%2C%7B%22title%22%3A%22Claim%20fence%20ownership%22%2C%22detail%22%3A%22Claim%20ownership%20sits%20inside%20ClaimState%2C%20and%20every%20mutation%20moves%20a%20fence.%22%7D%2C%7B%22title%22%3A%22Veto%20standing%20and%20state%22%2C%22detail%22%3A%22A%20veto%20needs%20standing%20and%20a%20live%20landing.%22%7D%2C%7B%22title%22%3A%22Bounded%20proof%20with%20twins%22%2C%22detail%22%3A%22The%20simulations%20bound%20the%20claim.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 Grug checks presence before authority.
@@ -42,11 +32,6 @@ A veto needs standing and a live landing. The core admits a seated conductor, im
 The simulations bound the claim. `CohortVacancySpec` deduplicates on the projection its rules read and explores planted defects (SageFs.Simulation/CohortVacancySpec.fs:253#above, SageFs.Simulation/CohortVacancySpec.fs:360#FIX). `CohortVetoSpec` checks state rules and accepted or refused steps, then runs a twin for each removed rule (SageFs.Simulation/CohortVetoSpec.fs:24#STATE, SageFs.Simulation/CohortVetoSpec.fs:25#including, SageFs.Simulation/CohortVetoSpec.fs:582#twins). `CohortSpec` states the commands its own proof leaves out (SageFs.Simulation/CohortSpec.fs:43#COVERAGE).
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Typed%20conductor%20vacancy%22%2C%22detail%22%3A%22An%20option-valued%20seat%20can%20say%20both%20departed%20and%20conductor.%22%7D%2C%7B%22title%22%3A%22Presence%20before%20authority%22%2C%22detail%22%3A%22Auto-promotion%20gives%20a%20timer%20the%20power%20to%20choose%20a%20conductor.%22%7D%2C%7B%22title%22%3A%22Claim%20fence%20ownership%22%2C%22detail%22%3A%22A%20clear%20or%20release%20without%20a%20fence%20check%20acts%20on%20a%20claim%20that%20changed%20under%20the%20caller.%22%7D%2C%7B%22title%22%3A%22Veto%20standing%20and%20state%22%2C%22detail%22%3A%22A%20veto%20accepted%20after%20a%20landing%20settles%20becomes%20a%20silent%20no-op.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

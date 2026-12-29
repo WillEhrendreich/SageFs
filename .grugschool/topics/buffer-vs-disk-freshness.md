@@ -10,16 +10,6 @@ tools: proof, grill, quiz-why, fit-map
 
 # buffer text and disk freshness answer different questions
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="buffer text and disk freshness answer different questions" data-config="%5B%7B%22title%22%3A%22Unsaved%20buffer%20evaluation%22%2C%22detail%22%3A%22A%20failed%20buffer%20eval%20keeps%20the%20last%20good%20view.%22%7D%2C%7B%22title%22%3A%22Disk%20staleness%20reading%22%2C%22detail%22%3A%22Editor%20text%20and%20disk%20state%20answer%20separate%20questions.%22%7D%2C%7B%22title%22%3A%22Last%20good%20buffer%20state%22%2C%22detail%22%3A%22A%20failed%20buffer%20eval%20keeps%20the%20last%20good%20view.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 Editor text and disk state answer separate questions.
@@ -39,11 +29,6 @@ Editor text and disk state answer separate questions.
 A failed buffer eval keeps the last good view. The worker leaves both dynamic slots and the compilation cache untouched when parsing or evaluation fails (SageFs.Host/WorkerMain.fs:359#FAIL, SageFs.Host/WorkerMain.fs:410#slots). A broken intermediate keystroke cannot erase a useful test result.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Disk%20staleness%20reading%22%2C%22detail%22%3A%22Reading%20the%20disk%20inside%20EvalLiveTestFile%20throws%20away%20unsaved%20text.%22%7D%2C%7B%22title%22%3A%22Unsaved%20buffer%20evaluation%22%2C%22detail%22%3A%22Treating%20buffer%20success%20as%20disk%20freshness%20calls%20a%20stale%20build%20green.%22%7D%2C%7B%22title%22%3A%22Last%20good%20buffer%20state%22%2C%22detail%22%3A%22Committing%20discovery%20after%20a%20failed%20eval%20replaces%20a%20good%20test%20view%20with%20half%20a%20compile.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

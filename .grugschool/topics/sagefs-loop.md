@@ -9,16 +9,6 @@ tools: proof, grill, quiz-why
 
 # one message changes state, and effects cross one edge
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="one message changes state, and effects cross one edge" data-config="%5B%7B%22title%22%3A%22One%20message%22%2C%22detail%22%3A%22SageFs%20runs%20editors%2C%20file%20watchers%2C%20test%20cycles%20and%20workers%20in%20one%20daemon.%22%7D%2C%7B%22title%22%3A%22Effect%20edge%22%2C%22detail%22%3A%22Effects%20stay%20as%20data%20until%20the%20impure%20edge%20interprets%20them.%22%7D%2C%7B%22title%22%3A%22Bounded%20summary%22%2C%22detail%22%3A%22Live-testing%20state%20belongs%20to%20a%20session.%22%7D%2C%7B%22title%22%3A%22Source%20bound%22%2C%22detail%22%3A%22A%20source-bound%20note%20records%20the%20text%20a%20session%20actually%20took.%22%7D%2C%7B%22title%22%3A%22Cycle%20by%20session%22%2C%22detail%22%3A%22SageFs%20runs%20editors%2C%20file%20watchers%2C%20test%20cycles%20and%20workers%20in%20one%20daemon.%22%7D%2C%7B%22title%22%3A%22Primary%20owner%22%2C%22detail%22%3A%22Streamed%20results%20need%20two%20bounds.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 SageFs runs editors, file watchers, test cycles and workers in one daemon.
@@ -42,11 +32,6 @@ Streamed results need two bounds. `PendingRunSummary` keeps counts and capped re
 A source-bound note records the text a session actually took. The blob id hashes those bytes, so an unsaved editor buffer and the file on disk can tell different truths (`SageFs/SageFsEffectHandler.fs:54#computed`, `SageFs/SageFsEffectHandler.fs:62#chars`). Every source-binding path announces the same fact through `SourceBound`.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22One%20message%22%2C%22detail%22%3A%22A%20view%20writing%20model%20fields%20splits%20ordering%20across%20two%20places.%22%7D%2C%7B%22title%22%3A%22Effect%20edge%22%2C%22detail%22%3A%22A%20worker%20callback%20mutating%20the%20model%20runs%20beside%20the%20update%20loop%2C%20and%20its%20write%20can%20interleave%20with%20a%20user%20action.%22%7D%2C%7B%22title%22%3A%22Cycle%20by%20session%22%2C%22detail%22%3A%22A%20read%20through%20the%20active%20pointer%20can%20attribute%20tests%20to%20the%20wrong%20session%20after%20a%20stop%20moves%20it.%22%7D%2C%7B%22title%22%3A%22Bounded%20summary%22%2C%22detail%22%3A%22Retaining%20every%20result%20ties%20memory%20to%20run%20length%3B%20a%20missing%20completion%20leaves%20no%20drain.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

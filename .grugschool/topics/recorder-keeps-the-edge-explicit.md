@@ -9,16 +9,6 @@ tools: proof, grill, quiz-why
 
 # the recorder keeps its domain pure and its edges explicit
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="the recorder keeps its domain pure and its edges explicit" data-config="%5B%7B%22title%22%3A%22Standalone%20tool%22%2C%22detail%22%3A%22The%20demo%20recorder%20talks%20to%20a%20running%20daemon%20through%20HTTP%20and%20drives%20browsers%20through%20Playwright.%22%7D%2C%7B%22title%22%3A%22Injected%20effects%22%2C%22detail%22%3A%22The%20domain%20model%20takes%20data%20and%20returns%20data.%22%7D%2C%7B%22title%22%3A%22Skipped%20beats%22%2C%22detail%22%3A%22The%20browser%20boundary%20uses%20live%20evidence.%22%7D%2C%7B%22title%22%3A%22Exception%20boundary%22%2C%22detail%22%3A%22The%20browser%20boundary%20uses%20live%20evidence.%22%7D%2C%7B%22title%22%3A%22Browser%20evidence%20contract%22%2C%22detail%22%3A%22The%20browser%20boundary%20uses%20live%20evidence.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 <figure class="thesis-diagram">
   <img src="art/cadence-b-loop-seam.svg" alt="One SageFsMsg envelope enters a pure SageFsUpdate press, which emits state and an Effect parcel to a plate of worker, session and watcher calls.">
   <figcaption>A message enters a pure update press, and its effect parcel reaches a plate of worker, session and watcher calls.</figcaption>
@@ -45,11 +35,6 @@ The browser boundary uses live evidence. The dashboard actor waits for `LoadStat
 The record command fails only on a step whose outcome is `Failed`. A beat with no expectation stays `Skipped`, remains visible in the step log and does not fail the record (`SageFs.Demos/Program.fs:92#Skipped`, `SageFs.Demos/Program.fs:95#forall`). The cell agent catches an unhandled exception, writes a Failed step log and returns a nonzero exit (`SageFs.Demos/Program.fs:118#serializeStepLog`).
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Standalone%20tool%22%2C%22detail%22%3A%22Adding%20a%20SageFs.Core%20reference%20couples%20the%20recorder%20to%20the%20host%20closure%20that%20this%20design%20avoids.%22%7D%2C%7B%22title%22%3A%22Injected%20effects%22%2C%22detail%22%3A%22The%20demo%20recorder%20talks%20to%20a%20running%20daemon%20through%20HTTP%20and%20drives%20browsers%20through%20Playwright.%22%7D%2C%7B%22title%22%3A%22Skipped%20beats%22%2C%22detail%22%3A%22The%20demo%20recorder%20talks%20to%20a%20running%20daemon%20through%20HTTP%20and%20drives%20browsers%20through%20Playwright.%22%7D%2C%7B%22title%22%3A%22Exception%20boundary%22%2C%22detail%22%3A%22The%20browser%20boundary%20uses%20live%20evidence.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

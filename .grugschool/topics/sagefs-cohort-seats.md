@@ -10,16 +10,6 @@ tools: proof, grill, quiz-why, fit-map
 
 # the panel counts present seats, and the ledger keeps history
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="the panel counts present seats, and the ledger keeps history" data-config="%5B%7B%22title%22%3A%22Present%20seats%22%2C%22detail%22%3A%22A%20cohort%20keeps%20every%20member%20id%20it%20has%20seen%20so%20an%20old%20claim%20can%20still%20name%20its%20holder.%22%7D%2C%7B%22title%22%3A%22Holder%20lookup%22%2C%22detail%22%3A%22A%20cohort%20keeps%20every%20member%20id%20it%20has%20seen%20so%20an%20old%20claim%20can%20still%20name%20its%20holder.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
-<figure class="thesis-diagram">
-<img src="art/hero-sagefs.svg" alt="One daemon owns every session, one worker runs each session and one isolated FSI host runs the user code; the diagram shows the system those parts belong to.">
-<figcaption>The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.</figcaption>
-</figure>
-
 ## why
 
 A cohort keeps every member id it has seen so an old claim can still name its holder.
@@ -32,11 +22,6 @@ The panel counts present seats instead. A departed member stays in `MemberIds` a
 The two questions have two different bounds. "Who is here now" reads the seat. "Who held this claim" reads the id history, because a claim outlives the member who took it and the row must still say what happened to it.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22Present%20seats%22%2C%22detail%22%3A%22Counting%20MemberIds%20shows%20a%20member%20after%20the%20last%20member%20leaves%20and%20keeps%20the%20panel%20alive.%22%7D%2C%7B%22title%22%3A%22Holder%20lookup%22%2C%22detail%22%3A%22A%20panel%20that%20hides%20itself%20whenever%20the%20count%20reaches%20zero%20hides%20a%20real%20orphaned%20claim%20too.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 

@@ -10,11 +10,6 @@ tools: proof, grill, quiz-why, fit-map
 
 # the server renders one main region, and the shell keeps the browser's state
 
-<figure class="toy-figure">
-<div class="toy" data-toy="concept-flow" data-title="the server renders one main region, and the shell keeps the browser's state" data-config="%5B%7B%22title%22%3A%22One%20morph%22%2C%22detail%22%3A%22The%20server%20builds%20one%20main%20region%20and%20Datastar%20morphs%20that%20region%20into%20place.%22%7D%2C%7B%22title%22%3A%22Browser%20state%20shell%22%2C%22detail%22%3A%22Output-follow%20state%20and%20the%20elapsed%20clock%20live%20in%20the%20shell.%22%7D%5D"></div>
-<figcaption>Tap a card to follow how each part works.</figcaption>
-</figure>
-
 
 ## why
 
@@ -35,11 +30,6 @@ The server builds one main region and Datastar morphs that region into place. Th
 Output-follow state and the elapsed clock live in the shell (`SageFs/Dashboard.fs:389#OutputPinned`, `SageFs/Dashboard.fs:395#ElapsedClock.attributes`). A `<details>` element stays inside `#main`; the morph preserves its native `open` attribute (`SageFs/DashboardFragments.fs:302#NATIVE`, `SageFs/DashboardFragments.fs:309#morph-safe`). Those are the two different homes for state a morph must not reset, and each has its own proof of survival.
 
 </details>
-
-<figure class="toy-figure">
-<div class="toy" data-toy="flip-deck" data-title="What breaks when this rule is missed?" data-config="%5B%7B%22title%22%3A%22One%20morph%22%2C%22detail%22%3A%22A%20per-element%20patch%20asks%20the%20server%20to%20track%20one%20more%20target.%22%7D%2C%7B%22title%22%3A%22Browser%20state%20shell%22%2C%22detail%22%3A%22Browser%20state%20placed%20inside%20%23main%20disappears%20on%20a%20morph.%22%7D%2C%7B%22title%22%3A%22Browser%20state%20shell%22%2C%22detail%22%3A%22Open-state%20handled%20as%20a%20bound%20signal%20fights%20a%20real%20summary%20click%3A%20the%20reactive%20bind%20reverts%20the%20just-opened%20panel%20when%20the%20toggle%20writeback%20loses%20the%20race.%22%7D%5D"></div>
-<figcaption>Turn a card over to see what breaks.</figcaption>
-</figure>
 
 ## what breaks
 
