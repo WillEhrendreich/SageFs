@@ -12,7 +12,7 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="theme-vars, preset-refusal">
 <div class="toy" data-toy="theme-preview" data-title="Which labels follow the theme?"></div>
 <figcaption>Change the preset. Two labels read --fg-green. The third keeps its original colour.</figcaption>
 </figure>

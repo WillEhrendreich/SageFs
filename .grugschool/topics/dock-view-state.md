@@ -14,6 +14,11 @@ tools: proof, grill, quiz-why
   <figcaption>The server draws both pin answers; the browser signal picks one.</figcaption>
 </figure>
 
+<figure class="toy-figure" data-concepts="signal-owned-pin, id-bound-preserved-classes, mutation-driven-flash, binding-source-filter">
+<div class="toy" data-toy="trace-model" data-model="dock-view-state" data-title="Which dock state lives in the browser?"></div>
+<figcaption>Change the pin owner, class identity, flash trigger and source filter. The browser signal selects what the server rendered in both forms.</figcaption>
+</figure>
+
 ## why
 
 a preserved class belongs to the element that owns it.

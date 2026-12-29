@@ -14,6 +14,11 @@ tools: proof, grill, quiz-why
   <figcaption>Facts become a named standing, then a plan, then a recheck before any effect.</figcaption>
 </figure>
 
+<figure class="toy-figure" data-concepts="standing-before-risk, pure-plan-confirm, recheck-before-effects, guarded-reclamation">
+<div class="toy" data-toy="trace-model" data-model="hygiene-decisions" data-title="When is a directory safe to reclaim?"></div>
+<figcaption>Move the standing order, plan confirmation, effect recheck and guard rule. Facts become a standing before any reclamation plan is trusted.</figcaption>
+</figure>
+
 ## why
 
 reclaimability keeps three answers.

@@ -14,7 +14,7 @@ claims: oracle-owns-the-verdict
 
 # measured evidence owns the verdict
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="oracle-verdict, task-contract, completed-call-evidence">
 <div class="toy" data-toy="smoke-verdict" data-title="Did get_daemon_status finish?"></div>
 <figcaption>The smoke task checks the event stream for a completed call to the requested tool. Change the event or the tool.</figcaption>
 </figure>

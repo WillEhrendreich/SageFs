@@ -11,6 +11,11 @@ task: mcp-tool-gate-drill
 
 # tool calls route to workers with typed refusals
 
+<figure class="toy-figure" data-concepts="worker-per-session, typed-refusal, call-time-tool-gate, connection-identity, fanout-ledger">
+<div class="toy" data-toy="trace-model" data-model="sagefs-mcp" data-title="Where does a tool call run, and who is allowed?"></div>
+<figcaption>Move the execution site, failure shape, gate timing, caller identity and fan-out policy.</figcaption>
+</figure>
+
 ## why
 
 Every MCP tool routes through the session manager.

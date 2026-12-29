@@ -20,6 +20,11 @@ claims: wire-compat-range-gate, plugin-first-release-order
   <figcaption>The plugin understands the new wire version before the host accepts it.</figcaption>
 </figure>
 
+<figure class="toy-figure" data-concepts="api-version-contract, plugin-first-wire, compat-release-refusal">
+<div class="toy" data-toy="trace-model" data-model="http-api-version-gate" data-title="Does package version equal wire compatibility?"></div>
+<figcaption>Change the contract, release order and compat check. The plugin must understand the new wire range before the host ships it.</figcaption>
+</figure>
+
 ## why
 
 The release version and the wire compatibility live on two different ledgers, and grug keeps them apart.

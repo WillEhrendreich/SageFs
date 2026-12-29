@@ -12,7 +12,7 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="escape-once">
 <div class="toy" data-toy="encoding-path" data-title="Follow the quotes in a session name"></div>
 <figcaption>HTML text needs one encoding pass. A signal sits inside a JavaScript string inside an HTML attribute. Encode the inner string first.</figcaption>
 </figure>

@@ -10,7 +10,7 @@ tools: proof, grill, quiz-why, demon-watch, fit-map
 
 # the cohort gate proves what never landed
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="green-baseline, queue-then-verify, negative-assertion, held-claim">
 <div class="toy" data-toy="landing-proof" data-title="Can a queued edit fail to land?"></div>
 <figcaption>The edit breaks addition. Follow the branch and the claim through verification. Try the same experiment without a passing baseline.</figcaption>
 </figure>

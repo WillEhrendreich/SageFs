@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, demon-watch, fit-map
 
 # core adoption happens before the worker exists
 
+<figure class="toy-figure" data-concepts="native-binder-boundary, three-fact-adoption, stale-copy-repair, private-host-root">
+<div class="toy" data-toy="trace-model" data-model="core-adoption" data-title="Which FSharp.Core reaches the new host?"></div>
+<figcaption>Change the three facts or the spawn order. Only a fresh private host root receives the candidate Core.</figcaption>
+</figure>
+
 ## why
 
 Grug moves adoption before process spawn because the native host binder wins before managed load hooks can.

@@ -10,7 +10,7 @@ tools: proof, grill, quiz-why, fit-map
 
 # seed the task before the baseline
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="seed-before-baseline, tagged-diff, build-noise">
 <div class="toy" data-toy="baseline-diff" data-title="Which changes belong to the run?"></div>
 <figcaption>Move the seed across the baseline tag. This example uses separate files for setup and the fix.</figcaption>
 </figure>

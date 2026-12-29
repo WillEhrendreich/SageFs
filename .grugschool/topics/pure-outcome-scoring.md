@@ -10,7 +10,7 @@ tools: proof, grill, quiz-why, fit-map
 
 # scoring stays pure so failure and recovery stay separate
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="pure-classification, recovery-standing, eval-red-step, setup-blocked">
 <div class="toy" data-toy="run-outcome" data-title="Did a passing run need recovery?"></div>
 <figcaption>Compare a failed code evaluation followed by a fix with a session left behind. Setup failure here prevents any successful evaluation.</figcaption>
 </figure>

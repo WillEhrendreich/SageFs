@@ -11,6 +11,11 @@ tools: proof, grill, quiz-why, fit-map
 # the server renders one main region, and the shell keeps the browser's state
 
 
+<figure class="toy-figure" data-concepts="one-morph, browser-state-shell">
+<div class="toy" data-toy="trace-model" data-model="sagefs-dashboard-shell" data-title="What may the dashboard morph replace?"></div>
+<figcaption>Change the morph target and browser state location. The shell keeps browser-owned signals and banners outside the main region.</figcaption>
+</figure>
+
 ## why
 
 `SageFsModel` and `SageFsUpdate` drive the daemon and the retained TUI (`SageFs/SageFsApp.fs:155#unified`).

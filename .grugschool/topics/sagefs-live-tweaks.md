@@ -10,7 +10,7 @@ tools: proof, grill, quiz-why, fit-map
 
 # panels say what they know, and live controls keep their state
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="stale-refusal, signal-not-morph">
 <div class="toy" data-toy="binding-write" data-title="Will the slider overwrite a newer edit?"></div>
 <figcaption>The row opened at 3. Drag the slider, refresh the panel, then change the file before saving.</figcaption>
 </figure>

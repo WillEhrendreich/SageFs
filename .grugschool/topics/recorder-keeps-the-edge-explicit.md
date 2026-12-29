@@ -14,6 +14,11 @@ tools: proof, grill, quiz-why
   <figcaption>A message enters a pure update press, and its effect parcel reaches a plate of worker, session and watcher calls.</figcaption>
 </figure>
 
+<figure class="toy-figure" data-concepts="standalone-tool, injected-effects, skipped-beats, exception-boundary, browser-evidence-contract">
+<div class="toy" data-toy="trace-model" data-model="recorder-edge" data-title="What stays pure and what reaches the browser edge?"></div>
+<figcaption>Move the dependency, effect source, beat outcome and browser wait. A skipped beat stays visible; a thrown exception becomes a failed step.</figcaption>
+</figure>
+
 ## why
 
 The demo recorder talks to a running daemon through HTTP and drives browsers through Playwright.

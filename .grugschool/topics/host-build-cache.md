@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why, demon-watch
 
 # cache the host by SDK and source, then record its last use
 
+<figure class="toy-figure" data-concepts="sdk-pinned-host, host-last-used-marker">
+<div class="toy" data-toy="trace-model" data-model="host-build-cache" data-title="What does the host build cache remember?"></div>
+<figcaption>Change the cache key and usage marker. The key hashes SDK and source bytes, and the marker separates a recent host from an old one.</figcaption>
+</figure>
+
 ## why
 
 a cached host also needs evidence of recent use.

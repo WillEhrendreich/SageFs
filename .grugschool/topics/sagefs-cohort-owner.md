@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # the owner seeded before the hook gets its subscription by hand
 
+<figure class="toy-figure" data-concepts="owner-subscription, scoped-events">
+<div class="toy" data-toy="trace-model" data-model="sagefs-cohort-owner" data-title="Who subscribes the cohort owner?"></div>
+<figcaption>Change the owner setup and lease scope. The seeded daemon owner needs its own subscription, and only its scope redraws.</figcaption>
+</figure>
+
 ## why
 
 Cohort owners need one subscription each.

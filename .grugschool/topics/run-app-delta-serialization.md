@@ -15,6 +15,11 @@ tools: proof, grill, quiz-why, demon-watch, fit-map
 <figcaption>The serialized run_app delta route runs inside the isolated host behind one session worker.</figcaption>
 </figure>
 
+<figure class="toy-figure" data-concepts="serialized-delta-route, fault-answers-restart, delta-route-twins">
+<div class="toy" data-toy="trace-model" data-model="run-app-delta-serialization" data-title="What keeps run_app saves in one delta chain?"></div>
+<figcaption>Move the concurrent save, fault point and simulation twin. Each delta prepares from the previous commit, and a fault after handoff becomes a restart.</figcaption>
+</figure>
+
 ## why
 
 Grug serializes a `run_app` save because each metadata delta continues the chain before it.

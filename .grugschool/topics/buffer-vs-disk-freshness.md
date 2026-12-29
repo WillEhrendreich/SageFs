@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # buffer text and disk freshness answer different questions
 
+<figure class="toy-figure" data-concepts="unsaved-buffer-evaluation, disk-staleness-reading, last-good-buffer-state">
+<div class="toy" data-toy="trace-model" data-model="buffer-vs-disk-freshness" data-title="Which text did the session evaluate?"></div>
+<figcaption>Change the evaluation source, disk verdict and failed-eval path. The buffer hash and the disk probe answer different questions.</figcaption>
+</figure>
+
 ## why
 
 Editor text and disk state answer separate questions.

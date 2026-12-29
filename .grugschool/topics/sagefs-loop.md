@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why
 
 # one message changes state, and effects cross one edge
 
+<figure class="toy-figure" data-concepts="one-message, effect-edge, bounded-summary, source-bound, cycle-by-session, primary-owner">
+<div class="toy" data-toy="trace-model" data-model="sagefs-loop" data-title="What enters the update, and where do effects leave?"></div>
+<figcaption>Change the message, effect edge, summary bound, source hash and cycle lookup. State follows the owning session, not the active pointer.</figcaption>
+</figure>
+
 ## why
 
 SageFs runs editors, file watchers, test cycles and workers in one daemon.

@@ -14,7 +14,7 @@ claims: eval-outcome-closed-union
 
 # name the fields, name the states, carry the failure
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="result-carries-failure">
 <div class="toy" data-toy="result-bind" data-title="Which types does checkSupported inspect?" data-first="Request" data-second="Response" data-error="NotRepresentable"></div>
 <figcaption>Simulate an unsupported protocol type. Result.bind runs the next check only after Ok.</figcaption>
 </figure>

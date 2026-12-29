@@ -12,7 +12,7 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="host-bound-forgetting">
 <div class="toy" data-toy="host-reset" data-title="What survives an FSI host reset?"></div>
 <figcaption>Reset replaces the host. HostBound.Forget clears all four slots that belonged to it.</figcaption>
 </figure>

@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # a debug ticket belongs to one living host
 
+<figure class="toy-figure" data-concepts="debug-hold-liveness, silent-host-bound">
+<div class="toy" data-toy="trace-model" data-model="debug-hold-lifetime" data-title="Which host owns a debug ticket?"></div>
+<figcaption>Change the confirming worker and silent host response. The ticket stays pending while the ceiling reports silence.</figcaption>
+</figure>
+
 ## why
 
 A debug hold has a physical lifetime.

@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # the sandbox walls processes while the daemon keeps owner access
 
+<figure class="toy-figure" data-concepts="process-sandbox, daemon-code-limit, path-tripwire, strict-containment, version-skew">
+<div class="toy" data-toy="trace-model" data-model="sandbox-tripwire" data-title="What does the wall cover, and what does it only report?"></div>
+<figcaption>Move the code, path and build pair. Bubblewrap stops lemming processes; the daemon evaluator stays outside the wall and a tripwire only reports.</figcaption>
+</figure>
+
 ## why
 
 The sandbox is a set of bubblewrap arguments that a test can read.

@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # one mailbox owns every live-test file watch
 
+<figure class="toy-figure" data-concepts="watcher-single-owner, directory-claim-attribution, watcher-edge-bounds">
+<div class="toy" data-toy="trace-model" data-model="watcher-mailbox" data-title="Who owns a watched path?"></div>
+<figcaption>Change the watcher owner, directory claim and bounds. One mailbox serializes state, the deepest claim attributes reloads and timers stay bounded.</figcaption>
+</figure>
+
 ## why
 
 Grug keeps watcher state in one mailbox because file callbacks and timers arrive from other threads.

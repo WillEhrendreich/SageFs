@@ -21,6 +21,11 @@ claims: daemon-entry, daemon-worker-split
 
 The hierarchy in one line: editors, the dashboard and MCP clients talk to the daemon; the daemon holds the session registry and endpoints and spawns one worker per session; each worker launches an isolated FSI host where user code and state live; and the daemon answers clients with HTTP and SSE snapshots of that state.
 
+<figure class="toy-figure" data-concepts="daemon-worker-model, worker-per-session, http-sse-client-edge, separate-fsi-host">
+<div class="toy" data-toy="trace-model" data-model="daemon-worker-process-model" data-title="Which process runs one request?"></div>
+<figcaption>Switch the request, session count and host event. Dashboard reads bypass the worker mailbox; evaluation runs in a separate FSI host.</figcaption>
+</figure>
+
 ## why
 
 SageFs starts one long-running daemon by default.

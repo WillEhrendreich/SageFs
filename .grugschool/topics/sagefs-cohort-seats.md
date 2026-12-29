@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # the panel counts present seats, and the ledger keeps history
 
+<figure class="toy-figure" data-concepts="present-seats, holder-lookup">
+<div class="toy" data-toy="trace-model" data-model="sagefs-cohort-seats" data-title="Do seat counts and claim holders look at the same set?"></div>
+<figcaption>Change the header count and claim holder lookup. Present seats answer who is here; id history answers who held the claim.</figcaption>
+</figure>
+
 ## why
 
 A cohort keeps every member id it has seen so an old claim can still name its holder.

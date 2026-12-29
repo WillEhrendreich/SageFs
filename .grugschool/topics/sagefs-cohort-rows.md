@@ -12,7 +12,7 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="bounded-rows, overflow-line">
 <div class="toy" data-toy="bounded-rows" data-title="Which claims fit in ten rows?"></div>
 <figcaption>In these examples, held claims come before orphaned claims. The header counts every claim, including the hidden ones.</figcaption>
 </figure>

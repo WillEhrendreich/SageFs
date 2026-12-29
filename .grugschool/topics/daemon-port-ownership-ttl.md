@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why
 
 # a daemon needs one address and a bounded life
 
+<figure class="toy-figure" data-concepts="port-precedence, custom-port-lease, owner-start-fence, idle-ttl-liveness">
+<div class="toy" data-toy="trace-model" data-model="daemon-port-ownership-ttl" data-title="Who owns the port, and when may the daemon leave?"></div>
+<figcaption>Follow port precedence, the owner start fence and the idle evidence. Quiet means no clients and no live sessions for the full TTL.</figcaption>
+</figure>
+
 ## why
 
 Grug gives the port one home because the daemon, watchdog and stdio bridge must reach the same process.

@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why, demon-watch
 
 # mcp must answer once and mean what it says
 
+<figure class="toy-figure" data-concepts="session-invalid-heal, single-heal-owner, run-tests-receipt, structured-verdict-tokens, absent-tool-contract, trust-over-exit-zero">
+<div class="toy" data-toy="trace-model" data-model="mcp-bridge-contracts" data-title="Which failure heals, and what does the test receipt prove?"></div>
+<figcaption>Send a bridge error, choose the heal gate, then change the test run and tool catalog.</figcaption>
+</figure>
+
 ## why
 
 Grug heals one narrow bridge failure.

@@ -15,6 +15,11 @@ tools: proof, grill, quiz-why, fit-map
 <figcaption>The keyboard handler and workflow picker work inside the browser-owned shell that survives each morph.</figcaption>
 </figure>
 
+<figure class="toy-figure" data-concepts="keyboard-navigation, post-payload">
+<div class="toy" data-toy="trace-model" data-model="sagefs-workflow-payload" data-title="Where does the workflow target reach the request?"></div>
+<figcaption>Move the shortcut focus rule and workflow payload. Shortcuts leave typing alone, and the target rides the signal into the post.</figcaption>
+</figure>
+
 ## why
 
 The keyboard handler leaves text entry and native controls alone (`SageFs/Dashboard.fs:284#adjustment`).

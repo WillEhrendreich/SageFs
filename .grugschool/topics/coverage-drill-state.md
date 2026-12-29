@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # coverage packs a hierarchy, and one per-session signal picks the drill level
 
+<figure class="toy-figure" data-concepts="drill-signal, coverage-rectangles">
+<div class="toy" data-toy="trace-model" data-model="coverage-drill-state" data-title="How does a coverage click drill without a round trip?"></div>
+<figcaption>Switch the renderer and drill action. One DOM tree holds every level and a per-session signal picks the one shown.</figcaption>
+</figure>
+
 ## why
 
 Coverage is not the test grid.

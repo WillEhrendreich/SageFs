@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why
 
 # find the checkout from the run, then follow a worktree home
 
+<figure class="toy-figure" data-concepts="runtime-repo-root, worktree-sibling-lookup">
+<div class="toy" data-toy="trace-model" data-model="repo-root-resolution" data-title="How does the run find its checkout?"></div>
+<figcaption>Change the root lookup and worktree pointer. Runtime paths follow a moved checkout and the worktree gitdir identifies its main home.</figcaption>
+</figure>
+
 ## why
 
 a worktree carries a .git file instead of a .git directory.

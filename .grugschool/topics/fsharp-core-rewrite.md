@@ -10,6 +10,11 @@ task: core-rewrite-shape-drill
 
 # issue 141 needs a narrow rewrite on the shadow copy
 
+<figure class="toy-figure" data-concepts="same-version-mismatch, selective-member-rewrite, metadata-shape-traps, nested-closure-walk, inline-hint-removal, shadow-copy-libpath">
+<div class="toy" data-toy="trace-model" data-model="fsharp-core-rewrite" data-title="What survives the shadow-copy rewrite?"></div>
+<figcaption>Change the core pair, call shape and rewrite target. A nested closure or raw generic name hides the call; the original project copy stays untouched.</figcaption>
+</figure>
+
 ## why
 
 two FSharp.Core files can carry the same version and still hold different members.

@@ -15,7 +15,7 @@ claims: suite-summary-gate
 
 # a green suite needs a real summary
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="passing-summary, protected-tests">
 <div class="toy" data-toy="suite-proof" data-title="Can a clean exit hide an empty run?"></div>
 <figcaption>Try zero tests with exit 0. Then change a protected test and watch where the run stops.</figcaption>
 </figure>

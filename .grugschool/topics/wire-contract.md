@@ -19,6 +19,11 @@ claims: wire-codec-plan-cache-history, wire-compat-range-gate
   <figcaption>The shared codec proves its shape before the host door opens.</figcaption>
 </figure>
 
+<figure class="toy-figure" data-concepts="shared-wire-boundary, per-type-codec-plan, plan-cache-evidence, typed-decode-errors">
+<div class="toy" data-toy="trace-model" data-model="wire-contract" data-title="What holds the process wire shape fixed?"></div>
+<figcaption>Change the protocol boundary, plan, cache evidence and decode failure. Planning pays off once, and the first error travels back typed.</figcaption>
+</figure>
+
 ## why
 
 malformed input is a value.

@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # the stream proves life, and the snapshot cache keeps its guard
 
+<figure class="toy-figure" data-concepts="heartbeat-proof, snapshot-cache-guard">
+<div class="toy" data-toy="trace-model" data-model="sagefs-dashboard-stream" data-title="When is a heartbeat late or a snapshot unchanged?"></div>
+<figcaption>Change the late heartbeat and identical snapshot responses. A probe decides silence and identical bytes skip the render.</figcaption>
+</figure>
+
 ## why
 
 A late heartbeat is a suspicion, never a verdict (`SageFs/DashboardConnection.fs:3#SUSPICION`).

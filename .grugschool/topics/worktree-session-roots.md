@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why
 
 # a worktree is a session boundary
 
+<figure class="toy-figure" data-concepts="checkout-marker-boundary, deep-route-without-fallback, session-availability-states, warming-is-not-gone">
+<div class="toy" data-toy="trace-model" data-model="worktree-session-roots" data-title="Where does a worktree session end?"></div>
+<figcaption>Change the checkout marker, deep route, missing session and warming state. A nested checkout refuses the old session root while warming stays alive.</figcaption>
+</figure>
+
 ## why
 
 Grug classifies a checkout from the filesystem because routing must work without a `git` subprocess.

@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why
 
 # give a newer project core its own host folder
 
+<figure class="toy-figure" data-concepts="project-core-host-variant, variant-copy-layout">
+<div class="toy" data-toy="trace-model" data-model="fsharp-core-variant" data-title="Where does a newer project FSharp.Core live?"></div>
+<figcaption>Change the variant delivery and folder. The project copy becomes the host's own file in a content-addressed folder.</figcaption>
+</figure>
+
 ## why
 
 a project can pin a newer FSharp.Core.

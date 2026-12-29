@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, fit-map
 
 # one connection names the session it is watching
 
+<figure class="toy-figure" data-concepts="connection-retarget, viewing-signal">
+<div class="toy" data-toy="trace-model" data-model="sagefs-session-target" data-title="Which session does one tab watch?"></div>
+<figcaption>Change the per-tab target and retarget clearing. Each connection carries its own viewing signal and clears stale content first.</figcaption>
+</figure>
+
 ## why
 
 Session choice belongs to one browser connection.

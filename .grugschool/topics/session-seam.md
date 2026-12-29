@@ -21,6 +21,11 @@ claims: session-port-fcs-free
   <figcaption>One seam carries the eval; the token reaches the host.</figcaption>
 </figure>
 
+<figure class="toy-figure" data-concepts="fcs-free-session-port, separate-host-lifetime, post-eval-snapshot, isolated-member-eval">
+<div class="toy" data-toy="trace-model" data-model="session-seam" data-title="What crosses the worker and host seam?"></div>
+<figcaption>Change the port, host lifetime, snapshot timing and member click. The token reaches the isolated host; a worker thread interrupt does not.</figcaption>
+</figure>
+
 ## why
 
 ADR-7 prefers function signatures and module composition.

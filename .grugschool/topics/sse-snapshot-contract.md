@@ -10,6 +10,11 @@ tools: proof, grill, quiz-why, demon-watch, fit-map
 
 # a late SSE client needs a snapshot and a named gap list
 
+<figure class="toy-figure" data-concepts="initial-state-snapshot, snapshot-cadence, derived-client-parity, named-client-gaps">
+<div class="toy" data-toy="trace-model" data-model="sse-snapshot-contract" data-title="How does a late client catch up?"></div>
+<figcaption>Change the joiner, snapshot cadence, parity source and gap handling. A late client starts from a snapshot, and every named gap stays visible.</figcaption>
+</figure>
+
 ## why
 
 ADR-1 sends client reads through SSE and gives late joiners a way to catch up.

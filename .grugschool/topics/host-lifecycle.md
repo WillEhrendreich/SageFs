@@ -10,6 +10,11 @@ task: host-id-routing-drill
 
 # a request owns its id, its cancel, and its ending
 
+<figure class="toy-figure" data-concepts="request-id-routing, one-host-ending, silent-host-recovery, scoped-cancel, bounded-admission">
+<div class="toy" data-toy="trace-model" data-model="host-lifecycle" data-title="How does one call own its id, cancel and ending?"></div>
+<figcaption>Change dispatch, host end, silence, cancel and admission. The first HostEnd settles every pending waiter with the same value.</figcaption>
+</figure>
+
 ## why
 
 a dead host must settle every call.

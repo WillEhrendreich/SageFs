@@ -19,6 +19,11 @@ claims: boot-port-one-resolver
   <figcaption>Settings and port ownership are seated before the clock starts.</figcaption>
 </figure>
 
+<figure class="toy-figure" data-concepts="settings-before-timeouts, one-port, closed-verbs, fail-closed-sweeps">
+<div class="toy" data-toy="trace-model" data-model="sagefs-boot" data-title="What is fixed before the daemon starts work?"></div>
+<figcaption>Change the settings read, port resolver, verb list and temp sweep. Boot fixes one settings snapshot and ownership before the work clock starts.</figcaption>
+</figure>
+
 ## why
 
 This is the lifecycle half of the journey.

@@ -9,6 +9,11 @@ tools: proof, grill, quiz-why
 
 # two binary files, checked writes, explicit readers
 
+<figure class="toy-figure" data-concepts="persistence-file-split, crc-version-contract, atomic-write-one-backup, corruption-quarantine, opaque-format-cost">
+<div class="toy" data-toy="trace-model" data-model="binary-persistence" data-title="Write, verify and read the two state files"></div>
+<figcaption>Change the write, manifest or reader. The backup, quarantine and typed reader show what the bytes prove.</figcaption>
+</figure>
+
 ## why
 
 

@@ -12,7 +12,7 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="name-the-session">
 <div class="toy" data-toy="session-route" data-title="Where will the edit go?"></div>
 <figcaption>A and B stand for valid session IDs. Omit the ID and the route can pick a target only when one session exists.</figcaption>
 </figure>

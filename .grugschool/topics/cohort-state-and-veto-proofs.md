@@ -9,7 +9,7 @@ tools: proof, grill, quiz-why
 
 # cohort authority lives in state that can tell the truth
 
-<figure class="toy-figure">
+<figure class="toy-figure" data-concepts="presence-before-authority, typed-conductor-vacancy, veto-standing-and-state">
 <div class="toy" data-toy="veto-standing" data-title="Who can veto a landing?"></div>
 <figcaption>The veto has a reason. Change the member’s seat and the landing state to see which requests the cohort accepts.</figcaption>
 </figure>
