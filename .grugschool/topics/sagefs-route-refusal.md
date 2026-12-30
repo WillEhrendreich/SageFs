@@ -12,10 +12,9 @@ tools: proof, grill, quiz-why, fit-map
 
 ## why
 
-<figure class="toy-figure" data-concepts="name-the-session">
-<div class="toy" data-toy="session-route" data-title="Where will the edit go?"></div>
-<figcaption>A and B stand for valid session IDs. Omit the ID and the route can pick a target only when one session exists.</figcaption>
-</figure>
+```demo
+{"kind":"decision-gate","concepts":["name-the-session","eval-refusal"],"caption":"Choose the live sessions and the requested id. A write runs only when the route resolves one session; otherwise the refusal names why.","spec":{"source":"SageFs/DashboardTypes.fs:84-105","question":"Which session receives this write?","input":"write request","targets":[{"id":"A","label":"session A"},{"id":"B","label":"session B"}],"refusal":{"id":"refuse","label":"Refused, nothing runs"},"cases":[{"label":"two sessions, no id","outcome":"refuse","result":"AmbiguousSessions: A, B","detail":"Several live sessions and no id would depend on the ambient pointer, so the route refuses and names the candidates.","active":["A","B"]},{"label":"two sessions, id A","outcome":"A","result":"Edit to session A","detail":"The explicit id names a live session, so the request goes to A.","active":["A","B"]},{"label":"two sessions, id B","outcome":"B","result":"Edit to session B","detail":"The explicit id names a live session, so the request goes to B.","active":["A","B"]},{"label":"one session, no id","outcome":"A","result":"Edit to session A","detail":"With exactly one live session there is no ambiguity, so the id may be omitted.","active":["A"]},{"label":"one session, unknown id","outcome":"refuse","result":"SessionNotFound: B","detail":"The registry has only A, so a request naming B fails without running code.","active":["A"]},{"label":"no sessions, no id","outcome":"refuse","result":"NoActiveSessions","detail":"With an empty registry there is no target to pick, so the route refuses.","active":[]}]}}
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
