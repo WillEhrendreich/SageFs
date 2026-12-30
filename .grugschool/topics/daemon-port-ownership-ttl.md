@@ -18,15 +18,32 @@ tools: proof, grill, quiz-why
 
 Grug gives the port one home because the daemon, watchdog and stdio bridge must reach the same process.
 
-<figure class="thesis-diagram">
-  <img src="art/sagefs-boot.svg" alt="A stack of saved-settings sheets and one port rule plug into a stone gate in the top-level do, while help and version leave by a side path.">
-  <figcaption>A port rule and saved settings feed one startup gate. `resolveWith` applies that precedence before ownership is weighed.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: boot
+title: settings and port ownership are seated before work starts
+sub: saved settings, machine tier and one port answer are fixed before a wait begins
+node: cream | saved settings | +data dir; +saved settings; +tier; +snapshot
+node: stone | one port rule | +flag over configured; +environment over saved; +default last
+node: amber | two pins seated | +settings; +port; +no reads past here
+node: moss | work starts | +watchdog; +bridge; +Timeouts first read
+node: rust | side path | +help / version; +skip the probe
+footer: an early read before the pins is the bug the gate refuses.
+caption: A port rule and saved settings feed one startup gate. `resolveWith` applies that precedence before ownership is weighed.
+```
 
-<figure class="thesis-diagram">
-  <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon machine in the centre; dashed lines carry HTTP and SSE snapshots from the daemon to the clients, and a jagged boundary holds an isolated FSI host.">
-  <figcaption>Three client slips feed one daemon machine, with three worker terminals below it and an isolated host beyond a jagged boundary.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: system
+title: one daemon, many sessions
+sub: clients share one daemon; each session gets a worker and an isolated FSI host
+node: cream | clients | +editor; +dashboard; +MCP; shared over HTTP + SSE
+node: amber | daemon | +one per machine; +session registry; +MCP endpoints
+node: moss | worker | +one per session; +talks HTTP to daemon; +owns IFsiSession
+node: rust | isolated FSI host | +separate process; +runs user code; +state stays here
+footer: one daemon owns sessions; workers do the work; user code stays in its own host.
+caption: Three client slips feed one daemon machine, with three worker terminals below it and an isolated host beyond a jagged boundary.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

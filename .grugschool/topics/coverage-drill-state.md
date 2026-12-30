@@ -78,10 +78,17 @@ sed -n '1636,1650p' SageFs/DashboardFragments.fs
 /// render, so a server morph can never reset "where am I" client state.
 ```
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-dock-pin.svg" alt="A server stamps both pin answers, a browser signal picks one, and a binding carries its own id so the morph matches by id.">
-  <figcaption>An id-scoped binding survives a morph by id, so two cards keep separate levels.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: dock
+title: both answers leave the server; one signal picks
+sub: a binding keeps its own id so a morph matches by id, never by slot
+node: cream | server render | +PaneState.decide on two facts; +Unpinned → collapsed; +Pinned → open pane; both in first paint
+node: amber | browser signal | +LivePanePinned keeps open pane; +filter; +pane; +pin
+node: moss | own id, own state | +lb_<hex of name>; +morph matches by id; +never by slot position
+footer: server facts, browser signals and one id per element preserve the dock.
+caption: An id-scoped binding survives a morph by id, so two cards keep separate levels.
+```
 
 The panel scopes the drill signal by session id and renders the levels at one size.
 

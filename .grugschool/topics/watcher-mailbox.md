@@ -34,10 +34,19 @@ The watcher boundary decides whether a save can be seen. A burst settles after t
 
 A callback that mutates watcher state races the debounce drain.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-loop-seam.svg" alt="A SageFsMsg envelope enters a pure update press and an Effect parcel reaches a plate holding worker, session and watcher calls, with the worker's answer looping back as a message.">
-  <figcaption>Watcher calls reach one owner through the message loop.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: loop
+title: one message changes state; effects cross one edge
+sub: one SageFsMsg enters a pure update press; one Effect parcel reaches the edge
+node: cream | SageFsMsg | +one envelope; +no direct field writes
+node: amber | SageFsUpdate | +pure press; +reads message and model
+node: moss | output | +new model state; +Effect (data)
+node: stone | EffectDeps | +worker; +session ops; +watcher; +reply → msg
+note: cycle owned by discovery · bounded while a run streams · source hashes exact buffer text to a blob id
+footer: state changes in the pure core; effects leave through one injected edge.
+caption: Watcher calls reach one owner through the message loop.
+```
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

@@ -19,15 +19,31 @@ task: core-rewrite-shape-drill
 
 two FSharp.Core files can carry the same version and still hold different members.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-wire-plan.svg" alt="Three reply sheets feed one plan for Response; reflection tools rest on a shelf after the first build, and a workbench names PlanSlot and planCache.">
-  <figcaption>Reflection walks the type once and leaves the tools on the shelf. The Cecil walk reaches the nested closure to find the one missing call.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: cached plan
+title: one plan per type, built once
+sub: one first error kept in document order
+node: cream | reply sheets | +reply 1; +reply 2; +reply 3; about 276 KB each
+node: amber | plan for Response | +PlanSlot; +planCache; +lock; +published after children fill
+node: rust | decode stops on first error | +MissingField: document order; +NotJson: broken syntax
+node: moss | later readers | +placeholders until published
+footer: cost is paid once; the reason travels back typed.
+caption: Reflection walks the type once and leaves the tools on the shelf. The Cecil walk reaches the nested closure to find the one missing call.
+```
 
-<figure class="thesis-diagram">
-  <img src="art/http-api-version-gate.svg" alt="An amber bead stops at a release gate whose rail still ends at max 4; after the range moves to max 5 the bead passes.">
-  <figcaption>The gate admits one version inside a declared range. The rewrite retargets the one missing member and leaves the shared call where it is.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: wire change
+title: the wire change crosses before the release
+sub: the plugin moves its api range first; the gate refuses the host until it does
+node: cream | 1 · sagefs.nvim | +compat.lua: min 4, max 5; +old max 4 crossed out; +POST /exec + writeBack; +widen and push first
+node: rust | 2 · release gate --compat | +range still max 4; +apiVersion 5 stops; +UPDATE THE PLUGIN FIRST; +exit 1
+node: moss | 3 · release gate --compat | +range now max 5; +apiVersion 5 inside range; +UNDERSTANDS apiVersion 5; +exit 0
+note: NuGet version equality is a separate ledger; the gate reads the wire contract, apiVersion 5 in 4..5.
+footer: POST /exec gained writeBack; apiVersion moved 4 to 5.
+caption: The gate admits one version inside a declared range. The rewrite retargets the one missing member and leaves the shared call where it is.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -131,10 +147,18 @@ these windows prove the mismatch signal, the narrow retarget rule and the shadow
 
 comparing version strings misses issue 141 because both copies can report the same version.
 
-<figure class="thesis-diagram">
-  <img src="art/hero-sagefs.svg" alt="Three worker terminals sit in a row beneath the daemon, each plugged in by an HTTP line, and a jagged process boundary holds an isolated FSI host with a lit ember core.">
-  <figcaption>The rewritten core lands on the shadow copy before the isolated host behind this boundary starts.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: system
+title: one daemon, many sessions
+sub: clients share one daemon; each session gets a worker and an isolated FSI host
+node: cream | clients | +editor; +dashboard; +MCP; shared over HTTP + SSE
+node: amber | daemon | +one per machine; +session registry; +MCP endpoints
+node: moss | worker | +one per session; +talks HTTP to daemon; +owns IFsiSession
+node: rust | isolated FSI host | +separate process; +runs user code; +state stays here
+footer: one daemon owns sessions; workers do the work; user code stays in its own host.
+caption: The rewritten core lands on the shadow copy before the isolated host behind this boundary starts.
+```
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

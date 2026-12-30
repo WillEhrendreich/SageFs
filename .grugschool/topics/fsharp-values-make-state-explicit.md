@@ -19,24 +19,52 @@ claims: eval-outcome-closed-union
 <figcaption>Simulate an unsupported protocol type. Result.bind runs the next check only after Ok.</figcaption>
 </figure>
 
-<figure class="thesis-diagram">
-<img src="art/diagram-values-states.svg" alt="A named record slip, a wall of four named state doors with no fifth slot, and a two-compartment Result parcel; a match bench below turns every merge-evidence slip into a named answer, and a wildcard slip lies torn beside it">
-<figcaption>A record names its fields. A closed union names its doors. Result carries both halves.</figcaption>
-</figure>
+```diagram
+kind: grid
+cols: 3
+tag: types
+title: name the fields, name the states, carry the failure
+sub: records name fields; closed unions name states; Result carries failure beside success
+node: cream | FsiDiagnostic | +Severity; +ErrorNumber; +Message; +StartLine; one field per fact
+node: amber | EvalOutcome doors | +EvalSucceeded; +EvalFailed; +EvalInterrupted; +EvalNeverRan; no fifth door fits
+node: moss | Result | +Ok carries a value; +Error carries typed failure
+node: stone | match bench byGit | +UnmergedCommits → CleanButUnmerged; +MergeNotDecidable → Unknown; +MergedInto → Merged
+node: rust | wildcard slip | +hides a state; +until a worktree gets it wrong
+node: cream | wildcard-free | +every evidence slip gets its own named answer
+footer: records, closed unions and Result make illegal states hard to write.
+concepts: records-name-fields, closed-unions-name-states, exhaustive-matches-force-changes, result-carries-failure
+caption: A record names its fields. A closed union names its doors. Result carries both halves.
+```
 
 ## why
 
 a record gives related facts one name and one field per fact.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-host-id.svg" alt="A read loop matches each reply to its id and lists every Response case with no wildcard; a silence ceiling leaves one ticket on the pending board.">
-  <figcaption>The read loop names every case and leaves no wildcard. byGit answers every merge-evidence case the same way.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: routing
+title: an id, a waiter, one ending
+sub: cancel rides the same id; grace decides who settles the ticket
+node: cream | dispatch desk | +fresh int64 id; +stamp waiter on pending board
+node: stone | pending board | +id 41 → waiter; +id 42 → waiter; +id 43 → silent, still here
+node: moss | read loop routes by id | +every Response case listed; +no wildcard; +new case fails the build
+node: amber | admission and ending | +256 calls wait; +full → named refusal; +first HostEnd sweeps all
+footer: silence ceiling reports HostSilent and keeps the ticket.
+caption: The read loop names every case and leaves no wildcard. byGit answers every merge-evidence case the same way.
+```
 
-<figure class="thesis-diagram">
-  <img src="art/wire-contract.svg" alt="One protocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
-  <figcaption>A typed NotRepresentable seal stops at the shape gate. Result carries that failure in the same channel as success.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: protocol
+title: one source sheet, cut into two processes
+sub: a check at host start stops an unsupported shape before a reply
+node: cream | FsiProtocol.fs | +Request / Response; +BCL + FSharp.Core only; +one source ships in both processes
+node: amber | worker | +SageFs.Core; +one plan per type; +later values ride through it
+node: stone | isolated host | +checkSupported at host start; +NotRepresentable stops before a reply
+node: rust | door stays shut | +unsupported shape never reaches a reply
+footer: the shape is proved before the host takes a request.
+caption: A typed NotRepresentable seal stops at the shape gate. Result carries that failure in the same channel as success.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

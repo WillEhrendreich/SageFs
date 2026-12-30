@@ -19,10 +19,21 @@ tools: proof, grill, quiz-why, fit-map
 
 The classifier turns measured facts into one closed outcome.
 
-<figure class="thesis-diagram">
-  <img src="art/diagram-values-states.svg" alt="A paper-cutout diagram: one diagnostic slip with four labelled compartments feeds a timber wall of four named eval doors with no fifth; a value-or-typed-error parcel sits beside them, and a bench turns merge evidence into one named answer.">
-  <figcaption>Measured facts land in one closed outcome. The vocabulary names every case, so a new failure cannot slip through as prose.</figcaption>
-</figure>
+```diagram
+kind: grid
+cols: 3
+tag: types
+title: name the fields, name the states, carry the failure
+sub: records name fields; closed unions name states; Result carries failure beside success
+node: cream | FsiDiagnostic | +Severity; +ErrorNumber; +Message; +StartLine; one field per fact
+node: amber | EvalOutcome doors | +EvalSucceeded; +EvalFailed; +EvalInterrupted; +EvalNeverRan; no fifth door fits
+node: moss | Result | +Ok carries a value; +Error carries typed failure
+node: stone | match bench byGit | +UnmergedCommits → CleanButUnmerged; +MergeNotDecidable → Unknown; +MergedInto → Merged
+node: rust | wildcard slip | +hides a state; +until a worktree gets it wrong
+node: cream | wildcard-free | +every evidence slip gets its own named answer
+footer: records, closed unions and Result make illegal states hard to write.
+caption: Measured facts land in one closed outcome. The vocabulary names every case, so a new failure cannot slip through as prose.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

@@ -19,10 +19,19 @@ tools: proof, grill, quiz-why, fit-map
 
 The sandbox is a set of bubblewrap arguments that a test can read.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-hygiene-decisions.svg" alt="A facts slip feeds a pure standing press, a plan ticket holds one confirmation clip, and a Guard arch admits a path inside a managed root while refusing one that escapes.">
-  <figcaption>Containment admits the exact root or a child and refuses a prefix lookalike.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: hygiene
+title: decide from facts before touching a disk
+sub: a decision from facts, a confirmation for one plan, and a path that stays put
+node: cream | facts at the edge | +git status; +process table; +size · owner liveness; decides nothing
+node: stone | standingOf | +total · no disk; +same facts, same answer
+node: amber | what a standing allows | +Reclaimable: one confirm; +NeedsReview: rescue cmd; +Untouchable: left alone; +unknown: stays shut
+node: moss | plan and afterLook | +safeOnly confirms shown id; +identity still same?; +fresh standing reclaimable?
+node: rust | Guard inside root | +symlink escapes refused; +operations run last
+footer: changed after the plan? skip; never operate.
+caption: Containment admits the exact root or a child and refuses a prefix lookalike.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

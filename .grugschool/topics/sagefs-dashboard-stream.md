@@ -19,10 +19,17 @@ tools: proof, grill, quiz-why, fit-map
 
 A late heartbeat is a suspicion, never a verdict (`SageFs/DashboardConnection.fs:3#SUSPICION`).
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="A shell shelf holds a connection monitor and hard and soft banners outside the region a stream replaces.">
-  <figcaption>The shell shows its connection state; a late heartbeat is a suspicion, not a verdict.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: dashboard
+title: one region morphs; the shell keeps browser state
+sub: shell state sits outside #main; native open state stays inside
+node: cream | shell: browser state | +connection monitor · banners; +OutputPinned; +elapsed clock; +dock filter and pins; +declared once, outside #main
+node: moss | #main region | +server-rendered snapshot; +one render per push; +SSE push morphs this region only; +browser keeps one diff job
+node: amber | native <details> | +open → summary; +data-preserve-attr: open; +bound signal reverts the click
+footer: a morph never resets shell signals; open state remains the element own.
+caption: The shell shows its connection state; a late heartbeat is a suspicion, not a verdict.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

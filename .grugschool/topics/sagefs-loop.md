@@ -18,10 +18,19 @@ tools: proof, grill, quiz-why
 
 SageFs runs editors, file watchers, test cycles and workers in one daemon.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-loop-seam.svg" alt="One SageFsMsg envelope enters a pure SageFsUpdate press that emits new state and an Effect parcel. The parcel reaches an EffectDeps plate with worker, session and watcher slots, and the answer loops back as a message. Below, a cycle rack keys state to the session that owns discovery, a sack bounds counts and reasons, and a tag hashes the exact buffer bytes.">
-  <figcaption>One message in, effects out at one edge, and state kept per session inside bounds.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: loop
+title: one message changes state; effects cross one edge
+sub: one SageFsMsg enters a pure update press; one Effect parcel reaches the edge
+node: cream | SageFsMsg | +one envelope; +no direct field writes
+node: amber | SageFsUpdate | +pure press; +reads message and model
+node: moss | output | +new model state; +Effect (data)
+node: stone | EffectDeps | +worker; +session ops; +watcher; +reply → msg
+note: cycle owned by discovery · bounded while a run streams · source hashes exact buffer text to a blob id
+footer: state changes in the pure core; effects leave through one injected edge.
+caption: One message in, effects out at one edge, and state kept per session inside bounds.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -62,10 +71,18 @@ Hashing the file records text the session never evaluated. Hash the exact buffer
 
 ## where it fits
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-host-id.svg" alt="An admission gate caps waiting calls at 256; a silence ceiling reports HostSilent while its ticket stays on the pending board.">
-  <figcaption>The admission gate caps waiting calls and the ceiling leaves a ticket pending. The live sack caps counts and reasons so one run stays small.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: routing
+title: an id, a waiter, one ending
+sub: cancel rides the same id; grace decides who settles the ticket
+node: cream | dispatch desk | +fresh int64 id; +stamp waiter on pending board
+node: stone | pending board | +id 41 → waiter; +id 42 → waiter; +id 43 → silent, still here
+node: moss | read loop routes by id | +every Response case listed; +no wildcard; +new case fails the build
+node: amber | admission and ending | +256 calls wait; +full → named refusal; +first HostEnd sweeps all
+footer: silence ceiling reports HostSilent and keeps the ticket.
+caption: The admission gate caps waiting calls and the ceiling leaves a ticket pending. The live sack caps counts and reasons so one run stays small.
+```
 
 Read `sagefs-boot` first for the settings in place before the first message. Then read `SageFs/SageFsApp.fs` from `SageFsMsg` through `SageFsUpdate`, and `SageFs/SageFsEffectHandler.fs` from `EffectDeps` through `execute`. `sagefs-dashboard-shell` reads the model through per-session queries. `sagefs-mcp` joins the same message path.
 

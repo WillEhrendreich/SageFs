@@ -20,10 +20,17 @@ tools: proof, grill, quiz-why, fit-map
 
 `SageFsModel` and `SageFsUpdate` drive the daemon and the retained TUI (`SageFs/SageFsApp.fs:155#unified`).
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-dock-pin.svg" alt="A server sheet stamps an unpinned collapsed bar and a pinned open pane; a LivePanePinned signal points at the pane the browser keeps.">
-  <figcaption>The server stamps both pin answers and one browser signal picks the open pane. The shell keeps its signals outside the region a morph replaces.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: dock
+title: both answers leave the server; one signal picks
+sub: a binding keeps its own id so a morph matches by id, never by slot
+node: cream | server render | +PaneState.decide on two facts; +Unpinned → collapsed; +Pinned → open pane; both in first paint
+node: amber | browser signal | +LivePanePinned keeps open pane; +filter; +pane; +pin
+node: moss | own id, own state | +lb_<hex of name>; +morph matches by id; +never by slot position
+footer: server facts, browser signals and one id per element preserve the dock.
+caption: The server stamps both pin answers and one browser signal picks the open pane. The shell keeps its signals outside the region a morph replaces.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -58,10 +65,18 @@ Open-state handled as a bound signal fights a real summary click: the reactive b
 
 Read `sagefs-loop` first for the model and effect edge that feed the snapshots. This page is the shape every dashboard lesson renders into. `sagefs-session-target` names the session a connection watches, `sagefs-route-refusal` refuses an unnamed mutation, `sagefs-encoding-sinks` moves outside text across the render, `sagefs-theme-vars` repaints, and `sagefs-workflow-payload` sends a pick.
 
-<figure class="thesis-diagram">
-  <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon in the centre, with three workers beneath it and an isolated FSI host behind a process boundary; dotted lines carry snapshots back to the clients.">
-  <figcaption>The dashboard is one of the clients that read the daemon through HTTP and snapshots.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: system
+title: one daemon, many sessions
+sub: clients share one daemon; each session gets a worker and an isolated FSI host
+node: cream | clients | +editor; +dashboard; +MCP; shared over HTTP + SSE
+node: amber | daemon | +one per machine; +session registry; +MCP endpoints
+node: moss | worker | +one per session; +talks HTTP to daemon; +owns IFsiSession
+node: rust | isolated FSI host | +separate process; +runs user code; +state stays here
+footer: one daemon owns sessions; workers do the work; user code stays in its own host.
+caption: The dashboard is one of the clients that read the daemon through HTTP and snapshots.
+```
 
 ## try it
 
@@ -91,10 +106,19 @@ sed -n '385,401p' SageFs/Dashboard.fs
       // A notice for the first paint (`renderLanding` says why it fell back). Out here beside #main, so the stream's morph of
 ```
 
-<figure class="thesis-diagram">
-  <img src="art/diagram-daemon-worker.svg" alt="Three clients connect by HTTP to one daemon; per-session workers sit beneath it and an isolated FSI host sits behind a process boundary, with dashed roads carrying snapshots back.">
-  <figcaption>The dashed roads carry HTTP and SSE snapshots from the daemon to each client. The dashboard is one of those clients.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: processes
+title: one daemon owns every session
+sub: a worker crash never takes the daemon or another session with it
+node: cream | clients | +editor; +dashboard; +MCP
+node: amber | daemon | +one mailbox; +session registry; +respawns workers
+node: moss | worker A | +session A; +FSI host process
+node: moss | worker B | +session B; +FSI host process
+note: crash → daemon respawns a fresh worker; user code and state stay in the FSI host.
+footer: HTTP asks out · SSE streams state back.
+caption: The dashed roads carry HTTP and SSE snapshots from the daemon to each client. The dashboard is one of those clients.
+```
 
 Open state is owned by the native element, and the morph keeps the attribute instead of a signal.
 

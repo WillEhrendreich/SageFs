@@ -18,10 +18,19 @@ tools: proof, grill, quiz-why
 
 a worktree carries a .git file instead of a .git directory.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-hygiene-decisions.svg" alt="a paper-cutout assembly line: a facts slip feeds a pure standing press that sorts into three doors; a plan ticket carries a plan id and one confirmation clip; a guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it.">
-  <figcaption>a plan ticket holds one confirmation clip, and a guard arch admits a path inside a managed root.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: hygiene
+title: decide from facts before touching a disk
+sub: a decision from facts, a confirmation for one plan, and a path that stays put
+node: cream | facts at the edge | +git status; +process table; +size · owner liveness; decides nothing
+node: stone | standingOf | +total · no disk; +same facts, same answer
+node: amber | what a standing allows | +Reclaimable: one confirm; +NeedsReview: rescue cmd; +Untouchable: left alone; +unknown: stays shut
+node: moss | plan and afterLook | +safeOnly confirms shown id; +identity still same?; +fresh standing reclaimable?
+node: rust | Guard inside root | +symlink escapes refused; +operations run last
+footer: changed after the plan? skip; never operate.
+caption: a plan ticket holds one confirmation clip, and a guard arch admits a path inside a managed root.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -80,10 +89,19 @@ guessing another main checkout makes an unreadable pointer worse. mainCheckoutRo
 
 read this page before fixture code or workspace cleanup. `host-build-cache` uses the resolved working directory to choose the project's SDK. `hygiene-decisions` consumes paths that can name either a main checkout or a worktree. `wire-contract` starts after the host location is settled.
 
-<figure class="thesis-diagram">
-  <img src="art/sagefs-boot.svg" alt="Saved settings sheets and one port rule plug into a stone gate while the work clock stays dark and help and version leave by a side path.">
-  <figcaption>Saved settings and one port rule plug into a stone gate while the work clock stays dark.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: boot
+title: settings and port ownership are seated before work starts
+sub: saved settings, machine tier and one port answer are fixed before a wait begins
+node: cream | saved settings | +data dir; +saved settings; +tier; +snapshot
+node: stone | one port rule | +flag over configured; +environment over saved; +default last
+node: amber | two pins seated | +settings; +port; +no reads past here
+node: moss | work starts | +watchdog; +bridge; +Timeouts first read
+node: rust | side path | +help / version; +skip the probe
+footer: an early read before the pins is the bug the gate refuses.
+caption: Saved settings and one port rule plug into a stone gate while the work clock stays dark.
+```
 
 ## try it
 

@@ -19,10 +19,18 @@ tools: proof, grill, quiz-why, fit-map
 
 A debug hold has a physical lifetime.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-host-id.svg" alt="A dispatch desk stamps each call with an id on a pending board; a silence ceiling reports HostSilent while the ticket stays on the board, and any host line clears the pulse.">
-  <figcaption>A silent host keeps its ticket pending while the ceiling decides.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: routing
+title: an id, a waiter, one ending
+sub: cancel rides the same id; grace decides who settles the ticket
+node: cream | dispatch desk | +fresh int64 id; +stamp waiter on pending board
+node: stone | pending board | +id 41 → waiter; +id 42 → waiter; +id 43 → silent, still here
+node: moss | read loop routes by id | +every Response case listed; +no wildcard; +new case fails the build
+node: amber | admission and ending | +256 calls wait; +full → named refusal; +first HostEnd sweeps all
+footer: silence ceiling reports HostSilent and keeps the ticket.
+caption: A silent host keeps its ticket pending while the ceiling decides.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

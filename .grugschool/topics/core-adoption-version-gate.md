@@ -19,10 +19,17 @@ tools: proof, grill, quiz-why, demon-watch, fit-map
 
 Grug moves adoption before process spawn because the native host binder wins before managed load hooks can.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-core-rewrite.svg" alt="Host core and project core both carry version 13.1; the shorter file is the stale copy.">
-  <figcaption>Same version, different bytes: the write time decides which copy is stale.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: shadow core
+title: same version, different length, one narrow cut
+sub: the host core stays untouched; only the project shadow copy changes
+node: cream | cores disagree | +host core: 13.1, shorter; +project core: 13.1, longer; +length shows a difference, not the missing call
+node: stone | method-key ledger | +project keys minus host keys; +walk nested types; +generic params keyed by position
+node: moss | shadow copy | +strip optimization hints; +retarget missing call only; +renamed core beside it; +--lib, not -r
+footer: find one missing member on the shadow build, retarget it, leave the host core alone.
+caption: Same version, different bytes: the write time decides which copy is stale.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -41,10 +48,18 @@ The dangerous case has the same version. `isStaleCopy` names equal version, diff
 
 A version-only gate waves an older same-version Core into the worker.
 
-<figure class="thesis-diagram">
-  <img src="art/hero-sagefs.svg" alt="Three clients feed one daemon; the daemon fans out to a row of workers, and one isolated FSI host sits beyond a jagged process boundary.">
-  <figcaption>Three worker terminals plug into one daemon, and an isolated FSI host sits beyond a jagged process boundary.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: system
+title: one daemon, many sessions
+sub: clients share one daemon; each session gets a worker and an isolated FSI host
+node: cream | clients | +editor; +dashboard; +MCP; shared over HTTP + SSE
+node: amber | daemon | +one per machine; +session registry; +MCP endpoints
+node: moss | worker | +one per session; +talks HTTP to daemon; +owns IFsiSession
+node: rust | isolated FSI host | +separate process; +runs user code; +state stays here
+footer: one daemon owns sessions; workers do the work; user code stays in its own host.
+caption: Three worker terminals plug into one daemon, and an isolated FSI host sits beyond a jagged process boundary.
+```
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

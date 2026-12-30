@@ -19,10 +19,19 @@ tools: proof, grill, quiz-why, demon-watch, fit-map
 
 ADR-1 sends client reads through SSE and gives late joiners a way to catch up.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-loop-seam.svg" alt="One message changes state inside a pure update; effects cross one edge back as data.">
-  <figcaption>State changes cross one edge, and a late client starts from the snapshot, not an empty guess.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: loop
+title: one message changes state; effects cross one edge
+sub: one SageFsMsg enters a pure update press; one Effect parcel reaches the edge
+node: cream | SageFsMsg | +one envelope; +no direct field writes
+node: amber | SageFsUpdate | +pure press; +reads message and model
+node: moss | output | +new model state; +Effect (data)
+node: stone | EffectDeps | +worker; +session ops; +watcher; +reply → msg
+note: cycle owned by discovery · bounded while a run streams · source hashes exact buffer text to a blob id
+footer: state changes in the pure core; effects leave through one injected edge.
+caption: State changes cross one edge, and a late client starts from the snapshot, not an empty guess.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

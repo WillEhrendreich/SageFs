@@ -15,10 +15,18 @@ claims: wire-compat-range-gate, plugin-first-release-order
 
 # a package version is not a wire contract
 
-<figure class="thesis-diagram">
-  <img src="art/http-api-version-gate.svg" alt="A version bead passes a plugin-first gate on a paper range rail after the plugin is updated, then reaches the host gate.">
-  <figcaption>The plugin understands the new wire version before the host accepts it.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: wire change
+title: the wire change crosses before the release
+sub: the plugin moves its api range first; the gate refuses the host until it does
+node: cream | 1 · sagefs.nvim | +compat.lua: min 4, max 5; +old max 4 crossed out; +POST /exec + writeBack; +widen and push first
+node: rust | 2 · release gate --compat | +range still max 4; +apiVersion 5 stops; +UPDATE THE PLUGIN FIRST; +exit 1
+node: moss | 3 · release gate --compat | +range now max 5; +apiVersion 5 inside range; +UNDERSTANDS apiVersion 5; +exit 0
+note: NuGet version equality is a separate ledger; the gate reads the wire contract, apiVersion 5 in 4..5.
+footer: POST /exec gained writeBack; apiVersion moved 4 to 5.
+caption: The plugin understands the new wire version before the host accepts it.
+```
 
 <figure class="toy-figure" data-concepts="api-version-contract, plugin-first-wire, compat-release-refusal">
 <div class="toy" data-toy="trace-model" data-model="http-api-version-gate" data-title="Does package version equal wire compatibility?"></div>
@@ -29,10 +37,19 @@ claims: wire-compat-range-gate, plugin-first-release-order
 
 The release version and the wire compatibility live on two different ledgers, and grug keeps them apart.
 
-<figure class="thesis-diagram">
-  <img src="art/sagefs-boot.svg" alt="Saved settings sheets and one port rule plug into a stone gate; the work clock stays dark while that gate is closed.">
-  <figcaption>Boot seats settings and one port rule before work begins. The release gate seats the plugin range before the host version passes.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: boot
+title: settings and port ownership are seated before work starts
+sub: saved settings, machine tier and one port answer are fixed before a wait begins
+node: cream | saved settings | +data dir; +saved settings; +tier; +snapshot
+node: stone | one port rule | +flag over configured; +environment over saved; +default last
+node: amber | two pins seated | +settings; +port; +no reads past here
+node: moss | work starts | +watchdog; +bridge; +Timeouts first read
+node: rust | side path | +help / version; +skip the probe
+footer: an early read before the pins is the bug the gate refuses.
+caption: Boot seats settings and one port rule before work begins. The release gate seats the plugin range before the host version passes.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -65,10 +82,18 @@ Updating the daemon first breaks the plugin in the gap between releases. The ord
 
 ## where it fits
 
-<figure class="thesis-diagram">
-  <img src="art/wire-contract.svg" alt="One protocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
-  <figcaption>The shape gate holds the host door shut for an unsupported shape. The plugin range holds the release shut until its calls match.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: protocol
+title: one source sheet, cut into two processes
+sub: a check at host start stops an unsupported shape before a reply
+node: cream | FsiProtocol.fs | +Request / Response; +BCL + FSharp.Core only; +one source ships in both processes
+node: amber | worker | +SageFs.Core; +one plan per type; +later values ride through it
+node: stone | isolated host | +checkSupported at host start; +NotRepresentable stops before a reply
+node: rust | door stays shut | +unsupported shape never reaches a reply
+footer: the shape is proved before the host takes a request.
+caption: The shape gate holds the host door shut for an unsupported shape. The plugin range holds the release shut until its calls match.
+```
 
 Read `daemon-worker-process-model` first: the HTTP endpoints this version names are the daemon edge that lesson draws. `mcp-bridge-and-test-contracts` comes after; the stdio bridge rides the same daemon but heals a dead session id at its own layer, and it does not consult `apiVersion` to do it.
 

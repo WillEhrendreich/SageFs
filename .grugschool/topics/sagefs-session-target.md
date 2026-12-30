@@ -19,10 +19,18 @@ tools: proof, grill, quiz-why, fit-map
 
 Session choice belongs to one browser connection.
 
-<figure class="thesis-diagram">
-  <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon in the centre, with three workers beneath it and an isolated FSI host behind a process boundary; dotted lines carry snapshots back to the clients.">
-  <figcaption>Each client reaches the daemon through its own line, carrying the session it watches.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: system
+title: one daemon, many sessions
+sub: clients share one daemon; each session gets a worker and an isolated FSI host
+node: cream | clients | +editor; +dashboard; +MCP; shared over HTTP + SSE
+node: amber | daemon | +one per machine; +session registry; +MCP endpoints
+node: moss | worker | +one per session; +talks HTTP to daemon; +owns IFsiSession
+node: rust | isolated FSI host | +separate process; +runs user code; +state stays here
+footer: one daemon owns sessions; workers do the work; user code stays in its own host.
+caption: Each client reaches the daemon through its own line, carrying the session it watches.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

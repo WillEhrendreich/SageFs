@@ -20,10 +20,18 @@ task: mcp-tool-gate-drill
 
 Every MCP tool routes through the session manager.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-host-id.svg" alt="A dispatch desk stamps ids, an admission gate refuses a full queue, and a read loop matches each reply to its waiter.">
-  <figcaption>An admission gate refuses when it is full and the read loop routes each reply by id. A tool call reaches one worker through four gates.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: routing
+title: an id, a waiter, one ending
+sub: cancel rides the same id; grace decides who settles the ticket
+node: cream | dispatch desk | +fresh int64 id; +stamp waiter on pending board
+node: stone | pending board | +id 41 → waiter; +id 42 → waiter; +id 43 → silent, still here
+node: moss | read loop routes by id | +every Response case listed; +no wildcard; +new case fails the build
+node: amber | admission and ending | +256 calls wait; +full → named refusal; +first HostEnd sweeps all
+footer: silence ceiling reports HostSilent and keeps the ticket.
+caption: An admission gate refuses when it is full and the read loop routes each reply by id. A tool call reaches one worker through four gates.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -64,10 +72,18 @@ A blocking send to every subscriber lets one stalled reader stop the rest. A fix
 
 ## where it fits
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-wire-plan.svg" alt="Three large replies pass through one plan for Response; reflection tools sit aside after the first build, and malformed input lands in MissingField or NotJson trays.">
-  <figcaption>One plan carries later replies and bad shapes land in typed trays. The fan-out ledger keeps each connection's buffered writes bounded.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: cached plan
+title: one plan per type, built once
+sub: one first error kept in document order
+node: cream | reply sheets | +reply 1; +reply 2; +reply 3; about 276 KB each
+node: amber | plan for Response | +PlanSlot; +planCache; +lock; +published after children fill
+node: rust | decode stops on first error | +MissingField: document order; +NotJson: broken syntax
+node: moss | later readers | +placeholders until published
+footer: cost is paid once; the reason travels back typed.
+caption: One plan carries later replies and bad shapes land in typed trays. The fan-out ledger keeps each connection's buffered writes bounded.
+```
 
 Read `sagefs-loop` first for the message path a tool call joins. Then read `SageFs/Mcp.fs` for routing, `SageFs/McpAmbientCaller.fs` and `SageFs.Core/MemberTable.fs` for identity, and `SageFs/McpTools.fs` for typed refusals. `SageFs/McpServer.fs` and `SageFs.Core/McpFanout.fs` own delivery. `confirmation-boundary-owner` names the two decisions before a tool body runs.
 

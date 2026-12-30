@@ -166,10 +166,18 @@ sed -n '48,62p' SageFs.Core/Features/DaemonPersistence.fs
 
 the format is opaque. a person cannot read it with cat, and another tool needs a reader or a deliberate export (docs/architecture-decisions.md:84#opaque). CRC proves that the bytes match the stored checksum. it does not prove who wrote them, that a hostile writer kept the original meaning, or that the records describe reality.
 
-<figure class="thesis-diagram">
-  <img src="art/http-api-version-gate.svg" alt="A version bead on a paper rail stops at a release gate until the plugin range includes it; the gate then admits the bead.">
-  <figcaption>The release gate admits a bead only inside the declared range. The reader checks a file version before it trusts the payload.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: wire change
+title: the wire change crosses before the release
+sub: the plugin moves its api range first; the gate refuses the host until it does
+node: cream | 1 · sagefs.nvim | +compat.lua: min 4, max 5; +old max 4 crossed out; +POST /exec + writeBack; +widen and push first
+node: rust | 2 · release gate --compat | +range still max 4; +apiVersion 5 stops; +UPDATE THE PLUGIN FIRST; +exit 1
+node: moss | 3 · release gate --compat | +range now max 5; +apiVersion 5 inside range; +UNDERSTANDS apiVersion 5; +exit 0
+note: NuGet version equality is a separate ledger; the gate reads the wire contract, apiVersion 5 in 4..5.
+footer: POST /exec gained writeBack; apiVersion moved 4 to 5.
+caption: The release gate admits a bead only inside the declared range. The reader checks a file version before it trusts the payload.
+```
 
 </details>
 

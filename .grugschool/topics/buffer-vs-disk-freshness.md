@@ -19,10 +19,19 @@ tools: proof, grill, quiz-why, fit-map
 
 Editor text and disk state answer separate questions.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-loop-seam.svg" alt="A message enters a pure update press; a side path carries browser signals, and a bounded summary sack keeps counts while a source-bound tag hashes the exact buffer bytes.">
-  <figcaption>One path binds the exact buffer bytes; the disk probe reads write times.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: loop
+title: one message changes state; effects cross one edge
+sub: one SageFsMsg enters a pure update press; one Effect parcel reaches the edge
+node: cream | SageFsMsg | +one envelope; +no direct field writes
+node: amber | SageFsUpdate | +pure press; +reads message and model
+node: moss | output | +new model state; +Effect (data)
+node: stone | EffectDeps | +worker; +session ops; +watcher; +reply → msg
+note: cycle owned by discovery · bounded while a run streams · source hashes exact buffer text to a blob id
+footer: state changes in the pure core; effects leave through one injected edge.
+caption: One path binds the exact buffer bytes; the disk probe reads write times.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

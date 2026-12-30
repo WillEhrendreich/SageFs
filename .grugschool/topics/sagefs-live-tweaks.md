@@ -19,10 +19,21 @@ tools: proof, grill, quiz-why, fit-map
 
 A live binding row shows what it knows and offers the control that fits that state.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-live-tweaks.svg" alt="One live row carries its state in one exhaustive label, tone and sentence; a drag value lives in a client signal.">
-  <figcaption>Each row states what it knows; a panel with no safe control says why.</figcaption>
-</figure>
+```diagram
+kind: grid
+cols: 2
+tag: live rows
+title: say what you know, refuse what changed
+sub: one pure decision picks a word, tone and sentence; the write checks the address it saw
+node: cream | one live row | +one exhaustive match on PersistenceState; +state has a word; +no safe control: say why; +drag value lives in a client signal
+node: stone | the write checks its address | +saved text vs file now; +same text → write; +StaleAddress → nothing written
+node: moss | Shown | +draw the panel
+node: amber | Hidden | +reason and next step
+node: rust | Quiet | +empty node, stable id
+footer: the decision stays pure; the markup draws exactly one answer.
+concepts: state-said-once, panel-presence, readable-rectangles
+caption: Each row states what it knows; a panel with no safe control says why.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -83,10 +94,17 @@ sed -n '233,241p' SageFs/LiveBindingsTweakView.fs
       Detail = sprintf "The file changed after this row was drawn. The row showed %s, and %s. Nothing was written." stale.Seen.Text nowText }
 ```
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-dock-pin.svg" alt="A server stamps both pin answers for a live binding; a signal points at the one the browser keeps, and a binding carries its own id so a mutation observer can flash a changed preview.">
-  <figcaption>A binding carries its own id, and the morph matches that id across a snapshot.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: dock
+title: both answers leave the server; one signal picks
+sub: a binding keeps its own id so a morph matches by id, never by slot
+node: cream | server render | +PaneState.decide on two facts; +Unpinned → collapsed; +Pinned → open pane; both in first paint
+node: amber | browser signal | +LivePanePinned keeps open pane; +filter; +pane; +pin
+node: moss | own id, own state | +lb_<hex of name>; +morph matches by id; +never by slot position
+footer: server facts, browser signals and one id per element preserve the dock.
+caption: A binding carries its own id, and the morph matches that id across a snapshot.
+```
 
 The renderer asks the pure context for each decision. It does not invent a second visibility rule in markup.
 

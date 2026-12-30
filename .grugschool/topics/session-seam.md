@@ -16,10 +16,18 @@ claims: session-port-fcs-free
 
 # the worker asks a session port, not a compiler service
 
-<figure class="thesis-diagram">
-  <img src="art/session-seam.svg" alt="A worker's IFsiSession port sends one evaluation and its cancel token through a rock seam to an isolated host while a thread interrupt stops at the seam.">
-  <figcaption>One seam carries the eval; the token reaches the host.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: seam
+title: the seam: one port, one connection
+sub: the worker thread waits; the token reaches the host, and the host says when the eval stops
+node: cream | worker | +IFsiSession port; +no compiler type above; +thread.Interrupt barred here
+node: amber | one connection | +Eval(code, token); +cancel token travels to host
+node: stone | isolated host | +SeparateHost(host.Ended); +snapshot after reply; +generation advances here
+node: moss | result | +host owns eval; +worker waits; +host says when it ends
+footer: one rope: eval out, cancel token out, snapshot and ending back.
+caption: One seam carries the eval; the token reaches the host.
+```
 
 <figure class="toy-figure" data-concepts="fcs-free-session-port, separate-host-lifetime, post-eval-snapshot, isolated-member-eval">
 <div class="toy" data-toy="trace-model" data-model="session-seam" data-title="What crosses the worker and host seam?"></div>
@@ -30,10 +38,18 @@ claims: session-port-fcs-free
 
 ADR-7 prefers function signatures and module composition.
 
-<figure class="thesis-diagram">
-  <img src="art/wire-contract.svg" alt="One protocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
-  <figcaption>The protocol sheet crosses into both processes with one gate at the host door. The worker-facing session port stays narrow across that same boundary.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: protocol
+title: one source sheet, cut into two processes
+sub: a check at host start stops an unsupported shape before a reply
+node: cream | FsiProtocol.fs | +Request / Response; +BCL + FSharp.Core only; +one source ships in both processes
+node: amber | worker | +SageFs.Core; +one plan per type; +later values ride through it
+node: stone | isolated host | +checkSupported at host start; +NotRepresentable stops before a reply
+node: rust | door stays shut | +unsupported shape never reaches a reply
+footer: the shape is proved before the host takes a request.
+caption: The protocol sheet crosses into both processes with one gate at the host door. The worker-facing session port stays narrow across that same boundary.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -120,10 +136,18 @@ these windows prove the worker boundary and the two implementations' answers. th
 
 leaking FsiEvaluationSession through the worker contract ties every caller to one SDK's compiler service.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-host-id.svg" alt="A cancel travels with the request's id through a grace check while the pending board still holds that id for its waiter.">
-  <figcaption>The cancel travels with the id through the grace check. The host owns the remote eval and sends the answer back through that id.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: routing
+title: an id, a waiter, one ending
+sub: cancel rides the same id; grace decides who settles the ticket
+node: cream | dispatch desk | +fresh int64 id; +stamp waiter on pending board
+node: stone | pending board | +id 41 → waiter; +id 42 → waiter; +id 43 → silent, still here
+node: moss | read loop routes by id | +every Response case listed; +no wildcard; +new case fails the build
+node: amber | admission and ending | +256 calls wait; +full → named refusal; +first HostEnd sweeps all
+footer: silence ceiling reports HostSilent and keeps the ticket.
+caption: The cancel travels with the id through the grace check. The host owns the remote eval and sends the answer back through that id.
+```
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

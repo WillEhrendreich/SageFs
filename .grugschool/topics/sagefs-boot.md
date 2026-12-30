@@ -14,10 +14,20 @@ claims: boot-port-one-resolver
 
 # boot fixes settings and ownership before work starts
 
-<figure class="thesis-diagram">
-  <img src="art/sagefs-boot.svg" alt="Saved settings sheets and one port rule seat two pins in a stone gate while the clock for work stays dark on the far side.">
-  <figcaption>Settings and port ownership are seated before the clock starts.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: boot
+title: settings and port ownership are seated before work starts
+sub: saved settings, machine tier and one port answer are fixed before a wait begins
+node: cream | saved settings | +data dir; +saved settings; +tier; +snapshot
+node: stone | one port rule | +flag over configured; +environment over saved; +default last
+node: amber | two pins seated | +settings; +port; +no reads past here
+node: moss | work starts | +watchdog; +bridge; +Timeouts first read
+node: rust | side path | +help / version; +skip the probe
+footer: an early read before the pins is the bug the gate refuses.
+concepts: settings-before-timeouts, one-port, closed-verbs, fail-closed-sweeps
+caption: Settings and port ownership are seated before the clock starts.
+```
 
 <figure class="toy-figure" data-concepts="settings-before-timeouts, one-port, closed-verbs, fail-closed-sweeps">
 <div class="toy" data-toy="trace-model" data-model="sagefs-boot" data-title="What is fixed before the daemon starts work?"></div>
@@ -28,10 +38,19 @@ claims: boot-port-one-resolver
 
 This is the lifecycle half of the journey.
 
-<figure class="thesis-diagram">
-  <img src="art/diagram-daemon-worker.svg" alt="A daemon building holds one mailbox and a session registry shelf; per-session island huts hold benches and kilns behind process cones, with HTTP and SSE roads between them.">
-  <figcaption>The daemon's mailbox and registry shelf sit beside its session workers. Boot seats settings and port ownership before those workers start.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: processes
+title: one daemon owns every session
+sub: a worker crash never takes the daemon or another session with it
+node: cream | clients | +editor; +dashboard; +MCP
+node: amber | daemon | +one mailbox; +session registry; +respawns workers
+node: moss | worker A | +session A; +FSI host process
+node: moss | worker B | +session B; +FSI host process
+note: crash → daemon respawns a fresh worker; user code and state stay in the FSI host.
+footer: HTTP asks out · SSE streams state back.
+caption: The daemon's mailbox and registry shelf sit beside its session workers. Boot seats settings and port ownership before those workers start.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -72,10 +91,19 @@ A sweep that guesses at ownership can delete a live daemon's data. The safe fail
 
 Read `.grugschool/start.md` first, then `SageFs/Program.fs` for the top-level `do`, `DaemonPort` and `Verb`. Read `SageFs.Core/OrphanTempDirSweep.fs` for the ownership proof. This page sits before `sagefs-loop`, which explains the model and effect edge that boot brings to life. `sagefs-mcp` later shows how tool calls reach the workers that boot starts.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-hygiene-decisions.svg" alt="A paper-cutout assembly line: a facts slip feeds a pure standing press that sorts into three doors; a plan ticket carries a plan id and one confirmation clip; a guard arch admits a path strictly inside a managed root and refuses a symlink that escapes it.">
-  <figcaption>A sweep removes a directory only after a recorded owner is gone. An owner whose liveness stays unknown leaves the directory alone.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: hygiene
+title: decide from facts before touching a disk
+sub: a decision from facts, a confirmation for one plan, and a path that stays put
+node: cream | facts at the edge | +git status; +process table; +size · owner liveness; decides nothing
+node: stone | standingOf | +total · no disk; +same facts, same answer
+node: amber | what a standing allows | +Reclaimable: one confirm; +NeedsReview: rescue cmd; +Untouchable: left alone; +unknown: stays shut
+node: moss | plan and afterLook | +safeOnly confirms shown id; +identity still same?; +fresh standing reclaimable?
+node: rust | Guard inside root | +symlink escapes refused; +operations run last
+footer: changed after the plan? skip; never operate.
+caption: A sweep removes a directory only after a recorded owner is gone. An owner whose liveness stays unknown leaves the directory alone.
+```
 
 ## try it
 

@@ -6,10 +6,6 @@ covers: SageFs/Program.fs, SageFs.Core/SessionManager.fs, SageFs.Host/Program.fs
 already: You can tell one long-running process from a child process it spawns. The words daemon, FSI host, MCP and SSE are defined where they first appear below.
 learns: This page traces one session from the daemon through the per-session worker to the isolated FSI host, so you can say which process evaluates user code.
 tools: proof, grill, quiz-why, demon-watch, claim, oracle, mutation
-scene: access
-scene-of: session state
-scene-writer: worker
-scene-reader: dashboard
 breadth: subsystem
 depth: mechanism
 competency: trace one session from the daemon through the worker to the isolated host, and say which process evaluates user code
@@ -21,6 +17,20 @@ claims: daemon-entry, daemon-worker-split
 
 The hierarchy in one line: editors, the dashboard and MCP clients talk to the daemon; the daemon holds the session registry and endpoints and spawns one worker per session; each worker launches an isolated FSI host where user code and state live; and the daemon answers clients with HTTP and SSE snapshots of that state.
 
+```diagram
+kind: flow
+tag: system
+title: one daemon, many sessions
+sub: clients share one daemon; each session gets a worker and an isolated FSI host
+node: cream | clients | +editor; +dashboard; +MCP; shared over HTTP + SSE
+node: amber | daemon | +one per machine; +session registry; +MCP endpoints
+node: moss | worker | +one per session; +talks HTTP to daemon; +owns IFsiSession
+node: rust | isolated FSI host | +separate process; +runs user code; +state stays here
+footer: one daemon owns sessions; workers do the work; user code stays in its own host.
+concepts: daemon-worker-model, worker-per-session, http-sse-client-edge, separate-fsi-host
+caption: The SageFS shape this lesson sits in: one daemon, one worker per session, one isolated FSI host.
+```
+
 <figure class="toy-figure" data-concepts="daemon-worker-model, worker-per-session, http-sse-client-edge, separate-fsi-host">
 <div class="toy" data-toy="trace-model" data-model="daemon-worker-process-model" data-title="Which process runs one request?"></div>
 <figcaption>Switch the request, session count and host event. Dashboard reads bypass the worker mailbox; evaluation runs in a separate FSI host.</figcaption>
@@ -30,15 +40,31 @@ The hierarchy in one line: editors, the dashboard and MCP clients talk to the da
 
 SageFs starts one long-running daemon by default.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-host-id.svg" alt="Dispatch stamps an id onto a pending board; the read loop routes replies by that id and the first HostEnd sweeps the waiting callers.">
-  <figcaption>One id routes a reply without making dashboard reads wait behind a worker write.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: routing
+title: an id, a waiter, one ending
+sub: cancel rides the same id; grace decides who settles the ticket
+node: cream | dispatch desk | +fresh int64 id; +stamp waiter on pending board
+node: stone | pending board | +id 41 → waiter; +id 42 → waiter; +id 43 → silent, still here
+node: moss | read loop routes by id | +every Response case listed; +no wildcard; +new case fails the build
+node: amber | admission and ending | +256 calls wait; +full → named refusal; +first HostEnd sweeps all
+footer: silence ceiling reports HostSilent and keeps the ticket.
+caption: One id routes a reply without making dashboard reads wait behind a worker write.
+```
 
-<figure class="thesis-diagram">
-  <img src="art/session-seam.svg" alt="One IFsiSession port connects a worker to an isolated host; thread.Interrupt is barred and the host ends generation on its own side of the seam.">
-  <figcaption>The worker holds the port; the host owns the eval and says when it ends.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: seam
+title: the seam: one port, one connection
+sub: the worker thread waits; the token reaches the host, and the host says when the eval stops
+node: cream | worker | +IFsiSession port; +no compiler type above; +thread.Interrupt barred here
+node: amber | one connection | +Eval(code, token); +cancel token travels to host
+node: stone | isolated host | +SeparateHost(host.Ended); +snapshot after reply; +generation advances here
+node: moss | result | +host owns eval; +worker waits; +host says when it ends
+footer: one rope: eval out, cancel token out, snapshot and ending back.
+caption: The worker holds the port; the host owns the eval and says when it ends.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -59,10 +85,19 @@ Inside the worker, `IsolatedFsiSession` builds the host start options and starts
 
 Running every FSI session inside the daemon couples unrelated projects.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-loop-seam.svg" alt="One SageFsMsg enters SageFsUpdate, an Effect parcel reaches EffectDeps, and the cycle stays owned by one session.">
-  <figcaption>The update loop keeps one session's message cycle inside its own boundary.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: loop
+title: one message changes state; effects cross one edge
+sub: one SageFsMsg enters a pure update press; one Effect parcel reaches the edge
+node: cream | SageFsMsg | +one envelope; +no direct field writes
+node: amber | SageFsUpdate | +pure press; +reads message and model
+node: moss | output | +new model state; +Effect (data)
+node: stone | EffectDeps | +worker; +session ops; +watcher; +reply → msg
+note: cycle owned by discovery · bounded while a run streams · source hashes exact buffer text to a blob id
+footer: state changes in the pure core; effects leave through one injected edge.
+caption: The update loop keeps one session's message cycle inside its own boundary.
+```
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

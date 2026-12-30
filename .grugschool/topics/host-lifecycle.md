@@ -19,10 +19,18 @@ task: host-id-routing-drill
 
 a dead host must settle every call.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-host-id.svg" alt="A dispatch desk stamps ids onto a pending board, a read loop routes replies by id, and the first host end sweeps every waiter while a silence ceiling leaves a ticket in place.">
-  <figcaption>One id owns the waiter, the cancel and the ending.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: routing
+title: an id, a waiter, one ending
+sub: cancel rides the same id; grace decides who settles the ticket
+node: cream | dispatch desk | +fresh int64 id; +stamp waiter on pending board
+node: stone | pending board | +id 41 → waiter; +id 42 → waiter; +id 43 → silent, still here
+node: moss | read loop routes by id | +every Response case listed; +no wildcard; +new case fails the build
+node: amber | admission and ending | +256 calls wait; +full → named refusal; +first HostEnd sweeps all
+footer: silence ceiling reports HostSilent and keeps the ticket.
+caption: One id owns the waiter, the cancel and the ending.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -81,10 +89,18 @@ these windows prove routing, settlement and bounded waits. they do not claim tha
 
 matching replies by arrival order crosses two callers as soon as their answers arrive out of order.
 
-<figure class="thesis-diagram">
-  <img src="art/session-seam.svg" alt="One rope carries an eval and its cancel token across a rock seam to an isolated host while a thread interrupt stops at the seam.">
-  <figcaption>The interrupt stops at the seam; the token reaches the host. The id that owns the waiter decides which side answers first.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: seam
+title: the seam: one port, one connection
+sub: the worker thread waits; the token reaches the host, and the host says when the eval stops
+node: cream | worker | +IFsiSession port; +no compiler type above; +thread.Interrupt barred here
+node: amber | one connection | +Eval(code, token); +cancel token travels to host
+node: stone | isolated host | +SeparateHost(host.Ended); +snapshot after reply; +generation advances here
+node: moss | result | +host owns eval; +worker waits; +host says when it ends
+footer: one rope: eval out, cancel token out, snapshot and ending back.
+caption: The interrupt stops at the seam; the token reaches the host. The id that owns the waiter decides which side answers first.
+```
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

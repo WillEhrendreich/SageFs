@@ -18,10 +18,21 @@ tools: proof, grill, quiz-why
 
 Grug checks presence before authority.
 
-<figure class="thesis-diagram">
-  <img src="art/diagram-values-states.svg" alt="A record holds named fields; a timber wall has four state doors and one torn empty slot, and a Result parcel carries a value or a typed error.">
-  <figcaption>A closed set gives a departed seat no fifth door to slip through.</figcaption>
-</figure>
+```diagram
+kind: grid
+cols: 3
+tag: types
+title: name the fields, name the states, carry the failure
+sub: records name fields; closed unions name states; Result carries failure beside success
+node: cream | FsiDiagnostic | +Severity; +ErrorNumber; +Message; +StartLine; one field per fact
+node: amber | EvalOutcome doors | +EvalSucceeded; +EvalFailed; +EvalInterrupted; +EvalNeverRan; no fifth door fits
+node: moss | Result | +Ok carries a value; +Error carries typed failure
+node: stone | match bench byGit | +UnmergedCommits → CleanButUnmerged; +MergeNotDecidable → Unknown; +MergedInto → Merged
+node: rust | wildcard slip | +hides a state; +until a worktree gets it wrong
+node: cream | wildcard-free | +every evidence slip gets its own named answer
+footer: records, closed unions and Result make illegal states hard to write.
+caption: A closed set gives a departed seat no fifth door to slip through.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

@@ -10,10 +10,19 @@ tools: proof, grill, quiz-why, demon-watch, fit-map
 
 # a run_app save continues one serialized delta chain
 
-<figure class="thesis-diagram">
-<img src="art/diagram-daemon-worker.svg" alt="One daemon owns every session, with one worker per session and an isolated FSI host for the user code.">
-<figcaption>The serialized run_app delta route runs inside the isolated host behind one session worker.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: processes
+title: one daemon owns every session
+sub: a worker crash never takes the daemon or another session with it
+node: cream | clients | +editor; +dashboard; +MCP
+node: amber | daemon | +one mailbox; +session registry; +respawns workers
+node: moss | worker A | +session A; +FSI host process
+node: moss | worker B | +session B; +FSI host process
+note: crash → daemon respawns a fresh worker; user code and state stay in the FSI host.
+footer: HTTP asks out · SSE streams state back.
+caption: The serialized run_app delta route runs inside the isolated host behind one session worker.
+```
 
 <figure class="toy-figure" data-concepts="serialized-delta-route, fault-answers-restart, delta-route-twins">
 <div class="toy" data-toy="trace-model" data-model="run-app-delta-serialization" data-title="What keeps run_app saves in one delta chain?"></div>

@@ -9,10 +9,20 @@ tools: proof, grill, quiz-why
 
 # hygiene decides before it touches a disk
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-hygiene-decisions.svg" alt="Edge facts feed a pure standing press that sorts into three doors: Reclaimable, NeedsReview and Untouchable. A plan ticket holds a plan id, an afterLook gate rechecks identity and standing, and a Guard arch admits only a path inside a managed root before operations run.">
-  <figcaption>Facts become a named standing, then a plan, then a recheck before any effect.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: hygiene
+title: decide from facts before touching a disk
+sub: a decision from facts, a confirmation for one plan, and a path that stays put
+node: cream | facts at the edge | +git status; +process table; +size · owner liveness; decides nothing
+node: stone | standingOf | +total · no disk; +same facts, same answer
+node: amber | what a standing allows | +Reclaimable: one confirm; +NeedsReview: rescue cmd; +Untouchable: left alone; +unknown: stays shut
+node: moss | plan and afterLook | +safeOnly confirms shown id; +identity still same?; +fresh standing reclaimable?
+node: rust | Guard inside root | +symlink escapes refused; +operations run last
+footer: changed after the plan? skip; never operate.
+concepts: standing-before-risk, pure-plan-confirm, recheck-before-effects, guarded-reclamation
+caption: Facts become a named standing, then a plan, then a recheck before any effect.
+```
 
 <figure class="toy-figure" data-concepts="standing-before-risk, pure-plan-confirm, recheck-before-effects, guarded-reclamation">
 <div class="toy" data-toy="trace-model" data-model="hygiene-decisions" data-title="When is a directory safe to reclaim?"></div>
@@ -23,15 +33,31 @@ tools: proof, grill, quiz-why
 
 reclaimability keeps three answers.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-host-id.svg" alt="A dispatch desk stamps an id onto a waiter; a cancel follows that id through a grace check while the pending board keeps the ticket.">
-  <figcaption>The desk stamps one id on the waiter and the cancel carries that id. The plan binds its confirmation clip to the id the reader saw.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: routing
+title: an id, a waiter, one ending
+sub: cancel rides the same id; grace decides who settles the ticket
+node: cream | dispatch desk | +fresh int64 id; +stamp waiter on pending board
+node: stone | pending board | +id 41 → waiter; +id 42 → waiter; +id 43 → silent, still here
+node: moss | read loop routes by id | +every Response case listed; +no wildcard; +new case fails the build
+node: amber | admission and ending | +256 calls wait; +full → named refusal; +first HostEnd sweeps all
+footer: silence ceiling reports HostSilent and keeps the ticket.
+caption: The desk stamps one id on the waiter and the cancel carries that id. The plan binds its confirmation clip to the id the reader saw.
+```
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-wire-plan.svg" alt="Three reply sheets reach one plan for Response; malformed replies land in MissingField and NotJson trays.">
-  <figcaption>Three reply shapes reach one plan and bad shapes land in typed trays. Edge facts reach one standing press and sort into three doors.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: cached plan
+title: one plan per type, built once
+sub: one first error kept in document order
+node: cream | reply sheets | +reply 1; +reply 2; +reply 3; about 276 KB each
+node: amber | plan for Response | +PlanSlot; +planCache; +lock; +published after children fill
+node: rust | decode stops on first error | +MissingField: document order; +NotJson: broken syntax
+node: moss | later readers | +placeholders until published
+footer: cost is paid once; the reason travels back typed.
+caption: Three reply shapes reach one plan and bad shapes land in typed trays. Edge facts reach one standing press and sort into three doors.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -103,10 +129,18 @@ these windows prove the decision pipeline and the path gate. the effect interpre
 
 age alone cannot judge a worktree.
 
-<figure class="thesis-diagram">
-  <img src="art/wire-contract.svg" alt="A NotRepresentable seal stops at the host door at the shape gate, and the protocol sheet names the checkSupported stamp.">
-  <figcaption>The shape gate stops an unsupported shape at the door. The Guard arch stops a path that resolves outside the managed root.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: protocol
+title: one source sheet, cut into two processes
+sub: a check at host start stops an unsupported shape before a reply
+node: cream | FsiProtocol.fs | +Request / Response; +BCL + FSharp.Core only; +one source ships in both processes
+node: amber | worker | +SageFs.Core; +one plan per type; +later values ride through it
+node: stone | isolated host | +checkSupported at host start; +NotRepresentable stops before a reply
+node: rust | door stays shut | +unsupported shape never reaches a reply
+footer: the shape is proved before the host takes a request.
+caption: The shape gate stops an unsupported shape at the door. The Guard arch stops a path that resolves outside the managed root.
+```
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

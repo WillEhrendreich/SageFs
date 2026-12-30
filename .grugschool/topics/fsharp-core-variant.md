@@ -18,10 +18,18 @@ tools: proof, grill, quiz-why
 
 a project can pin a newer FSharp.Core.
 
-<figure class="thesis-diagram">
-  <img src="art/wire-contract.svg" alt="The same FsiProtocol source sheet is cut into both a worker and an isolated host, and a checkSupported stamp holds a NotRepresentable seal against the host door at startup.">
-  <figcaption>The protocol source is shared by the original host and every variant. The app-local core is the part that changes.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: protocol
+title: one source sheet, cut into two processes
+sub: a check at host start stops an unsupported shape before a reply
+node: cream | FsiProtocol.fs | +Request / Response; +BCL + FSharp.Core only; +one source ships in both processes
+node: amber | worker | +SageFs.Core; +one plan per type; +later values ride through it
+node: stone | isolated host | +checkSupported at host start; +NotRepresentable stops before a reply
+node: rust | door stays shut | +unsupported shape never reaches a reply
+footer: the shape is proved before the host takes a request.
+caption: The protocol source is shared by the original host and every variant. The app-local core is the part that changes.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

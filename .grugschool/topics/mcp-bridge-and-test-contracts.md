@@ -18,10 +18,19 @@ tools: proof, grill, quiz-why, demon-watch
 
 Grug heals one narrow bridge failure.
 
-<figure class="thesis-diagram">
-  <img src="art/diagram-daemon-worker.svg" alt="One daemon owns every session through a registry and one mailbox, in front of isolated FSI hosts.">
-  <figcaption>The daemon's own runner serves the receipt through the same registry.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: processes
+title: one daemon owns every session
+sub: a worker crash never takes the daemon or another session with it
+node: cream | clients | +editor; +dashboard; +MCP
+node: amber | daemon | +one mailbox; +session registry; +respawns workers
+node: moss | worker A | +session A; +FSI host process
+node: moss | worker B | +session B; +FSI host process
+note: crash → daemon respawns a fresh worker; user code and state stay in the FSI host.
+footer: HTTP asks out · SSE streams state back.
+caption: The daemon's own runner serves the receipt through the same registry.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

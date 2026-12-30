@@ -18,10 +18,18 @@ tools: proof, grill, quiz-why, demon-watch
 
 a cached host also needs evidence of recent use.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-wire-plan.svg" alt="Reflection tools sit on a shelf after the first build, with PlanSlot, planCache and planBuildLock named on the workbench.">
-  <figcaption>The first build leaves a keyed cache behind a lock. A host cache that drops source bytes from its key reuses the wrong build.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: cached plan
+title: one plan per type, built once
+sub: one first error kept in document order
+node: cream | reply sheets | +reply 1; +reply 2; +reply 3; about 276 KB each
+node: amber | plan for Response | +PlanSlot; +planCache; +lock; +published after children fill
+node: rust | decode stops on first error | +MissingField: document order; +NotJson: broken syntax
+node: moss | later readers | +placeholders until published
+footer: cost is paid once; the reason travels back typed.
+caption: The first build leaves a keyed cache behind a lock. A host cache that drops source bytes from its key reuses the wrong build.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -61,10 +69,18 @@ these windows prove the cache identity and the recency marker. they do not measu
 
 a host source added in one place and missed in another fails inside a materialized cache folder.
 
-<figure class="thesis-diagram">
-  <img src="art/hero-sagefs.svg" alt="A jagged process boundary on the right holds an isolated FSI host with a lit ember core, while the daemon and its workers sit to the left.">
-  <figcaption>The isolated FSI host sits behind that boundary. Its cache is keyed by the project's SDK and source bytes.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: system
+title: one daemon, many sessions
+sub: clients share one daemon; each session gets a worker and an isolated FSI host
+node: cream | clients | +editor; +dashboard; +MCP; shared over HTTP + SSE
+node: amber | daemon | +one per machine; +session registry; +MCP endpoints
+node: moss | worker | +one per session; +talks HTTP to daemon; +owns IFsiSession
+node: rust | isolated FSI host | +separate process; +runs user code; +state stays here
+footer: one daemon owns sessions; workers do the work; user code stays in its own host.
+caption: The isolated FSI host sits behind that boundary. Its cache is keyed by the project's SDK and source bytes.
+```
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

@@ -9,10 +9,17 @@ tools: proof, grill, quiz-why
 
 # the dock keeps user state in signals and stable ids
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-dock-pin.svg" alt="A server sheet stamps an unpinned collapsed bar and a pinned open pane; a LivePanePinned signal points at the open pane. A binding keeps its own id, and a magnifier shows a changed preview value flashing under a mutation observer.">
-  <figcaption>The server draws both pin answers; the browser signal picks one.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: dock
+title: both answers leave the server; one signal picks
+sub: a binding keeps its own id so a morph matches by id, never by slot
+node: cream | server render | +PaneState.decide on two facts; +Unpinned → collapsed; +Pinned → open pane; both in first paint
+node: amber | browser signal | +LivePanePinned keeps open pane; +filter; +pane; +pin
+node: moss | own id, own state | +lb_<hex of name>; +morph matches by id; +never by slot position
+footer: server facts, browser signals and one id per element preserve the dock.
+caption: The server draws both pin answers; the browser signal picks one.
+```
 
 <figure class="toy-figure" data-concepts="signal-owned-pin, id-bound-preserved-classes, mutation-driven-flash, binding-source-filter">
 <div class="toy" data-toy="trace-model" data-model="dock-view-state" data-title="Which dock state lives in the browser?"></div>
@@ -23,10 +30,17 @@ tools: proof, grill, quiz-why
 
 a preserved class belongs to the element that owns it.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-shell-morph.svg" alt="One region morphs by SSE push while the dashboard shell keeps browser-owned signals and banners outside the replaced region.">
-  <figcaption>One region morphs while the shell keeps the browser-owned pin state.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: dashboard
+title: one region morphs; the shell keeps browser state
+sub: shell state sits outside #main; native open state stays inside
+node: cream | shell: browser state | +connection monitor · banners; +OutputPinned; +elapsed clock; +dock filter and pins; +declared once, outside #main
+node: moss | #main region | +server-rendered snapshot; +one render per push; +SSE push morphs this region only; +browser keeps one diff job
+node: amber | native <details> | +open → summary; +data-preserve-attr: open; +bound signal reverts the click
+footer: a morph never resets shell signals; open state remains the element own.
+caption: One region morphs while the shell keeps the browser-owned pin state.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -103,10 +117,19 @@ opening AppOutputView here makes renderCollapsedBar resolve to the other pane's 
 
 ## where it fits
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-loop-seam.svg" alt="One message enters a pure update press and leaves as state and an effect parcel; Datastar signals for viewing, pin and drill sit on a dotted path outside the message.">
-  <figcaption>Datastar signals sit outside the message and belong to the browser. The observer reads the preview the server sent before it was replaced.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: loop
+title: one message changes state; effects cross one edge
+sub: one SageFsMsg enters a pure update press; one Effect parcel reaches the edge
+node: cream | SageFsMsg | +one envelope; +no direct field writes
+node: amber | SageFsUpdate | +pure press; +reads message and model
+node: moss | output | +new model state; +Effect (data)
+node: stone | EffectDeps | +worker; +session ops; +watcher; +reply → msg
+note: cycle owned by discovery · bounded while a run streams · source hashes exact buffer text to a blob id
+footer: state changes in the pure core; effects leave through one injected edge.
+caption: Datastar signals sit outside the message and belong to the browser. The observer reads the preview the server sent before it was replaced.
+```
 
 Read `session-seam` for the snapshot this dock consumes, then LiveBindingsDock.fs from DockSignals and DockIds through signalClasses, followPin and flashScript.
 

@@ -9,10 +9,19 @@ tools: proof, grill, quiz-why
 
 # the recorder keeps its domain pure and its edges explicit
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-loop-seam.svg" alt="One SageFsMsg envelope enters a pure SageFsUpdate press, which emits state and an Effect parcel to a plate of worker, session and watcher calls.">
-  <figcaption>A message enters a pure update press, and its effect parcel reaches a plate of worker, session and watcher calls.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: loop
+title: one message changes state; effects cross one edge
+sub: one SageFsMsg enters a pure update press; one Effect parcel reaches the edge
+node: cream | SageFsMsg | +one envelope; +no direct field writes
+node: amber | SageFsUpdate | +pure press; +reads message and model
+node: moss | output | +new model state; +Effect (data)
+node: stone | EffectDeps | +worker; +session ops; +watcher; +reply → msg
+note: cycle owned by discovery · bounded while a run streams · source hashes exact buffer text to a blob id
+footer: state changes in the pure core; effects leave through one injected edge.
+caption: A message enters a pure update press, and its effect parcel reaches a plate of worker, session and watcher calls.
+```
 
 <figure class="toy-figure" data-concepts="standalone-tool, injected-effects, skipped-beats, exception-boundary, browser-evidence-contract">
 <div class="toy" data-toy="trace-model" data-model="recorder-edge" data-title="What stays pure and what reaches the browser edge?"></div>
@@ -23,10 +32,19 @@ tools: proof, grill, quiz-why
 
 The demo recorder talks to a running daemon through HTTP and drives browsers through Playwright.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-hygiene-decisions.svg" alt="Facts are gathered at the edge from git status, the process table and size and owner liveness; the gatherer decides nothing.">
-  <figcaption>Facts are gathered at the edge; the planner decides nothing about the machine.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: hygiene
+title: decide from facts before touching a disk
+sub: a decision from facts, a confirmation for one plan, and a path that stays put
+node: cream | facts at the edge | +git status; +process table; +size · owner liveness; decides nothing
+node: stone | standingOf | +total · no disk; +same facts, same answer
+node: amber | what a standing allows | +Reclaimable: one confirm; +NeedsReview: rescue cmd; +Untouchable: left alone; +unknown: stays shut
+node: moss | plan and afterLook | +safeOnly confirms shown id; +identity still same?; +fresh standing reclaimable?
+node: rust | Guard inside root | +symlink escapes refused; +operations run last
+footer: changed after the plan? skip; never operate.
+caption: Facts are gathered at the edge; the planner decides nothing about the machine.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -96,10 +114,19 @@ sed -n '35,39p' SageFs.Demos/Actors/Dashboard.fs
 /// scenario that uses this actor (the Phase-0 spike's Stage-4 finding).
 ```
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-recorder-edge.svg" alt="A browser card waits for Load, crosses out NetworkIdle, reads a live bounding box and separates PageShows presence from PageTextContains text.">
-  <figcaption>A browser card reads a live bounding box and separates PageShows presence from PageTextContains text.</figcaption>
-</figure>
+```diagram
+kind: grid
+cols: 2
+tag: recorder
+title: the planner is pure; every side effect sits on one edge
+sub: one injected edge, live evidence, and a verdict that names what failed
+node: cream | standalone recorder | +FSharp.Core + Playwright; +no SageFs reference; +planner: data in, data out; +a check needs no display, daemon or process
+node: stone | DemoRuntime | +Spawn; +Playwright; +input · sandbox; +editor RPC; +ffmpeg · clock; +filesystem
+node: moss | live browser evidence | +LoadState.Load: SSE stays open; +BoundingBoxAsync: measure live element; +PageShows: presence only; +PageTextContains: text claim
+node: rust | record verdict | +Failed → 1; +Skipped → visible; +no expectation → no fail; +exception writes a Failed step log
+footer: evidence not gathered is not claimed.
+caption: A browser card reads a live bounding box and separates PageShows presence from PageTextContains text.
+```
 
 The fourth proof opens the coordinate resolver. Playwright measures the element before the recorder turns it into a screen rectangle.
 

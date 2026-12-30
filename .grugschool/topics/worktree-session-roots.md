@@ -18,10 +18,19 @@ tools: proof, grill, quiz-why
 
 Grug classifies a checkout from the filesystem because routing must work without a `git` subprocess.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-hygiene-decisions.svg" alt="A facts slip feeds a pure standing press that sorts into three doors, and a Guard arch admits a path strictly inside a managed root while refusing one that escapes.">
-  <figcaption>A boundary guard admits a path inside its root and refuses the one that escapes.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: hygiene
+title: decide from facts before touching a disk
+sub: a decision from facts, a confirmation for one plan, and a path that stays put
+node: cream | facts at the edge | +git status; +process table; +size · owner liveness; decides nothing
+node: stone | standingOf | +total · no disk; +same facts, same answer
+node: amber | what a standing allows | +Reclaimable: one confirm; +NeedsReview: rescue cmd; +Untouchable: left alone; +unknown: stays shut
+node: moss | plan and afterLook | +safeOnly confirms shown id; +identity still same?; +fresh standing reclaimable?
+node: rust | Guard inside root | +symlink escapes refused; +operations run last
+footer: changed after the plan? skip; never operate.
+caption: A boundary guard admits a path inside its root and refuses the one that escapes.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>

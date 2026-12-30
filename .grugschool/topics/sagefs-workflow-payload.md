@@ -10,10 +10,17 @@ tools: proof, grill, quiz-why, fit-map
 
 # the keyboard leaves typing alone, and the workflow rides the signal payload
 
-<figure class="thesis-diagram">
-<img src="art/cadence-b-shell-morph.svg" alt="One main region morphs in place while the shell keeps scripts, banners and browser-owned signals around it.">
-<figcaption>The keyboard handler and workflow picker work inside the browser-owned shell that survives each morph.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: dashboard
+title: one region morphs; the shell keeps browser state
+sub: shell state sits outside #main; native open state stays inside
+node: cream | shell: browser state | +connection monitor · banners; +OutputPinned; +elapsed clock; +dock filter and pins; +declared once, outside #main
+node: moss | #main region | +server-rendered snapshot; +one render per push; +SSE push morphs this region only; +browser keeps one diff job
+node: amber | native <details> | +open → summary; +data-preserve-attr: open; +bound signal reverts the click
+footer: a morph never resets shell signals; open state remains the element own.
+caption: The keyboard handler and workflow picker work inside the browser-owned shell that survives each morph.
+```
 
 <figure class="toy-figure" data-concepts="keyboard-navigation, post-payload">
 <div class="toy" data-toy="trace-model" data-model="sagefs-workflow-payload" data-title="Where does the workflow target reach the request?"></div>
@@ -55,10 +62,18 @@ A server that guesses the target from the active pointer retargets another tab's
 
 Read `sagefs-session-target` for the signal that names the session, and `sagefs-dashboard-shell` for the shell the handler and signals live in. `sagefs-theme-vars` is the other picker that carries its choice the same way.
 
-<figure class="thesis-diagram">
-  <img src="art/hero-sagefs.svg" alt="Three client slips feed one daemon in the centre, with three workers beneath it and an isolated FSI host behind a process boundary; dotted lines carry HTTP and SSE snapshots between daemon and clients.">
-  <figcaption>A client's posted pick crosses HTTP into the daemon, which reads the signal by name.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: system
+title: one daemon, many sessions
+sub: clients share one daemon; each session gets a worker and an isolated FSI host
+node: cream | clients | +editor; +dashboard; +MCP; shared over HTTP + SSE
+node: amber | daemon | +one per machine; +session registry; +MCP endpoints
+node: moss | worker | +one per session; +talks HTTP to daemon; +owns IFsiSession
+node: rust | isolated FSI host | +separate process; +runs user code; +state stays here
+footer: one daemon owns sessions; workers do the work; user code stays in its own host.
+caption: A client's posted pick crosses HTTP into the daemon, which reads the signal by name.
+```
 
 ## try it
 

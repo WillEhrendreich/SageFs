@@ -14,10 +14,18 @@ claims: wire-codec-plan-cache-history, wire-compat-range-gate
 
 # one wire shape, one plan per type, one first error
 
-<figure class="thesis-diagram">
-  <img src="art/wire-contract.svg" alt="One FsiProtocol sheet is cut into a worker and an isolated host, and a NotRepresentable seal holds the host door shut at the shape gate.">
-  <figcaption>The shared codec proves its shape before the host door opens.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: protocol
+title: one source sheet, cut into two processes
+sub: a check at host start stops an unsupported shape before a reply
+node: cream | FsiProtocol.fs | +Request / Response; +BCL + FSharp.Core only; +one source ships in both processes
+node: amber | worker | +SageFs.Core; +one plan per type; +later values ride through it
+node: stone | isolated host | +checkSupported at host start; +NotRepresentable stops before a reply
+node: rust | door stays shut | +unsupported shape never reaches a reply
+footer: the shape is proved before the host takes a request.
+caption: The shared codec proves its shape before the host door opens.
+```
 
 <figure class="toy-figure" data-concepts="shared-wire-boundary, per-type-codec-plan, plan-cache-evidence, typed-decode-errors">
 <div class="toy" data-toy="trace-model" data-model="wire-contract" data-title="What holds the process wire shape fixed?"></div>
@@ -28,10 +36,18 @@ claims: wire-codec-plan-cache-history, wire-compat-range-gate
 
 malformed input is a value.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-a-wire-plan.svg" alt="Three large replies pass through one plan for Response; reflection tools sit aside after the first build, and malformed input lands in a MissingField or NotJson tray.">
-  <figcaption>Reflection is paid once; the first error travels back typed.</figcaption>
-</figure>
+```diagram
+kind: flow
+tag: cached plan
+title: one plan per type, built once
+sub: one first error kept in document order
+node: cream | reply sheets | +reply 1; +reply 2; +reply 3; about 276 KB each
+node: amber | plan for Response | +PlanSlot; +planCache; +lock; +published after children fill
+node: rust | decode stops on first error | +MissingField: document order; +NotJson: broken syntax
+node: moss | later readers | +placeholders until published
+footer: cost is paid once; the reason travels back typed.
+caption: Reflection is paid once; the first error travels back typed.
+```
 
 <details class="why-more">
 <summary>more explanation and source anchors</summary>
@@ -134,10 +150,19 @@ these windows prove the supported shape, the publication rule, the measured floo
 
 a SageFs package reference in the shared file pulls a package into the user's host.
 
-<figure class="thesis-diagram">
-  <img src="art/cadence-b-recorder-edge.svg" alt="A standalone recorder box holds a pure planner and one plugboard named DemoRuntime; a browser card waits for Load, reads a live bounding box and separates PageShows from PageTextContains.">
-  <figcaption>The recorder keeps its planner pure and gathers browser evidence through one plugboard. A codec swap needs measured replies before it replaces the plan.</figcaption>
-</figure>
+```diagram
+kind: grid
+cols: 2
+tag: recorder
+title: the planner is pure; every side effect sits on one edge
+sub: one injected edge, live evidence, and a verdict that names what failed
+node: cream | standalone recorder | +FSharp.Core + Playwright; +no SageFs reference; +planner: data in, data out; +a check needs no display, daemon or process
+node: stone | DemoRuntime | +Spawn; +Playwright; +input · sandbox; +editor RPC; +ffmpeg · clock; +filesystem
+node: moss | live browser evidence | +LoadState.Load: SSE stays open; +BoundingBoxAsync: measure live element; +PageShows: presence only; +PageTextContains: text claim
+node: rust | record verdict | +Failed → 1; +Skipped → visible; +no expectation → no fail; +exception writes a Failed step log
+footer: evidence not gathered is not claimed.
+caption: The recorder keeps its planner pure and gathers browser evidence through one plugboard. A codec swap needs measured replies before it replaces the plan.
+```
 
 <details class="breaks-more">
 <summary>more failure modes</summary>

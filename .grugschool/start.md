@@ -4,6 +4,21 @@ This school teaches one codebase. SageFs hosts F# interactive sessions with a pr
 
 The cave holds 46 pages. The five-step journey on the door samples the first five; lesson footers count through all 46, so a step number past five is the cave continuing, not the journey.
 
+## start here: the model
+
+```diagram
+kind: flow
+tag: system
+title: one daemon, many sessions
+sub: clients share one daemon; each session gets a worker and an isolated FSI host
+node: cream | clients | +editor; +dashboard; +MCP; shared over HTTP + SSE
+node: amber | daemon | +one per machine; +session registry; +MCP endpoints
+node: moss | worker | +one per session; +talks HTTP to daemon; +owns IFsiSession
+node: rust | isolated FSI host | +separate process; +runs user code; +state stays here
+footer: one daemon owns sessions; workers do the work; user code stays in its own host.
+caption: The system every lesson follows: clients share one daemon, workers run sessions, and user code stays in an isolated FSI host.
+```
+
 ## the ladder
 
 The six rungs name depth of reasoning, independence and responsibility. Each topic page carries the level it teaches.
